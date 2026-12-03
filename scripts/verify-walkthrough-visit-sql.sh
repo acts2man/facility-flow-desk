@@ -69,12 +69,12 @@ if echo "$OUT" | grep -qE "^FAIL |FATAL:"; then echo "walkthrough visit: FAILED"
 if ! echo "$OUT" | grep -qE "RESULT: [0-9]+ PASS, 0 FAIL"; then echo "walkthrough visit: no result line with 0 FAIL"; exit 1; fi
 
 echo "→ the live-shaped proof (02), first with NO overseer (must stop with SETUP, checking nothing)"
-OUT2="$(run -q -f "$T/02_live_rolled_back_proof.sql" 2>&1 || true)"
+OUT2="$({ echo 'begin;'; cat "$T/02_live_rolled_back_proof.sql"; echo 'rollback;'; } | run -q -f - 2>&1 || true)"
 echo "$OUT2" | grep -m1 "SETUP:" || { echo "walkthrough visit: 02 did not stop with SETUP when no overseer exists"; exit 1; }
 
 echo "→ the live-shaped proof (02) with one real-shaped overseer (4 homes) committed to the throwaway cluster"
 run -q -v ON_ERROR_STOP=1 -f "$T/03_live_shape_fixture.sql" >/dev/null
-OUT2="$(run -q -f "$T/02_live_rolled_back_proof.sql" 2>&1 || true)"
+OUT2="$({ echo 'begin;'; cat "$T/02_live_rolled_back_proof.sql"; echo 'rollback;'; } | run -q -f - 2>&1 || true)"
 echo "$OUT2" | grep -v NOTICE | sed -e 's/^psql:[^ ]* ERROR:  //' -e 's/^ERROR:  //' | grep -E "^FAIL |^SKIP |^RESULT|^SETUP" || true
 if echo "$OUT2" | grep -qE "^FAIL "; then echo "walkthrough visit (02): FAILED"; exit 1; fi
 echo "$OUT2" | grep -qE "RESULT: [0-9]+ PASS, 0 FAIL" || { echo "walkthrough visit (02): no result line with 0 FAIL"; echo "$OUT2" | tail -15; exit 1; }
@@ -83,4 +83,31 @@ echo "→ the proof really rolled back: no visit rows survive"
 LEFT="$(run -qAt -c 'select count(*) from public.walkthrough_visit')"
 echo "   walkthrough_visit rows after the proof: $LEFT"
 [ "$LEFT" = "0" ] || { echo "walkthrough visit: proof persisted data"; exit 1; }
+
+# Optional: the assembled LIVE batch, on a fresh database shaped like live (no overseer, no walkthrough object). It is sent the way the
+# connector sends it: the whole text inside ONE transaction (-1), which the batch's planned final error must roll back.
+#   GUARD_BUILD=/path/to/guard_build.py [LIVE_BATCH_OUT=/path/to/keep/the/batch.sql] ./scripts/verify-walkthrough-visit-sql.sh
+if [ -n "${GUARD_BUILD:-}" ]; then
+  echo "→ the assembled live batch on a fresh database shaped like live"
+  run -q -c 'create database live_sim' >/dev/null
+  sim() { psql -h "$WORK/run" -p "$PORT" -U postgres -d live_sim "$@"; }
+  sim -q -v ON_ERROR_STOP=1 -f "$T/00_local_fixture.sql" >/dev/null
+  sim -q -v ON_ERROR_STOP=1 -f "$T/05_live_sim_seed.sql" >/dev/null
+  BATCH="$WORK/live_batch.sql"
+  bash "$T/assemble_live_batch.sh" "$BATCH" "$WORK/emit"
+  [ -n "${LIVE_BATCH_OUT:-}" ] && cp "$BATCH" "$LIVE_BATCH_OUT"
+  echo "   batch: $(wc -c < "$BATCH") bytes, sha256 $(sha256sum "$BATCH" | cut -d' ' -f1)"
+  BEFORE="$(sim -qAt -c 'select (select count(*) from public.functional_assignment) || '"'"'/'"'"' || (select count(*) from public.user_facility_access) || '"'"'/'"'"' || (select count(*) from public.user_profile)')"
+  T0=$(date +%s.%N)
+  OUT3="$(sim -q -1 -f "$BATCH" 2>&1 || true)"
+  T1=$(date +%s.%N)
+  echo "   batch ran in $(echo "$T1 - $T0" | bc) s"
+  echo "$OUT3" | grep -v NOTICE | sed -e 's/^psql:[^ ]* ERROR:  //' -e 's/^ERROR:  //' | grep -E "MATCH|MISMATCH|FUNCTION BODIES|^FAIL |^SKIP |RESULT|INTEGRITY|SETUP|FIXTURE|COMMIT BLOCKED" | cut -c1-200
+  if echo "$OUT3" | grep -qE "^FAIL |MISMATCH|COMMIT BLOCKED|FIXTURE:|SETUP:"; then echo "live batch (simulated): FAILED"; exit 1; fi
+  echo "$OUT3" | grep -qE "RESULT: [0-9]+ PASS, 0 FAIL" || { echo "live batch (simulated): no result line with 0 FAIL"; echo "$OUT3" | tail -20; exit 1; }
+  AFTER="$(sim -qAt -c 'select (select count(*) from public.functional_assignment) || '"'"'/'"'"' || (select count(*) from public.user_facility_access) || '"'"'/'"'"' || (select count(*) from public.user_profile)')"
+  GONE="$(sim -qAt -c "select (to_regclass('public.walkthrough') is null and to_regclass('public.walkthrough_visit') is null and to_regclass('public.overseer_rule') is null and to_regnamespace('proof_t') is null)::text")"
+  echo "   role rows / home rows / profiles before $BEFORE, after $AFTER; nothing of the batch left behind: $GONE"
+  [ "$BEFORE" = "$AFTER" ] && [ "$GONE" = "true" ] || { echo "live batch (simulated): it did not roll back"; exit 1; }
+fi
 echo "walkthrough visit: all checks passed"

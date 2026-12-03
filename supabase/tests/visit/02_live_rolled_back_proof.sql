@@ -1,15 +1,18 @@
 -- LIVE rolled-back proof for the walkthrough_visit migration. NOT RUN YET: it waits for the owner's written go (no live call
 -- is made by the build session). It is a smaller twin of 01_proof.sql, for the real database.
 --
--- HOW TO RUN (when approved): one batch, one call: the migration text FIRST, then this file. The batch begins with BEGIN and
--- always ends in RAISE EXCEPTION, so the migration, every fixture row and every check roll back together; nothing persists.
--- It never calls apply_migration and never commits (CLAUDE.md section 0A). After it, confirm with a select that
--- public.walkthrough_visit does not exist (the migration was only ever inside the rolled-back batch).
+-- HOW IT RUNS: this file is pure SQL, with no psql command and no transaction statement, so it can be embedded in a batch.
+--   * LIVE: supabase/tests/visit/assemble_live_batch.sh builds ONE batch (integrity guard, then Slice 1 core, S1 rules, the visit
+--     migration, 04_live_fixture.sql, this file). The batch always ends in RAISE EXCEPTION, so the migration, the fixture rows and
+--     every check roll back together; nothing persists. It never calls apply_migration and never commits (CLAUDE.md section 0A).
+--   * THROWAWAY CLUSTER: scripts/verify-walkthrough-visit-sql.sh wraps this file in BEGIN ... ROLLBACK.
+--   It was NOT run on live by the build session: it waits for the owner's written go.
 --
--- WHAT IT DOES NOT INVENT: it creates no login, no facility and no home-access row. It borrows ONE real, active home overseer
--- who has at least one active main home, writes only `walkthrough` rows for them (far-past weeks, so no real week collides)
--- plus `overseer_rule` edits and one `overseer_practice_access` row, all inside the batch. If no such overseer exists it stops
--- with "SETUP: ..." and checks nothing.
+-- WHAT IT DOES NOT INVENT: it creates no login and no facility. The live fixture (04) borrows ONE real active login that has no role
+-- row and no home-access row, and four real active main homes, and writes only a `home_overseer` role row and four home-access rows
+-- for them INSIDE the batch. This file then writes only `walkthrough` rows (far-past weeks, so no real week collides) plus
+-- `overseer_rule` edits and one `overseer_practice_access` row. If no overseer exists it stops with "SETUP: ..." and checks nothing.
+-- When the fixture ran first it leaves the transaction setting proof_t.only_uid, and this file uses exactly that login.
 --
 -- READ-ONLY CHECKS TO RUN FIRST (the S7 proof once failed on a live-only guard; these list what could trip a fixture):
 --   1. select tgrelid::regclass, tgname, tgenabled from pg_trigger where not tgisinternal and tgrelid in
@@ -25,8 +28,6 @@
 --        -- first two not null, third null
 --   5. select key, value from public.overseer_rule where key in ('visit_grace_minutes', 'page_open.visit_guide');
 --   6. select max(version) from supabase_migrations.schema_migrations;   -- the file's stamp must be later (CLAUDE.md section 0A rule 3)
-\set ON_ERROR_STOP off
-begin;
 
 create schema proof_t;
 create table proof_t.r (n bigserial primary key, label text not null, status text not null, detail text);
@@ -89,6 +90,7 @@ select up.id, up.email,
          where u.user_id = up.id or lower(coalesce(u.user_email, '')) = lower(up.email))
 from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
 where fa.assigned_role = 'home_overseer' and coalesce(up.is_active, false)
+  and (nullif(current_setting('proof_t.only_uid', true), '') is null or up.id = nullif(current_setting('proof_t.only_uid', true), '')::uuid)
   and exists (select 1 from public.user_facility_access u join public.facility f on f.id = u.facility_id and f.facility_type = 'main' and f.status = 'active'
                where u.user_id = up.id or lower(coalesce(u.user_email, '')) = lower(up.email))
 order by up.id limit 1;
@@ -264,4 +266,3 @@ begin
   select string_agg(status || ' ' || label || coalesce('   [' || detail || ']', ''), E'\n' order by n) into v_lines from proof_t.r where status <> 'PASS';
   raise exception E'\n%\nRESULT: % PASS, % FAIL', coalesce(v_lines, '(no failures)'), v_pass, v_fail;
 end $$;
-rollback;

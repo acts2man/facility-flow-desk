@@ -36,8 +36,48 @@ describe("walkthrough visit migration: files", () => {
     const files = [
       `supabase/migrations/${MIG_NAME}`, `supabase/rollbacks/${ROLLBACK_NAME}`, "scripts/verify-walkthrough-visit-sql.sh",
       "supabase/tests/visit/00_local_fixture.sql", "supabase/tests/visit/01_proof.sql", "supabase/tests/visit/02_live_rolled_back_proof.sql",
+      "supabase/tests/visit/03_live_shape_fixture.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/05_live_sim_seed.sql",
+      "supabase/tests/visit/assemble_live_batch.sh",
     ];
     for (const f of files) expect(read(f).match(/(?<!\d)\d{14}(?!\d)/g), f).toBeNull();
+  });
+});
+
+describe("walkthrough visit migration: the live batch files", () => {
+  const strip = (t) => t.replace(/--[^\n]*/g, "");
+  const PROOF = read("supabase/tests/visit/02_live_rolled_back_proof.sql");
+  const FIXTURE = read("supabase/tests/visit/04_live_fixture.sql");
+  const ASSEMBLER = read("supabase/tests/visit/assemble_live_batch.sh");
+
+  it("the live proof is pure SQL: no psql command and no transaction statement, so the batch can embed it", () => {
+    expect(PROOF).not.toMatch(/^\\/m);
+    expect(strip(PROOF)).not.toMatch(/^\s*(begin|commit|rollback)\s*;/im);
+    expect(strip(PROOF).trimEnd().endsWith("end $$;")).toBe(true);
+    expect(PROOF).toMatch(/raise exception E'\\n%\\nRESULT: % PASS, % FAIL'/);
+  });
+
+  it("the live proof uses the fixture's login when the fixture ran, and still stops with SETUP when there is no overseer", () => {
+    expect(PROOF).toContain("current_setting('proof_t.only_uid', true)");
+    expect(PROOF).toContain("SETUP: no active home_overseer");
+  });
+
+  it("the batch fixture writes exactly one role row and home-access rows, deletes nothing, touches no profile / facility / auth row", () => {
+    const f = strip(FIXTURE);
+    expect([...f.matchAll(/insert into (public\.\w+)/g)].map((m) => m[1]).sort()).toEqual(["public.functional_assignment", "public.user_facility_access"]);
+    expect(f).not.toMatch(/\b(delete|update|truncate|drop|alter)\b/i);
+    expect(f).not.toMatch(/auth\.users|insert into public\.(user_profile|facility)\b/i);
+    expect(f).toContain("not exists (select 1 from public.functional_assignment");
+    expect(f).toContain("not exists (select 1 from public.user_facility_access");
+    expect(f).toContain("home_overseer");
+  });
+
+  it("the assembler reads Slice 1 core and S1 by git show from named commits, embeds the visit migration and the proof, and spells no stamp", () => {
+    expect(ASSEMBLER).toContain('CORE_COMMIT="${CORE_COMMIT:-fa7b7fcfa7855acb549ea97da034f51d9c85e9ca}"');
+    expect(ASSEMBLER).toContain('S1_RULES_COMMIT="${S1_RULES_COMMIT:-b723fa15a366e5869e7dff1b6523dda08b84dbca}"');
+    expect(ASSEMBLER).toMatch(/g show "\$CORE_COMMIT:\$core_path"/);
+    expect(ASSEMBLER).toMatch(/g show "\$S1_RULES_COMMIT:\$s1_path"/);
+    for (const seg of ["core=", "s1_rules=", "visit=", "fn_check=", "fixture=", "proof="]) expect(ASSEMBLER).toContain(seg);
+    expect(ASSEMBLER).not.toMatch(/\b(curl|psql|supabase|apply_migration)\b.*\b(http|db push)\b/);
   });
 });
 
