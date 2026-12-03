@@ -29,7 +29,7 @@ const pacificDate = (ms) => PACIFIC.format(new Date(ms));
 const fresh = () => ({
   homeCount: 3, grace: 5, enforce: true, skewMs: 0,
   arrivalMs: null, departureMs: null, reason: null, forceOver: null, lateReason: false, snap: null,
-  steps: {}, calls: [], failNext: null, failAlways: new Set(), hangNext: null,
+  steps: {}, calls: [], failNext: null, failAlways: new Set(), hangNext: null, practiceIds: new Set(),
 });
 const state = fresh();
 
@@ -43,6 +43,7 @@ export const __mock = {
   forceOver(v) { state.forceOver = v; }, // true / false overrides the server's own over answer; null = compute it
   failNext(name) { state.failNext = name; },
   failAlways(name, on = true) { if (on) state.failAlways.add(name); else state.failAlways.delete(name); }, // every call to `name` fails until turned off
+  markPractice(id) { state.practiceIds.add(id); }, // this walkthrough id is a Practice walkthrough (walkthrough_start with no facility)
   hangNext(name) { state.hangNext = name; }, // the next call to `name` never answers (a call with no signal that never times out)
   calls: () => state.calls.slice(),
   stepRows: () => structuredClone(state.steps),
@@ -92,11 +93,16 @@ const noVisit = { ok: false, code: "no_visit", error: "There is no visit for thi
  * Returns { ok, practice:false, visit:{ id, walkthrough_id, arrival_at, server_now, home_count, allowed_minutes, grace_minutes, enforce,
  * minutes_so_far, actual_minutes, elapsed_microseconds, over, closed, no_checkout, late_checkout, minutes_reliable, reason_code, reason_text,
  * arrival_skipped, departure_skipped, arrival_location, departure_location, steps } }. over = live against server_now while open, stored once closed.
+ * A PRACTICE walkthrough answers { ok, practice:true, home_count, allowed_minutes, grace_minutes, enforce, server_now } at the top level and stores nothing.
  */
 export async function visitGet({ walkthroughId }) {
   record("visitGet", { walkthroughId });
   const h = maybeHang("visitGet"); if (h) return h;
   const f = maybeFail("visitGet"); if (f) return f;
+  if (state.practiceIds.has(walkthroughId)) {
+    // Practice walkthrough: the real counts, nothing stored (no id, no over, no steps). Home count, allowed time and grace are the overseer's real ones.
+    return { ok: true, practice: true, home_count: state.homeCount, allowed_minutes: 360 / Math.max(1, Math.floor(Number(state.homeCount) || 0)), grace_minutes: state.grace, enforce: state.enforce, server_now: new Date(serverNow()).toISOString() };
+  }
   if (state.arrivalMs == null) return { ...noVisit };
   const closed = state.departureMs != null;
   const now = serverNow();

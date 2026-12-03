@@ -7,8 +7,8 @@
 //   not a late check-out. It is saved BEFORE the departure is stamped and blocks only the departure step.
 
 export const TOTAL_MINUTES_PER_DAY = 360;
-// Practice has no walkthrough, so no stored visit: it uses a fixed demo home count and grace. A real visit carries its own, stored by the server.
-export const PRACTICE_HOME_COUNT = 3;
+// Default grace for the pure colouring/Practice-math helpers below when a caller passes none. The screen always passes the grace the server reported
+// (a real visit's stored grace, or visit_get's grace_minutes for Practice); there is no fixed demo home count any more.
 export const OVERRUN_GRACE_MINUTES = 5;
 
 /**
@@ -47,6 +47,7 @@ export function allowedMinutes(homeCount) {
 /**
  * visit_get's visit object as the screen needs it, or null when it is missing or unusable (the screen then says "Loading" and demands no reason).
  * Needs allowed_minutes > 0, grace_minutes >= 0, boolean enforce and boolean over; anything else is unusable (fails closed, visibly).
+ * `steps` = [{ stepNo, startedMs, endedMs }] from visit_get's steps (empty when the visit has none).
  */
 export function parseVisit(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -60,7 +61,54 @@ export function parseVisit(raw) {
     enforce: raw.enforce, over: raw.over, closed: raw.closed === true, noCheckout: raw.no_checkout === true,
     lateCheckout: raw.late_checkout === true, minutesReliable: raw.minutes_reliable !== false, reasonCode: raw.reason_code ?? null,
     serverNowMs: Number.isFinite(sn) ? sn : null,
+    steps: parseSteps(raw.steps),
+    practice: false,
   };
+}
+
+function parseSteps(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((r) => ({ stepNo: Number(r?.step_no), startedMs: toMs(r?.started_at), endedMs: toMs(r?.ended_at) }))
+    .filter((r) => Number.isInteger(r.stepNo) && r.stepNo >= 1 && r.stepNo <= STEP_COUNT);
+}
+
+/**
+ * visit_get on a PRACTICE walkthrough: { ok, practice:true, home_count, allowed_minutes, grace_minutes, enforce, server_now } at the top level (nothing
+ * stored, so no id, no over, no steps). Same validation as parseVisit. Practice has no server "over", so `over` is false here and the Practice
+ * screen decides locally with reasonRequired().
+ */
+export function parsePractice(res) {
+  if (!res || res.practice !== true) return null;
+  const allowed = Number(res.allowed_minutes), grace = Number(res.grace_minutes);
+  if (res.allowed_minutes == null || res.grace_minutes == null || !Number.isFinite(allowed) || allowed <= 0 || !Number.isFinite(grace) || grace < 0) return null;
+  if (typeof res.enforce !== "boolean") return null;
+  const hc = Number(res.home_count);
+  const sn = res.server_now ? new Date(res.server_now).getTime() : NaN;
+  return {
+    visitId: null, allowed, grace, homeCount: Number.isFinite(hc) ? hc : null, enforce: res.enforce, over: false, closed: false, noCheckout: false,
+    lateCheckout: false, minutesReliable: true, reasonCode: null, serverNowMs: Number.isFinite(sn) ? sn : null, steps: [], practice: true,
+  };
+}
+
+const PACIFIC_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" });
+/** True when nowMs falls on a later Pacific calendar day than arrivalMs. Only a fallback for when visit_get cannot say (the server's no_checkout is the answer). */
+export function isLaterPacificDay(arrivalMs, nowMs) {
+  if (!Number.isFinite(arrivalMs) || !Number.isFinite(nowMs)) return false;
+  return PACIFIC_DAY.format(new Date(nowMs)) > PACIFIC_DAY.format(new Date(arrivalMs));
+}
+
+/**
+ * Where a reload mid-visit puts her: the FIRST step (1..5, in order) with no recorded end, as a zero-based index. All five ended -> STEP_COUNT, which
+ * means check-out. A step with no row at all has no end. Steps whose end was lost (no signal) pull her back to that earlier step.
+ */
+export function resumeStepIndex(steps) {
+  const rows = Array.isArray(steps) ? steps : [];
+  for (let n = 1; n <= STEP_COUNT; n++) {
+    const row = rows.find((r) => r.stepNo === n);
+    if (!row || row.endedMs == null) return n - 1;
+  }
+  return STEP_COUNT;
 }
 
 /**

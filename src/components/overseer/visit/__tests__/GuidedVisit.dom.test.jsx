@@ -36,6 +36,11 @@ vi.mock("@/lib/overseerPortalApi", () => {
     walkthroughItemsList: async () => { log("walkthroughItemsList"); return { ok: true, items: [{ id: "i1", label: "Smoke alarm", section: "safety", section_label: "Safety", sort: 1, photo_requirement: "required" }] }; },
     walkthroughStart: async (...a) => {
       log("walkthroughStart", a);
+      if (a[0] == null) { // a Practice walkthrough (no facility): the server stores a practice row, visit_get answers practice:true
+        const failedP = fail("walkthroughStart"); if (failedP) return failedP;
+        __mock.markPractice("wp1");
+        return { ok: true, walkthrough: { id: "wp1", is_practice: true, arrival_at: null, departure_at: null } };
+      }
       __mock.setSkewMs(rpc.skewMs);
       if (rpc.startArrival) __mock.onArrival(Date.parse(rpc.startArrival)); // the visit row was created by the arrival stamp of the earlier session
       return fail("walkthroughStart") || { ok: true, walkthrough: { id: "w1", arrival_at: rpc.startArrival, departure_at: rpc.startDeparture } };
@@ -533,16 +538,13 @@ describe("a visit still open on a later day (no check-out)", () => {
     expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/not checked out on the day it started/);
     expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/marked not reliable/);
     expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/do not need to give a reason/);
-    for (let i = 0; i < 4; i++) await click(r.host, "Next step");
-    await click(r.host, "Next step: check-out");
+    expect(byTid(r.host, "checkout")).toBeTruthy(); // straight to check-out: no step screen
     expect(byTid(r.host, "reason-picker")).toBeNull();
     expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/marked not reliable/); // and still shown at check-out
     r.unmount();
   });
   it("she can check out with no reason: nothing is sent for a reason, the database sets forgot_to_check_out and marks the minutes not reliable", async () => {
     const r = await laterDayVisit();
-    for (let i = 0; i < 4; i++) await click(r.host, "Next step");
-    await click(r.host, "Next step: check-out");
     await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(visitCalls("visitSetOverReason")).toHaveLength(0);
     expect(names()).toContain("stampDeparture");
@@ -566,8 +568,143 @@ describe("a visit still open on a later day (no check-out)", () => {
   });
 });
 
-describe("practice shows the clock and stores nothing", () => {
-  it("clock runs, steps work, check-out works, and NO write is made anywhere", async () => {
+describe("a visit left open on an earlier day goes straight to check-out and sends no step call", () => {
+  const dayMs = 24 * 60 * 60000;
+  async function reopenNextDay() {
+    __mock.setHomeCount(3);
+    let r = await realVisitToVisitPhase();
+    await advance(5); await click(r.host, "Next step"); // step 1 ended, step 2 started on the server
+    r.unmount();
+    vi.setSystemTime(T0 + dayMs + 3600000);
+    rpc.startArrival = new Date(T0).toISOString();
+    const before = visitCalls("visitStepMark").length;
+    r = await mount(); await flush();
+    return { r, before };
+  }
+  it("shows the check-out screen with the notice, not a step", async () => {
+    const { r } = await reopenNextDay();
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    expect(byTid(r.host, "step-card")).toBeNull();
+    expect(button(r.host, "Next step")).toBeUndefined();
+    expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/marked not reliable/);
+    r.unmount();
+  });
+  it("sends NO visit_step_mark call (not a start, not an end) while she is there, even after minutes pass", async () => {
+    const { r, before } = await reopenNextDay();
+    await advance(45);
+    expect(visitCalls("visitStepMark").length).toBe(before);
+    r.unmount();
+  });
+  it("when visit_get cannot be read, a different Pacific day on the arrival still goes straight to check-out with no step call", async () => {
+    let r = await realVisitToVisitPhase(); r.unmount();
+    vi.setSystemTime(T0 + dayMs + 3600000);
+    rpc.startArrival = new Date(T0).toISOString();
+    const before = visitCalls("visitStepMark").length;
+    __mock.failAlways("visitGet");
+    r = await mount(); await flush();
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    expect(visitCalls("visitStepMark").length).toBe(before);
+    __mock.failAlways("visitGet", false);
+    r.unmount();
+  });
+});
+
+describe("resume: a reload mid-visit shows the first step with no recorded end", () => {
+  async function runTo(stepsEnded) {
+    const r = await realVisitToVisitPhase();
+    for (let i = 0; i < stepsEnded; i++) await click(r.host, "Next step");
+    r.unmount();
+  }
+  async function reopen({ keepPhone = true } = {}) {
+    if (!keepPhone) window.localStorage.clear(); // another phone, or cleared storage
+    rpc.startArrival = new Date(T0).toISOString();
+    const r = await mount(); await flush();
+    if (!keepPhone) { await click(r.host, "Start visit"); await flush(); } // no saved session on this phone: she taps Start visit, the server knows the rest
+    return r;
+  }
+  const stepNo = (r) => text(byTid(r.host, "step-title"));
+  it("steps 1 and 2 ended: step 3, on a phone with no saved session (the server decides, not this phone)", async () => {
+    await runTo(2);
+    const r = await reopen({ keepPhone: false });
+    expect(stepNo(r)).toContain("Step 3 of 5");
+    r.unmount();
+  });
+  it("step 1 ended only: step 2", async () => {
+    await runTo(1);
+    const r = await reopen({ keepPhone: false });
+    expect(stepNo(r)).toContain("Step 2 of 5");
+    r.unmount();
+  });
+  it("nothing ended: step 1", async () => {
+    await runTo(0);
+    const r = await reopen({ keepPhone: false });
+    expect(stepNo(r)).toContain("Step 1 of 5");
+    r.unmount();
+  });
+  it("the server wins over this phone: the phone says step 4, the server says steps 1-2 ended, so step 3", async () => {
+    await runTo(2);
+    const key = Object.keys(window.localStorage).find((k) => k.startsWith("overseer-visit:"));
+    const st = JSON.parse(window.localStorage.getItem(key)); st.stepIndex = 3; window.localStorage.setItem(key, JSON.stringify(st));
+    const r = await reopen();
+    expect(stepNo(r)).toContain("Step 3 of 5");
+    r.unmount();
+  });
+  it("a lost end mark (step 2's end never reached the server) sends her back to step 2 even though step 3 had been started", async () => {
+    const r0 = await realVisitToVisitPhase();
+    await click(r0.host, "Next step"); // 1 ended, 2 started
+    __mock.failNext("visitStepMark"); // step 2's end is lost
+    await click(r0.host, "Next step");
+    await click(r0.host, "Next step"); // 3 ended
+    r0.unmount();
+    const r = await reopen({ keepPhone: false });
+    expect(stepNo(r)).toContain("Step 2 of 5");
+    r.unmount();
+  });
+  it("the resumed step's own start is not sent again, and its time is the server's start time", async () => {
+    await runTo(2);
+    const before = visitCalls("visitStepMark").length;
+    const r = await reopen({ keepPhone: false });
+    expect(visitCalls("visitStepMark").length).toBe(before); // step 3 was already started on the server
+    r.unmount();
+  });
+  it("all five steps ended: check-out, not step 1, and no step call is sent", async () => {
+    await runTo(5);
+    const before = visitCalls("visitStepMark").length;
+    const r = await reopen({ keepPhone: false });
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    expect(byTid(r.host, "step-card")).toBeNull();
+    expect(visitCalls("visitStepMark").length).toBe(before);
+    r.unmount();
+  });
+  it("visit_get cannot be read: this phone's saved step is used (step 2 here), then nothing is invented", async () => {
+    await runTo(1);
+    __mock.failAlways("visitGet");
+    const r = await reopen();
+    expect(stepNo(r)).toContain("Step 2 of 5");
+    __mock.failAlways("visitGet", false);
+    r.unmount();
+  });
+  it("visit_get cannot be read and this phone has nothing saved: step 1", async () => {
+    await runTo(2);
+    __mock.failAlways("visitGet");
+    const r = await reopen({ keepPhone: false });
+    expect(stepNo(r)).toContain("Step 1 of 5");
+    __mock.failAlways("visitGet", false);
+    r.unmount();
+  });
+  it("the departure is already recorded: check-out, as before", async () => {
+    await runTo(1);
+    rpc.startDeparture = new Date(T0 + 30 * 60000).toISOString();
+    const r = await reopen({ keepPhone: false });
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    r.unmount();
+  });
+});
+
+describe("practice shows the clock and stores no step, reason, location or visit", () => {
+  const stores = ["stampArrival", "stampDeparture", "saveAnswers", "submitWalkthrough"];
+  const visitWrites = ["visitStepMark", "visitSetOverReason", "visitCloseStepTask", "visitCloseWalkthroughTask"];
+  it("clock runs, steps work, check-out works; the only calls are the practice walkthrough start and visit_get, and nothing else is written", async () => {
     const r = await mount({ facilityId: null, isPractice: true });
     expect(text(r.host)).toContain("PRACTICE HOME");
     await click(r.host, "Start visit");
@@ -583,16 +720,68 @@ describe("practice shows the clock and stores nothing", () => {
     await click(r.host, "Finish visit");
     expect(text(r.host)).toContain("Visit finished");
     expect(text(r.host)).toContain("Nothing was stored");
-    const writes = ["walkthroughStart", "stampArrival", "stampDeparture", "saveAnswers", "submitWalkthrough"];
-    expect(names().filter((n) => writes.includes(n))).toEqual([]);
-    expect(["visitGet", "visitStepMark", "visitSetOverReason", "visitCloseStepTask", "visitCloseWalkthroughTask"].flatMap(visitCalls)).toEqual([]); // only the tip texts (a reader) are read
+    expect(names().filter((n) => stores.includes(n))).toEqual([]);
+    expect(names().filter((n) => n === "walkthroughStart")).toHaveLength(1);
+    expect(visitWrites.flatMap(visitCalls)).toEqual([]);
+    expect(visitCalls("visitGet").length).toBeGreaterThan(0);
     expect(window.localStorage.length).toBe(0);
+    r.unmount();
+  });
+  it("starts the practice walkthrough the way WalkthroughForm does: no facility, a client key, today's date", async () => {
+    const r = await mount({ facilityId: FA, isPractice: true });
+    await click(r.host, "Start visit");
+    const a = rpc.calls.find((c) => c.name === "walkthroughStart").args;
+    expect(a[0]).toBeNull();
+    expect(a[1]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(a[2]).toBe("client-key-1");
+    expect(visitCalls("visitGet")[0].args).toEqual({ walkthroughId: "wp1" });
+    r.unmount();
+  });
+  it("shows her REAL allowed time from visit_get, not a fixed 3 homes: 4 homes = 90, 5 homes = 72, 0 homes = 360", async () => {
+    for (const [homes, label] of [[4, "90 min"], [5, "72 min"], [0, "360 min"], [3, "120 min"]]) {
+      __mock.reset(); rpc.calls = [];
+      __mock.setHomeCount(homes);
+      const r = await mount({ facilityId: null, isPractice: true });
+      await click(r.host, "Start visit");
+      expect(text(byTid(r.host, "practice-allowed"))).toBe(`Your allowed time for this visit: ${label}.`);
+      await click(r.host, "Start practice clock");
+      expect(text(byTid(r.host, "allowed"))).toBe(`Allowed: ${label}`);
+      r.unmount();
+    }
+  });
+  it("the step guides follow her real allowed time (4 homes: 8/34/22/15/11)", async () => {
+    __mock.setHomeCount(4);
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+    for (const [i, g] of [8, 34, 22, 15, 11].entries()) expect(text(byTid(r.host, `step-pill-${i + 1}`))).toContain(`(${g} min)`);
+    r.unmount();
+  });
+  it("uses her real grace: grace 10 on 4 homes (90 min) asks for no reason at 100 minutes and asks at 101", async () => {
+    __mock.setHomeCount(4); __mock.setGrace(10);
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+    await advance(100);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await advance(1.2);
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("the guide switch off (enforce false): a practice visit that runs long asks for no reason", async () => {
+    __mock.setEnforce(false);
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+    await advance(200);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    expect(button(r.host, "Stop practice clock").disabled).toBe(false);
     r.unmount();
   });
   it("a practice visit that runs long (120 minutes allowed, 5 grace) still asks for a reason before the clock stops, and stores nothing", async () => {
     const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
     expect(text(r.host)).toContain("120 min");
-    await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+    await click(r.host, "Start practice clock");
     await advance(130);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
     expect(button(r.host, "Stop practice clock").disabled).toBe(true);
@@ -600,7 +789,25 @@ describe("practice shows the clock and stores nothing", () => {
     await click(r.host, "Stop practice clock");
     await click(r.host, "Finish visit");
     expect(text(r.host)).toContain("Visit finished");
-    expect(["visitGet", "visitStepMark", "visitSetOverReason"].flatMap(visitCalls)).toEqual([]);
+    expect(visitWrites.flatMap(visitCalls)).toEqual([]);
+    expect(names().filter((n) => stores.includes(n))).toEqual([]);
+    r.unmount();
+  });
+  it("visit_get fails on the practice walkthrough: the screen says the allowed time is not available, demands no reason, and Try again loads it", async () => {
+    __mock.failNext("visitGet");
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    expect(text(byTid(r.host, "practice-allowed"))).toMatch(/Allowed time not available/);
+    await click(r.host, "Try again");
+    expect(text(byTid(r.host, "practice-allowed"))).toBe("Your allowed time for this visit: 120 min.");
+    r.unmount();
+  });
+  it("the practice walkthrough cannot be started: its message is shown and the visit does not begin", async () => {
+    rpc.failNext = "walkthroughStart"; rpc.failMessage = "Practice is not open for you.";
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    expect(text(r.host)).toContain("Practice is not open for you.");
+    expect(button(r.host, "Start practice clock")).toBeUndefined();
     r.unmount();
   });
 });

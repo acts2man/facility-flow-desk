@@ -15,7 +15,7 @@ import {
   submitSummary, NOT_AVAILABLE,
 } from "@/lib/overseerWalkthroughLogic";
 import {
-  STEPS, STEP_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, PRACTICE_HOME_COUNT, parseVisit, reasonNeeded, reasonBlocker, allowedMinutes, stepGuides,
+  STEPS, STEP_COUNT, CLOSE_STEP_TASKS_ON_NEXT, parseVisit, parsePractice, resumeStepIndex, isLaterPacificDay, reasonNeeded, reasonBlocker, stepGuides,
   elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired, OVERRUN_REASONS, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel,
   sessionKey, saveSession, loadSession, clockOffsetMs, serverNowMs, clearSession,
 } from "@/lib/visitLogic";
@@ -95,10 +95,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     return () => { live = false; };
   }, [isPractice]);
 
-  // Real visit: allowed minutes, home count and grace come from the server's stored visit, never from a calculation here.
-  // Practice has no walkthrough and so no stored visit: it alone uses a fixed demo home count.
-  const allowed = useMemo(() => (isPractice ? allowedMinutes(PRACTICE_HOME_COUNT) : visit ? visit.allowed : null), [isPractice, visit]);
-  const grace = isPractice ? OVERRUN_GRACE_MINUTES : visit ? visit.grace : OVERRUN_GRACE_MINUTES;
+  // Allowed minutes, home count and grace come from the server's visit_get, never from a calculation here: a real visit's stored visit, and for Practice
+  // the real counts visit_get returns on the Practice walkthrough. Until it has loaded there is no allowed time (the screen says "Loading").
+  const allowed = visit ? visit.allowed : null;
+  const grace = visit ? visit.grace : 0;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
@@ -144,24 +144,25 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
   // ---- entering the visit --------------------------------------------------------------------------------------------
-  function enterVisit(arrMs, startsFromSaved) {
+  function enterVisit(arrMs, startsFromSaved, nextPhase = "visit") {
     setArrivalMs(arrMs);
     setStepStarts(startsFromSaved?.length ? startsFromSaved : [arrMs]);
     setNow(serverNowMs(Date.now(), offsetRef.current));
-    setPhase("visit");
+    setPhase(nextPhase);
   }
 
   // Reads the visit (visit_get): allowed minutes, home count, grace, the server's live "over" and server_now. Until it has loaded the screen says
   // "Loading" and demands no reason. A failed refresh keeps the last good answer. server_now also corrects the displayed clock.
   async function loadVisit(walkthroughId) {
-    if (isPractice || !walkthroughId) return null;
+    if (!walkthroughId) return null;
     if (!visitRef.current) setVisitLoad("loading");
     const sentMs = Date.now();
     const r = await visitGet({ walkthroughId });
     const receivedMs = Date.now();
-    const v = r?.ok && !r.practice ? parseVisit(r.visit) : null;
+    // Practice answers { practice:true, home_count, allowed_minutes, grace_minutes, enforce, server_now } and nothing else; a real walkthrough answers { visit }.
+    const v = !r?.ok ? null : isPractice ? parsePractice(r) : r.practice ? null : parseVisit(r.visit);
     if (!v) { if (!visitRef.current) setVisitLoad("failed"); return null; }
-    if (v.serverNowMs != null) {
+    if (!isPractice && v.serverNowMs != null) {
       offsetRef.current = clockOffsetMs({ serverMs: v.serverNowMs, sentMs, receivedMs });
       setNow(serverNowMs(Date.now(), offsetRef.current));
     }
@@ -169,25 +170,61 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     return v;
   }
 
+  // Real visit: starts (or finds) the walkthrough. If its arrival is already stamped (reload, or another phone) the server decides where she is:
+  //   - departure already stamped -> check-out;
+  //   - a visit left open from an earlier day (no_checkout) -> straight to check-out with the notice. No step is shown, so no step_mark call is sent;
+  //   - otherwise the FIRST step with no recorded end (visit_get steps); all five ended -> check-out.
+  // If visit_get cannot be read, this phone's saved step is used (and step 1 when there is none).
+  // Practice starts a real Practice walkthrough (no facility), like WalkthroughForm does, and reads the real counts from visit_get; it stores no step,
+  // reason or location.
   async function start() {
     setBusy(true); setError("");
-    if (isPractice) { setBusy(false); setPhase("arrival"); return; }
-    const r = await walkthroughStart(facilityArg(false, facilityId), todayLA(), clientKey);
-    setBusy(false);
-    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-    setWt(r.walkthrough);
+    const r = await walkthroughStart(facilityArg(isPractice, facilityId), todayLA(), clientKey);
+    if (!r?.ok) { setBusy(false); setError(r?.error || NOT_AVAILABLE); return; }
+    const w = r.walkthrough;
+    setWt(w);
+    if (isPractice) { await loadVisit(w.id); setBusy(false); setPhase("arrival"); return; }
     persist({});
-    if (r.walkthrough.arrival_at) {
-      loadVisit(r.walkthrough.id);
-      // Reload or second device: the clock is the server's arrival time, never a restart.
-      const dep = toMs(r.walkthrough.departure_at);
-      setDepartureMs(dep);
-      enterVisit(toMs(r.walkthrough.arrival_at), saved.current?.stepStarts);
-      if (dep != null) { setStepIndex(STEP_COUNT - 1); setPhase("checkout"); }
-      else if (saved.current?.stepIndex != null) setStepIndex(Math.min(saved.current.stepIndex, STEP_COUNT - 1));
-    } else {
-      setPhase("arrival");
+    if (!w.arrival_at) { setBusy(false); setPhase("arrival"); return; }
+    // Reload or second device: the clock is the server's arrival time, never a restart.
+    const arrMs = toMs(w.arrival_at);
+    const dep = toMs(w.departure_at);
+    setDepartureMs(dep);
+    if (dep != null) {
+      loadVisit(w.id);
+      setBusy(false);
+      setStepIndex(STEP_COUNT - 1);
+      enterVisit(arrMs, saved.current?.stepStarts, "checkout");
+      return;
     }
+    const v = await loadVisit(w.id);
+    setBusy(false);
+    const lateDay = v ? v.noCheckout : isLaterPacificDay(arrMs, Date.now());
+    const idx = v ? resumeStepIndex(v.steps) : null;
+    if (lateDay || idx === STEP_COUNT) {
+      setStepIndex(STEP_COUNT - 1);
+      enterVisit(arrMs, v ? stepStartsFrom(v.steps, arrMs, STEP_COUNT - 1) : saved.current?.stepStarts, "checkout");
+      return;
+    }
+    if (v) {
+      for (const row of v.steps) if (row.startedMs != null) startedSteps.current.add(row.stepNo); // their start is already on the server
+      setStepIndex(idx);
+      enterVisit(arrMs, stepStartsFrom(v.steps, arrMs, idx));
+      return;
+    }
+    if (saved.current?.stepIndex != null) setStepIndex(Math.min(saved.current.stepIndex, STEP_COUNT - 1));
+    enterVisit(arrMs, saved.current?.stepStarts);
+  }
+
+  // The time each step was entered, from the server's step rows (server clock, the same clock the screen shows). A step with no start yet starts now.
+  function stepStartsFrom(steps, arrMs, upTo) {
+    const out = [];
+    for (let i = 0; i <= upTo; i++) {
+      const row = steps.find((x) => x.stepNo === i + 1);
+      out[i] = row?.startedMs ?? (i === 0 ? arrMs : null);
+    }
+    if (out[upTo] == null) out[upTo] = serverNowMs(Date.now(), offsetRef.current);
+    return out;
   }
 
   // A saved, unfinished real visit resumes by itself once the lists have loaded.
@@ -300,7 +337,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }
 
   // Real visit: the server's answer. Practice has no stored visit, so it alone calculates it here.
-  const needReason = departureMs == null && (isPractice ? reasonRequired(elapsed, allowed, grace) : reasonNeeded(visit));
+  // Practice's visit_get has no "over", so Practice alone works it out here (still only when the guide switch is on).
+  const needReason = departureMs == null && (isPractice ? !!visit?.enforce && reasonRequired(elapsed, allowed, grace) : reasonNeeded(visit));
   const departBlocker = reasonBlocker(needReason, reason);
   const lateNotice = !isPractice && !!visit?.noCheckout && departureMs == null;
 
@@ -350,9 +388,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       <div className="flex items-center gap-2"><Timer className="h-5 w-5" /><span className="text-2xl font-bold tabular-nums" data-testid="clock-face">{formatClock(elapsed)}</span></div>
       <div className="text-right text-xs">
         {allowed != null ? <div data-testid="allowed">Allowed: {minutesLabel(allowed)}</div>
-          : !isPractice && visitLoad !== "failed" ? <div data-testid="allowed">Loading allowed time...</div>
-          : !isPractice ? <div data-testid="allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></div>
-          : <div data-testid="allowed">No allowed time shown (home count not available)</div>}
+          : visitLoad !== "failed" ? <div data-testid="allowed">Loading allowed time...</div>
+          : <div data-testid="allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></div>}
         {vState === "over" && <div className="font-semibold">Over your allowed time</div>}
         {vState === "overrun" && <div className="font-semibold">Over by more than {minutesLabel(grace)}. You may be asked for a reason at check-out.</div>}
         {departureMs != null && <div>Clock stopped at your departure photo</div>}
@@ -375,7 +412,6 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {phase === "start" && (
         <div className="space-y-3">
           <p className="text-sm">One clock runs for the whole visit: from your arrival photo to your departure photo. Travel is not counted.</p>
-          {isPractice && allowed != null && <p className="text-sm font-medium" data-testid="allowed">Your allowed time for this visit: {minutesLabel(allowed)}.</p>}
           {isPractice && <p className="text-xs text-amber-700">Practice shows the clock and stores nothing.</p>}
           <Button onClick={start} disabled={busy}>{busy ? "Starting..." : "Start visit"}</Button>
         </div>
@@ -387,6 +423,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {isPractice ? (
             <>
               <p className="text-sm">In a real visit you take a photo at the front of the home. Your clock starts when it is recorded.</p>
+              {allowed != null
+                ? <p className="text-sm font-medium" data-testid="practice-allowed">Your allowed time for this visit: {minutesLabel(allowed)}.</p>
+                : <p className="text-sm text-muted-foreground" data-testid="practice-allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
               <Button onClick={arrive} disabled={busy}>Start practice clock (no photo is stored)</Button>
             </>
           ) : (

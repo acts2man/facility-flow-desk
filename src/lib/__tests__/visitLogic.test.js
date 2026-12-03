@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  allowedMinutes, parseVisit, reasonNeeded, reasonBlocker, PRACTICE_HOME_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
+  allowedMinutes, parseVisit, parsePractice, resumeStepIndex, isLaterPacificDay, reasonNeeded, reasonBlocker, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
   nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, OVERRUN_REASONS, STEPS, WALKTHROUGH_STEP, sessionKey, saveSession, loadSession, clearSession,
 } from "@/lib/visitLogic";
 import { MOCK_STEPS } from "@/lib/visitApi";
@@ -203,7 +203,7 @@ describe("parseVisit: visit_get's visit object", () => {
   it("reads allowed, home count, grace, enforce, over and server_now as the server gives them", () => {
     expect(parseVisit(row)).toEqual({
       visitId: "v1", allowed: 120, grace: 5, homeCount: 3, enforce: true, over: false, closed: false, noCheckout: false, lateCheckout: false,
-      minutesReliable: true, reasonCode: null, serverNowMs: Date.UTC(2026, 11, 7, 17, 30, 0),
+      minutesReliable: true, reasonCode: null, serverNowMs: Date.UTC(2026, 11, 7, 17, 30, 0), steps: [], practice: false,
     });
     expect(parseVisit({ ...row, allowed_minutes: 51.4286, grace_minutes: 10 })).toMatchObject({ allowed: 51.4286, grace: 10 });
     expect(parseVisit({ ...row, allowed_minutes: "90", over: true, no_checkout: true })).toMatchObject({ allowed: 90, over: true, noCheckout: true });
@@ -240,14 +240,66 @@ describe("reasonNeeded: the SERVER decides (no minutes are calculated here)", ()
     expect(reasonBlocker(true, { value: "staff_shortage", text: "" })).toBeNull();
     expect(reasonBlocker(true, { value: "other", text: " " })).toMatch(/Pick a reason/);
   });
-  it("Practice uses a fixed demo home count of 3 (120 minutes), grace 5", () => {
-    expect(PRACTICE_HOME_COUNT).toBe(3);
-    expect(allowedMinutes(PRACTICE_HOME_COUNT)).toBe(120);
+  it("there is no fixed Practice home count any more: Practice reads the real counts from visit_get", async () => {
+    const logic = await import("@/lib/visitLogic");
+    expect(logic.PRACTICE_HOME_COUNT).toBeUndefined();
+  });
+});
+
+describe("parseVisit carries the step rows", () => {
+  const base = { id: "v", allowed_minutes: 120, grace_minutes: 5, enforce: true, over: false, server_now: "2026-12-07T18:00:00Z" };
+  it("maps step_no/started_at/ended_at to stepNo/startedMs/endedMs, drops rows outside 1..5, and gives [] when steps is missing", () => {
+    const v = parseVisit({ ...base, steps: [
+      { step_no: 1, started_at: "2026-12-07T17:00:00Z", ended_at: "2026-12-07T17:10:00Z" },
+      { step_no: 2, started_at: "2026-12-07T17:10:00Z", ended_at: null },
+      { step_no: 9, started_at: "2026-12-07T17:10:00Z", ended_at: null },
+    ] });
+    expect(v.steps).toEqual([
+      { stepNo: 1, startedMs: Date.parse("2026-12-07T17:00:00Z"), endedMs: Date.parse("2026-12-07T17:10:00Z") },
+      { stepNo: 2, startedMs: Date.parse("2026-12-07T17:10:00Z"), endedMs: null },
+    ]);
+    expect(parseVisit(base).steps).toEqual([]);
+  });
+});
+
+describe("resumeStepIndex: the first step with no recorded end", () => {
+  const e = (n) => ({ stepNo: n, startedMs: 1, endedMs: 2 });
+  const o = (n) => ({ stepNo: n, startedMs: 1, endedMs: null });
+  it("no rows: step 1 (index 0)", () => { expect(resumeStepIndex([])).toBe(0); expect(resumeStepIndex(undefined)).toBe(0); });
+  it("steps 1-2 ended, step 3 started: index 2", () => { expect(resumeStepIndex([e(1), e(2), o(3)])).toBe(2); });
+  it("steps 1-2 ended, step 3 has no row: index 2", () => { expect(resumeStepIndex([e(1), e(2)])).toBe(2); });
+  it("row order does not matter", () => { expect(resumeStepIndex([o(3), e(2), e(1)])).toBe(2); });
+  it("a lost end mark pulls her back to that step, even when a later step has an end", () => { expect(resumeStepIndex([e(1), o(2), e(3)])).toBe(1); });
+  it("all five ended: STEP_COUNT, meaning check-out", () => { expect(resumeStepIndex([1, 2, 3, 4, 5].map(e))).toBe(5); });
+  it("four ended and the fifth open: the fifth step (index 4)", () => { expect(resumeStepIndex([e(1), e(2), e(3), e(4), o(5)])).toBe(4); });
+});
+
+describe("parsePractice: visit_get on a Practice walkthrough", () => {
+  const res = { ok: true, practice: true, home_count: 4, allowed_minutes: 90, grace_minutes: 7, enforce: true, server_now: "2026-12-07T18:00:00Z" };
+  it("reads the real allowed time, grace, home count and guide switch from the top level", () => {
+    expect(parsePractice(res)).toMatchObject({ allowed: 90, grace: 7, homeCount: 4, enforce: true, practice: true, over: false, visitId: null, steps: [] });
+  });
+  it("is null for a real visit's answer, an unusable one, or nothing", () => {
+    expect(parsePractice({ ok: true, practice: false, visit: {} })).toBeNull();
+    expect(parsePractice({ ...res, allowed_minutes: 0 })).toBeNull();
+    expect(parsePractice({ ...res, allowed_minutes: null })).toBeNull();
+    expect(parsePractice({ ...res, grace_minutes: -1 })).toBeNull();
+    expect(parsePractice({ ...res, enforce: "yes" })).toBeNull();
+    expect(parsePractice(null)).toBeNull();
+  });
+});
+
+describe("isLaterPacificDay", () => {
+  it("same Pacific day is false; the next Pacific day is true; 11 pm Pacific to 1 am Pacific is true; a missing time is false", () => {
+    expect(isLaterPacificDay(Date.UTC(2026, 11, 7, 17), Date.UTC(2026, 11, 8, 3))).toBe(false); // 9 am -> 7 pm Pacific
+    expect(isLaterPacificDay(Date.UTC(2026, 11, 7, 17), Date.UTC(2026, 11, 8, 17))).toBe(true);
+    expect(isLaterPacificDay(Date.UTC(2026, 11, 8, 7), Date.UTC(2026, 11, 8, 9))).toBe(true); // 11 pm Dec 7 -> 1 am Dec 8 Pacific
+    expect(isLaterPacificDay(null, 1)).toBe(false);
   });
 });
 
 describe("Monday: step tasks are off", () => {
-  it("CLOSE_STEP_TASKS_ON_NEXT is false and the practice-only fallback grace is 5", () => {
+  it("CLOSE_STEP_TASKS_ON_NEXT is false and the pure helpers' default grace is 5", () => {
     expect(CLOSE_STEP_TASKS_ON_NEXT).toBe(false);
     expect(OVERRUN_GRACE_MINUTES).toBe(5);
   });
