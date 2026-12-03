@@ -690,6 +690,17 @@ begin
     r := proof_t.c(format('select public.visit_set_over_reason(%L, %L, null)', w, 'licensing_visit'));
     r := proof_t.c(format('select public.visit_skip_departure(%L, %L)', w, 'camera is broken today'));
     perform proof_t.ok('8 with a reason chosen, the departure skip succeeds and over = true', (r->>'ok')::boolean and (r->>'over')::boolean is true, r::text);
+    -- the same refusal reaches the screen through Slice 1's own stamp function (it has no exception block)
+    w := proof_t.mk(proof_t.u('ob'), 1, now() - interval '50 minutes');
+    perform proof_t.as_user(proof_t.u('ob'));
+    perform proof_t.raises('8 over + switch on: Slice 1 walkthrough_stamp_departure surfaces the refusal (22023, hint visit_reason_required, plain message)',
+      format('select public.walkthrough_stamp_departure(%L, %L)', w, w || '/' || gen_random_uuid() || '.jpg'), '22023', 'visit_reason_required',
+      'Choose a reason before you check out. You are over your allowed time.');
+    perform proof_t.ok('8 ...and nothing was stamped', (select departure_at is null from public.walkthrough where id = w));
+    r := proof_t.c(format('select public.visit_set_over_reason(%L, %L, %L)', w, 'other', 'Fire drill ran long'));
+    r := proof_t.c(format('select public.walkthrough_stamp_departure(%L, %L)', w, w || '/' || gen_random_uuid() || '.jpg'));
+    perform proof_t.ok('8 with the reason chosen, the Slice 1 departure stamp succeeds and the visit is over = true with the reason',
+      (r->>'ok')::boolean and (proof_t.v(w)).over is true and (proof_t.v(w)).reason_code = 'other' and (proof_t.v(w)).reason_text = 'Fire drill ran long', r::text);
   end if;
   -- late via the function: arrival 30 hours ago
   perform proof_t.homes(proof_t.u('ob'), 1);
