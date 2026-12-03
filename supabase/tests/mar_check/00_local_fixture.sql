@@ -22,13 +22,14 @@ create table public.user_profile (id uuid primary key default gen_random_uuid(),
 create table public.functional_assignment (user_email text, assigned_role text, created_at timestamptz not null default now());
 create or replace function public.normalize_role(r text) returns text language sql immutable as $$ select lower(btrim(r)) $$;
 create or replace function public.effective_actor_uuid(p uuid default null) returns uuid language sql stable as $$ select p $$;
-create table public.facility (id uuid primary key default gen_random_uuid(), name text, home_number text, facility_type text, status text default 'active');
-insert into public.facility (name, home_number, facility_type) values ('#31 Test Home One', '31', 'main'), ('#32 Test Home Two', '32', 'main');
-create table public.room (id uuid primary key default gen_random_uuid(), facility_id uuid);
-create table public.bed (id uuid primary key default gen_random_uuid(), room_id uuid);
-create table public.resident (id uuid primary key default gen_random_uuid(), first_name text, last_name text, status text, is_soft_deleted boolean default false);
-create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text);
-create table public.resident_hold_event (id uuid primary key default gen_random_uuid(), resident_id uuid, status text, hold_reason text);
+create table public.facility (id uuid primary key default gen_random_uuid(), name text not null, llc_id text not null, home_number text, facility_type text, status text not null default 'active' check (status in ('active','inactive')));
+insert into public.facility (name, llc_id, home_number, facility_type) values ('#31 Test Home One', 'LLC-T', '31', 'main'), ('#32 Test Home Two', 'LLC-T', '32', 'main');
+create table public.room (id uuid primary key default gen_random_uuid(), facility_id uuid not null, room_number text not null);
+create table public.bed (id uuid primary key default gen_random_uuid(), room_id uuid not null, bed_label text not null);
+create table public.resident (id uuid primary key default gen_random_uuid(), first_name text not null, last_name text not null, date_of_birth date not null, resident_match_key text not null, status text not null default 'new' check (status in ('new','placed','hospitalized','er','discharged','voluntary_left','evicted','deceased','archived','active','pending')), is_soft_deleted boolean default false);
+create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid not null, bed_id uuid not null, start_date date not null, end_date date, status text not null default 'active' check (status in ('active','reserved','hold','completed')));
+create table public.resident_hold_event (id uuid primary key default gen_random_uuid(), resident_id uuid not null, hold_start timestamptz not null, status text not null default 'active' check (status in ('active','returned','closed')),
+  hold_reason text check (hold_reason in ('emergency_room','admitted_hospital','discharged_snf','awol_elopement','signed_out_self','returned','other')));
 create table public.user_facility_access (user_id uuid, user_email text, facility_id uuid);
 create table public.holidays (holiday_date date primary key);
 insert into public.holidays values (date '2026-12-25'), (date '2027-01-01');

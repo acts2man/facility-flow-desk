@@ -69,24 +69,27 @@ begin
   insert into public.functional_assignment (user_email, assigned_role) values
     (ems[1], 'home_overseer'), (ems[2], 'home_overseer'), (ems[3], 'executive_director'), (ems[4], 'compliance_manager'),
     (ems[5], 'home_admin'), (ems[6], 'caregiver');
-  select id into f1 from public.facility where facility_type = 'main' and status = 'active' and home_number ~ '^\d+$' order by home_number::int limit 1;
-  select id into f2 from public.facility where facility_type = 'main' and status = 'active' and home_number ~ '^\d+$' order by home_number::int desc limit 1;
+  -- two throw-away homes made inside this transaction (the real homes hold real residents, which would change every roster count)
+  insert into public.facility (name, llc_id, home_number, facility_type, status)
+    select '#9901 MAR proof home one', (select llc_id from public.facility limit 1), '9901', 'main', 'active' returning id into f1;
+  insert into public.facility (name, llc_id, home_number, facility_type, status)
+    select '#9902 MAR proof home two', (select llc_id from public.facility where id <> f1 limit 1), '9902', 'main', 'active' returning id into f2;
   delete from public.user_facility_access where user_id = any (ids) or lower(coalesce(user_email, '')) = any (select lower(x) from unnest(ems) x);
   insert into public.user_facility_access (user_id, user_email, facility_id) values (u_a, ems[1], f1), (u_b, ems[2], f2);
   insert into public.overseer_practice_access (user_id) values (u_a) on conflict do nothing;
   -- residents: two active in home 1, one active in home 2, one discharged and one soft-deleted in home 1
-  insert into public.room (facility_id) values (f1) returning id into rm1;
-  insert into public.room (facility_id) values (f2) returning id into rm2;
-  insert into public.resident (first_name, last_name, status) values ('Alder', 'Test', 'active') returning id into ra;
-  insert into public.resident (first_name, last_name, status) values ('Birch', 'Test', 'active') returning id into rb;
-  insert into public.resident (first_name, last_name, status) values ('Cedar', 'Other', 'active') returning id into rc;
-  insert into public.resident (first_name, last_name, status) values ('Dogwood', 'Gone', 'discharged') returning id into rd;
-  insert into public.resident (first_name, last_name, status, is_soft_deleted) values ('Elm', 'Deleted', 'active', true) returning id into re_;
-  insert into public.bed (room_id) values (rm1) returning id into bd; insert into public.assignment (resident_id, bed_id, status) values (ra, bd, 'active');
-  insert into public.bed (room_id) values (rm1) returning id into bd; insert into public.assignment (resident_id, bed_id, status) values (rb, bd, 'active');
-  insert into public.bed (room_id) values (rm2) returning id into bd; insert into public.assignment (resident_id, bed_id, status) values (rc, bd, 'active');
-  insert into public.bed (room_id) values (rm1) returning id into bd; insert into public.assignment (resident_id, bed_id, status) values (rd, bd, 'active');
-  insert into public.bed (room_id) values (rm1) returning id into bd; insert into public.assignment (resident_id, bed_id, status) values (re_, bd, 'active');
+  insert into public.room (facility_id, room_number) values (f1, 'MAR-T') returning id into rm1;
+  insert into public.room (facility_id, room_number) values (f2, 'MAR-T') returning id into rm2;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Alder', 'Test', date '1931-03-03', 'mar-proof-Alder', 'active') returning id into ra;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Birch', 'Test', date '1931-03-03', 'mar-proof-Birch', 'active') returning id into rb;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Cedar', 'Other', date '1931-03-03', 'mar-proof-Cedar', 'active') returning id into rc;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Dogwood', 'Gone', date '1931-03-03', 'mar-proof-Dogwood', 'discharged') returning id into rd;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status, is_soft_deleted) values ('Elm', 'Deleted', date '1931-03-03', 'mar-proof-Elm', 'active', true) returning id into re_;
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (ra, bd, current_date, 'active');
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (rb, bd, current_date, 'active');
+  insert into public.bed (room_id, bed_label) values (rm2, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (rc, bd, current_date, 'active');
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (rd, bd, current_date, 'active');
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (re_, bd, current_date, 'active');
   today := public.overseer__today(); mon := public.overseer__week_start(today); thu := public.overseer__thursday(mon);
   wd := extract(isodow from today)::int;
   -- rules for this proof (inside the transaction only): the window opens Monday, the first check week is two weeks ago
@@ -509,15 +512,15 @@ begin
   -- roster: a move-in, a move-out, a transfer, a return
   ca := pg_temp.newcheck(u_a, f1, mon);
   perform pg_temp.chk('roster starts with the two residents of the home', (select count(*) from public.mar_check_resident where mar_check_id = ca and left_at is null) = 2);
-  insert into public.resident (first_name, last_name, status) values ('Fir', 'Arrival', 'active') returning id into rx;
-  insert into public.bed (room_id) values (rm1) returning id into bx; insert into public.assignment (resident_id, bed_id, status) values (rx, bx, 'active');
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Fir', 'Arrival', date '1931-03-03', 'mar-proof-Fir', 'active') returning id into rx;
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bx; insert into public.assignment (resident_id, bed_id, start_date, status) values (rx, bx, current_date, 'active');
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
   perform pg_temp.chk('a resident who moved in is added on the next save', (select count(*) from public.mar_check_resident where mar_check_id = ca and left_at is null) = 3
     and exists (select 1 from public.mar_check_resident where mar_check_id = ca and resident_id = rx and status is null), r::text);
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(rb, 'met')));
   r := pg_temp.sm(u_a, ca);
   perform pg_temp.chk('submit waits for the new arrival', r->>'code' = 'answer_missing' and r->'missing_residents' = jsonb_build_array(rx), r::text);
-  update public.assignment set status = 'ended' where resident_id = rx;
+  update public.assignment set status = 'completed' where resident_id = rx;
   r := pg_temp.sm(u_a, ca);
   perform pg_temp.chk('an unanswered resident who left is no longer required: submit goes through', (r->>'ok')::boolean and (r->>'tasks_created')::int = 0
     and (select left_at is not null from public.mar_check_resident where mar_check_id = ca and resident_id = rx), r::text);
@@ -525,7 +528,7 @@ begin
 
   ca := pg_temp.newcheck(u_a, f1, mon);
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'needs_attention', jsonb_build_array(pg_temp.iss('MAR3'))), pg_temp.ans(rb, 'met')));
-  update public.assignment set status = 'ended' where resident_id = ra;
+  update public.assignment set status = 'completed' where resident_id = ra;
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(rb, 'met')));
   perform pg_temp.chk('a resident who left is marked left on the next save', (select left_at is not null from public.mar_check_resident where mar_check_id = ca and resident_id = ra), r::text);
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
@@ -533,8 +536,8 @@ begin
   r := pg_temp.sm(u_a, ca);
   perform pg_temp.chk('a resident answered before leaving keeps the answer and the task', (r->>'ok')::boolean and (r->>'tasks_created')::int = 1
     and (select count(*) from public.task t join public.mar_check_issue i on i.task_id = t.id where i.mar_check_id = ca and i.resident_id = ra) = 1, r::text);
-  insert into public.resident (first_name, last_name, status) values ('Gum', 'Late', 'active') returning id into ry;
-  insert into public.bed (room_id) values (rm1) returning id into bx; insert into public.assignment (resident_id, bed_id, status) values (ry, bx, 'active');
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Gum', 'Late', date '1931-03-03', 'mar-proof-Gum', 'active') returning id into ry;
+  insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bx; insert into public.assignment (resident_id, bed_id, start_date, status) values (ry, bx, current_date, 'active');
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', ca));
   perform pg_temp.chk('after submit the roster is final: a later arrival is not added', not (r::text like '%Gum%'), r::text);
   update public.assignment set status = 'active' where resident_id = ra;
@@ -549,11 +552,11 @@ begin
   perform pg_temp.chk('a resident who returned is required again', (select left_at is null from public.mar_check_resident where mar_check_id = ca and resident_id = rb), r::text);
 
   -- (b) hospital hold: the CRM's own rule (resident_hold_event.status = 'active', any reason)
-  update public.assignment set status = 'ended' where resident_id in (rx, ry); -- the two residents added by the roster tests above are gone again
+  update public.assignment set status = 'completed' where resident_id in (rx, ry); -- the two residents added by the roster tests above are gone again
   ca := pg_temp.newcheck(u_a, f1, mon);
-  insert into public.resident_hold_event (resident_id, status, hold_reason) values (ra, 'active', 'ER'), (rb, 'resolved', 'Hospital');
+  insert into public.resident_hold_event (resident_id, hold_start, status, hold_reason) values (ra, now(), 'active', 'emergency_room'), (rb, now(), 'returned', 'admitted_hospital');
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', ca));
-  perform pg_temp.chk('hold: an active hold event marks the resident on_hold with checks 6 and 7 not applicable; a resolved one does not',
+  perform pg_temp.chk('hold: an active hold event marks the resident on_hold with checks 6 and 7 not applicable; a returned one does not',
     (select (x->>'on_hold')::boolean and x->'na_codes' = '["MAR6","MAR7"]'::jsonb from jsonb_array_elements(r->'residents') x where x->>'resident_id' = ra::text)
     and (select not (x->>'on_hold')::boolean and x->'na_codes' = '[]'::jsonb from jsonb_array_elements(r->'residents') x where x->>'resident_id' = rb::text), r::text);
   perform pg_temp.chk('hold: the held resident is still listed (greyed on screen)', jsonb_array_length(r->'residents') = 2);
@@ -579,7 +582,7 @@ begin
   update public.mar_check set status = 'draft', submitted_at = null where id = ca;
   delete from public.resident_hold_event where resident_id = ra;
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'needs_attention', jsonb_build_array(pg_temp.iss('MAR6'), pg_temp.iss('MAR7'), pg_temp.iss('MAR3'))), pg_temp.ans(rb, 'met')));
-  insert into public.resident_hold_event (resident_id, status, hold_reason) values (ra, 'active', 'Hospital');
+  insert into public.resident_hold_event (resident_id, hold_start, status, hold_reason) values (ra, now(), 'active', 'admitted_hospital');
   r := pg_temp.sm(u_a, ca);
   perform pg_temp.chk('hold: a hold that begins after 6 and 7 were saved drops those two problems at submit and keeps the others', (r->>'ok')::boolean and (r->>'tasks_created')::int = 1
     and (select i.item_code = 'MAR3' from public.mar_check_issue i where i.mar_check_id = ca and i.resident_id = ra), r::text);
@@ -587,8 +590,11 @@ begin
   perform pg_temp.chk('hold: Practice samples are never on hold', not exists (select 1 from public.overseer__mc_practice_residents() s where public.overseer__mc_on_hold(s.id)));
 
   -- (c) the 15 to 21 day notice and "Order it now"
+  perform pg_temp.chk('order due date: Monday and Thursday checks are due Thursday; a Friday, Saturday or Sunday check is due that day (never a past date)',
+    public.overseer__mc_order_due(mon, mon) = thu and public.overseer__mc_order_due(mon, thu - 1) = thu and public.overseer__mc_order_due(mon, thu) = thu
+    and public.overseer__mc_order_due(mon, thu + 1) = thu + 1 and public.overseer__mc_order_due(mon, thu + 2) = thu + 2 and public.overseer__mc_order_due(mon, thu + 3) = thu + 3);
   perform pg_temp.chk('the notice range is 15 to 21 and starts where a problem ends', (select public.overseer__mc_notice_max() = 21 and l.met_at = 15 from public.overseer__mc_days_limits() l));
-  update public.assignment set status = 'ended' where resident_id in (rx, ry);
+  update public.assignment set status = 'completed' where resident_id in (rx, ry);
   foreach d in array array[14, 22, 100] loop
     ca := pg_temp.newcheck(u_a, f1, mon);
     r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
@@ -623,7 +629,7 @@ begin
   perform pg_temp.chk('a notice is in no issue count: the check has no issue row and no alert', (select count(*) from public.mar_check_issue where mar_check_id = ca) = 0
     and not exists (select 1 from public.system_alert where source_entity_id = ca::text));
   perform pg_temp.chk('the order task is due the THURSDAY of the check week (overseer__thursday(week_start)), not today',
-    (select t.due_date = public.overseer__thursday(mon) and t.assigned_to = u_a and t.task_type = 'mar_check_item' and t.title = 'MAR check: Order it now' and t.facility_id = f1
+    (select t.due_date = greatest(thu, today) and t.assigned_to = u_a and t.task_type = 'mar_check_item' and t.title = 'MAR check: Order it now' and t.facility_id = f1
         and t.priority = 'normal' and t.source = 'auto' and t.status = 'pending'
         and t.description like '%Resident: Alder Test%' and t.description like '%Medication: Med Twenty One%' and t.description like '%21 days of supply left%'
         and t.title !~* '(alder|twenty)' and t.acceptance_criteria !~* '(alder|twenty)'
@@ -644,7 +650,7 @@ begin
     (r->>'tasks_created')::int = 1 and (r->>'order_tasks_created')::int = 1
     and (select count(*) from public.mar_check_issue where mar_check_id = ca) = 1
     and (select t.due_date from public.task t join public.mar_check_issue i on i.task_id = t.id where i.mar_check_id = ca) = today
-    and (select t.due_date from public.task t join public.mar_check_notice n on n.task_id = t.id where n.mar_check_id = ca) = public.overseer__thursday(mon), r::text);
+    and (select t.due_date from public.task t join public.mar_check_notice n on n.task_id = t.id where n.mar_check_id = ca) = greatest(thu, today), r::text);
 
   ca := pg_temp.newcheck(u_a, f1, mon);
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
@@ -658,10 +664,10 @@ begin
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
   perform pg_temp.chk('a Yes answer keeps the notices and drops the issues', (select count(*) from public.mar_check_notice where mar_check_id = ca) = 1 and (select count(*) from public.mar_check_issue where mar_check_id = ca) = 0);
   update public.assignment set status = 'active' where resident_id in (rx, ry);
-  update public.assignment set status = 'ended' where resident_id in (rx, ry);
+  update public.assignment set status = 'completed' where resident_id in (rx, ry);
 
   -- a home with ZERO residents: the check starts, submits and makes no task and no alert
-  update public.assignment set status = 'ended' where resident_id = rc;
+  update public.assignment set status = 'completed' where resident_id = rc;
   ca := pg_temp.newcheck(u_b, f2, mon);
   r := pg_temp.callas(u_b, 'authenticated', format('select public.mar_check_get(%L)', ca));
   perform pg_temp.chk('empty home: the roster is empty', jsonb_array_length(r->'residents') = 0, r::text);
@@ -702,7 +708,7 @@ begin
     perform pg_temp.chk('SECURITY DEFINER with a fixed search_path: ' || fn,
       (select p.prosecdef and p.proconfig @> array['search_path=public'] from pg_proc p where p.oid = ('public.' || fn)::regprocedure));
   end loop;
-  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_on_hold(uuid)', 'overseer__mc_notice_max()', 'overseer__mc_hold_na_codes()', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
+  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_on_hold(uuid)', 'overseer__mc_order_due(date,date)', 'overseer__mc_notice_max()', 'overseer__mc_hold_na_codes()', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
     perform pg_temp.chk('internal helper has no client grant: ' || fn,
       not has_function_privilege('anon', 'public.' || fn, 'execute') and not has_function_privilege('authenticated', 'public.' || fn, 'execute'));
   end loop;

@@ -13,6 +13,7 @@ drop function if exists public.mar_check_items_list();
 drop function if exists public.overseer__mc_residents_json(uuid);
 drop function if exists public.overseer__mc_hold_na_codes();
 drop function if exists public.overseer__mc_notice_max();
+drop function if exists public.overseer__mc_order_due(date, date);
 drop function if exists public.overseer__mc_on_hold(uuid);
 drop function if exists public.overseer__mc_sync_roster(public.mar_check);
 drop function if exists public.overseer__mc_home_roster(uuid);

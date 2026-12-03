@@ -274,6 +274,12 @@ $$;
 create or replace function public.overseer__mc_notice_max() returns integer
 language sql immutable set search_path = public as $$ select 21 $$;
 
+-- "Order it now" is due the Thursday of the check week, or today when the check is done after that Thursday (a Friday check): never a date already past.
+create or replace function public.overseer__mc_order_due(p_week_start date, p_today date) returns date
+language sql stable security definer set search_path = public as $$
+  select greatest(public.overseer__thursday(p_week_start), p_today)
+$$;
+
 -- The two checks that do not apply to a resident on hold (MAR is signed and live; PRN log).
 create or replace function public.overseer__mc_hold_na_codes() returns text[]
 language sql immutable set search_path = public as $$ select array['MAR6', 'MAR7'] $$;
@@ -635,7 +641,7 @@ begin
     on conflict (context_key) where resolved_at is null do nothing;
   end if;
 
-  -- "Order it now" on a 15 to 21 day notice: one task per medication, due the THURSDAY of the check week. A notice is not an issue and is not in any count above.
+  -- "Order it now" on a 15 to 21 day notice: one task per medication, due the THURSDAY of the check week (or today, if the check is done after that Thursday). A notice is not an issue and is not in any count above.
   for r in
     select n.id notice_id, n.medication_name, n.days_left, m.resident_name
     from public.mar_check_notice n join public.mar_check_resident m on m.mar_check_id = n.mar_check_id and m.resident_id = n.resident_id
@@ -648,13 +654,13 @@ begin
               || E'\nResident: ' || r.resident_name || E'\nMedication: ' || r.medication_name
               || E'\n' || r.days_left || ' days of supply left. It will run low before next week''s check.',
             'The medication is ordered. Add a short note when you close it.',
-            public.overseer__thursday(c.week_start), c.overseer_id, v_actor, 'normal', 'auto', 'pending', c.facility_id)
+            public.overseer__mc_order_due(c.week_start, v_due), c.overseer_id, v_actor, 'normal', 'auto', 'pending', c.facility_id)
     returning id into v_task;
     update public.mar_check_notice set task_id = v_task, updated_at = now() where id = r.notice_id;
     insert into public.task_event (task_id, event, to_status, actor_id, detail) values (v_task, 'created', 'pending', v_actor, 'Order it now, from the weekly MAR check');
     v_orders := v_orders + 1;
     v_order_tasks := v_order_tasks || jsonb_build_object('task_id', v_task, 'resident_id', (select n.resident_id from public.mar_check_notice n where n.id = r.notice_id),
-                                                         'due_date', public.overseer__thursday(c.week_start));
+                                                         'due_date', public.overseer__mc_order_due(c.week_start, v_due));
   end loop;
 
   update public.mar_check set status = 'submitted', submitted_at = now(), updated_at = now() where id = c.id;
@@ -699,6 +705,7 @@ revoke all on function public.overseer__mc_days_limits() from public, anon, auth
 revoke all on function public.overseer__mc_practice_residents() from public, anon, authenticated;
 revoke all on function public.overseer__mc_home_roster(uuid) from public, anon, authenticated;
 revoke all on function public.overseer__mc_on_hold(uuid) from public, anon, authenticated;
+revoke all on function public.overseer__mc_order_due(date, date) from public, anon, authenticated;
 revoke all on function public.overseer__mc_notice_max() from public, anon, authenticated;
 revoke all on function public.overseer__mc_hold_na_codes() from public, anon, authenticated;
 revoke all on function public.overseer__mc_sync_roster(public.mar_check) from public, anon, authenticated;
