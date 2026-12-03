@@ -11,14 +11,15 @@ insert into expected values
  ('combine_rule', '"worst"'), ('carry_reason_min_chars', '5'),
  ('login_link', '"https://www.sacseniorcarecrm.com"'), ('email_test_mode', 'true'), ('email_test_user_id', 'null'),
  ('email_recipient_roles', '{"friday_summary":["compliance_manager","home_director","executive_director"],"walkthrough_update":["compliance_manager","home_director","executive_director"]}'),
- ('late_alert', '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'),
+ ('late_alert', '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director","day2_scope":"all"}'),
  ('late_flags_start_week', '"2026-12-14"'), ('mar_check_first_week', '"2026-12-07"'), ('basis_label_monday', '"Based on Monday''s answers"'),
  ('rhythm.walkthrough', '{"weekday":1,"holiday_shift":"next","late1":1,"late2":2}'),
  ('rhythm.mar_check', '{"weekday":3,"window_start_weekday":2,"holiday_shift":"next","late1":1,"late2":2}'),
  ('rhythm.verify', '{"weekday":4,"holiday_shift":"previous","late1":1,"late2":2}'),
  ('rhythm.scorecard', '{"weekday":5,"holiday_shift":"previous","late1":1,"late2":2}'),
  ('page_open.scorecard', '"false"'), ('page_open.verify', '"false"'), ('page_open.report', '"false"'),
- ('page_open.my_reports', '"false"'), ('page_open.mar_check', '"false"'), ('page_open.today_rhythm', '"false"');
+ ('page_open.my_reports', '"false"'), ('page_open.mar_check', '"false"'), ('page_open.today_rhythm', '"false"'),
+ ('page_open.visit_guide', '"false"'), ('walkthrough_late_start_week', '"2026-12-07"'), ('visit_grace_minutes', '5'), ('late_alert_hour', '9');
 
 create or replace function pg_temp.chk(label text, ok boolean) returns void language plpgsql as $$
 begin raise notice '% %', case when ok then 'PASS' else 'FAIL' end, label; end $$;
@@ -31,7 +32,7 @@ begin
 end $$;
 
 -- (a) seed list equals the typed expected list, exactly
-select pg_temp.chk('a: seed has 25 keys', (select count(*) from public.overseer_rule) = 25);
+select pg_temp.chk('a: seed has 29 keys', (select count(*) from public.overseer_rule) = 29);
 select pg_temp.chk('a: no missing or extra key', not exists (select key from expected except select key from public.overseer_rule)
                                               and not exists (select key from public.overseer_rule except select key from expected));
 select pg_temp.chk('a: ' || e.key || ' value exact', r.value = e.val) from expected e join public.overseer_rule r using (key) order by e.key;
@@ -72,9 +73,9 @@ select pg_temp.chk('b: overseer keys exactly the contract list',
   (select array_agg(k order by k) from jsonb_object_keys((public.overseer_rules_public())->'rules') k) =
   (select array_agg(k order by k) from unnest(array['score_points','item_bands','min_reason_chars','gap_flag_threshold','item_gap_chip_threshold',
     'combine_rule','carry_reason_min_chars','basis_label_monday','page_open.scorecard','page_open.verify','page_open.report',
-    'page_open.my_reports','page_open.mar_check','page_open.today_rhythm']) k));
+    'page_open.my_reports','page_open.mar_check','page_open.today_rhythm','page_open.visit_guide','visit_grace_minutes']) k));
 select pg_temp.chk('b: overseer sees no login_link / email / rhythm / late key',
-  not ((public.overseer_rules_public())->'rules' ?| array['login_link','email_test_mode','email_test_user_id','email_recipient_roles','late_alert','late_flags_start_week','mar_check_first_week','rhythm.walkthrough']));
+  not ((public.overseer_rules_public())->'rules' ?| array['login_link','email_test_mode','email_test_user_id','email_recipient_roles','late_alert','late_flags_start_week','mar_check_first_week','rhythm.walkthrough','walkthrough_late_start_week','late_alert_hour']));
 create temp table seen_rules (seat text primary key, rules jsonb);
 grant all on seen_rules to authenticated;
 insert into seen_rules select 'overseer', (public.overseer_rules_public())->'rules';
@@ -105,8 +106,13 @@ select pg_temp.chk('c: set refused to overseer', pg_temp.raises42501($$select pu
 select pg_temp.seat('caregiver');
 select pg_temp.chk('c: get refused to caregiver', pg_temp.raises42501('select public.overseer_rule_get()'));
 select pg_temp.seat('home_director');
-select pg_temp.chk('c: get all allowed to leadership', (select count(*) from jsonb_object_keys((public.overseer_rule_get())->'rules')) = 25);
+select pg_temp.chk('c: get all allowed to leadership', (select count(*) from jsonb_object_keys((public.overseer_rule_get())->'rules')) = 29);
 select pg_temp.chk('c: get one key', (public.overseer_rule_get('login_link'))->'rules' = '{"login_link":"https://www.sacseniorcarecrm.com"}'::jsonb);
+select pg_temp.chk('c: leadership reads the v1.5 rows', (public.overseer_rule_get('late_alert'))->'rules'->'late_alert'->>'day2_scope' = 'all'
+  and (public.overseer_rule_get('walkthrough_late_start_week'))->'rules'->'walkthrough_late_start_week' = '"2026-12-07"'::jsonb
+  and (public.overseer_rule_get('late_alert_hour'))->'rules'->'late_alert_hour' = '9'::jsonb
+  and (public.overseer_rule_get('visit_grace_minutes'))->'rules'->'visit_grace_minutes' = '5'::jsonb
+  and (public.overseer_rule_get('late_flags_start_week'))->'rules'->'late_flags_start_week' = '"2026-12-14"'::jsonb);
 select pg_temp.chk('c: get unknown_key', (public.overseer_rule_get('nope'))->>'code' = 'unknown_key' and (public.overseer_rule_get('nope'))->>'ok' = 'false');
 select pg_temp.chk('c: leadership cannot set', pg_temp.raises42501($$select public.overseer_rule_set('min_reason_chars','11')$$));
 select pg_temp.seat('app_manager');
@@ -127,6 +133,19 @@ select pg_temp.chk('c: min_reason_chars 1 valid', (public.overseer_rule_set('min
 select pg_temp.chk('c: page_open true string valid', (public.overseer_rule_set('page_open.scorecard', '"true"'))->>'ok' = 'true');
 select pg_temp.chk('c: page_open boolean invalid', (public.overseer_rule_set('page_open.scorecard', 'true'))->>'code' = 'invalid_value');
 select pg_temp.chk('c: page_open "yes" invalid', (public.overseer_rule_set('page_open.verify', '"yes"'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: page_open.visit_guide true string valid', (public.overseer_rule_set('page_open.visit_guide', '"true"'))->>'ok' = 'true');
+select pg_temp.chk('c: page_open.visit_guide boolean invalid', (public.overseer_rule_set('page_open.visit_guide', 'true'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: visit_grace_minutes 0 valid', (public.overseer_rule_set('visit_grace_minutes', '0'))->>'ok' = 'true');
+select pg_temp.chk('c: visit_grace_minutes 7 valid', (public.overseer_rule_set('visit_grace_minutes', '7'))->>'ok' = 'true');
+select pg_temp.chk('c: visit_grace_minutes -1 invalid', (public.overseer_rule_set('visit_grace_minutes', '-1'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: visit_grace_minutes 2.5 invalid', (public.overseer_rule_set('visit_grace_minutes', '2.5'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: visit_grace_minutes string invalid', (public.overseer_rule_set('visit_grace_minutes', '"5"'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: late_alert_hour 0 valid', (public.overseer_rule_set('late_alert_hour', '0'))->>'ok' = 'true');
+select pg_temp.chk('c: late_alert_hour 23 valid', (public.overseer_rule_set('late_alert_hour', '23'))->>'ok' = 'true');
+select pg_temp.chk('c: late_alert_hour 24 invalid', (public.overseer_rule_set('late_alert_hour', '24'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: late_alert_hour -1 invalid', (public.overseer_rule_set('late_alert_hour', '-1'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: late_alert_hour 9.5 invalid', (public.overseer_rule_set('late_alert_hour', '9.5'))->>'code' = 'invalid_value');
+select pg_temp.chk('c: late_alert_hour string invalid', (public.overseer_rule_set('late_alert_hour', '"9"'))->>'code' = 'invalid_value');
 select pg_temp.chk('c: rhythm previous valid', (public.overseer_rule_set('rhythm.walkthrough', '{"weekday":1,"holiday_shift":"previous","late1":1,"late2":2}'))->>'ok' = 'true');
 select pg_temp.chk('c: rhythm bad shift invalid', (public.overseer_rule_set('rhythm.verify', '{"weekday":4,"holiday_shift":"sideways"}'))->>'code' = 'invalid_value');
 select pg_temp.chk('c: rhythm missing shift invalid', (public.overseer_rule_set('rhythm.verify', '{"weekday":4}'))->>'code' = 'invalid_value');
@@ -152,7 +171,7 @@ reset role;
 -- every unchanged key still exactly as seeded after the failed sets (keys not touched above)
 select pg_temp.chk('c: untouched keys unchanged', not exists (
   select 1 from expected e join public.overseer_rule r using (key)
-   where r.value is distinct from e.val and e.key not in ('min_reason_chars', 'page_open.scorecard', 'rhythm.walkthrough', 'item_bands')));
+   where r.value is distinct from e.val and e.key not in ('min_reason_chars', 'page_open.scorecard', 'page_open.visit_guide', 'rhythm.walkthrough', 'item_bands', 'visit_grace_minutes', 'late_alert_hour')));
 
 -- rollback file: removes exactly what the migration made
 \i :rb

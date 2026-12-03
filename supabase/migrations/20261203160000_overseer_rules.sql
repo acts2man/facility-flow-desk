@@ -30,7 +30,7 @@ insert into public.overseer_rule (key, value, note) values
   ('email_test_mode',         'true'::jsonb, 'While true, notices go only to email_test_user_id.'),
   ('email_test_user_id',      'null'::jsonb, 'Set to the owner''s own login only on his written yes.'),
   ('email_recipient_roles',   '{"friday_summary":["compliance_manager","home_director","executive_director"],"walkthrough_update":["compliance_manager","home_director","executive_director"]}'::jsonb, 'Roles that receive each notice, matched on assigned_role: Team Lead, Home Director, Executive Director (owner decision, 2026-12-03). app_manager is deliberately not listed.'),
-  ('late_alert',              '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'::jsonb, 'Who hears about a late item, by day.'),
+  ('late_alert',              '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director","day2_scope":"all"}'::jsonb, 'Who hears about a late item, by day.'),
   ('late_flags_start_week',   '"2026-12-14"'::jsonb, 'First week late flags count.'),
   ('mar_check_first_week',    '"2026-12-07"'::jsonb, 'First week a MAR check may be started.'),
   ('basis_label_monday',      '"Based on Monday''s answers"'::jsonb, 'Label shown when the scorecard is computed from the Monday walkthrough.'),
@@ -43,7 +43,11 @@ insert into public.overseer_rule (key, value, note) values
   ('page_open.report',        '"false"'::jsonb, 'Page switch: leadership report.'),
   ('page_open.my_reports',    '"false"'::jsonb, 'Page switch: my reports.'),
   ('page_open.mar_check',     '"false"'::jsonb, 'Page switch: MAR check.'),
-  ('page_open.today_rhythm',  '"false"'::jsonb, 'Page switch: the Today rhythm list.')
+  ('page_open.today_rhythm',  '"false"'::jsonb, 'Page switch: the Today rhythm list.'),
+  ('page_open.visit_guide',   '"false"'::jsonb, 'Page switch: the guided visit.'),
+  ('walkthrough_late_start_week', '"2026-12-07"'::jsonb, 'First week a missed walkthrough counts as late (the Tuesday escalation). late_flags_start_week is for scorecards only.'),
+  ('visit_grace_minutes',     '5'::jsonb,  'Minutes of grace past the allowed visit time before a visit is flagged over.'),
+  ('late_alert_hour',         '9'::jsonb,  'Pacific hour (0 to 23) at which the late sweep acts.')
 on conflict (key) do nothing;
 
 -- ── 3. value check (one place; used only by overseer_rule_set) ──────────────────────────────────────────────────
@@ -78,6 +82,16 @@ begin
            and (p_value #>> '{}')::numeric >= 1;
   end if;
 
+  if p_key = 'visit_grace_minutes' then
+    return jsonb_typeof(p_value) = 'number' and (p_value #>> '{}')::numeric = trunc((p_value #>> '{}')::numeric)
+           and (p_value #>> '{}')::numeric >= 0;
+  end if;
+
+  if p_key = 'late_alert_hour' then
+    return jsonb_typeof(p_value) = 'number' and (p_value #>> '{}')::numeric = trunc((p_value #>> '{}')::numeric)
+           and (p_value #>> '{}')::numeric between 0 and 23;
+  end if;
+
   if p_key like 'page_open.%' then
     return jsonb_typeof(p_value) = 'string' and coalesce((p_value #>> '{}') in ('true', 'false'), false);
   end if;
@@ -100,7 +114,7 @@ begin
   return jsonb_build_object('ok', true, 'rules', coalesce((
     select jsonb_object_agg(r.key, r.value) from public.overseer_rule r
      where r.key in ('score_points', 'item_bands', 'min_reason_chars', 'gap_flag_threshold', 'item_gap_chip_threshold',
-                     'combine_rule', 'carry_reason_min_chars', 'basis_label_monday')
+                     'combine_rule', 'carry_reason_min_chars', 'basis_label_monday', 'visit_grace_minutes')
         or r.key like 'page_open.%'), '{}'::jsonb));
 end $$;
 
