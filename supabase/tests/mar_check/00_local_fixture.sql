@@ -24,6 +24,10 @@ create or replace function public.normalize_role(r text) returns text language s
 create or replace function public.effective_actor_uuid(p uuid default null) returns uuid language sql stable as $$ select p $$;
 create table public.facility (id uuid primary key default gen_random_uuid(), name text, home_number text, facility_type text, status text default 'active');
 insert into public.facility (name, home_number, facility_type) values ('#31 Test Home One', '31', 'main'), ('#32 Test Home Two', '32', 'main');
+create table public.room (id uuid primary key default gen_random_uuid(), facility_id uuid);
+create table public.bed (id uuid primary key default gen_random_uuid(), room_id uuid);
+create table public.resident (id uuid primary key default gen_random_uuid(), first_name text, last_name text, status text, is_soft_deleted boolean default false);
+create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text);
 create table public.user_facility_access (user_id uuid, user_email text, facility_id uuid);
 create table public.holidays (holiday_date date primary key);
 insert into public.holidays values (date '2026-12-25'), (date '2027-01-01');

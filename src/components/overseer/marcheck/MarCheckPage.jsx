@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import PracticeBanner from "../PracticeBanner";
-import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit } from "@/lib/overseerMarCheckApi";
+import RowsEditor from "./RowsEditor";
+import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit, marCheckHomeResidents } from "@/lib/overseerMarCheckApi";
 import {
-  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, NOT_AVAILABLE, capitalizeFirst, mondayOf, formatDay, newClientKey,
-  mergeAnswer, answersFromServer, answersToArray, canSubmit, counts, submitSummary, statusFromDays, DAYS_ERROR,
+  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, NOT_AVAILABLE, DAYS_MET_AT, DAYS_URGENT_MAX, capitalizeFirst, mondayOf, formatDay, newClientKey,
+  mergeAnswer, answersFromServer, answersToArray, canSubmit, counts, submitSummary, addRow, updateRow, removeRow, daysAnswer,
+  missingRowCodes, hasIncompleteRow, newRow,
 } from "./marCheckLogic";
 
 const STATUS_STYLE = {
@@ -18,7 +19,7 @@ const STATUS_STYLE = {
 };
 
 /**
- * The weekly MAR check: five questions, three answers, a note. Paper is still the MAR record.
+ * The weekly MAR check: five questions; every Needs attention or No answer names the resident and medication. Paper is still the MAR record.
  * Props (contract M3): facilityId (string|null), isPractice. S10 decides when this page is shown; this component never checks that.
  */
 export default function MarCheckPage({ facilityId = null, isPractice = false }) {
@@ -27,6 +28,8 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
   const [items, setItems] = useState(null);
   const [check, setCheck] = useState(null);
   const [answers, setAnswers] = useState({});
+  const [residents, setResidents] = useState([]);
+  const [residentsError, setResidentsError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,6 +50,10 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
       if (!started?.ok) { setLoadError(started?.error || NOT_AVAILABLE); return; }
       setCheck(started.mar_check);
       setAnswers(answersFromServer(started.answers));
+      const people = await marCheckHomeResidents(practice ? null : facilityId);
+      if (!live) return;
+      if (people?.ok) setResidents(people.residents || []);
+      else setResidentsError(people?.error || NOT_AVAILABLE);
     })();
     return () => { live = false; };
   }, [facilityId, practice, weekStart, clientKey]);
@@ -54,12 +61,9 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
   const submitted = check?.status === "submitted" || result?.ok === true;
   const c = useMemo(() => counts(items, answers), [items, answers]);
 
-  const changeDays = useCallback((code, raw) => {
-    setError(""); setSaveState("");
-    const s = statusFromDays(raw);
-    // the status follows the number; an invalid or blank number leaves the question unanswered
-    setAnswers((prev) => mergeAnswer(prev, code, { days: raw, status: s ? s.status : undefined }));
-  }, []);
+  const onAddRow = useCallback((code) => { setError(""); setSaveState(""); setAnswers((prev) => addRow(prev, code)); }, []);
+  const onRowChange = useCallback((code, key, patch) => { setError(""); setSaveState(""); setAnswers((prev) => updateRow(prev, code, key, patch)); }, []);
+  const onRowRemove = useCallback((code, key) => { setError(""); setSaveState(""); setAnswers((prev) => removeRow(prev, code, key)); }, []);
 
   const change = useCallback((code, patch) => {
     setError(""); setSaveState("");
@@ -68,7 +72,7 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
 
   async function save() {
     if (!check?.id) return false;
-    const payload = answersToArray(answers);
+    const payload = answersToArray(answers, items);
     if (!payload.length) return true;
     setSaveState("Saving...");
     const r = await marCheckSave(check.id, payload);
@@ -126,46 +130,47 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
             <li key={item.code} className="space-y-3 rounded-lg border p-3" data-item-code={item.code}>
               <p className="text-sm font-medium">{i + 1}. {capitalizeFirst(item.question_text)}</p>
               {item.answer_kind === "days" ? (
-                <div className="space-y-1">
-                  <Input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    value={a.days ?? ""}
-                    disabled={submitted || busy}
-                    placeholder="Number of days"
-                    aria-label="Fewest days of supply left, as a whole number"
-                    aria-invalid={a.days ? !statusFromDays(a.days) : undefined}
-                    className="h-12 text-base"
-                    onChange={(e) => changeDays(item.code, e.target.value)}
-                  />
-                  {a.days && !statusFromDays(a.days) ? (
-                    <p role="alert" className="text-xs text-red-700">{DAYS_ERROR}</p>
-                  ) : a.days ? (
-                    <p className="text-xs text-muted-foreground" data-testid="days-result">
-                      {statusFromDays(a.days).urgent
-                        ? "No. Urgent: a task is added for today and leadership is alerted."
-                        : statusFromDays(a.days).status === "needs_attention"
-                          ? "Needs attention. A task is added for today."
-                          : "Yes."}
-                    </p>
-                  ) : null}
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    List each medication with {DAYS_MET_AT - 1} days of supply or fewer. {DAYS_MET_AT} or more days is fine and needs no row.
+                    {" "}{DAYS_URGENT_MAX} days or fewer is urgent: leadership is alerted. Each row makes its own task for today.
+                  </p>
+                  <RowsEditor kind="days" questionNumber={i + 1} rows={a.rows || []} residents={residents} disabled={submitted || busy}
+                    onAdd={() => onAddRow(item.code)} onChange={(k, p) => onRowChange(item.code, k, p)} onRemove={(k) => onRowRemove(item.code, k)} />
+                  <p className="text-xs text-muted-foreground" data-testid="days-result">
+                    {(() => {
+                      const d = daysAnswer(a.rows);
+                      if (d.lowest === null) return "Yes. No medication is low.";
+                      if (d.urgent) return `No. Urgent: the lowest is ${d.lowest} days. Tasks are added for today and leadership is alerted.`;
+                      return d.status === "needs_attention" ? `Needs attention. The lowest is ${d.lowest} days. Tasks are added for today.` : "Yes.";
+                    })()}
+                  </p>
                 </div>
               ) : (
-              <div className="grid grid-cols-3 gap-2">
-                {STATUS_ORDER.map((s) => (
-                  <Button
-                    key={s}
-                    type="button"
-                    disabled={submitted || busy}
-                    aria-pressed={a.status === s}
-                    onClick={() => change(item.code, { status: s })}
-                    className={`h-12 text-sm ${a.status === s ? STATUS_STYLE[s] : "bg-muted text-foreground hover:bg-muted/70"}`}
-                  >
-                    {STATUS_LABELS[s]}
-                  </Button>
-                ))}
-              </div>
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    {STATUS_ORDER.map((s) => (
+                      <Button
+                        key={s}
+                        type="button"
+                        disabled={submitted || busy}
+                        aria-pressed={a.status === s}
+                        onClick={() => change(item.code, { status: s, rows: s === "met" ? [] : ((a.rows || []).length ? a.rows : [newRow()]) })}
+                        className={`h-12 text-sm ${a.status === s ? STATUS_STYLE[s] : "bg-muted text-foreground hover:bg-muted/70"}`}
+                      >
+                        {STATUS_LABELS[s]}
+                      </Button>
+                    ))}
+                  </div>
+                  {(a.status === "needs_attention" || a.status === "not_met") && (
+                    <div className="space-y-1">
+                      <p className="text-xs text-muted-foreground">Which resident and medication? Each row makes its own task for today.</p>
+                      <RowsEditor kind="choice" questionNumber={i + 1} rows={a.rows || []} residents={residents} disabled={submitted || busy}
+                        onAdd={() => onAddRow(item.code)} onChange={(k, p) => onRowChange(item.code, k, p)} onRemove={(k) => onRowRemove(item.code, k)} />
+                      {!(a.rows || []).length && !submitted && <p className="text-xs text-amber-800" data-testid="rows-needed">Add at least one resident and medication.</p>}
+                    </div>
+                  )}
+                </>
               )}
               <Textarea
                 value={a.note || ""}
@@ -181,11 +186,14 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
         })}
       </ol>
 
+      {residentsError && <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="mar-residents-error">The list of residents could not be loaded: {residentsError}</div>}
       {error && <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900" data-testid="mar-check-error">{error}</div>}
 
       {!submitted && (
         <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">{c.answered} of {c.total} answered{c.flagged ? `. ${c.flagged} will become a task on your list.` : "."}{practice ? " Practice makes no tasks." : ""}</p>
+          <p className="text-xs text-muted-foreground">{c.answered} of {c.total} answered{c.flagged ? `. ${c.flagged} ${c.flagged === 1 ? "task" : "tasks"} will be added to your list for today.` : "."}{practice ? " Practice makes no tasks." : ""}</p>
+          {hasIncompleteRow(items, answers) && <p className="text-xs text-amber-800" data-testid="rows-incomplete-note">Finish or remove the rows that are not complete.</p>}
+          {missingRowCodes(items, answers).length > 0 && <p className="text-xs text-amber-800">Each Needs attention or No answer needs at least one resident and medication.</p>}
           <div className="flex gap-2">
             <Button type="button" variant="outline" className="h-12 flex-1" disabled={busy} onClick={onSave}>Save draft</Button>
             <Button type="button" className="h-12 flex-1" disabled={busy || !canSubmit(items, answers)} onClick={onSubmit}>Submit</Button>

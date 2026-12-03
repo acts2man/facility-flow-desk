@@ -39,8 +39,13 @@ export const marCheckItemsList = () => rpc("mar_check_items_list");
 /** facilityId null = the Practice home. weekStart is the Monday, 'YYYY-MM-DD'. */
 export const marCheckStart = (facilityId, weekStart, clientKey) =>
   rpc("mar_check_start", { p_facility_id: facilityId || null, p_week_start: weekStart, p_client_key: clientKey });
-/** answers = [{ item_code, status, note }] */
+/**
+ * answers = [{ item_code, status, note, rows: [{ resident_id, medication_name, days, note }] }]
+ * (the days question sends rows and no status).
+ */
 export const marCheckSave = (marCheckId, answers) =>
   rpc("mar_check_save", { p_mar_check_id: marCheckId, p_answers: answers });
 export const marCheckSubmit = (marCheckId) => rpc("mar_check_submit", { p_mar_check_id: marCheckId });
 export const marCheckGet = (marCheckId) => rpc("mar_check_get", { p_mar_check_id: marCheckId });
+/** The picker: the active residents of one home as [{ id, name }]. A null home is Practice (three sample residents). */
+export const marCheckHomeResidents = (facilityId) => rpc("mar_check_home_residents", { p_facility_id: facilityId || null });
