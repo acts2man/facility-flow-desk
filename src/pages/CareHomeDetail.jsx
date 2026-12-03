@@ -35,7 +35,7 @@ import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -80,6 +80,7 @@ export default function CareHomeDetail() {
   // and maintenance members).
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
+  const backLink = careHomeBackLink(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
@@ -349,8 +350,8 @@ export default function CareHomeDetail() {
       <div className="text-center py-24">
         <Building2 className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
         <p className="text-muted-foreground">Care home not found.</p>
-        <Button size="sm" variant="outline" className="mt-4" onClick={() => navigate("/facilities")}>
-          <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to Facilities
+        <Button size="sm" variant="outline" className="mt-4" onClick={() => navigate(backLink.to)}>
+          <ArrowLeft className="w-3.5 h-3.5 mr-1" /> {backLink.label}
         </Button>
       </div>
     );
@@ -363,8 +364,8 @@ export default function CareHomeDetail() {
     <div>
       {/* Header */}
       <div className="mb-6">
-        <button onClick={() => navigate("/facilities")} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors">
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Facilities
+        <button onClick={() => navigate(backLink.to)} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors">
+          <ArrowLeft className="w-3.5 h-3.5" /> {backLink.label}
         </button>
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
