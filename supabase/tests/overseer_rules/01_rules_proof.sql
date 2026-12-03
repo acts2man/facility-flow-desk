@@ -10,7 +10,7 @@ insert into expected values
  ('min_reason_chars', '10'), ('gap_flag_threshold', '3'), ('item_gap_chip_threshold', '3'),
  ('combine_rule', '"worst"'), ('carry_reason_min_chars', '5'),
  ('login_link', '"https://www.sacseniorcarecrm.com"'), ('email_test_mode', 'true'), ('email_test_user_id', 'null'),
- ('email_recipient_roles', '{"friday_summary":[],"walkthrough_update":[]}'),
+ ('email_recipient_roles', '{"friday_summary":["compliance_manager","home_director","executive_director"],"walkthrough_update":["compliance_manager","home_director","executive_director"]}'),
  ('late_alert', '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'),
  ('late_flags_start_week', '"2026-12-14"'), ('mar_check_first_week', '"2026-12-07"'), ('basis_label_monday', '"Based on Monday''s answers"'),
  ('rhythm.walkthrough', '{"weekday":1,"holiday_shift":"next","late1":1,"late2":2}'),

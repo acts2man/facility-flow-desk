@@ -29,7 +29,7 @@ insert into public.overseer_rule (key, value, note) values
   ('login_link',              '"https://www.sacseniorcarecrm.com"'::jsonb, 'Link printed in notice emails.'),
   ('email_test_mode',         'true'::jsonb, 'While true, notices go only to email_test_user_id.'),
   ('email_test_user_id',      'null'::jsonb, 'Set to the owner''s own login only on his written yes.'),
-  ('email_recipient_roles',   '{"friday_summary":[],"walkthrough_update":[]}'::jsonb, 'PLACEHOLDER: the contract text shows these two role lists as "[...]". Empty until the contract names them.'),
+  ('email_recipient_roles',   '{"friday_summary":["compliance_manager","home_director","executive_director"],"walkthrough_update":["compliance_manager","home_director","executive_director"]}'::jsonb, 'Roles that receive each notice, matched on assigned_role: Team Lead, Home Director, Executive Director (owner decision, 2026-12-03). app_manager is deliberately not listed.'),
   ('late_alert',              '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'::jsonb, 'Who hears about a late item, by day.'),
   ('late_flags_start_week',   '"2026-12-14"'::jsonb, 'First week late flags count.'),
   ('mar_check_first_week',    '"2026-12-07"'::jsonb, 'First week a MAR check may be started.'),
