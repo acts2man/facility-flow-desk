@@ -63,7 +63,13 @@ export function makeStubTransport({ overview: ov = overview, gets = {}, fail = n
     if (fail === "missing") return { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
     if (fail === "throw") throw new Error("network down");
     if (fail === "malformed") return { data: null, error: null };
-    if (name === "scorecard_week_overview") return { data: ov, error: null };
+    if (name === "scorecard_week_overview") {
+      // Real function: a non-Monday week_start is a state refusal, not a raise (same sentence as samples/start_wrong_week.json).
+      if (new Date(`${args.p_week_start}T00:00:00Z`).getUTCDay() !== 1) {
+        return { data: { ok: false, code: "wrong_week", error: "A scorecard week starts on a Monday." }, error: null };
+      }
+      return { data: ov, error: null };
+    }
     if (name === "scorecard_get") {
       const r = gets[args.p_scorecard_id];
       // Real scorecard_get raises 42501 for a missing OR unreadable scorecard (migration: "if not found or not (...) then raise ... 42501").
