@@ -15,6 +15,8 @@ const rpc = vi.hoisted(() => ({
   failNext: null,
   startArrival: null,
   startDeparture: null,
+  skewMs: 0, // server clock minus device clock
+  latencyMs: 0, // round trip of the arrival stamp
 }));
 
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: rpc.access }) }));
@@ -31,8 +33,13 @@ vi.mock("@/lib/overseerPortalApi", () => {
     newClientKey: () => "client-key-1",
     walkthroughItemsList: async () => { log("walkthroughItemsList"); return { ok: true, items: [{ id: "i1", label: "Smoke alarm", section: "safety", section_label: "Safety", sort: 1, photo_requirement: "required" }] }; },
     walkthroughStart: async (...a) => { log("walkthroughStart", a); return fail("walkthroughStart") || { ok: true, walkthrough: { id: "w1", arrival_at: rpc.startArrival, departure_at: rpc.startDeparture } }; },
-    stampArrival: async (...a) => { log("stampArrival", a); return fail("stampArrival") || { ok: true, arrival_at: new Date(Date.now()).toISOString() }; },
-    stampDeparture: async (...a) => { log("stampDeparture", a); return fail("stampDeparture") || { ok: true, departure_at: new Date(Date.now()).toISOString() }; },
+    stampArrival: async (...a) => {
+      log("stampArrival", a);
+      const sent = Date.now();
+      vi.setSystemTime(sent + rpc.latencyMs); // the answer reaches the phone latencyMs later; the server stamped at the midpoint
+      return fail("stampArrival") || { ok: true, arrival_at: new Date(sent + rpc.latencyMs / 2 + rpc.skewMs).toISOString() };
+    },
+    stampDeparture: async (...a) => { log("stampDeparture", a); return fail("stampDeparture") || { ok: true, departure_at: new Date(Date.now() + rpc.skewMs).toISOString() }; },
     saveAnswers: async (...a) => { log("saveAnswers", a); return { ok: true }; },
     submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
@@ -74,7 +81,7 @@ async function realVisitToVisitPhase(props) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(T0);
-  rpc.calls = []; rpc.access = { portal_open: true }; rpc.failNext = null; rpc.startArrival = null; rpc.startDeparture = null;
+  rpc.calls = []; rpc.access = { portal_open: true }; rpc.failNext = null; rpc.startArrival = null; rpc.startDeparture = null; rpc.skewMs = 0; rpc.latencyMs = 0;
   __mock.reset();
   window.localStorage.clear();
 });
@@ -337,6 +344,106 @@ describe("real visit: server stamps, reload and the portal lock", () => {
     await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
     expect(button(r.host, "Finish visit").disabled).toBe(false);
+    r.unmount();
+  });
+});
+
+describe("Submit only after the departure photo", () => {
+  it("Finish is disabled and nothing is sent until the departure photo is recorded", async () => {
+    const r = await realVisitToVisitPhase();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    await click(r.host, "Finish visit"); // a click on a disabled button must do nothing
+    await click(r.host, "Take departure photo");
+    expect(button(r.host, "Finish visit").disabled).toBe(true); // photo taken but not recorded yet
+    expect(names()).not.toContain("submitWalkthrough");
+    await click(r.host, "Record departure");
+    expect(button(r.host, "Finish visit").disabled).toBe(false);
+    await click(r.host, "Finish visit");
+    expect(names().indexOf("stampDeparture")).toBeLessThan(names().indexOf("submitWalkthrough"));
+    r.unmount();
+  });
+  it("no other screen has a submit: before check-out the only submit call site is Finish", async () => {
+    const r = await realVisitToVisitPhase();
+    for (let i = 0; i < 5; i++) {
+      expect(button(r.host, "Finish visit")).toBeUndefined();
+      expect(button(r.host, "Submit")).toBeUndefined();
+      await click(r.host, "Next step");
+    }
+    expect(names()).not.toContain("submitWalkthrough");
+    r.unmount();
+  });
+});
+
+describe("the displayed clock uses the server's time, not the phone's", () => {
+  it("phone clock 10 minutes AHEAD of the server: the clock starts at 0:00, not minus", async () => {
+    rpc.skewMs = -10 * 60000; // server = device - 10 min
+    const r = await realVisitToVisitPhase();
+    expect(text(byTid(r.host, "clock-face"))).toBe("0:00");
+    await advance(30);
+    expect(text(byTid(r.host, "clock-face"))).toBe("30:00");
+    r.unmount();
+  });
+  it("phone clock 90 seconds BEHIND the server: the clock starts at 0:00, not 1:30 early", async () => {
+    rpc.skewMs = 90000;
+    const r = await realVisitToVisitPhase();
+    expect(text(byTid(r.host, "clock-face"))).toBe("0:00");
+    await advance(10);
+    expect(text(byTid(r.host, "clock-face"))).toBe("10:00");
+    r.unmount();
+  });
+  it("a slow answer is split in half: 4 s round trip with the phone 60 s behind starts at 0:00 (2 s of latency is assumed each way)", async () => {
+    rpc.skewMs = 60000; rpc.latencyMs = 4000;
+    const r = await realVisitToVisitPhase();
+    // the stamp is 2 s before the answer arrived, so the clock reads 0:02 when the answer lands
+    expect(text(byTid(r.host, "clock-face"))).toBe("0:02");
+    r.unmount();
+  });
+  it("the whole visit under a skewed phone clock: step guides and the final time agree with the server", async () => {
+    rpc.skewMs = -10 * 60000;
+    const r = await realVisitToVisitPhase();
+    await advance(11);
+    expect(byTid(r.host, "step-card").dataset.state).toBe("over"); // 11 min on a 10 min guide, whatever the phone clock says
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await advance(39);
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(text(byTid(r.host, "checkout"))).toContain("Visit time: 50:00");
+    r.unmount();
+  });
+  it("a reload on the same phone keeps the measured offset", async () => {
+    rpc.skewMs = -10 * 60000;
+    let r = await realVisitToVisitPhase();
+    await advance(15);
+    r.unmount();
+    rpc.startArrival = new Date(T0 + rpc.skewMs).toISOString(); // the server's arrival time for the same walkthrough
+    r = await mount();
+    await flush();
+    expect(text(byTid(r.host, "clock-face"))).toBe("15:00");
+    r.unmount();
+  });
+});
+
+describe("the over-run threshold is the EXACT allowed minutes (360 / homes), not rounded", () => {
+  it("7 homes: allowed is 51.43, so the reason is needed past 56.43 minutes", async () => {
+    __mock.setHomeCount(7);
+    // 56.25 min is under the exact line 56.43 (but over 56.0, the line a rounded 51 would give): no reason
+    let r = await realVisitToVisitPhase();
+    await advance(56.25);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    expect(button(r.host, "Finish visit").disabled).toBe(false);
+    r.unmount();
+    // 57 min is over 56.43: reason needed. (Rounding the allowed time to 51 would make the line 56.0 and wrongly ask at 56.)
+    window.localStorage.clear(); document.body.innerHTML = ""; __mock.reset(); __mock.setHomeCount(7);
+    r = await realVisitToVisitPhase();
+    await advance(57);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    await act(async () => { r.host.querySelector('input[value="staff_shortage"]').click(); }); await flush();
+    await click(r.host, "Finish visit");
+    expect(visitCalls("visitSaveOverrunReason")[0].args.allowedMinutes).toBeCloseTo(360 / 7, 6); // exact, not 51
     r.unmount();
   });
 });

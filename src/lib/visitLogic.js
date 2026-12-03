@@ -58,6 +58,21 @@ export function toMs(iso) {
   return Number.isFinite(t) ? t : null;
 }
 
+/**
+ * Offset (server minus device, ms) measured when the arrival is saved. The server stamped the arrival somewhere between the moment the
+ * request left (sentMs) and the moment the answer came back (receivedMs), so the best estimate of "device time at the stamp" is the midpoint.
+ * Add the offset to Date.now() to read server time on this device. Any missing or non-finite input gives 0 (trust the device clock).
+ */
+export function clockOffsetMs({ serverMs, sentMs, receivedMs }) {
+  if (![serverMs, sentMs, receivedMs].every(Number.isFinite) || receivedMs < sentMs) return 0;
+  return serverMs - (sentMs + receivedMs) / 2;
+}
+
+/** Device clock reading corrected to server time. */
+export function serverNowMs(deviceMs, offsetMs = 0) {
+  return deviceMs + (Number.isFinite(offsetMs) ? offsetMs : 0);
+}
+
 /** "H:MM:SS" or "M:SS" for a clock face. */
 export function formatClock(minutes) {
   const secs = Math.max(0, Math.floor(Number(minutes || 0) * 60));

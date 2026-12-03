@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
+  allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
   nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, OVERRUN_REASONS, STEPS, WALKTHROUGH_STEP, sessionKey, saveSession, loadSession, clearSession,
 } from "@/lib/visitLogic";
 import { MOCK_HINTS } from "@/lib/visitApi";
@@ -149,4 +149,38 @@ describe("session keep (reload survival)", () => {
     expect(loadSession({ getItem: () => "{bad" }, k)).toBeNull();
   });
   it("keys differ per home", () => expect(sessionKey("a", false)).not.toBe(sessionKey("b", false)));
+});
+
+describe("threshold exactness: the limit is 360 / homes, only the guides are rounded", () => {
+  it("7 homes: not required at 56.4, required at 56.5 (the exact line is 56.4286); the guides use the rounded 51", () => {
+    const a = allowedMinutes(7);
+    expect(a).toBeCloseTo(51.4286, 4);
+    expect(reasonRequired(56.42, a)).toBe(false);
+    expect(reasonRequired(56.43, a)).toBe(true);
+    expect(stepGuides(a).reduce((s, x) => s + x, 0)).toBe(51);
+  });
+  it("never rounds the allowed time itself, for any home count 1 to 12", () => {
+    for (let n = 1; n <= 12; n++) expect(allowedMinutes(n)).toBe(360 / n);
+  });
+});
+
+describe("clock offset (server minus device)", () => {
+  it("server ahead / behind the phone", () => {
+    expect(clockOffsetMs({ serverMs: 10_000 + 90_000, sentMs: 10_000, receivedMs: 10_000 })).toBe(90_000);
+    expect(clockOffsetMs({ serverMs: 10_000 - 600_000, sentMs: 10_000, receivedMs: 10_000 })).toBe(-600_000);
+  });
+  it("uses the midpoint of the round trip", () => {
+    // sent at 0, answer received at 4000, server stamped 62000 on its own clock: midpoint 2000, offset 60000
+    expect(clockOffsetMs({ serverMs: 62_000, sentMs: 0, receivedMs: 4000 })).toBe(60_000);
+  });
+  it("bad or impossible input trusts the device clock (0)", () => {
+    expect(clockOffsetMs({ serverMs: null, sentMs: 0, receivedMs: 1 })).toBe(0);
+    expect(clockOffsetMs({ serverMs: 5, sentMs: 10, receivedMs: 1 })).toBe(0);
+    expect(clockOffsetMs({})).toBe(0);
+  });
+  it("serverNowMs adds the offset and ignores a bad one", () => {
+    expect(serverNowMs(1000, 500)).toBe(1500);
+    expect(serverNowMs(1000)).toBe(1000);
+    expect(serverNowMs(1000, NaN)).toBe(1000);
+  });
 });

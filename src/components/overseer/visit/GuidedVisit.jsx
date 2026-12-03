@@ -16,7 +16,7 @@ import {
 } from "@/lib/overseerWalkthroughLogic";
 import {
   STEPS, STEP_COUNT, allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired,
-  OVERRUN_REASONS, checkoutBlocker, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, sessionKey, saveSession, loadSession,
+  OVERRUN_REASONS, checkoutBlocker, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, sessionKey, saveSession, loadSession, clockOffsetMs, serverNowMs,
   clearSession,
 } from "@/lib/visitLogic";
 import {
@@ -58,7 +58,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [stepStarts, setStepStarts] = useState(saved.current?.stepStarts || []); // ms at which each step was entered
   const [arrivalMs, setArrivalMs] = useState(null);
   const [departureMs, setDepartureMs] = useState(null);
-  const [now, setNow] = useState(() => Date.now());
+  // Server minus device clock, measured when the arrival is saved (and kept for a reload on this phone). 0 = trust the device clock.
+  const offsetRef = useRef(isPractice ? 0 : Number(saved.current?.offsetMs) || 0);
+  const [now, setNow] = useState(() => serverNowMs(Date.now(), offsetRef.current));
   const [showHint, setShowHint] = useState(false);
   const [arrivalPhoto, setArrivalPhoto] = useState([]);
   const [departurePhoto, setDeparturePhoto] = useState([]);
@@ -101,7 +103,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const running = (phase === "visit" || phase === "checkout") && arrivalMs != null && departureMs == null;
   useEffect(() => {
     if (!running) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(serverNowMs(Date.now(), offsetRef.current)), 1000);
     return () => clearInterval(t);
   }, [running]);
   const elapsed = elapsedMinutes({ arrivalMs, departureMs, nowMs: now });
@@ -111,7 +113,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   const persist = useCallback((next) => {
     if (isPractice) return;
-    saveSession(storage(), skey, { clientKey, stepIndex, stepStarts, ...next });
+    saveSession(storage(), skey, { clientKey, stepIndex, stepStarts, offsetMs: offsetRef.current, ...next });
   }, [isPractice, skey, clientKey, stepIndex, stepStarts]);
 
   // ---- answers (autosave, real visits only) ----------------------------------------------------------------------------
@@ -140,7 +142,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   function enterVisit(arrMs, startsFromSaved) {
     setArrivalMs(arrMs);
     setStepStarts(startsFromSaved?.length ? startsFromSaved : [arrMs]);
-    setNow(Date.now());
+    setNow(serverNowMs(Date.now(), offsetRef.current));
     setPhase("visit");
   }
 
@@ -182,10 +184,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   async function arrive() {
     setBusy(true); setError("");
     if (isPractice) { setBusy(false); enterVisit(Date.now()); return; }
+    const sentMs = Date.now();
     const r = await stampArrival(wt.id, arrivalPhoto[0]);
+    const receivedMs = Date.now();
     setBusy(false);
     if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
     const ms = toMs(r.arrival_at);
+    // The displayed clock reads server time: a wrong phone clock must not start the visit at minus or plus minutes.
+    offsetRef.current = clockOffsetMs({ serverMs: ms, sentMs, receivedMs });
     setWt((w) => ({ ...w, arrival_at: r.arrival_at }));
     persist({ stepStarts: [ms] });
     enterVisit(ms);
@@ -203,7 +209,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         if (!r?.ok) throw new Error(r?.error || NOT_AVAILABLE);
       }
       const to = nextStepIndex(stepIndex);
-      const t = Date.now();
+      const t = serverNowMs(Date.now(), offsetRef.current);
       setShowHint(false);
       if (to == null) { setPhase("checkout"); persist({ stepIndex }); }
       else {
