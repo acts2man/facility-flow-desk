@@ -3,10 +3,12 @@
 //   One clock for the whole visit: arrival photo to departure photo. Travel is not counted.
 //   Allowed minutes = 360 / (the overseer's number of active main homes).
 //   Step times are GUIDES: amber when over, never a block. The clock never advances a step by itself.
-//   A reason is required ONLY when the whole visit is over allowed + 5 minutes, and it blocks only the final check-out screen.
+//   A reason is required ONLY when the SERVER says the visit is over (visit_get "over", live against server_now), the guide switch is on, and it is
+//   not a late check-out. It is saved BEFORE the departure is stamped and blocks only the departure step.
 
 export const TOTAL_MINUTES_PER_DAY = 360;
-// Grace used ONLY where there is no stored visit (the Practice home). A real visit carries its own grace, stored by the server.
+// Practice has no walkthrough, so no stored visit: it uses a fixed demo home count and grace. A real visit carries its own, stored by the server.
+export const PRACTICE_HOME_COUNT = 3;
 export const OVERRUN_GRACE_MINUTES = 5;
 
 /**
@@ -19,9 +21,9 @@ export const CLOSE_STEP_TASKS_ON_NEXT = false;
 export const STEPS = [
   { key: "greeting", label: "Greeting" },
   { key: "walkthrough", label: "Walkthrough" },
-  { key: "huddle", label: "Caregiver huddle" },
-  { key: "encourage_and_train", label: "Coach and train" }, // key set by Visit-DB; the on-screen label is still open (contract line 245 says coach, the V2 headline says encourage)
-  { key: "write_up", label: "Write it down and send" },
+  { key: "caregiver_huddle", label: "Caregiver huddle" },
+  { key: "encourage_and_train", label: "Encourage and train" }, // key and title from Visit-DB (changes list, item 3)
+  { key: "write_and_send", label: "Write it down and send" },
 ];
 export const STEP_COUNT = STEPS.length;
 export const WALKTHROUGH_STEP = 1; // zero-based index: the only step whose task is not closed by "Next step"
@@ -43,15 +45,30 @@ export function allowedMinutes(homeCount) {
 }
 
 /**
- * The stored visit row as the screen needs it, or null when it is missing or unusable (the screen then says "Loading" and demands no reason).
- * Accepts { visit_id, allowed_minutes, home_count, grace_minutes }. Allowed must be a positive number; grace a number of 0 or more.
+ * visit_get's visit object as the screen needs it, or null when it is missing or unusable (the screen then says "Loading" and demands no reason).
+ * Needs allowed_minutes > 0, grace_minutes >= 0, boolean enforce and boolean over; anything else is unusable (fails closed, visibly).
  */
 export function parseVisit(raw) {
   if (!raw || typeof raw !== "object") return null;
   const allowed = Number(raw.allowed_minutes), grace = Number(raw.grace_minutes);
   if (raw.allowed_minutes == null || raw.grace_minutes == null || !Number.isFinite(allowed) || allowed <= 0 || !Number.isFinite(grace) || grace < 0) return null;
+  if (typeof raw.enforce !== "boolean" || typeof raw.over !== "boolean") return null;
   const hc = Number(raw.home_count);
-  return { visitId: raw.visit_id ?? null, allowed, grace, homeCount: Number.isFinite(hc) ? hc : null };
+  const sn = raw.server_now ? new Date(raw.server_now).getTime() : NaN;
+  return {
+    visitId: raw.id ?? null, allowed, grace, homeCount: Number.isFinite(hc) ? hc : null,
+    enforce: raw.enforce, over: raw.over, closed: raw.closed === true, noCheckout: raw.no_checkout === true,
+    lateCheckout: raw.late_checkout === true, minutesReliable: raw.minutes_reliable !== false, reasonCode: raw.reason_code ?? null,
+    serverNowMs: Number.isFinite(sn) ? sn : null,
+  };
+}
+
+/**
+ * Is a reason needed before the departure is stamped? The SERVER decides: over (live against server_now), guide switch on, and not a later-day
+ * check-out (the database sets forgot_to_check_out itself and asks for no reason). No minutes are calculated here.
+ */
+export function reasonNeeded(visit) {
+  return !!visit && visit.enforce === true && visit.over === true && !visit.noCheckout;
 }
 
 /** Step guide minutes (5 whole numbers) for an allowed time. 120 and 90 use the locked tables; others scale proportionally, rounded, remainder to the last step. */
@@ -106,7 +123,7 @@ export function formatClock(minutes) {
   return `${h > 0 ? `${h}:` : ""}${mm}:${String(s).padStart(2, "0")}`;
 }
 
-/** Whole-visit state for colouring: 'ok' | 'over' (past allowed) | 'overrun' (past allowed + 5, a reason will be needed). Never blocks. */
+/** Whole-visit state for COLOURING only: 'ok' | 'over' (past allowed) | 'overrun' (past allowed + grace). Never blocks and never decides a reason. */
 export function visitState(elapsed, allowed, grace = OVERRUN_GRACE_MINUTES) {
   if (allowed == null) return "ok";
   if (elapsed > allowed + grace) return "overrun";
@@ -120,7 +137,7 @@ export function stepState(stepElapsedMin, guideMin) {
   return stepElapsedMin > guideMin ? "over" : "ok";
 }
 
-/** The ONE rule for needing a reason: the whole visit is over allowed + 5 minutes. Exactly allowed + 5 is not over. */
+/** Practice only: over allowed + grace, calculated here because Practice has no stored visit. A real visit uses reasonNeeded(). */
 export function reasonRequired(elapsed, allowed, grace = OVERRUN_GRACE_MINUTES) {
   if (allowed == null) return false;
   return elapsed > allowed + grace;
@@ -128,7 +145,7 @@ export function reasonRequired(elapsed, allowed, grace = OVERRUN_GRACE_MINUTES) 
 
 export const OVERRUN_REASONS = [
   { value: "licensing_visit", label: "Licensing visit" },
-  { value: "resident_emergency", label: "Resident emergency or AWOL" },
+  { value: "resident_emergency_awol", label: "Resident emergency or AWOL" }, // code from Visit-DB
   { value: "staff_shortage", label: "Staff shortage" },
   { value: "other", label: "Other" },
 ];
@@ -140,12 +157,14 @@ export function reasonComplete(reason) {
   return true;
 }
 
-/** What stops the final check-out (Finish) button, or null. Only the over-run reason can; step times never do. */
-export function checkoutBlocker({ elapsed, allowed, grace = OVERRUN_GRACE_MINUTES, reason }) {
-  if (reasonRequired(elapsed, allowed, grace) && !reasonComplete(reason)) {
-    return "This visit went over your allowed time. Pick a reason before you finish.";
-  }
+/** What stops the departure step, or null: a reason is needed and not complete. Step times never block anything. */
+export function reasonBlocker(needed, reason) {
+  if (needed && !reasonComplete(reason)) return "This visit went over your allowed time. Pick a reason before you check out.";
   return null;
+}
+/** Practice only (no stored visit): the same blocker, with the needed-test calculated locally. */
+export function checkoutBlocker({ elapsed, allowed, grace = OVERRUN_GRACE_MINUTES, reason }) {
+  return reasonBlocker(reasonRequired(elapsed, allowed, grace), reason);
 }
 
 /**
@@ -161,10 +180,10 @@ export function nextStepIndex(stepIndex) {
   return stepIndex >= 0 && stepIndex < STEP_COUNT - 1 ? stepIndex + 1 : null;
 }
 
-/** Hint text for a step from the hints rows [{ step, text }] (step is 1-based, as the contract numbers them), or "". */
-export function hintFor(hints, stepIndex) {
-  const row = (hints || []).find((h) => Number(h.step) === stepIndex + 1);
-  return row && row.text ? String(row.text) : "";
+/** Tip text for a step from visit_steps_get rows [{ step_no, key, title, hint_text, sort }] (step_no is 1-based), or "". */
+export function hintFor(steps, stepIndex) {
+  const row = (steps || []).find((h) => Number(h.step_no) === stepIndex + 1);
+  return row && row.hint_text ? String(row.hint_text) : "";
 }
 
 /** Display text for a minutes value: whole minutes, never "72.0". */

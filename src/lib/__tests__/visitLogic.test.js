@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
-  allowedMinutes, parseVisit, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
+  allowedMinutes, parseVisit, reasonNeeded, reasonBlocker, PRACTICE_HOME_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
   nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, OVERRUN_REASONS, STEPS, WALKTHROUGH_STEP, sessionKey, saveSession, loadSession, clearSession,
 } from "@/lib/visitLogic";
-import { MOCK_HINTS } from "@/lib/visitApi";
+import { MOCK_STEPS } from "@/lib/visitApi";
 
 describe("allowedMinutes = 360 / active main homes", () => {
   it("1..6 homes", () => {
@@ -91,16 +91,18 @@ describe("over-run: a reason only when the WHOLE visit is over allowed + 5", () 
     expect(stepState(99, undefined)).toBe("ok"); // no guide -> never amber
   });
   it("picker has exactly the four locked options", () => {
-    expect(OVERRUN_REASONS.map((r) => r.value)).toEqual(["licensing_visit", "resident_emergency", "staff_shortage", "other"]);
+    expect(OVERRUN_REASONS.map((r) => r.value)).toEqual(["licensing_visit", "resident_emergency_awol", "staff_shortage", "other"]);
     expect(OVERRUN_REASONS.map((r) => r.label)).toEqual(["Licensing visit", "Resident emergency or AWOL", "Staff shortage", "Other"]);
   });
   it("reasonComplete: a pick is enough, except Other which needs typed text", () => {
     expect(reasonComplete(null)).toBe(false);
     expect(reasonComplete({ value: "", text: "x" })).toBe(false);
     expect(reasonComplete({ value: "bogus", text: "x" })).toBe(false);
-    for (const v of ["licensing_visit", "resident_emergency", "staff_shortage"]) expect(reasonComplete({ value: v, text: "" }), v).toBe(true);
+    for (const v of ["licensing_visit", "resident_emergency_awol", "staff_shortage"]) expect(reasonComplete({ value: v, text: "" }), v).toBe(true);
     expect(reasonComplete({ value: "other", text: "" })).toBe(false);
     expect(reasonComplete({ value: "other", text: "   " })).toBe(false);
+    expect(reasonComplete({ value: "other", text: "\u00a0\u00a0" })).toBe(false); // a non-breaking space counts as blank, as in the database
+    expect(reasonComplete({ value: "other", text: "\t\n" })).toBe(false);
     expect(reasonComplete({ value: "other", text: "water leak" })).toBe(true);
   });
   it("checkoutBlocker: only the over-run can block; under the limit nothing does, whatever the steps did", () => {
@@ -123,22 +125,26 @@ describe("Next step", () => {
     expect(nextStepIndex(-1)).toBeNull();
   });
   it("step keys match Visit-DB's: step 4 is encourage_and_train", () => {
-    expect(STEPS.map((s) => s.key)).toEqual(["greeting", "walkthrough", "huddle", "encourage_and_train", "write_up"]);
+    expect(STEPS.map((s) => s.key)).toEqual(["greeting", "walkthrough", "caregiver_huddle", "encourage_and_train", "write_and_send"]);
+  });
+  it("the steps' keys and titles equal the rows visit_steps_get returns", () => {
+    expect(STEPS.map((s) => [s.key, s.label])).toEqual(MOCK_STEPS.map((r) => [r.key, r.title]));
   });
   it("the five steps are the locked ones, in order", () => {
-    expect(STEPS.map((s) => s.label)).toEqual(["Greeting", "Walkthrough", "Caregiver huddle", "Coach and train", "Write it down and send"]);
+    expect(STEPS.map((s) => s.label)).toEqual(["Greeting", "Walkthrough", "Caregiver huddle", "Encourage and train", "Write it down and send"]);
   });
 });
 
 describe("hints and labels", () => {
-  it("hints are looked up by 1-based step", () => {
-    expect(hintFor(MOCK_HINTS, 0)).toBe(MOCK_HINTS[0].text);
-    expect(hintFor(MOCK_HINTS, 4)).toBe(MOCK_HINTS[4].text);
-    expect(hintFor(MOCK_HINTS, 5)).toBe("");
+  it("tips are looked up by 1-based step_no in the rows visit_steps_get returns", () => {
+    expect(hintFor(MOCK_STEPS, 0)).toBe(MOCK_STEPS[0].hint_text);
+    expect(hintFor(MOCK_STEPS, 4)).toBe(MOCK_STEPS[4].hint_text);
+    expect(hintFor(MOCK_STEPS, 5)).toBe("");
     expect(hintFor(null, 0)).toBe("");
+    expect(hintFor([{ step_no: 1, hint_text: "" }], 0)).toBe("");
   });
-  it("step 4 hint says 'your allowed time' and carries no hard-coded minutes", () => {
-    const t = hintFor(MOCK_HINTS, 3);
+  it("step 4 tip says 'your allowed time' and carries no hard-coded minutes", () => {
+    const t = hintFor(MOCK_STEPS, 3);
     expect(t).toMatch(/your allowed time/i);
     expect(t).not.toMatch(/\d/);
   });
@@ -192,25 +198,51 @@ describe("clock offset (server minus device)", () => {
   });
 });
 
-describe("parseVisit: the stored visit row", () => {
-  const row = { visit_id: "v1", allowed_minutes: 120, home_count: 3, grace_minutes: 5 };
-  it("reads allowed, home count and grace as stored", () => {
-    expect(parseVisit(row)).toEqual({ visitId: "v1", allowed: 120, grace: 5, homeCount: 3 });
-    expect(parseVisit({ ...row, allowed_minutes: 51.4286, grace_minutes: 10 })).toEqual({ visitId: "v1", allowed: 51.4286, grace: 10, homeCount: 3 });
+describe("parseVisit: visit_get's visit object", () => {
+  const row = { id: "v1", allowed_minutes: 120, home_count: 3, grace_minutes: 5, enforce: true, over: false, closed: false, no_checkout: false, late_checkout: false, minutes_reliable: true, reason_code: null, server_now: "2026-12-07T17:30:00Z" };
+  it("reads allowed, home count, grace, enforce, over and server_now as the server gives them", () => {
+    expect(parseVisit(row)).toEqual({
+      visitId: "v1", allowed: 120, grace: 5, homeCount: 3, enforce: true, over: false, closed: false, noCheckout: false, lateCheckout: false,
+      minutesReliable: true, reasonCode: null, serverNowMs: Date.UTC(2026, 11, 7, 17, 30, 0),
+    });
+    expect(parseVisit({ ...row, allowed_minutes: 51.4286, grace_minutes: 10 })).toMatchObject({ allowed: 51.4286, grace: 10 });
+    expect(parseVisit({ ...row, allowed_minutes: "90", over: true, no_checkout: true })).toMatchObject({ allowed: 90, over: true, noCheckout: true });
   });
   it("a missing or unusable row is null, so the screen says Loading and demands no reason", () => {
-    for (const bad of [null, undefined, "x", {}, { ...row, allowed_minutes: null }, { ...row, allowed_minutes: 0 }, { ...row, allowed_minutes: "abc" }, { ...row, grace_minutes: null }, { ...row, grace_minutes: -1 }]) {
+    for (const bad of [null, undefined, "x", {}, { ...row, allowed_minutes: null }, { ...row, allowed_minutes: 0 }, { ...row, allowed_minutes: "abc" }, { ...row, grace_minutes: null },
+      { ...row, grace_minutes: -1 }, { ...row, enforce: undefined }, { ...row, enforce: "true" }, { ...row, over: null }, { ...row, over: "false" }]) {
       expect(parseVisit(bad), JSON.stringify(bad)).toBeNull();
     }
   });
   it("a grace of 0 is a real value (no grace), not missing", () => {
     expect(parseVisit({ ...row, grace_minutes: 0 }).grace).toBe(0);
   });
-  it("the over-run rule uses the stored grace", () => {
-    expect(reasonRequired(130, 120, 10)).toBe(false);
-    expect(reasonRequired(130.01, 120, 10)).toBe(true);
-    expect(checkoutBlocker({ elapsed: 130.01, allowed: 120, grace: 10, reason: null })).toMatch(/Pick a reason/);
-    expect(checkoutBlocker({ elapsed: 130, allowed: 120, grace: 10, reason: null })).toBeNull();
+  it("a missing server_now is allowed (null); the clock then keeps its offset", () => {
+    expect(parseVisit({ ...row, server_now: undefined }).serverNowMs).toBeNull();
+  });
+});
+
+describe("reasonNeeded: the SERVER decides (no minutes are calculated here)", () => {
+  const v = (o) => ({ enforce: true, over: true, noCheckout: false, ...o });
+  it("needed only when over, the guide switch is on, and it is not a later-day check-out", () => {
+    expect(reasonNeeded(v({}))).toBe(true);
+    expect(reasonNeeded(v({ over: false }))).toBe(false);
+    expect(reasonNeeded(v({ enforce: false }))).toBe(false); // nothing blocks when the switch is off
+    expect(reasonNeeded(v({ noCheckout: true }))).toBe(false); // the database sets forgot_to_check_out itself
+  });
+  it("no visit loaded: never needed (Loading demands nothing)", () => {
+    expect(reasonNeeded(null)).toBe(false);
+    expect(reasonNeeded(undefined)).toBe(false);
+  });
+  it("reasonBlocker: blocks only when needed and the reason is incomplete", () => {
+    expect(reasonBlocker(false, null)).toBeNull();
+    expect(reasonBlocker(true, null)).toMatch(/Pick a reason before you check out/);
+    expect(reasonBlocker(true, { value: "staff_shortage", text: "" })).toBeNull();
+    expect(reasonBlocker(true, { value: "other", text: " " })).toMatch(/Pick a reason/);
+  });
+  it("Practice uses a fixed demo home count of 3 (120 minutes), grace 5", () => {
+    expect(PRACTICE_HOME_COUNT).toBe(3);
+    expect(allowedMinutes(PRACTICE_HOME_COUNT)).toBe(120);
   });
 });
 

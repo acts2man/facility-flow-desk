@@ -15,12 +15,12 @@ import {
   submitSummary, NOT_AVAILABLE,
 } from "@/lib/overseerWalkthroughLogic";
 import {
-  STEPS, STEP_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, parseVisit, allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired,
-  OVERRUN_REASONS, checkoutBlocker, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, sessionKey, saveSession, loadSession, clockOffsetMs, serverNowMs,
-  clearSession,
+  STEPS, STEP_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, PRACTICE_HOME_COUNT, parseVisit, reasonNeeded, reasonBlocker, allowedMinutes, stepGuides,
+  elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired, OVERRUN_REASONS, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel,
+  sessionKey, saveSession, loadSession, clockOffsetMs, serverNowMs, clearSession,
 } from "@/lib/visitLogic";
 import {
-  visitMyHomes, visitHints, visitStart, visitStepMark, visitCloseStepTask, visitCloseWalkthroughTask, visitSaveOverrunReason,
+  visitGet, visitStepsGet, visitStepMark, visitSetOverReason, visitCloseStepTask, visitCloseWalkthroughTask,
 } from "@/lib/visitApi";
 
 const SAVE_DELAY_MS = 800;
@@ -48,10 +48,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [phase, setPhase] = useState("loading"); // loading | start | arrival | visit | checkout | done
   const [loadError, setLoadError] = useState("");
   const [items, setItems] = useState(null);
-  const [hints, setHints] = useState([]);
-  const [homeCount, setHomeCount] = useState(null); // Practice only: a real visit reads its allowed time from the stored visit
+  const [stepRows, setStepRows] = useState([]); // visit_steps_get: tip texts
   const [wt, setWt] = useState(null);
-  const [visit, setVisit] = useState(null); // the stored visit row: { visitId, allowed, grace, homeCount }, or null until it has loaded
+  const [visit, setVisit] = useState(null); // visit_get's visit (parseVisit), or null until it has loaded. Kept when a later refresh fails.
+  const visitRef = useRef(null);
   const [visitLoad, setVisitLoad] = useState("idle"); // idle | loading | ok | failed
   const [stepNote, setStepNote] = useState("");
   const [answers, setAnswers] = useState({});
@@ -63,7 +63,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   // Server minus device clock, measured when the arrival is saved (and kept for a reload on this phone). 0 = trust the device clock.
   const offsetRef = useRef(isPractice ? 0 : Number(saved.current?.offsetMs) || 0);
   const [now, setNow] = useState(() => serverNowMs(Date.now(), offsetRef.current));
-  const [showHint, setShowHint] = useState(false);
+  const [tipOpen, setTipOpen] = useState(false);
   const [arrivalPhoto, setArrivalPhoto] = useState([]);
   const [departurePhoto, setDeparturePhoto] = useState([]);
   const [reason, setReason] = useState({ value: "", text: "" });
@@ -74,16 +74,16 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const timer = useRef(null);
   const dirty = useRef({});
   const submitting = useRef(false);
-  const reasonSaved = useRef(false);
+  const reasonSavedKey = useRef(null);
+  const startedSteps = useRef(new Set());
 
-  // ---- load: items, hints, and (Practice only) the home count (readers only, safe in practice) ------------------------------------------------
+  // ---- load: items and the five steps' tip texts (readers only, safe in practice) ----------------------------------------------------------
   useEffect(() => {
     let live = true;
     (async () => {
-      const [it, hi, ho] = await Promise.all([walkthroughItemsList(), visitHints(), isPractice ? visitMyHomes() : Promise.resolve(null)]);
+      const [it, st] = await Promise.all([walkthroughItemsList(), visitStepsGet()]);
       if (!live) return;
-      if (hi?.ok) setHints(hi.hints || []);
-      if (isPractice) setHomeCount(ho?.ok ? ho.count : null); // a real visit takes its allowed time from the stored visit, never from a home count read here
+      if (st?.ok) setStepRows(st.steps || []);
       if (it?.ok) {
         // Practice stores no photo, so a "photo required" item must not trap the practice visit.
         setItems((it.items || []).map((i) => (isPractice && i.photo_requirement === "required" ? { ...i, photo_requirement: "optional" } : i)));
@@ -96,8 +96,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }, [isPractice]);
 
   // Real visit: allowed minutes, home count and grace come from the server's stored visit, never from a calculation here.
-  // Practice has no stored visit, so it alone uses the home count it read.
-  const allowed = useMemo(() => (isPractice ? allowedMinutes(homeCount) : visit ? visit.allowed : null), [isPractice, homeCount, visit]);
+  // Practice has no walkthrough and so no stored visit: it alone uses a fixed demo home count.
+  const allowed = useMemo(() => (isPractice ? allowedMinutes(PRACTICE_HOME_COUNT) : visit ? visit.allowed : null), [isPractice, visit]);
   const grace = isPractice ? OVERRUN_GRACE_MINUTES : visit ? visit.grace : OVERRUN_GRACE_MINUTES;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
   const sections = useMemo(() => groupSections(items), [items]);
@@ -151,13 +151,21 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setPhase("visit");
   }
 
-  // Reads the stored visit (allowed minutes, home count, grace). Until it has loaded the screen says "Loading" and demands no reason.
+  // Reads the visit (visit_get): allowed minutes, home count, grace, the server's live "over" and server_now. Until it has loaded the screen says
+  // "Loading" and demands no reason. A failed refresh keeps the last good answer. server_now also corrects the displayed clock.
   async function loadVisit(walkthroughId) {
     if (isPractice || !walkthroughId) return null;
-    setVisitLoad("loading");
-    const r = await visitStart({ walkthroughId });
-    const v = r?.ok ? parseVisit(r.visit) : null;
-    setVisit(v); setVisitLoad(v ? "ok" : "failed");
+    if (!visitRef.current) setVisitLoad("loading");
+    const sentMs = Date.now();
+    const r = await visitGet({ walkthroughId });
+    const receivedMs = Date.now();
+    const v = r?.ok && !r.practice ? parseVisit(r.visit) : null;
+    if (!v) { if (!visitRef.current) setVisitLoad("failed"); return null; }
+    if (v.serverNowMs != null) {
+      offsetRef.current = clockOffsetMs({ serverMs: v.serverNowMs, sentMs, receivedMs });
+      setNow(serverNowMs(Date.now(), offsetRef.current));
+    }
+    visitRef.current = v; setVisit(v); setVisitLoad("ok");
     return v;
   }
 
@@ -210,73 +218,104 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   // retry and no queue: if there is no signal the step still advances and a small note says the time was not saved.
   async function nextStep() {
     if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setStepNote("");
     try {
       if (CLOSE_STEP_TASKS_ON_NEXT && !isPractice && nextStepClosesTask(stepIndex)) {
         // Dormant until the step tasks exist (contract V3, after 12/7): closes that step's task, except the walkthrough step.
-        const v = visit || (await loadVisit(wt.id));
+        const v = visitRef.current || (await loadVisit(wt.id));
         if (!v) throw new Error(NOT_AVAILABLE);
         const r = await visitCloseStepTask({ visitId: v.visitId, step: stepIndex + 1 });
         if (!r?.ok) throw new Error(r?.error || NOT_AVAILABLE);
       }
       const to = nextStepIndex(stepIndex);
       const t = serverNowMs(Date.now(), offsetRef.current);
-      setShowHint(false);
+      markStep("end", stepIndex + 1); // the next step's "start" is sent by the effect below once the step has changed
       if (to == null) { setPhase("checkout"); persist({ stepIndex }); }
       else {
         const starts = [...stepStarts]; starts[to] = t;
         setStepIndex(to); setStepStarts(starts); persist({ stepIndex: to, stepStarts: starts });
       }
-      if (!CLOSE_STEP_TASKS_ON_NEXT) markStepTime(stepIndex + 1);
     } catch (e) {
       setError(`${e.message || NOT_AVAILABLE} The step was not closed. Try again.`);
     } finally { setBusy(false); }
   }
 
-  // Fire and forget: never awaited by Next step, so it can never hold her on a step.
-  function markStepTime(step) {
-    if (isPractice) return;
-    if (!visit) { setStepNote("Step time not saved (the visit has not loaded). The visit total is not affected."); return; }
-    visitStepMark({ visitId: visit.visitId, step, phoneTimeMs: Date.now() })
-      .then((r) => { if (r?.ok) setStepNote(""); else setStepNote("Step time not saved (no signal). The visit total is not affected."); })
-      .catch(() => setStepNote("Step time not saved (no signal). The visit total is not affected."));
+  // Fire and forget: never awaited by Next step, so it can never hold her on a step. A failure only sets a small note (it is cleared by the next tap).
+  function markStep(action, stepNo) {
+    if (isPractice || !wt?.id) return Promise.resolve();
+    const note = "Step time not saved (no signal). The visit total is not affected.";
+    return visitStepMark({ walkthroughId: wt.id, stepNo, action, clientTimeMs: Date.now() })
+      .then((r) => { if (!r?.ok) setStepNote(note); })
+      .catch(() => setStepNote(note));
   }
+  // Each step's start is saved once, when she is on it (also after a reload; the database keeps the first stamp).
+  useEffect(() => {
+    if (isPractice || phase !== "visit" || !wt?.id) return;
+    const n = stepIndex + 1;
+    if (startedSteps.current.has(n)) return;
+    startedSteps.current.add(n);
+    markStep("start", n);
+  }, [phase, stepIndex, wt?.id, isPractice]);
+
+  // The tip opens by itself at the start of each step (when the step has a text); "Show tip" opens it again.
+  useEffect(() => {
+    if (phase === "visit" && hintFor(stepRows, stepIndex)) setTipOpen(true);
+  }, [phase, stepIndex, stepRows]);
+
+  // On the check-out screen the visit is read again (the server's live "over" and server_now), then every 30 seconds until the departure is recorded.
+  useEffect(() => {
+    if (isPractice || phase !== "checkout" || departureMs != null || !wt?.id) return undefined;
+    loadVisit(wt.id);
+    const t = setInterval(() => loadVisit(wt.id), 30000);
+    return () => clearInterval(t);
+  }, [phase, departureMs, wt?.id, isPractice]);
 
   // ---- check-out -----------------------------------------------------------------------------------------------------
+  // Real visit: (1) save the answers, (2) read the visit again: the SERVER says whether the visit is over and a reason is needed, (3) if so, save the
+  // reason BEFORE the departure is stamped, (4) stamp. If the database still refuses the stamp, its message is shown unchanged.
   async function depart() {
+    if (busy) return;
     setBusy(true); setError("");
-    if (isPractice) { setBusy(false); setDepartureMs(Date.now()); return; }
-    if (!(await flush(wt.id))) { setBusy(false); setError("Your answers could not be saved yet. Check your signal and try again."); return; }
-    const r = await stampDeparture(wt.id, departurePhoto[0]);
-    setBusy(false);
-    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-    setWt((w) => ({ ...w, departure_at: r.departure_at }));
-    setDepartureMs(toMs(r.departure_at));
+    try {
+      if (isPractice) { setDepartureMs(Date.now()); return; }
+      if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); return; }
+      const v = await loadVisit(wt.id);
+      if (!v) { setError("Could not check your time. Check your signal and tap again."); return; }
+      if (reasonNeeded(v)) {
+        const msg = reasonBlocker(true, reason);
+        if (msg) { setError(msg); return; }
+        const text = reason.text.trim();
+        const key = `${reason.value}|${text}`;
+        if (reasonSavedKey.current !== key) {
+          const rr = await visitSetOverReason({ walkthroughId: wt.id, reasonCode: reason.value, reasonText: text || null });
+          if (!rr?.ok) { setError(rr?.error || NOT_AVAILABLE); return; }
+          reasonSavedKey.current = key;
+        }
+      }
+      const r = await stampDeparture(wt.id, departurePhoto[0]);
+      if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); loadVisit(wt.id); return; }
+      setWt((w) => ({ ...w, departure_at: r.departure_at }));
+      setDepartureMs(toMs(r.departure_at));
+    } finally { setBusy(false); }
   }
 
-  const needReason = reasonRequired(elapsed, allowed, grace);
-  const finishBlocker = checkoutBlocker({ elapsed, allowed, grace, reason });
-  // A real visit whose stored row has not loaded cannot say whether it ran over, so Finish waits (no reason is asked for meanwhile).
-  const visitPending = !isPractice && !visit;
+  // Real visit: the server's answer. Practice has no stored visit, so it alone calculates it here.
+  const needReason = departureMs == null && (isPractice ? reasonRequired(elapsed, allowed, grace) : reasonNeeded(visit));
+  const departBlocker = reasonBlocker(needReason, reason);
+  const lateNotice = !isPractice && !!visit?.noCheckout && departureMs == null;
 
   async function finish() {
-    if (submitting.current || gate.locked || finishBlocker || blocker || departureMs == null || visitPending) return;
+    if (submitting.current || gate.locked || blocker || departureMs == null) return;
     submitting.current = true;
     setBusy(true); setError("");
     try {
       if (isPractice) { setResult({ ok: true, practice: true, tasks_created: 0, urgent_alerts: 0 }); setPhase("done"); return; }
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); return; }
-      if (needReason && !reasonSaved.current) {
-        // needReason is true only with a loaded visit (allowed comes from it), so visit is set here.
-        const rr = await visitSaveOverrunReason({ visitId: visit.visitId, reason: reason.value, text: reason.text.trim(), elapsedMinutes: elapsed, allowedMinutes: allowed, graceMinutes: grace });
-        if (!rr?.ok) { setError(rr?.error || NOT_AVAILABLE); return; }
-        reasonSaved.current = true;
-      }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
       // Dormant (contract V3, after 12/7): the walkthrough step's task closes only now, because the walkthrough is submitted.
-      if (CLOSE_STEP_TASKS_ON_NEXT && visit) {
-        const c = await visitCloseWalkthroughTask({ visitId: visit.visitId });
+      if (CLOSE_STEP_TASKS_ON_NEXT && visitRef.current) {
+        const c = await visitCloseWalkthroughTask({ visitId: visitRef.current.visitId });
         if (!c?.ok) setError(`The walkthrough was sent, but its task could not be closed: ${c?.error || NOT_AVAILABLE}`);
       }
       clearSession(storage(), skey);
@@ -315,7 +354,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           : !isPractice ? <div data-testid="allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></div>
           : <div data-testid="allowed">No allowed time shown (home count not available)</div>}
         {vState === "over" && <div className="font-semibold">Over your allowed time</div>}
-        {vState === "overrun" && <div className="font-semibold">Over by more than {minutesLabel(grace)}: a reason is needed at check-out</div>}
+        {vState === "overrun" && <div className="font-semibold">Over by more than {minutesLabel(grace)}. You may be asked for a reason at check-out.</div>}
         {departureMs != null && <div>Clock stopped at your departure photo</div>}
       </div>
     </div>
@@ -326,6 +365,11 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}</div>
       {clockFace}
+      {lateNotice && (
+        <p data-testid="late-checkout-notice" className="rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900">
+          This visit was not checked out on the day it started. Check out now. The minutes for this visit will be marked not reliable, and you do not need to give a reason.
+        </p>
+      )}
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
 
       {phase === "start" && (
@@ -369,17 +413,20 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           <div data-testid="step-card" data-state={sState} className={`rounded-lg border-2 p-3 space-y-2 ${sState === "over" ? STATE_CLASS.over : "border-slate-200"}`}>
             <div className="flex items-center justify-between">
               <h3 className="font-semibold" data-testid="step-title">Step {stepIndex + 1} of {STEP_COUNT}: {STEPS[stepIndex].label}</h3>
-              <Button type="button" variant="outline" size="sm" aria-expanded={showHint} onClick={() => setShowHint((v) => !v)}>
-                <Lightbulb className="h-4 w-4 mr-1" /> Hint
-              </Button>
+              {!tipOpen && hintFor(stepRows, stepIndex) && (
+                <button type="button" className="flex items-center text-sm underline" onClick={() => setTipOpen(true)}>
+                  <Lightbulb className="h-4 w-4 mr-1" /> Show tip
+                </button>
+              )}
             </div>
             <p className="text-xs" data-testid="step-time">
               {guides ? `Guide: ${guides[stepIndex]} min. ` : ""}On this step: {formatClock(stepElapsed)}
               {sState === "over" ? " (over the guide; keep going if you need to)" : ""}
             </p>
-            {showHint && (
-              <div role="dialog" aria-label="Hint" data-testid="hint" className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">
-                {hintFor(hints, stepIndex) || "No hint for this step."}
+            {tipOpen && hintFor(stepRows, stepIndex) && (
+              <div role="dialog" aria-label="Tip" data-testid="hint" className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900 space-y-2">
+                <p>{hintFor(stepRows, stepIndex)}</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => setTipOpen(false)}>Got it</Button>
               </div>
             )}
           </div>
@@ -432,12 +479,12 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {departureMs != null ? (
             <p className="text-sm text-green-700">Departure recorded. Visit time: {formatClock(elapsed)}{allowed != null ? ` of ${minutesLabel(allowed)} allowed` : ""}.</p>
           ) : isPractice ? (
-            <Button onClick={depart} disabled={busy}>Stop practice clock (no photo is stored)</Button>
+            <Button onClick={depart} disabled={busy || !!departBlocker}>Stop practice clock (no photo is stored)</Button>
           ) : (
             <>
               <p className="text-sm">Take a photo as you leave. Your clock stops when it is recorded.</p>
               <PhotoCapture walkthroughId={wt?.id} paths={departurePhoto} onChange={setDeparturePhoto} multiple={false} label="Take departure photo" />
-              <Button onClick={depart} disabled={busy || !departurePhoto.length}>{busy ? "Saving..." : "Record departure"}</Button>
+              <Button onClick={depart} disabled={busy || !departurePhoto.length || !!departBlocker}>{busy ? "Saving..." : "Record departure"}</Button>
             </>
           )}
 
@@ -460,10 +507,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           )}
 
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
-          {finishBlocker && <p data-testid="finish-blocker" className="text-sm text-red-700">{finishBlocker}</p>}
+          {departBlocker && <p data-testid="depart-blocker" className="text-sm text-red-700">{departBlocker}</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          {visitPending && <p data-testid="visit-loading" className="text-sm text-muted-foreground">Loading allowed time... <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
-          <Button onClick={finish} disabled={busy || departureMs == null || !!finishBlocker || !!blocker || gate.locked || visitPending} className="w-full h-12">
+          {!isPractice && !visit && departureMs == null && <p data-testid="visit-loading" className="text-sm text-muted-foreground">Loading allowed time... <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
+          <Button onClick={finish} disabled={busy || departureMs == null || !!blocker || gate.locked} className="w-full h-12">
             {busy ? "Sending..." : "Finish visit"}
           </Button>
         </div>

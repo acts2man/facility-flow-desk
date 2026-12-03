@@ -17,6 +17,8 @@ const rpc = vi.hoisted(() => ({
   startDeparture: null,
   skewMs: 0, // server clock minus device clock
   latencyMs: 0, // round trip of the arrival stamp
+  reasonCallsAtStamp: null,
+  failMessage: null, // the error text the next failing call returns
 }));
 
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: rpc.access }) }));
@@ -28,25 +30,44 @@ vi.mock("@/components/overseer/WalkthroughItemRow", () => ({
 }));
 vi.mock("@/lib/overseerPortalApi", () => {
   const log = (name, args) => rpc.calls.push({ name, args });
-  const fail = (name) => (rpc.failNext === name ? (rpc.failNext = null, { ok: false, error: "Not available yet." }) : null);
+  const fail = (name) => { if (rpc.failNext !== name) return null; const error = rpc.failMessage || "Not available yet."; rpc.failNext = null; rpc.failMessage = null; return { ok: false, error }; };
   return {
     newClientKey: () => "client-key-1",
     walkthroughItemsList: async () => { log("walkthroughItemsList"); return { ok: true, items: [{ id: "i1", label: "Smoke alarm", section: "safety", section_label: "Safety", sort: 1, photo_requirement: "required" }] }; },
-    walkthroughStart: async (...a) => { log("walkthroughStart", a); return fail("walkthroughStart") || { ok: true, walkthrough: { id: "w1", arrival_at: rpc.startArrival, departure_at: rpc.startDeparture } }; },
+    walkthroughStart: async (...a) => {
+      log("walkthroughStart", a);
+      __mock.setSkewMs(rpc.skewMs);
+      if (rpc.startArrival) __mock.onArrival(Date.parse(rpc.startArrival)); // the visit row was created by the arrival stamp of the earlier session
+      return fail("walkthroughStart") || { ok: true, walkthrough: { id: "w1", arrival_at: rpc.startArrival, departure_at: rpc.startDeparture } };
+    },
     stampArrival: async (...a) => {
       log("stampArrival", a);
       const sent = Date.now();
       vi.setSystemTime(sent + rpc.latencyMs); // the answer reaches the phone latencyMs later; the server stamped at the midpoint
-      return fail("stampArrival") || { ok: true, arrival_at: new Date(sent + rpc.latencyMs / 2 + rpc.skewMs).toISOString() };
+      __mock.setSkewMs(rpc.skewMs);
+      const failed = fail("stampArrival");
+      if (failed) return failed;
+      const serverMs = sent + rpc.latencyMs / 2 + rpc.skewMs;
+      __mock.onArrival(serverMs); // trg_walkthrough_visit_arrival creates the visit row
+      return { ok: true, arrival_at: new Date(serverMs).toISOString() };
     },
-    stampDeparture: async (...a) => { log("stampDeparture", a); return fail("stampDeparture") || { ok: true, departure_at: new Date(Date.now() + rpc.skewMs).toISOString() }; },
+    stampDeparture: async (...a) => {
+      log("stampDeparture", a);
+      rpc.reasonCallsAtStamp = __mock.calls().filter((c) => c.name === "visitSetOverReason").length; // was the reason saved BEFORE this stamp?
+      const failed = fail("stampDeparture");
+      if (failed) return failed;
+      const serverMs = Date.now() + rpc.skewMs;
+      const refused = __mock.onDeparture(serverMs); // trg_walkthrough_visit_departure: refuses (22023) when a required reason is missing
+      if (refused) return { ok: false, error: refused };
+      return { ok: true, departure_at: new Date(serverMs).toISOString() };
+    },
     saveAnswers: async (...a) => { log("saveAnswers", a); return fail("saveAnswers") || { ok: true }; },
     submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
 });
 
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
-import { __mock, MOCK_HINTS } from "@/lib/visitApi";
+import { __mock, MOCK_STEPS } from "@/lib/visitApi";
 import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
 
 const FA = "11111111-1111-4111-8111-111111111111";
@@ -82,7 +103,7 @@ async function realVisitToVisitPhase(props) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(T0);
-  rpc.calls = []; rpc.access = { portal_open: true }; rpc.failNext = null; rpc.startArrival = null; rpc.startDeparture = null; rpc.skewMs = 0; rpc.latencyMs = 0;
+  rpc.calls = []; rpc.access = { portal_open: true }; rpc.failNext = null; rpc.startArrival = null; rpc.startDeparture = null; rpc.skewMs = 0; rpc.latencyMs = 0; rpc.reasonCallsAtStamp = null; rpc.failMessage = null;
   __mock.reset();
   window.localStorage.clear();
 });
@@ -149,11 +170,13 @@ describe("step guides are guides: amber when over, never a block", () => {
 describe("Monday: Next step only saves the step time (CLOSE_STEP_TASKS_ON_NEXT is off)", () => {
   const closeCalls = () => ["visitCloseStepTask", "visitCloseWalkthroughTask"].flatMap(visitCalls);
   it("the switch is off", () => { expect(CLOSE_STEP_TASKS_ON_NEXT).toBe(false); });
-  it("each Next step saves that step's time and closes no task, on every step", async () => {
+  it("each step's start and end are saved (visit_step_mark, steps 1..5 in order) and no task is closed", async () => {
     const r = await realVisitToVisitPhase();
     for (let i = 0; i < 4; i++) await click(r.host, "Next step");
     await click(r.host, "Next step: check-out");
-    expect(visitCalls("visitStepMark").map((c) => c.args.step)).toEqual([1, 2, 3, 4, 5]);
+    expect(visitCalls("visitStepMark").map((c) => `${c.args.action}${c.args.stepNo}`)).toEqual(["start1", "end1", "start2", "end2", "start3", "end3", "start4", "end4", "start5", "end5"]);
+    expect(visitCalls("visitStepMark").every((c) => c.args.walkthroughId === "w1" && Number.isFinite(c.args.clientTimeMs))).toBe(true);
+    expect(visitCalls("visitStepMark").some((c) => "queued" in c.args)).toBe(false); // no queue on Monday: p_queued is never sent
     expect(closeCalls()).toEqual([]);
     expect(text(byTid(r.host, "checkout"))).toContain("Check-out");
     r.unmount();
@@ -171,13 +194,14 @@ describe("Monday: Next step only saves the step time (CLOSE_STEP_TASKS_ON_NEXT i
   });
   it("saving the step time fails (no signal): Next step still advances, a small note says the time was not saved, nothing is retried or queued", async () => {
     const r = await realVisitToVisitPhase();
+    expect(visitCalls("visitStepMark")).toHaveLength(1); // start of step 1
     __mock.failNext("visitStepMark");
     await click(r.host, "Next step");
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
     expect(text(byTid(r.host, "step-note"))).toMatch(/not saved/);
     expect(r.host.querySelector('[role="alert"]')).toBeNull();
-    expect(visitCalls("visitStepMark")).toHaveLength(1); // one attempt, no retry
-    await click(r.host, "Next step"); // the next tap saves normally and clears the note
+    expect(visitCalls("visitStepMark").map((c) => `${c.args.action}${c.args.stepNo}`)).toEqual(["start1", "end1", "start2"]); // one attempt each, no retry
+    await click(r.host, "Next step"); // the next tap clears the note and saves normally
     expect(byTid(r.host, "step-note")).toBeNull();
     r.unmount();
   });
@@ -230,140 +254,314 @@ describe("answers: the save message is true", () => {
   });
 });
 
-describe("hints", () => {
-  it("each step shows its hint text from visitApi; step 4 says 'your allowed time'", async () => {
+describe("tip popup (texts from visit_steps_get)", () => {
+  it("opens by itself at the start of each step with that step's text; Got it closes it; Show tip opens it again", async () => {
     const r = await realVisitToVisitPhase();
     for (let i = 0; i < 5; i++) {
-      expect(byTid(r.host, "hint")).toBeNull();
-      await click(r.host, "Hint");
-      expect(text(byTid(r.host, "hint"))).toBe(MOCK_HINTS[i].text);
+      expect(text(byTid(r.host, "hint"))).toContain(MOCK_STEPS[i].hint_text); // open without any tap
       if (i === 3) expect(text(byTid(r.host, "hint"))).toMatch(/your allowed time/);
+      expect(button(r.host, "Show tip")).toBeUndefined();
+      await click(r.host, "Got it");
+      expect(byTid(r.host, "hint")).toBeNull();
+      await click(r.host, "Show tip");
+      expect(text(byTid(r.host, "hint"))).toContain(MOCK_STEPS[i].hint_text);
+      if (i < 4) await click(r.host, "Next step");
+    }
+    r.unmount();
+  });
+  it("the popup never blocks: Next step works with it open, and a closed tip stays closed until the step changes", async () => {
+    const r = await realVisitToVisitPhase();
+    expect(byTid(r.host, "hint")).toBeTruthy();
+    expect(button(r.host, "Next step").disabled).toBe(false);
+    await click(r.host, "Got it");
+    await advance(2); // a clock tick or a refresh does not reopen it
+    expect(byTid(r.host, "hint")).toBeNull();
+    await click(r.host, "Next step");
+    expect(text(byTid(r.host, "hint"))).toContain(MOCK_STEPS[1].hint_text);
+    r.unmount();
+  });
+  it("a step with no text shows no popup and no Show tip link (the tips failed to load)", async () => {
+    __mock.failNext("visitStepsGet");
+    const r = await realVisitToVisitPhase();
+    expect(byTid(r.host, "hint")).toBeNull();
+    expect(button(r.host, "Show tip")).toBeUndefined();
+    expect(button(r.host, "Next step").disabled).toBe(false);
+    r.unmount();
+  });
+  it("the five steps carry Visit-DB's titles; step 4 is Encourage and train", async () => {
+    const r = await realVisitToVisitPhase();
+    expect(MOCK_STEPS.map((s) => s.title)).toEqual(["Greeting", "Walkthrough", "Caregiver huddle", "Encourage and train", "Write it down and send"]);
+    for (let i = 0; i < 5; i++) {
+      expect(text(byTid(r.host, "step-title"))).toBe(`Step ${i + 1} of 5: ${MOCK_STEPS[i].title}`);
       if (i < 4) await click(r.host, "Next step");
     }
     r.unmount();
   });
 });
 
-describe("over-run reason: only when the whole visit is over allowed + 5, only at check-out", () => {
-  async function toCheckout(minutesInVisit) {
-    __mock.setHomeCount(3); // allowed 120
+describe("reason: the SERVER decides, and it is saved BEFORE the departure is stamped", () => {
+  async function toCheckout(minutesInVisit, homes = 3) {
+    __mock.setHomeCount(homes); // 3 homes: allowed 120
     const r = await realVisitToVisitPhase();
     await advance(minutesInVisit);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
     return r;
   }
-  it("over a STEP guide but the visit within allowed: no reason picker, Finish works", async () => {
+  const depart = async (r) => { await click(r.host, "Take departure photo"); await click(r.host, "Record departure"); };
+  const pick = async (r, v) => { await act(async () => { r.host.querySelector(`input[value="${v}"]`).click(); }); await flush(); };
+  const type = async (r, txt) => {
+    const ta = r.host.querySelector('textarea[aria-label="Reason details"]');
+    const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    await act(async () => { set.call(ta, txt); ta.dispatchEvent(new Event("input", { bubbles: true })); }); await flush();
+  };
+
+  it("over a STEP guide but the visit within allowed: no reason picker, the departure and Finish work", async () => {
     const r = await toCheckout(100);
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
+    await depart(r);
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     r.unmount();
   });
-  it("exactly allowed + 5 (125 min): no reason needed", async () => {
+  it("exactly allowed + grace (125 min of 120 + 5): not over, no reason", async () => {
     const r = await toCheckout(125);
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
+    await depart(r);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     r.unmount();
   });
-  it("126 min: picker appears, Finish is blocked until a reason is chosen; Other needs text", async () => {
+  it("126 min: the picker is on the check-out screen BEFORE the departure; Record departure is blocked until a reason is chosen; Other needs text", async () => {
     const r = await toCheckout(126);
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeTruthy();
-    expect([...r.host.querySelectorAll('input[name="overrun-reason"]')].map((i) => i.value)).toEqual(["licensing_visit", "resident_emergency", "staff_shortage", "other"]);
-    expect(button(r.host, "Finish visit").disabled).toBe(true);
-    expect(text(byTid(r.host, "finish-blocker"))).toMatch(/Pick a reason/);
-    const radio = (v) => r.host.querySelector(`input[value="${v}"]`);
-    await act(async () => { radio("other").click(); }); await flush();
-    expect(button(r.host, "Finish visit").disabled).toBe(true); // Other, no text
-    await act(async () => { radio("staff_shortage").click(); }); await flush();
-    expect(button(r.host, "Finish visit").disabled).toBe(false);
-    await click(r.host, "Finish visit");
-    const saved = visitCalls("visitSaveOverrunReason");
+    expect([...r.host.querySelectorAll('input[name="overrun-reason"]')].map((i) => i.value)).toEqual(["licensing_visit", "resident_emergency_awol", "staff_shortage", "other"]);
+    await click(r.host, "Take departure photo");
+    expect(button(r.host, "Record departure").disabled).toBe(true);
+    expect(text(byTid(r.host, "depart-blocker"))).toMatch(/Pick a reason before you check out/);
+    await pick(r, "other");
+    expect(button(r.host, "Record departure").disabled).toBe(true); // Other, no text
+    await pick(r, "staff_shortage");
+    expect(button(r.host, "Record departure").disabled).toBe(false);
+    await click(r.host, "Record departure");
+    const saved = visitCalls("visitSetOverReason");
     expect(saved).toHaveLength(1);
-    expect(saved[0].args.reason).toBe("staff_shortage");
-    expect(saved[0].args.allowedMinutes).toBe(120);
-    expect(saved[0].args.elapsedMinutes).toBeCloseTo(126, 1);
+    expect(saved[0].args).toEqual({ walkthroughId: "w1", reasonCode: "staff_shortage", reasonText: null });
+    expect(rpc.reasonCallsAtStamp).toBe(1); // the reason was already saved when the departure was stamped
+    expect(names().indexOf("stampDeparture")).toBeGreaterThan(-1);
+    expect(byTid(r.host, "reason-picker")).toBeNull(); // once checked out the picker is gone
+    expect(button(r.host, "Finish visit").disabled).toBe(false); // and Finish needs no reason
     r.unmount();
   });
-  describe("typed text is required only for Other (each reason, text empty / spaces / typed)", () => {
-    async function overRunCheckout() {
-      const r = await toCheckout(126);
-      await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
-      return r;
-    }
-    const pick = async (r, v) => { await act(async () => { r.host.querySelector(`input[value="${v}"]`).click(); }); await flush(); };
-    const type = async (r, t) => {
-      const ta = r.host.querySelector('textarea[aria-label="Reason details"]');
-      const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-      await act(async () => { set.call(ta, t); ta.dispatchEvent(new Event("input", { bubbles: true })); }); await flush();
-    };
-    for (const v of ["licensing_visit", "resident_emergency", "staff_shortage"]) {
-      it(`${v}: one tap, no text, Finish is enabled and the empty text is saved`, async () => {
-        const r = await overRunCheckout();
-        expect(button(r.host, "Finish visit").disabled).toBe(true);
-        await pick(r, v);
-        expect(button(r.host, "Finish visit").disabled).toBe(false);
-        await click(r.host, "Finish visit");
-        const saved = visitCalls("visitSaveOverrunReason");
-        expect(saved).toHaveLength(1);
-        expect(saved[0].args.reason).toBe(v);
-        expect(saved[0].args.text).toBe("");
-        r.unmount();
-      });
-      it(`${v}: optional text is allowed and saved trimmed`, async () => {
-        const r = await overRunCheckout();
-        await pick(r, v); await type(r, "  details here  ");
-        expect(button(r.host, "Finish visit").disabled).toBe(false);
-        await click(r.host, "Finish visit");
-        expect(visitCalls("visitSaveOverrunReason")[0].args.text).toBe("details here");
-        r.unmount();
-      });
-    }
-    it("Other with empty text: Finish stays disabled", async () => {
-      const r = await overRunCheckout();
-      await pick(r, "other");
-      expect(button(r.host, "Finish visit").disabled).toBe(true);
-      await click(r.host, "Finish visit");
-      expect(visitCalls("visitSaveOverrunReason")).toHaveLength(0);
-      expect(names()).not.toContain("submitWalkthrough");
-      r.unmount();
-    });
-    it("Other with spaces-only text: Finish stays disabled", async () => {
-      const r = await overRunCheckout();
-      await pick(r, "other"); await type(r, "     ");
-      expect(button(r.host, "Finish visit").disabled).toBe(true);
-      expect(names()).not.toContain("submitWalkthrough");
-      r.unmount();
-    });
-    it("Other with text: Finish is enabled and the trimmed text is saved", async () => {
-      const r = await overRunCheckout();
-      await pick(r, "other"); await type(r, "  water leak in room 4 ");
-      expect(button(r.host, "Finish visit").disabled).toBe(false);
-      await click(r.host, "Finish visit");
-      const saved = visitCalls("visitSaveOverrunReason");
-      expect(saved[0].args.reason).toBe("other");
-      expect(saved[0].args.text).toBe("water leak in room 4");
-      r.unmount();
-    });
+  it("the database decides, not the screen: 200 minutes in but the server says not over = no picker; 10 minutes in but the server says over = picker", async () => {
+    __mock.forceOver(false);
+    let r = await toCheckout(200);
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await depart(r);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    expect(names()).toContain("stampDeparture");
+    r.unmount();
+    window.localStorage.clear(); document.body.innerHTML = ""; __mock.reset(); rpc.calls = [];
+    __mock.forceOver(true);
+    r = await toCheckout(10);
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
   });
-  it("an over-run never blocks Next step or the departure photo; it blocks only the final Finish button", async () => {
+  it("the guide switch is off (enforce false): over, but nothing blocks and no reason is asked for", async () => {
+    __mock.setEnforce(false);
+    const r = await toCheckout(300);
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await depart(r);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    expect(button(r.host, "Finish visit").disabled).toBe(false);
+    r.unmount();
+  });
+  it("the check-out screen reads the visit again, so a picker appears while she waits (30 second refresh)", async () => {
+    const r = await toCheckout(124);
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await advance(2); // now 126 minutes; the screen refreshes every 30 seconds
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("she taps Record departure just after the visit went over, before the screen refreshed: the fresh read stops the stamp and shows the picker", async () => {
+    __mock.forceOver(false); // every refresh so far said "not over"
+    const r = await toCheckout(124);
+    await click(r.host, "Take departure photo");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    __mock.forceOver(true); // the server now says over; the screen has not asked yet
+    await click(r.host, "Record departure");
+    expect(names()).not.toContain("stampDeparture"); // nothing was stamped without the reason
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    expect(r.host.querySelector('[role="alert"]').textContent).toMatch(/Pick a reason before you check out/);
+    await pick(r, "staff_shortage");
+    await click(r.host, "Record departure");
+    expect(names()).toContain("stampDeparture");
+    expect(rpc.reasonCallsAtStamp).toBe(1);
+    r.unmount();
+  });
+  it("if the database still refuses the stamp, its message is shown unchanged and the picker follows", async () => {
+    const r = await toCheckout(100);
+    await click(r.host, "Take departure photo");
+    __mock.forceOver(false); // the screen's last read says not over ...
+    const before = visitCalls("visitGet").length;
+    // ... and the database then refuses the stamp (the trigger): its message must reach the screen word for word
+    const refusal = "Choose a reason before you check out. You are over your allowed time.";
+    rpc.failNext = "stampDeparture"; rpc.failMessage = refusal;
+    await click(r.host, "Record departure");
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe(refusal); // unchanged, word for word
+    expect(byTid(r.host, "reason-picker")).toBeNull(); // (the screen's own read still says not over; the message is what she sees)
+    expect(visitCalls("visitGet").length - before).toBe(2); // read before the stamp, and read again after the refusal
+    r.unmount();
+  });
+  it("an over-run never blocks Next step or the departure photo; it blocks only Record departure", async () => {
     __mock.setHomeCount(3);
     const r = await realVisitToVisitPhase();
     await advance(140);
     expect(button(r.host, "Next step").disabled).toBe(false);
     for (let i = 0; i < 5; i++) { expect(button(r.host, "Next step").disabled).toBe(false); await click(r.host, "Next step"); }
     await click(r.host, "Take departure photo");
-    expect(button(r.host, "Record departure").disabled).toBe(false);
-    await click(r.host, "Record departure");
-    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    expect(button(r.host, "Record departure").disabled).toBe(true);
+    expect(names()).not.toContain("stampDeparture");
     r.unmount();
   });
-  it("a visit within allowed saves no reason", async () => {
+  it("if saving the reason fails, nothing is stamped and the message is shown; the retry then works", async () => {
+    const r = await toCheckout(126);
+    await click(r.host, "Take departure photo"); await pick(r, "licensing_visit");
+    __mock.failNext("visitSetOverReason");
+    await click(r.host, "Record departure");
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe("Not available yet.");
+    expect(names()).not.toContain("stampDeparture");
+    await click(r.host, "Record departure");
+    expect(names()).toContain("stampDeparture");
+    expect(visitCalls("visitSetOverReason")).toHaveLength(2);
+    r.unmount();
+  });
+  it("a retry after a failed stamp does not save the same reason twice", async () => {
+    const r = await toCheckout(126);
+    await click(r.host, "Take departure photo"); await pick(r, "staff_shortage");
+    rpc.failNext = "stampDeparture";
+    await click(r.host, "Record departure");
+    expect(names().filter((n) => n === "stampDeparture")).toHaveLength(1);
+    await click(r.host, "Record departure");
+    expect(names().filter((n) => n === "stampDeparture")).toHaveLength(2);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(1);
+    r.unmount();
+  });
+  it("a visit that is not over stores no reason even if one was picked earlier", async () => {
     const r = await toCheckout(60);
+    await depart(r);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    r.unmount();
+  });
+
+  describe("typed text is required only for Other (each reason, text empty / spaces / typed)", () => {
+    async function overRunCheckout() {
+      const r = await toCheckout(126);
+      await click(r.host, "Take departure photo");
+      return r;
+    }
+    for (const v of ["licensing_visit", "resident_emergency_awol", "staff_shortage"]) {
+      it(`${v}: one tap, no text, Record departure is enabled and no text is sent`, async () => {
+        const r = await overRunCheckout();
+        expect(button(r.host, "Record departure").disabled).toBe(true);
+        await pick(r, v);
+        expect(button(r.host, "Record departure").disabled).toBe(false);
+        await click(r.host, "Record departure");
+        const saved = visitCalls("visitSetOverReason");
+        expect(saved).toHaveLength(1);
+        expect(saved[0].args.reasonCode).toBe(v);
+        expect(saved[0].args.reasonText).toBeNull();
+        expect(names()).toContain("stampDeparture");
+        r.unmount();
+      });
+      it(`${v}: optional text is allowed and sent trimmed`, async () => {
+        const r = await overRunCheckout();
+        await pick(r, v); await type(r, "  details here  ");
+        expect(button(r.host, "Record departure").disabled).toBe(false);
+        await click(r.host, "Record departure");
+        expect(visitCalls("visitSetOverReason")[0].args.reasonText).toBe("details here");
+        r.unmount();
+      });
+    }
+    it("Other with empty text: Record departure stays disabled and nothing is sent", async () => {
+      const r = await overRunCheckout();
+      await pick(r, "other");
+      expect(button(r.host, "Record departure").disabled).toBe(true);
+      await click(r.host, "Record departure");
+      expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+      expect(names()).not.toContain("stampDeparture");
+      r.unmount();
+    });
+    for (const [label, txt] of [["spaces-only", "     "], ["a non-breaking space only (U+00A0)", "  "], ["tab and newline only", "\t\n"]]) {
+      it(`Other with ${label} text: Record departure stays disabled`, async () => {
+        const r = await overRunCheckout();
+        await pick(r, "other"); await type(r, txt);
+        expect(button(r.host, "Record departure").disabled).toBe(true);
+        expect(names()).not.toContain("stampDeparture");
+        r.unmount();
+      });
+    }
+    it("Other with text: enabled, and the trimmed text is sent before the stamp", async () => {
+      const r = await overRunCheckout();
+      await pick(r, "other"); await type(r, "  water leak in room 4 ");
+      expect(button(r.host, "Record departure").disabled).toBe(false);
+      await click(r.host, "Record departure");
+      const saved = visitCalls("visitSetOverReason");
+      expect(saved[0].args.reasonCode).toBe("other");
+      expect(saved[0].args.reasonText).toBe("water leak in room 4");
+      expect(rpc.reasonCallsAtStamp).toBe(1);
+      r.unmount();
+    });
+  });
+});
+
+describe("a visit still open on a later day (no check-out)", () => {
+  const dayMs = 24 * 60 * 60000;
+  async function laterDayVisit() {
+    __mock.setHomeCount(3);
+    let r = await realVisitToVisitPhase();
+    r.unmount();
+    vi.setSystemTime(T0 + dayMs + 3600000); // the next Pacific day
+    rpc.startArrival = new Date(T0).toISOString(); // the server returns the same walkthrough, arrival already stamped
+    r = await mount();
+    await flush();
+    return r;
+  }
+  it("shows the visit, says the minutes will be marked not reliable, and asks for no reason", async () => {
+    const r = await laterDayVisit();
+    expect(byTid(r.host, "visit-clock")).toBeTruthy();
+    expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/not checked out on the day it started/);
+    expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/marked not reliable/);
+    expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/do not need to give a reason/);
+    for (let i = 0; i < 4; i++) await click(r.host, "Next step");
+    await click(r.host, "Next step: check-out");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    expect(text(byTid(r.host, "late-checkout-notice"))).toMatch(/marked not reliable/); // and still shown at check-out
+    r.unmount();
+  });
+  it("she can check out with no reason: nothing is sent for a reason, the database sets forgot_to_check_out and marks the minutes not reliable", async () => {
+    const r = await laterDayVisit();
+    for (let i = 0; i < 4; i++) await click(r.host, "Next step");
+    await click(r.host, "Next step: check-out");
     await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
-    await click(r.host, "Finish visit");
-    expect(visitCalls("visitSaveOverrunReason")).toHaveLength(0);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    expect(names()).toContain("stampDeparture");
+    expect(__mock.storedReason()).toEqual({ code: "forgot_to_check_out", text: null });
+    expect(button(r.host, "Finish visit").disabled).toBe(false);
+    expect(byTid(r.host, "late-checkout-notice")).toBeNull(); // gone once checked out
+    r.unmount();
+  });
+  it("a same-day visit shows no such notice", async () => {
+    const r = await realVisitToVisitPhase();
+    await advance(60);
+    expect(byTid(r.host, "late-checkout-notice")).toBeNull();
+    r.unmount();
+  });
+  it("Practice never shows it", async () => {
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+    await advance(60 * 30);
+    expect(byTid(r.host, "late-checkout-notice")).toBeNull();
     r.unmount();
   });
 });
@@ -387,22 +585,22 @@ describe("practice shows the clock and stores nothing", () => {
     expect(text(r.host)).toContain("Nothing was stored");
     const writes = ["walkthroughStart", "stampArrival", "stampDeparture", "saveAnswers", "submitWalkthrough"];
     expect(names().filter((n) => writes.includes(n))).toEqual([]);
-    expect(["visitStart", "visitCloseStepTask", "visitCloseWalkthroughTask", "visitSaveOverrunReason"].flatMap(visitCalls)).toEqual([]);
+    expect(["visitGet", "visitStepMark", "visitSetOverReason", "visitCloseStepTask", "visitCloseWalkthroughTask"].flatMap(visitCalls)).toEqual([]); // only the tip texts (a reader) are read
     expect(window.localStorage.length).toBe(0);
     r.unmount();
   });
-  it("a practice visit that runs long still asks for a reason at check-out, and still stores nothing", async () => {
-    __mock.setHomeCount(3);
+  it("a practice visit that runs long (120 minutes allowed, 5 grace) still asks for a reason before the clock stops, and stores nothing", async () => {
     const r = await mount({ facilityId: null, isPractice: true });
+    expect(text(r.host)).toContain("120 min");
     await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
     await advance(130);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Stop practice clock");
-    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    expect(button(r.host, "Stop practice clock").disabled).toBe(true);
     await act(async () => { r.host.querySelector('input[value="licensing_visit"]').click(); }); await flush();
+    await click(r.host, "Stop practice clock");
     await click(r.host, "Finish visit");
     expect(text(r.host)).toContain("Visit finished");
-    expect(visitCalls("visitSaveOverrunReason")).toHaveLength(0);
+    expect(["visitGet", "visitStepMark", "visitSetOverReason"].flatMap(visitCalls)).toEqual([]);
     r.unmount();
   });
 });
@@ -435,22 +633,45 @@ describe("real visit: server stamps, reload and the portal lock", () => {
     expect(button(r.host, "Finish visit").disabled).toBe(true);
     r.unmount();
   });
-  it("the visit row cannot be read: the screen says Loading, shows the clock, demands no reason, and Finish waits", async () => {
-    __mock.failNext("visitStart");
+  it("the visit cannot be read at arrival: the screen says Loading, shows the clock, demands no reason; the check-out read then loads it", async () => {
+    __mock.failNext("visitGet");
     const r = await realVisitToVisitPhase();
     expect(text(byTid(r.host, "allowed"))).toMatch(/Loading allowed time|not available/);
     expect(byTid(r.host, "clock-face")).toBeTruthy();
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await advance(400);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step"); // never blocked meanwhile
+    expect(byTid(r.host, "visit-loading")).toBeNull(); // the check-out screen read the visit
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("the visit never loads (no signal all visit): Loading, no reason demanded; Record departure says so and stamps nothing; when the signal returns the reason is asked for", async () => {
+    __mock.failAlways("visitGet");
+    const r = await realVisitToVisitPhase();
     await advance(400);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
-    expect(byTid(r.host, "reason-picker")).toBeNull();
-    expect(byTid(r.host, "finish-blocker")).toBeNull();
     expect(text(byTid(r.host, "visit-loading"))).toMatch(/Loading allowed time/);
-    expect(button(r.host, "Finish visit").disabled).toBe(true);
-    // Try again loads the stored visit; the visit is long over, so now the reason is asked for
+    expect(byTid(r.host, "reason-picker")).toBeNull(); // nothing is demanded while it has not loaded
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe("Could not check your time. Check your signal and tap again.");
+    expect(names()).not.toContain("stampDeparture");
+    __mock.failAlways("visitGet", false);
     await click(r.host, "Try again");
-    expect(byTid(r.host, "visit-loading")).toBeNull();
     expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("a refresh that fails after the visit has loaded keeps the last good answer, and Record departure still reads it fresh before stamping", async () => {
+    const r = await realVisitToVisitPhase();
+    await advance(10);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    expect(byTid(r.host, "visit-loading")).toBeNull();
+    __mock.failAlways("visitGet");
+    await advance(2); // the 30 second refresh fails
+    expect(text(byTid(r.host, "allowed"))).toBe("Allowed: 120 min"); // still shown
+    expect(byTid(r.host, "visit-loading")).toBeNull();
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(names()).not.toContain("stampDeparture"); // a fresh read is needed, and it failed
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe("Could not check your time. Check your signal and tap again.");
     r.unmount();
   });
   it("allowed minutes, home count and grace come from the STORED visit, not from this screen's own calculation", async () => {
@@ -464,7 +685,7 @@ describe("real visit: server stamps, reload and the portal lock", () => {
     await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
     expect(button(r.host, "Finish visit").disabled).toBe(false);
-    expect(visitCalls("visitMyHomes")).toHaveLength(0); // the screen never asks for the home count itself on a real visit
+    expect(["visitMyHomes", "visitStart"].flatMap(visitCalls)).toEqual([]); // the screen never asks for a home count itself on a real visit
     r.unmount();
   });
   it("grace is read from the stored visit: with grace 10, 101 minutes of 90 needs a reason and 100 does not", async () => {
@@ -567,27 +788,28 @@ describe("the displayed clock uses the server's time, not the phone's", () => {
   });
 });
 
-describe("the over-run threshold is the EXACT allowed minutes (360 / homes), not rounded", () => {
+describe("the over-run line is the server's exact rule (360 / homes, no rounding)", () => {
   it("7 homes: allowed is 51.43, so the reason is needed past 56.43 minutes", async () => {
     __mock.setHomeCount(7);
     // 56.25 min is under the exact line 56.43 (but over 56.0, the line a rounded 51 would give): no reason
     let r = await realVisitToVisitPhase();
     await advance(56.25);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     r.unmount();
     // 57 min is over 56.43: reason needed. (Rounding the allowed time to 51 would make the line 56.0 and wrongly ask at 56.)
-    window.localStorage.clear(); document.body.innerHTML = ""; __mock.reset(); __mock.setHomeCount(7);
+    window.localStorage.clear(); document.body.innerHTML = ""; __mock.reset(); __mock.setHomeCount(7); rpc.calls = [];
     r = await realVisitToVisitPhase();
     await advance(57);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    await click(r.host, "Take departure photo");
     await act(async () => { r.host.querySelector('input[value="staff_shortage"]').click(); }); await flush();
-    await click(r.host, "Finish visit");
-    expect(visitCalls("visitSaveOverrunReason")[0].args.allowedMinutes).toBeCloseTo(360 / 7, 6); // exact, not 51
+    await click(r.host, "Record departure");
+    expect(visitCalls("visitSetOverReason")[0].args.reasonCode).toBe("staff_shortage");
+    expect(text(byTid(r.host, "allowed"))).toBe("Allowed: 51 min"); // shown rounded; the line is not
     r.unmount();
   });
 });
