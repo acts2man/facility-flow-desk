@@ -4,6 +4,10 @@ import { Camera, RefreshCw, X, Loader2, AlertTriangle } from "lucide-react";
 import { uploadWalkthroughPhoto, photoUrl } from "@/lib/overseerPortalApi";
 import { NO_RESIDENT_PHOTO_NOTE } from "@/lib/overseerWalkthroughLogic";
 
+/** Phone-only (below 768px) tap sizes; `max-md:` leaves desktop exactly as it was. */
+export const PHONE_TAP_44 = "max-md:h-11 max-md:w-11 max-md:inline-flex max-md:items-center max-md:justify-center";
+export const PHONE_PHOTO_BUTTON = "max-md:min-h-[48px]";
+
 /**
  * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled.
  * Uploads happen here; the parent only keeps the returned paths.
@@ -77,20 +81,21 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         {paths.map((p, i) => (
-          <div key={p} className="relative">
+          <div key={p} className="relative max-md:flex max-md:flex-col max-md:items-start">
             {thumbs[p] ? (
               <img src={thumbs[p]} alt="Photo taken" className="h-16 w-16 rounded object-cover border" />
             ) : (
               <div className="h-16 w-16 rounded border bg-muted text-[10px] flex items-center justify-center">Photo saved</div>
             )}
-            <div className="absolute -top-2 -right-2 flex gap-1">
-              <button type="button" aria-label="Retake photo" disabled={disabled || busy} onClick={() => pick(i)} className="rounded-full bg-white border p-1"><RefreshCw className="h-3 w-3" /></button>
-              <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className="rounded-full bg-white border p-1"><X className="h-3 w-3" /></button>
+            {/* Phone: the two buttons sit under the photo, each a 44x44 tap target (the icon stays small). Desktop unchanged. */}
+            <div className="absolute -top-2 -right-2 flex gap-1 max-md:static max-md:mt-1">
+              <button type="button" aria-label="Retake photo" disabled={disabled || busy} onClick={() => pick(i)} className={`rounded-full bg-white border p-1 ${PHONE_TAP_44}`}><RefreshCw className="h-3 w-3" /></button>
+              <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className={`rounded-full bg-white border p-1 ${PHONE_TAP_44}`}><X className="h-3 w-3" /></button>
             </div>
           </div>
         ))}
         {(multiple || paths.length === 0) && !failed && (
-          <Button type="button" variant="outline" size="sm" disabled={disabled || busy} onClick={() => pick(null)}>
+          <Button type="button" variant="outline" size="sm" className={PHONE_PHOTO_BUTTON} disabled={disabled || busy} onClick={() => pick(null)}>
             {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Camera className="h-4 w-4 mr-1" />}
             {busy ? "Uploading..." : label}
           </Button>

@@ -8,6 +8,8 @@ import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// jsdom has no matchMedia; useIsMobile needs one (jsdom's default width, 1024px, is desktop).
+window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
 
 const FA = "11111111-1111-4111-8111-111111111111";
 const FB = "22222222-2222-4222-8222-222222222222";
