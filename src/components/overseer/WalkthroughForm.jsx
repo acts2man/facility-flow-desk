@@ -14,6 +14,7 @@ import { emptyStamps } from "@/lib/stampLogic";
 import {
   submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
   saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
+  visibleRows, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones,
 } from "@/lib/overseerWalkthroughLogic";
 
 const SAVE_DELAY_MS = 800;
@@ -38,6 +39,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [date, setDate] = useState(todayLA());
   const [wt, setWt] = useState(null);
   const [answers, setAnswers] = useState({});
+  const answersRef = useRef({}); // always the newest answers, so a handler never builds on a stale copy
+  const [rowNote, setRowNote] = useState("");
   const [open, setOpen] = useState({});
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
@@ -61,33 +64,69 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
 
   useEffect(() => {
     const d = loadDraft(storage(), clientKey);
-    if (d?.answers) setAnswers(d.answers);
+    if (d?.answers) { answersRef.current = d.answers; setAnswers(d.answers); }
   }, [clientKey]);
 
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
 
+  // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
   const flush = useCallback(async (id) => {
-    const patch = answersToArray(dirty.current);
+    const snapshot = dirty.current;
+    const patch = answersToArray(snapshot);
     if (!id || !patch.length) return true;
     setSaveState("Saving...");
     const r = await saveAnswers(id, patch);
-    if (r?.ok) { dirty.current = {}; setSaveState("Saved"); return true; }
-    setSaveState("Saved on this phone. Will retry.");
-    return false;
-  }, []);
+    if (!r?.ok) { setSaveState("Saved on this phone. Will retry."); return false; }
+    dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
+    // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
+    const orphans = orphanTombstones(snapshot, answersRef.current);
+    const next = { ...markSaved(answersRef.current, snapshot), ...orphans };
+    answersRef.current = next;
+    setAnswers(next);
+    saveDraft(storage(), clientKey, { answers: next });
+    if (Object.keys(orphans).length) { dirty.current = { ...dirty.current, ...orphans }; return flush(id); }
+    setSaveState("Saved");
+    return true;
+  }, [clientKey]);
 
-  function change(itemId, patch) {
-    setAnswers((prev) => {
-      const next = mergeAnswer(prev, itemId, patch);
-      saveDraft(storage(), clientKey, { answers: next });
-      return next;
-    });
-    dirty.current = mergeAnswer(dirty.current, itemId, patch);
+  // One way in for every change: store the new answers, queue the rows that changed, drop the rows that are gone, save soon.
+  function apply(next, touch = [], drop = []) {
+    answersRef.current = next;
+    setAnswers(next);
+    saveDraft(storage(), clientKey, { answers: next });
+    const d = { ...dirty.current };
+    for (const k of drop) delete d[k];
+    for (const k of touch) if (next[k]) d[k] = next[k];
+    dirty.current = d;
     if (timer.current) clearTimeout(timer.current);
     const id = wt?.id;
     timer.current = setTimeout(() => flush(id), SAVE_DELAY_MS);
+  }
+  // An ordinary item (one answer, keyed by the item id).
+  function change(itemId, patch) { apply(mergeAnswer(answersRef.current, itemId, patch), [itemId]); }
+  // A person item: one row per person.
+  function addRow(itemId) { setRowNote(""); apply(addBlankRow(answersRef.current, itemId).map); }
+  function changeName(key, text) { apply(changeRow(answersRef.current, key, { resident_label: text }), [key]); }
+  function commitRowName(key) {
+    const before = answersRef.current;
+    const r = commitName(before, key);
+    if (r.reused) setRowNote(`${r.map[r.key]?.resident_label || "That name"} is already on this list, so that row was reused.`);
+    if (r.map !== before) apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function commitPendingNames() {
+    const r = commitAllNames(answersRef.current);
+    if (r.map !== answersRef.current) apply(r.map, r.touch, r.drop);
+  }
+  function changeRowAnswer(key, patch) {
+    const r = answerRow(answersRef.current, key, patch);
+    apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function removeRowAt(key) {
+    setRowNote("");
+    const r = removeRow(answersRef.current, key);
+    apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
   }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
@@ -181,7 +220,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
                 </button>
                 {isOpen && (
                   <div className="p-3 pt-0 space-y-3">
-                    {s.items.map((it) => (
+                    {s.items.map((it) => it.per_resident ? (
+                      <WalkthroughItemRow
+                        key={it.id}
+                        item={it}
+                        rows={visibleRows(answers, it.id)}
+                        walkthroughId={wt.id}
+                        onChangeRow={changeRowAnswer}
+                        onChangeName={changeName}
+                        onCommitName={commitRowName}
+                        onAddRow={() => addRow(it.id)}
+                        onRemoveRow={removeRowAt}
+                      />
+                    ) : (
                       <WalkthroughItemRow key={it.id} item={it} answer={answers[it.id]} walkthroughId={wt.id} onChange={(patch) => change(it.id, patch)} />
                     ))}
                   </div>
@@ -189,10 +240,11 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
               </div>
             );
           })}
+          {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
           <p className="text-xs text-muted-foreground">{saveState}</p>
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          <Button onClick={() => setStep("departure")} disabled={!!blocker}>Continue to departure</Button>
+          <Button onClick={() => { commitPendingNames(); setStep("departure"); }} disabled={!!blocker}>Continue to departure</Button>
         </div>
       )}
 
