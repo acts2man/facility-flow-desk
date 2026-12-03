@@ -18,9 +18,10 @@ export const DAYS_MET_AT = 15;
 export const DAYS_URGENT_MAX = 7;
 export const DAYS_MAX = 3650;
 export const DAYS_ERROR = "Enter a whole number of days, 0 or more.";
-export const ROW_MAX = 50;
+export const ISSUE_MAX = 40;
 export const MEDICATION_MAX = 100;
 export const ROW_NOTE_MAX = 300;
+export const DAYS_CODE = "MAR5";
 
 /** A whole number from 0 to 3650 from what was typed, else null (blank, letters, decimals, negatives, too big). */
 export function parseDays(raw) {
@@ -69,127 +70,111 @@ export function newClientKey() {
 }
 
 let rowCounter = 0;
-/** A new empty row. The key is only for React; it is never sent. */
-export function newRow(seed = {}) {
+/** A new empty medication row (days of supply). The key is only for React; it is never sent. */
+export function newMed(seed = {}) {
   rowCounter += 1;
-  return { key: `row-${rowCounter}`, resident_id: "", medication_name: "", days: "", note: "", ...seed };
+  return { key: `med-${rowCounter}`, medication_name: "", days: "", note: "", ...seed };
 }
 
-const isDaysItem = (item) => item?.answer_kind === "days";
 const isFlagged = (status) => status === "needs_attention" || status === "not_met";
 
-/** A row is complete when it names a resident and a medication (and, for the days question, a valid number). */
-export function rowComplete(row, kind = "choice") {
-  if (!row || !String(row.resident_id || "").trim() || !String(row.medication_name || "").trim()) return false;
-  return kind === "days" ? parseDays(row.days) !== null : true;
+/** A medication row is complete when it has a name and a whole number of days that is a problem (14 or fewer). */
+export function medComplete(m) {
+  if (!m || !String(m.medication_name || "").trim()) return false;
+  const n = parseDays(m.days);
+  return n !== null && n < DAYS_MET_AT;
+}
+/** What the screen says about a typed medication row, or "" when it is fine. */
+export function medProblem(m) {
+  const raw = String(m?.days ?? "").trim();
+  if (raw === "") return "";
+  const n = parseDays(m.days);
+  if (n === null) return DAYS_ERROR;
+  if (n >= DAYS_MET_AT) return `${DAYS_MET_AT} or more days of supply is fine and is not a problem. Remove this row.`;
+  return "";
 }
 
-/** answers = { [item_code]: { status, note, rows: [row] } } */
-export function mergeAnswer(answers, code, patch) {
-  return { ...answers, [code]: { ...(answers[code] || {}), ...patch } };
-}
-
-export function addRow(answers, code) {
-  const rows = answers[code]?.rows || [];
-  if (rows.length >= ROW_MAX) return answers;
-  return mergeAnswer(answers, code, { rows: [...rows, newRow()] });
-}
-export function updateRow(answers, code, key, patch) {
-  return mergeAnswer(answers, code, { rows: (answers[code]?.rows || []).map((r) => (r.key === key ? { ...r, ...patch } : r)) });
-}
-export function removeRow(answers, code, key) {
-  return mergeAnswer(answers, code, { rows: (answers[code]?.rows || []).filter((r) => r.key !== key) });
-}
-
-export function answersFromServer(list) {
-  const out = {};
-  for (const a of list || []) {
-    out[a.item_code] = {
-      status: a.status, note: a.note || "",
-      rows: (a.rows || []).map((r) => newRow({
-        resident_id: r.resident_id, resident_name: r.resident_name || "", medication_name: r.medication_name || "",
-        days: r.days === null || r.days === undefined ? "" : String(r.days), note: r.note || "",
-      })),
-    };
-  }
-  return out;
-}
-
-/** The answer question 5 will get from its rows: the LOWEST valid number sets it. No rows = Yes. */
-export function daysAnswer(rows) {
-  const nums = (rows || []).map((r) => parseDays(r.days)).filter((n) => n !== null);
-  if (!nums.length) return { status: "met", urgent: false, lowest: null };
-  const lowest = Math.min(...nums);
-  return { ...statusFromDays(String(lowest)), lowest };
-}
-
-/** The status the screen treats as the answer for one question (a days question is always answered). */
-export function effectiveStatus(item, a) {
-  return isDaysItem(item) ? daysAnswer(a?.rows).status : a?.status;
-}
-
-/**
- * What a save sends. Only complete rows are sent (a half-typed row stays on the screen). A choice question that is Yes sends no rows
- * (the database removes them); a flagged one sends its list (it replaces what was saved); the days question always sends its list and
- * never a status (the database computes it).
- */
-export function answersToArray(answers, items = null) {
-  const kinds = {};
-  for (const i of items || []) kinds[i.code] = i.answer_kind || "choice";
-  const out = [];
-  for (const [item_code, a] of Object.entries(answers || {})) {
-    if (!a) continue;
-    if (items && !(item_code in kinds)) continue;
-    const note = a.note ? a.note : null;
-    const rows = (a.rows || []).filter((r) => rowComplete(r, kinds[item_code] || "choice")).map((r) => {
-      const row = { resident_id: r.resident_id, medication_name: String(r.medication_name).trim() };
-      if (kinds[item_code] === "days") row.days = parseDays(r.days);
-      if (r.note && String(r.note).trim()) row.note = String(r.note).trim();
-      return row;
-    });
-    if (kinds[item_code] === "days") { out.push({ item_code, note, rows }); continue; }
-    if (!a.status) continue;
-    out.push(isFlagged(a.status) ? { item_code, status: a.status, note, rows } : { item_code, status: a.status, note });
-  }
-  return out;
-}
-
-/** Choice questions with no answer yet (the days question never counts: no rows means Yes). */
-export function missingCodes(items, answers) {
-  return (items || []).filter((i) => !isDaysItem(i) && !answers?.[i.code]?.status).map((i) => i.code);
-}
-
-/** Questions answered Needs attention or No that have no complete row yet. */
-export function missingRowCodes(items, answers) {
-  return (items || []).filter((i) => !isDaysItem(i) && isFlagged(answers?.[i.code]?.status)
-    && !(answers[i.code].rows || []).some((r) => rowComplete(r, "choice"))).map((i) => i.code);
-}
-
-/** True when any row on the screen is started but not complete. */
-export function hasIncompleteRow(items, answers) {
-  return (items || []).some((i) => {
-    const a = answers?.[i.code];
-    if (!a || (!isDaysItem(i) && !isFlagged(a.status))) return false;
-    return (a.rows || []).some((r) => !rowComplete(r, i.answer_kind || "choice"));
+/** The server's roster -> screen state. Ticks are the choice problems; meds are the days-of-supply problems. */
+export function residentsFromServer(list) {
+  return (list || []).map((r) => {
+    const ticks = {}; const meds = [];
+    for (const i of r.issues || []) {
+      if (i.item_code === DAYS_CODE) meds.push(newMed({ medication_name: i.medication_name || "", days: i.days === null || i.days === undefined ? "" : String(i.days), note: i.note || "" }));
+      else ticks[i.item_code] = true;
+    }
+    return { resident_id: r.resident_id, resident_name: r.resident_name || "", status: r.status || null, note: r.note || "", left: !!r.left, ticks, meds };
   });
 }
 
-export function canSubmit(items, answers) {
-  return (items || []).length > 0 && missingCodes(items, answers).length === 0
-    && missingRowCodes(items, answers).length === 0 && !hasIncompleteRow(items, answers);
+const patchResident = (residents, id, fn) => residents.map((r) => (r.resident_id === id ? fn(r) : r));
+export function setStatus(residents, id, status) {
+  return patchResident(residents, id, (r) => (status === "met" ? { ...r, status, ticks: {}, meds: [] } : { ...r, status }));
+}
+export function setNote(residents, id, note) { return patchResident(residents, id, (r) => ({ ...r, note })); }
+export function toggleTick(residents, id, code) {
+  return patchResident(residents, id, (r) => ({ ...r, ticks: { ...r.ticks, [code]: !r.ticks[code] } }));
+}
+export function addMed(residents, id) {
+  return patchResident(residents, id, (r) => (r.meds.length >= ISSUE_MAX ? r : { ...r, meds: [...r.meds, newMed()] }));
+}
+export function updateMed(residents, id, key, patch) {
+  return patchResident(residents, id, (r) => ({ ...r, meds: r.meds.map((m) => (m.key === key ? { ...m, ...patch } : m)) }));
+}
+export function removeMed(residents, id, key) {
+  return patchResident(residents, id, (r) => ({ ...r, meds: r.meds.filter((m) => m.key !== key) }));
 }
 
-/** answered = questions with an answer; flagged = how many tasks the complete rows will make. */
-export function counts(items, answers) {
-  const list = items || [];
-  const answered = list.filter((i) => isDaysItem(i) || answers?.[i.code]?.status).length;
-  let flagged = 0;
-  for (const i of list) {
-    const a = answers?.[i.code];
-    if (isDaysItem(i)) flagged += (a?.rows || []).filter((r) => rowComplete(r, "days") && parseDays(r.days) < DAYS_MET_AT).length;
-    else if (isFlagged(a?.status)) flagged += (a.rows || []).filter((r) => rowComplete(r, "choice")).length;
+/** How many problems one resident carries on the screen (ticks plus complete medication rows). */
+export function problemCount(r) {
+  return Object.values(r.ticks || {}).filter(Boolean).length + (r.meds || []).filter(medComplete).length;
+}
+/** The answer the database will store: the worst result. A days-of-supply row of 7 or fewer forces No. */
+export function resultStatus(r) {
+  if (!r?.status) return null;
+  if (r.status !== "met" && (r.meds || []).some((m) => medComplete(m) && parseDays(m.days) <= DAYS_URGENT_MAX)) return "not_met";
+  return r.status;
+}
+
+/** What a save sends. Residents with no answer yet are not sent. A Yes sends no problems; a flagged resident sends the full list. */
+export function residentsToArray(residents, items = null) {
+  const known = new Set((items || []).map((i) => i.code));
+  const out = [];
+  for (const r of residents || []) {
+    if (r.left || !r.status) continue;
+    const entry = { resident_id: r.resident_id, status: r.status, note: r.note ? r.note : null };
+    if (isFlagged(r.status)) {
+      const issues = [];
+      for (const [code, on] of Object.entries(r.ticks || {})) if (on && (!items || known.has(code))) issues.push({ item_code: code });
+      for (const m of r.meds || []) {
+        if (!medComplete(m)) continue;
+        const row = { item_code: DAYS_CODE, medication_name: String(m.medication_name).trim(), days: parseDays(m.days) };
+        if (m.note && String(m.note).trim()) row.note = String(m.note).trim();
+        issues.push(row);
+      }
+      entry.issues = issues;
+    }
+    out.push(entry);
   }
-  return { total: list.length, answered, flagged };
+  return out;
+}
+
+const active = (residents) => (residents || []).filter((r) => !r.left);
+/** Residents with no answer yet. */
+export function missingResidents(residents) { return active(residents).filter((r) => !r.status).map((r) => r.resident_id); }
+/** Residents answered Needs attention or No who carry no problem yet (no task is ever blank). */
+export function missingIssues(residents) { return active(residents).filter((r) => isFlagged(r.status) && problemCount(r) === 0).map((r) => r.resident_id); }
+/** True when a medication row is started but not complete. */
+export function hasIncompleteMed(residents) {
+  return active(residents).some((r) => isFlagged(r.status) && (r.meds || []).some((m) => !medComplete(m)));
+}
+export function canSubmit(residents) {
+  const a = active(residents);
+  return a.length > 0 && missingResidents(residents).length === 0 && missingIssues(residents).length === 0 && !hasIncompleteMed(residents);
+}
+/** answered = residents with an answer; tasks = how many tasks the problems will make. */
+export function counts(residents) {
+  const a = active(residents);
+  return { total: a.length, answered: a.filter((r) => r.status).length, tasks: a.reduce((n, r) => n + (isFlagged(r.status) ? problemCount(r) : 0), 0) };
 }
 
 /** One plain sentence for the page, from a submit answer. */

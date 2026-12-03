@@ -40,8 +40,8 @@ export const marCheckItemsList = () => rpc("mar_check_items_list");
 export const marCheckStart = (facilityId, weekStart, clientKey) =>
   rpc("mar_check_start", { p_facility_id: facilityId || null, p_week_start: weekStart, p_client_key: clientKey });
 /**
- * answers = [{ item_code, status, note, rows: [{ resident_id, medication_name, days, note }] }]
- * (the days question sends rows and no status).
+ * answers = [{ resident_id, status, note, issues: [{ item_code, medication_name?, days?, note? }] }]
+ * (a Yes sends no issues key; a flagged resident sends the full list, which replaces what was saved).
  */
 export const marCheckSave = (marCheckId, answers) =>
   rpc("mar_check_save", { p_mar_check_id: marCheckId, p_answers: answers });
