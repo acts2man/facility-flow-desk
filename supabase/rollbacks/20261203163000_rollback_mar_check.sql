@@ -10,7 +10,7 @@ drop function if exists public.mar_check_start(uuid, date, uuid);
 drop function if exists public.mar_check_items_list();
 drop function if exists public.overseer__mc_answers_json(uuid);
 drop function if exists public.overseer__mc_json(public.mar_check);
-drop function if exists public.overseer__mar_check_gate(date);
+drop function if exists public.overseer__mar_check_gate(date, boolean);
 drop table if exists public.mar_check_answer;
 drop table if exists public.mar_check;
 drop table if exists public.mar_check_item;

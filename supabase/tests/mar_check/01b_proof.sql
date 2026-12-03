@@ -243,15 +243,32 @@ begin
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon - 21, gen_random_uuid()));
   perform pg_temp.chk('week before mar_check_first_week: window_closed (first-week sentence)', r->>'code' = 'window_closed' and r->>'error' like 'The MAR check starts the week of%', r::text);
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon - 21, gen_random_uuid()));
-  perform pg_temp.chk('the first-week rule also applies to Practice (as written)', r->>'code' = 'window_closed', r::text);
+  -- Practice is exempt from the first-week rule and the window (owner decision). A real home one line above is still refused.
+  perform pg_temp.chk('PRACTICE: a week before mar_check_first_week OPENS (exempt); the same week on a real home was refused just above',
+    (r->>'ok')::boolean and (r->'mar_check'->>'is_practice')::boolean and (r->'mar_check'->>'week_start')::date = mon - 21, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon - 7, gen_random_uuid()));
+  perform pg_temp.chk('PRACTICE: last week (window over) opens', (r->>'ok')::boolean, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon + 7, gen_random_uuid()));
+  perform pg_temp.chk('PRACTICE: next week (not open yet) opens', (r->>'ok')::boolean, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon - 20, gen_random_uuid()));
+  perform pg_temp.chk('PRACTICE: a non-Monday is still wrong_week', r->>'code' = 'wrong_week', r::text);
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon - 7, gen_random_uuid()));
   perform pg_temp.chk('last week (after first week, window over): window_closed (closed sentence)', r->>'code' = 'window_closed' and r->>'error' like 'The window for this week%', r::text);
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon + 7, gen_random_uuid()));
   perform pg_temp.chk('next week (not open yet): window_closed (opens-on sentence)', r->>'code' = 'window_closed' and r->>'error' like 'This week''s MAR check opens on%', r::text);
-  perform pg_temp.chk('refused starts created no row', (select count(*) from public.mar_check where week_start in (mon + 7, mon - 7, mon - 21)) = 0);
+  perform pg_temp.chk('refused real-home starts created no row', (select count(*) from public.mar_check where not is_practice and week_start in (mon + 7, mon - 7, mon - 21)) = 0);
   -- save after the window closed: move a real draft to last week
+  -- A Practice draft moved to last week still saves (exempt); then the REAL home check (reset to a draft in this rolled-back batch) is refused.
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon, gen_random_uuid()));
-  c1 := (r->'mar_check'->>'id')::uuid;
+  cp := (r->'mar_check'->>'id')::uuid;
+  update public.mar_check set week_start = mon - 7 where id = cp;
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', cp, '[{"item_code":"MAR1","status":"met"}]'));
+  perform pg_temp.chk('PRACTICE: save after the window closed is allowed', (r->>'ok')::boolean, r::text);
+  update public.mar_check set week_start = mon - 21 where id = cp;
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', cp, '[{"item_code":"MAR2","status":"met"}]'));
+  perform pg_temp.chk('PRACTICE: save for a week before the first allowed week is allowed', (r->>'ok')::boolean, r::text);
+  select id into c1 from public.mar_check where overseer_id = u_a and facility_id = f1 and week_start = mon and not is_practice and status <> 'cancelled';
+  update public.mar_check set status = 'draft', submitted_at = null where id = c1;
   update public.mar_check set week_start = mon - 7 where id = c1;
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', c1, '[{"item_code":"MAR1","status":"met"}]'));
   perform pg_temp.chk('save after the window closed: window_closed', r->>'code' = 'window_closed', r::text);
@@ -262,7 +279,9 @@ begin
   if wd < 7 then
     update public.overseer_rule set value = jsonb_build_object('weekday', 3, 'window_start_weekday', wd + 1, 'holiday_shift', 'next', 'late1', 1, 'late2', 2) where key = 'rhythm.mar_check';
     r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon, gen_random_uuid()));
-    perform pg_temp.chk('window opens tomorrow: start refused today (opens-on sentence)', r->>'code' = 'window_closed' and r->>'error' like 'This week''s MAR check opens on%', r::text);
+    perform pg_temp.chk('PRACTICE: window opens tomorrow: Practice start is still allowed today', (r->>'ok')::boolean, r::text);
+    r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon, gen_random_uuid()));
+    perform pg_temp.chk('window opens tomorrow: real-home start refused today (opens-on sentence)', r->>'code' = 'window_closed' and r->>'error' like 'This week''s MAR check opens on%', r::text);
     r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', c1, '[{"item_code":"MAR1","status":"met"}]'));
     perform pg_temp.chk('window opens tomorrow: save refused today too', r->>'code' = 'window_closed', r::text);
     update public.overseer_rule set value = jsonb_build_object('weekday', 3, 'window_start_weekday', wd, 'holiday_shift', 'next', 'late1', 1, 'late2', 2) where key = 'rhythm.mar_check';
@@ -277,10 +296,14 @@ begin
   perform pg_temp.chk('first week = this Monday: this week is allowed', (r->>'ok')::boolean, r::text);
   update public.overseer_rule set value = to_jsonb((mon + 7)::text) where key = 'mar_check_first_week';
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon, gen_random_uuid()));
-  perform pg_temp.chk('first week = next Monday: this week is refused (first-week sentence)', r->>'code' = 'window_closed' and r->>'error' like 'The MAR check starts the week of%', r::text);
+  perform pg_temp.chk('PRACTICE: first week = next Monday: Practice for this week still opens', (r->>'ok')::boolean, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon, gen_random_uuid()));
+  perform pg_temp.chk('first week = next Monday: this week is refused on a real home (first-week sentence)', r->>'code' = 'window_closed' and r->>'error' like 'The MAR check starts the week of%', r::text);
   delete from public.overseer_rule where key = 'mar_check_first_week';
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', mon, gen_random_uuid()));
-  perform pg_temp.chk('rule missing: refused (fails closed)', r->>'code' = 'window_closed' and r->>'error' = 'The MAR check has not started yet.', r::text);
+  perform pg_temp.chk('PRACTICE: rule missing: Practice still opens', (r->>'ok')::boolean, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(%L, %L, %L)', f1, mon, gen_random_uuid()));
+  perform pg_temp.chk('rule missing: real home refused (fails closed)', r->>'code' = 'window_closed' and r->>'error' = 'The MAR check has not started yet.', r::text);
   -- M2 names start and save only: a complete draft can still be submitted after its window closed
   update public.overseer_rule set value = to_jsonb((mon - 14)::text) where key = 'mar_check_first_week';
   if not exists (select 1 from public.overseer_rule where key = 'mar_check_first_week') then
@@ -309,7 +332,7 @@ begin
     perform pg_temp.chk('SECURITY DEFINER with a fixed search_path: ' || fn,
       (select p.prosecdef and p.proconfig @> array['search_path=public'] from pg_proc p where p.oid = ('public.' || fn)::regprocedure));
   end loop;
-  foreach fn in array array['overseer__mar_check_gate(date)', 'overseer__mc_json(mar_check)', 'overseer__mc_answers_json(uuid)'] loop
+  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_answers_json(uuid)'] loop
     perform pg_temp.chk('internal helper has no client grant: ' || fn,
       not has_function_privilege('anon', 'public.' || fn, 'execute') and not has_function_privilege('authenticated', 'public.' || fn, 'execute'));
   end loop;

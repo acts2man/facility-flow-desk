@@ -19,6 +19,8 @@
 -- WINDOW (accepted addendum M2): start or save from the rhythm.mar_check window_start_weekday through the end of that week
 --   (Sunday). Outside it: code window_closed. A week_start earlier than the rule mar_check_first_week: window_closed.
 --   A week_start that is not a Monday: wrong_week.
+--   PRACTICE IS EXEMPT from the window and from mar_check_first_week (owner decision): a Practice check can be started and saved
+--   at any time, before the first allowed week included. It still needs a Monday week_start (wrong_week). A real home is gated as above.
 -- TASKS (accepted addendum M1): mar_check_submit makes ONE task of type 'mar_check_item' per needs_attention or not_met answer,
 --   assigned to the overseer, due overseer__thursday(week_start), source 'auto'. Practice makes none. A second submit makes none.
 -- PROOF: supabase/tests/mar_check/ (rolled back). ROLLBACK: supabase/rollbacks/ (file named for this migration's stamp).
@@ -82,7 +84,8 @@ on conflict (code) do nothing;
 
 -- ── 3. internal helpers (no grant to any client role) ───────────────────────
 -- Returns NULL when the week is open for this check, else the refusal as jsonb {ok:false, code, error}.
-create or replace function public.overseer__mar_check_gate(p_week date) returns jsonb
+-- p_practice = true: only the Monday rule applies (Practice is exempt from the window and the first-week rule).
+create or replace function public.overseer__mar_check_gate(p_week date, p_practice boolean default false) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare
   v_wsw integer; v_first date; v_today date := public.overseer__today(); v_open date;
@@ -90,6 +93,7 @@ begin
   if p_week is null or extract(isodow from p_week) <> 1 then
     return jsonb_build_object('ok', false, 'code', 'wrong_week', 'error', 'The week must start on a Monday.');
   end if;
+  if p_practice then return null; end if;
   select nullif(r.value ->> 'window_start_weekday', '')::integer into v_wsw from public.overseer_rule r where r.key = 'rhythm.mar_check';
   v_wsw := coalesce(v_wsw, 2);
   if v_wsw not between 1 and 7 then v_wsw := 2; end if;
@@ -152,7 +156,7 @@ begin
   elsif not public.overseer__home_ok(p_facility_id) then
     raise exception 'This home is not assigned to you.' using errcode = '42501';
   end if;
-  v_gate := public.overseer__mar_check_gate(p_week_start);
+  v_gate := public.overseer__mar_check_gate(p_week_start, p_facility_id is null);
   if v_gate is not null then return v_gate; end if;
 
   select * into c from public.mar_check
@@ -201,7 +205,7 @@ begin
   elsif not public.overseer__home_ok(c.facility_id) then
     raise exception 'This home is not assigned to you.' using errcode = '42501';
   end if;
-  v_gate := public.overseer__mar_check_gate(c.week_start);
+  v_gate := public.overseer__mar_check_gate(c.week_start, c.is_practice);
   if v_gate is not null then return v_gate; end if;
   if jsonb_typeof(p_answers) is distinct from 'array' then
     raise exception 'Answers must be a list.' using errcode = '22023';
@@ -314,7 +318,7 @@ begin
 end $$;
 
 -- ── 5. grants: signed-in logins only; the internal helpers get none ─────────
-revoke all on function public.overseer__mar_check_gate(date) from public, anon, authenticated;
+revoke all on function public.overseer__mar_check_gate(date, boolean) from public, anon, authenticated;
 revoke all on function public.overseer__mc_json(public.mar_check) from public, anon, authenticated;
 revoke all on function public.overseer__mc_answers_json(uuid) from public, anon, authenticated;
 revoke all on function public.mar_check_items_list() from public, anon;

@@ -20,7 +20,7 @@ export function createMarCheckStub(opts = {}) {
   const state = { calls: [], saved: {}, checks: {}, submitCount: 0, tasksCreated: 0 };
   const allowed = opts.allowed !== false;
   const items = MAR_QUESTIONS.map(([code, question_text], i) => ({ code, sort: i + 1, question_text }));
-  const due = opts.dueDate || "2026-12-17";
+  const due = opts.dueDate || "2026-12-10";
   for (const a of opts.existing || []) state.saved[a.item_code] = { status: a.status, note: a.note ?? null };
 
   const err42501 = { data: null, error: { code: "42501", message: "You do not have access to this." } };

@@ -38,6 +38,6 @@ create table public.task_event (id uuid primary key default gen_random_uuid(), t
 create table public.overseer_rule (key text primary key, value jsonb not null, note text, updated_at timestamptz default now(), updated_by uuid);
 insert into public.overseer_rule (key, value) values
   ('rhythm.mar_check', '{"weekday":3,"window_start_weekday":2,"holiday_shift":"next","late1":1,"late2":2}'),
-  ('mar_check_first_week', '"2026-12-15"');
+  ('mar_check_first_week', '"2026-12-07"');
 -- eight active logins to borrow
 insert into public.user_profile (email) select 'user' || g || '@test.invalid' from generate_series(1, 8) g;

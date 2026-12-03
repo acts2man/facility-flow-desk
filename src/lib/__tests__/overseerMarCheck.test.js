@@ -45,7 +45,7 @@ describe("labels and rules", () => {
   });
   it("submit sentences", () => {
     expect(submitSummary({ ok: true, tasks_created: 0, already_submitted: false })).toMatch(/no tasks were added/);
-    expect(submitSummary({ ok: true, tasks_created: 1, tasks: [{ due_date: "2026-12-17" }] })).toBe("Submitted. 1 task was added to your list. Due Thu, Dec 17.");
+    expect(submitSummary({ ok: true, tasks_created: 1, tasks: [{ due_date: "2026-12-10" }] })).toBe("Submitted. 1 task was added to your list. Due Thu, Dec 10.");
     expect(submitSummary({ ok: true, tasks_created: 3, tasks: [] })).toMatch(/3 tasks were added/);
     expect(submitSummary({ ok: true, practice: true, tasks: [{}, {}] })).toMatch(/Practice only.*Nothing was created/);
     expect(submitSummary({ ok: true, already_submitted: true })).toMatch(/already submitted/);

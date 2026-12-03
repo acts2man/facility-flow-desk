@@ -65,7 +65,7 @@ describe("MarCheckPage", () => {
       { item_code: "MAR4", status: "met", note: null },
       { item_code: "MAR5", status: "met", note: null },
     ]);
-    expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toBe("Submitted. 2 tasks were added to your list. Due Thu, Dec 17.");
+    expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toBe("Submitted. 2 tasks were added to your list. Due Thu, Dec 10.");
     expect(bottom("Submit")).toBeUndefined();
     expect(btn(rows()[0], "Yes").disabled).toBe(true);
   });
