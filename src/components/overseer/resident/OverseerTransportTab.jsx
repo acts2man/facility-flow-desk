@@ -19,8 +19,9 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, addDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
-import { Pencil, Plus, Stethoscope, Ambulance } from "lucide-react";
+import { Pencil, Stethoscope, Ambulance } from "lucide-react";
 import DentistSection from "@/components/residents/DentistSection";
+import AddAppointmentButton from "@/components/transportation/AddAppointmentButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -301,9 +302,7 @@ export default function OverseerTransportTab({ resident }) {
 
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h3 className="text-base font-semibold text-foreground">Transportation Appointments</h3>
-        <Button size="sm" onClick={() => { setEditing(null); setForm(EMPTY_APPT_FORM); setDialogOpen(true); }}>
-          <Plus className="w-4 h-4 mr-1.5" />Add Appointment
-        </Button>
+        <AddAppointmentButton onAdd={() => { setEditing(null); setForm(EMPTY_APPT_FORM); setDialogOpen(true); }} />
       </div>
 
       <OverseerAppointmentsView appointments={appointments} onEdit={(a) => { setEditing(a); setForm(formFromAppointment(a)); setDialogOpen(true); }} />
