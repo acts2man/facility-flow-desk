@@ -37,7 +37,7 @@ describe("walkthrough visit migration: files", () => {
       `supabase/migrations/${MIG_NAME}`, `supabase/rollbacks/${ROLLBACK_NAME}`, "scripts/verify-walkthrough-visit-sql.sh",
       "supabase/tests/visit/00_local_fixture.sql", "supabase/tests/visit/01_proof.sql", "supabase/tests/visit/02_live_rolled_back_proof.sql",
       "supabase/tests/visit/03_live_shape_fixture.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/05_live_sim_seed.sql",
-      "supabase/tests/visit/assemble_live_batch.sh",
+      "supabase/tests/visit/assemble_live_batch.sh", "supabase/tests/visit/06_live_baseline.sql",
     ];
     for (const f of files) expect(read(f).match(/(?<!\d)\d{14}(?!\d)/g), f).toBeNull();
   });
@@ -69,6 +69,13 @@ describe("walkthrough visit migration: the live batch files", () => {
     expect(f).toContain("not exists (select 1 from public.functional_assignment");
     expect(f).toContain("not exists (select 1 from public.user_facility_access");
     expect(f).toContain("home_overseer");
+  });
+
+  it("the live baseline is one read-only SELECT: no statement that changes anything", () => {
+    const b = strip(read("supabase/tests/visit/06_live_baseline.sql"));
+    expect(b.trim().startsWith("with snap(kind, item) as (")).toBe(true);
+    expect(b).not.toMatch(/\b(insert|update|delete|truncate|drop|alter|create|grant|revoke|copy|call|do|perform|set|reset|begin|commit|rollback|lock|vacuum|analyze|notify|execute)\b\s/i);
+    expect((b.match(/;/g) || []).length).toBe(0);
   });
 
   it("the assembler reads Slice 1 core and S1 by git show from named commits, embeds the visit migration and the proof, and spells no stamp", () => {

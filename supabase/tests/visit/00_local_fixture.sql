@@ -44,17 +44,30 @@ create table public.system_alert (id uuid primary key default gen_random_uuid(),
   title text, description text, source_entity_type text, source_entity_id text, resolved_at timestamptz, task_id uuid);
 create unique index system_alert_context_open on public.system_alert (context_key) where resolved_at is null;
 
-create or replace function public.normalize_role(r text) returns text language sql immutable as $$ select lower(btrim(r)) $$;
--- platform admin or primary functional role app_manager (the contract's is_role_admin())
-create or replace function public.is_role_admin() returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.user_profile up where up.id = auth.uid() and coalesce(up.is_active, false)
-    and (up.role = 'admin' or exists (select 1 from public.functional_assignment fa
-          where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'app_manager')))
+-- The three helpers below are live's, read with pg_get_functiondef on 2026-12-03 (read-only). Core, S1 and visit CALL them and define none.
+-- effective_actor_uuid and is_role_admin are the bodies of their last committed migrations (same md5 as live). normalize_role has no committed
+-- migration; this is live's text with LF line endings (live's has CRLF), so its md5 differs from live's by the carriage returns only.
+create or replace function public.normalize_role(p text) returns text language sql immutable as $$
+  select case p
+    when 'care_home_admin'    then 'home_admin'
+    when 'care_home_director' then 'home_director'
+    when 'care_home_staff'    then 'caregiver'
+    else p end;
 $$;
--- the REAL mapping (the effective_actor identity-mapping migration): Troy's login attributes to the Executive Director seat
+create or replace function public.is_role_admin() returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+           select 1 from public.user_profile up
+            where up.id = auth.uid() and up.is_active and up.role = 'admin')
+      or exists (
+           select 1 from public.user_profile up
+             join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+            where up.id = auth.uid() and up.is_active and fa.assigned_role = 'app_manager');
+$$;
 create or replace function public.effective_actor_uuid(p_uid uuid default null)
-returns uuid language sql stable set search_path = public as $fn$
+returns uuid language sql stable set search_path = public as $function$
   select case coalesce(p_uid, auth.uid())
-           when '41e48971-5109-4b7f-b81c-02177f6cf06a'::uuid then '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0'::uuid
-           else coalesce(p_uid, auth.uid()) end;
-$fn$;
+           when '41e48971-5109-4b7f-b81c-02177f6cf06a'::uuid
+             then '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0'::uuid   -- -> Executive Director seat
+           else coalesce(p_uid, auth.uid())
+         end;
+$function$;
