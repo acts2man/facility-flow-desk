@@ -162,10 +162,12 @@ export function blockersByItem(blockers) {
 export function scoreLines(scores) {
   if (!scores) return [];
   const f = (v) => (v == null ? "None" : String(v));
+  // The server rounds scores to two places (5.40 arrives as the number 5.4); show them with the two places it sent.
+  const d = (v) => (v == null ? "None" : Number(v).toFixed(2));
   return [
-    ["Computed score", f(scores.computed)],
-    ["Your score", f(scores.overseer)],
-    ["Gap", f(scores.gap)],
+    ["Computed score", d(scores.computed)],
+    ["Your score", d(scores.overseer)],
+    ["Gap", d(scores.gap)],
     ["Items counted", f(scores.counted_items)],
   ];
 }

@@ -60,6 +60,9 @@ describe("view helpers read the rules object", () => {
     expect(mergeWarnings({ a: [1], b: [2] }, ["a"], [{ item_code: "c", message: "m" }])).toEqual({ b: [2], c: [{ item_code: "c", message: "m" }] });
     expect(blockersByItem([{ item_code: "a", code: "x" }, { item_code: "a", code: "y" }])).toEqual({ a: ["x", "y"] });
     expect(scoreLines({ computed: null, overseer: 7.25, gap: null, counted_items: 3 })[0]).toEqual(["Computed score", "None"]);
+    // S3a's submit_ok sample: 5.40 / 5.60 / 0.20 arrive as the numbers 5.4 / 5.6 / 0.2
+    expect(scoreLines({ computed: 5.4, overseer: 5.6, gap: 0.2, counted_items: 5 })).toEqual(
+      [["Computed score", "5.40"], ["Your score", "5.60"], ["Gap", "0.20"], ["Items counted", "5"]]);
     expect(blockerMessage("nope")).toContain("fix");
   });
 });

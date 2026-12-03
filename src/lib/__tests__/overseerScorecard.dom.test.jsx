@@ -138,7 +138,7 @@ describe("(d) basis label and the server's scores", () => {
     await tick(); await tick();
     const res = q('[data-testid="score-result"]');
     expect(res).not.toBeNull();
-    expect(res.textContent).toContain("Computed score: 6.4");
+    expect(res.textContent).toContain("Computed score: 6.40");
     expect(res.textContent).toContain("Your score: 7.25");
     expect(res.textContent).toContain("Gap: 0.85");
     expect(res.textContent).toContain("Items counted: 6");
@@ -351,5 +351,27 @@ describe("a card that already exists under another key (start answered already_e
     await mount(stub);
     expect(q('[data-testid="no-walkthrough"]')).not.toBeNull();
     expect(q('[data-testid="basis-label"]')).toBeNull();
+  });
+});
+
+describe("refusals shaped like S3a's samples", () => {
+  it("submit before the window opens (window_closed): the server's sentence shows, nothing else changes", async () => {
+    const stub = createScorecardStub({ windowClosed: true });
+    await mount(stub);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(q('[data-testid="submit-error"]').textContent).toBe("Submit opens Thursday Dec 3. Your answers are saved as a draft.");
+    expect(q('[data-testid="score-result"]')).toBeNull();
+    expect(q('[data-testid="submit-resident"]').disabled).toBe(false);
+  });
+  it("start on a non-Monday (wrong_week): the server's sentence shows", async () => {
+    const stub = createScorecardStub({ wrongWeek: true });
+    await mount(stub);
+    expect(q('[role="alert"]').textContent).toBe("A scorecard week starts on a Monday.");
+  });
+  it("a refused call (42501 from the database) reads 'You do not have access to this.'", async () => {
+    const err = Object.assign(new Error("You do not have access to this."), { code: "42501" });
+    await mount(async () => { throw err; });
+    expect(host.textContent).toContain("You do not have access to this.");
   });
 });
