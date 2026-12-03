@@ -102,7 +102,8 @@ export function residentsFromServer(list) {
       if (i.item_code === DAYS_CODE) meds.push(newMed({ medication_name: i.medication_name || "", days: i.days === null || i.days === undefined ? "" : String(i.days), note: i.note || "" }));
       else ticks[i.item_code] = true;
     }
-    return { resident_id: r.resident_id, resident_name: r.resident_name || "", status: r.status || null, note: r.note || "", left: !!r.left, ticks, meds };
+    return { resident_id: r.resident_id, resident_name: r.resident_name || "", status: r.status || null, note: r.note || "", left: !!r.left,
+      on_hold: !!r.on_hold, na_codes: r.na_codes || [], ticks, meds };
   });
 }
 
@@ -112,7 +113,7 @@ export function setStatus(residents, id, status) {
 }
 export function setNote(residents, id, note) { return patchResident(residents, id, (r) => ({ ...r, note })); }
 export function toggleTick(residents, id, code) {
-  return patchResident(residents, id, (r) => ({ ...r, ticks: { ...r.ticks, [code]: !r.ticks[code] } }));
+  return patchResident(residents, id, (r) => ((r.na_codes || []).includes(code) ? r : { ...r, ticks: { ...r.ticks, [code]: !r.ticks[code] } }));
 }
 export function addMed(residents, id) {
   return patchResident(residents, id, (r) => (r.meds.length >= ISSUE_MAX ? r : { ...r, meds: [...r.meds, newMed()] }));
@@ -126,7 +127,7 @@ export function removeMed(residents, id, key) {
 
 /** How many problems one resident carries on the screen (ticks plus complete medication rows). */
 export function problemCount(r) {
-  return Object.values(r.ticks || {}).filter(Boolean).length + (r.meds || []).filter(medComplete).length;
+  return Object.entries(r.ticks || {}).filter(([code, on]) => on && !(r.na_codes || []).includes(code)).length + (r.meds || []).filter(medComplete).length;
 }
 /** The answer the database will store: the worst result. A days-of-supply row of 7 or fewer forces No. */
 export function resultStatus(r) {
@@ -140,11 +141,11 @@ export function residentsToArray(residents, items = null) {
   const known = new Set((items || []).map((i) => i.code));
   const out = [];
   for (const r of residents || []) {
-    if (r.left || !r.status) continue;
+    if (r.left || !r.status) continue; // a resident on hospital hold who was never tapped is not sent: the database defaults her to Yes
     const entry = { resident_id: r.resident_id, status: r.status, note: r.note ? r.note : null };
     if (isFlagged(r.status)) {
       const issues = [];
-      for (const [code, on] of Object.entries(r.ticks || {})) if (on && (!items || known.has(code))) issues.push({ item_code: code });
+      for (const [code, on] of Object.entries(r.ticks || {})) if (on && (!items || known.has(code)) && !(r.na_codes || []).includes(code)) issues.push({ item_code: code });
       for (const m of r.meds || []) {
         if (!medComplete(m)) continue;
         const row = { item_code: DAYS_CODE, medication_name: String(m.medication_name).trim(), days: parseDays(m.days) };
@@ -160,7 +161,7 @@ export function residentsToArray(residents, items = null) {
 
 const active = (residents) => (residents || []).filter((r) => !r.left);
 /** Residents with no answer yet. */
-export function missingResidents(residents) { return active(residents).filter((r) => !r.status).map((r) => r.resident_id); }
+export function missingResidents(residents) { return active(residents).filter((r) => !r.status && !r.on_hold).map((r) => r.resident_id); }
 /** Residents answered Needs attention or No who carry no problem yet (no task is ever blank). */
 export function missingIssues(residents) { return active(residents).filter((r) => isFlagged(r.status) && problemCount(r) === 0).map((r) => r.resident_id); }
 /** True when a medication row is started but not complete. */
@@ -169,12 +170,13 @@ export function hasIncompleteMed(residents) {
 }
 export function canSubmit(residents) {
   const a = active(residents);
-  return a.length > 0 && missingResidents(residents).length === 0 && missingIssues(residents).length === 0 && !hasIncompleteMed(residents);
+  // a home with no residents has nothing to check: the database re-reads the roster at submit, so an empty list can be submitted
+  return missingResidents(residents).length === 0 && missingIssues(residents).length === 0 && !hasIncompleteMed(residents);
 }
 /** answered = residents with an answer; tasks = how many tasks the problems will make. */
 export function counts(residents) {
   const a = active(residents);
-  return { total: a.length, answered: a.filter((r) => r.status).length, tasks: a.reduce((n, r) => n + (isFlagged(r.status) ? problemCount(r) : 0), 0) };
+  return { total: a.length, answered: a.filter((r) => r.status || r.on_hold).length, tasks: a.reduce((n, r) => n + (isFlagged(r.status) ? problemCount(r) : 0), 0) };
 }
 
 /** One plain sentence for the page, from a submit answer. */

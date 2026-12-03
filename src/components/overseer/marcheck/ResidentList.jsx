@@ -26,8 +26,8 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
       {residents.map((r) => {
         const flagged = r.status === "needs_attention" || r.status === "not_met";
         return (
-          <li key={r.resident_id} data-resident-id={r.resident_id} className={`space-y-3 rounded-lg border p-3 ${r.left ? "opacity-60" : ""}`}>
-            <p className="text-sm font-medium">{r.resident_name}{r.left ? " (left this home)" : ""}</p>
+          <li key={r.resident_id} data-resident-id={r.resident_id} data-on-hold={r.on_hold ? "true" : undefined} className={`space-y-3 rounded-lg border p-3 ${r.left ? "opacity-60" : ""} ${r.on_hold ? "bg-muted/40 text-muted-foreground" : ""}`}>
+            <p className="text-sm font-medium">{r.resident_name}{r.left ? " (left this home)" : ""}{r.on_hold ? " (on hospital hold)" : ""}</p>
             <div className="grid grid-cols-3 gap-2">
               {STATUS_ORDER.map((s) => (
                 <Button key={s} type="button" disabled={disabled || r.left} aria-pressed={r.status === s} onClick={() => onStatus(r.resident_id, s)}
@@ -36,10 +36,13 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                 </Button>
               ))}
             </div>
+            {r.on_hold && !r.status && !disabled && <p className="text-xs" data-testid="hold-default">On hospital hold. Counts as Yes unless you change it.</p>}
             {flagged && !r.left && (
               <div className="space-y-2" data-testid="problems">
                 <p className="text-xs text-muted-foreground">Tick what is wrong. Each problem makes its own task for today.</p>
-                {ticks.map((i) => (
+                {ticks.map((i) => (r.na_codes || []).includes(i.code) ? (
+                  <p key={i.code} className="text-sm text-muted-foreground" data-na-code={i.code}>{capitalizeFirst(i.question_text)}: Not applicable on hospital hold</p>
+                ) : (
                   <label key={i.code} className="flex items-start gap-2 text-sm">
                     <input type="checkbox" className="mt-1 h-5 w-5" disabled={disabled} checked={!!r.ticks[i.code]} data-check-code={i.code}
                       aria-label={`${capitalizeFirst(i.question_text)}, ${r.resident_name}`} onChange={() => onTick(r.resident_id, i.code)} />
@@ -77,7 +80,7 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                     </Button>
                   </div>
                 )}
-                {problemCount(r) === 0 && !disabled && <p className="text-xs text-amber-800" data-testid="problem-needed">Tick at least one problem.</p>}
+            {problemCount(r) === 0 && !disabled && <p className="text-xs text-amber-800" data-testid="problem-needed">Tick at least one problem.</p>}
               </div>
             )}
             <Textarea value={r.note} disabled={disabled || r.left} maxLength={NOTE_MAX} rows={2} placeholder="Note (optional)"

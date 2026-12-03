@@ -548,6 +548,56 @@ begin
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
   perform pg_temp.chk('a resident who returned is required again', (select left_at is null from public.mar_check_resident where mar_check_id = ca and resident_id = rb), r::text);
 
+  -- (b) hospital hold: the CRM's own rule (resident_hold_event.status = 'active', any reason)
+  update public.assignment set status = 'ended' where resident_id in (rx, ry); -- the two residents added by the roster tests above are gone again
+  ca := pg_temp.newcheck(u_a, f1, mon);
+  insert into public.resident_hold_event (resident_id, status, hold_reason) values (ra, 'active', 'ER'), (rb, 'resolved', 'Hospital');
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', ca));
+  perform pg_temp.chk('hold: an active hold event marks the resident on_hold with checks 6 and 7 not applicable; a resolved one does not',
+    (select (x->>'on_hold')::boolean and x->'na_codes' = '["MAR6","MAR7"]'::jsonb from jsonb_array_elements(r->'residents') x where x->>'resident_id' = ra::text)
+    and (select not (x->>'on_hold')::boolean and x->'na_codes' = '[]'::jsonb from jsonb_array_elements(r->'residents') x where x->>'resident_id' = rb::text), r::text);
+  perform pg_temp.chk('hold: the held resident is still listed (greyed on screen)', jsonb_array_length(r->'residents') = 2);
+  foreach s in array array['MAR6', 'MAR7'] loop
+    r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'needs_attention', jsonb_build_array(pg_temp.iss(s)))));
+    perform pg_temp.chk('hold: ' || s || ' is refused for the held resident', r->>'code' = 'not_applicable', r::text);
+  end loop;
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(rb, 'needs_attention', jsonb_build_array(pg_temp.iss('MAR6')))));
+  perform pg_temp.chk('hold: the same check is accepted for a resident not on hold', (r->>'ok')::boolean, r::text);
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'needs_attention', jsonb_build_array(pg_temp.iss('MAR1'), pg_temp.iss('MAR2'), pg_temp.iss('MAR3'), pg_temp.iss('MAR4'),
+    pg_temp.iss('MAR5', 'Med H', 9), pg_temp.iss('MAR8'), pg_temp.iss('MAR9'), pg_temp.iss('MAR10'), pg_temp.iss('MAR11')))));
+  perform pg_temp.chk('hold: checks 1-5 and 8-11 (on-site, quantity, expiry, disposal, supply, storage, record) stay open for the held resident', (r->>'ok')::boolean
+    and (select count(*) from public.mar_check_issue where mar_check_id = ca and resident_id = ra) = 9, r::text);
+  -- the held resident is never asked: leave her unanswered; the other resident answers
+  update public.mar_check_resident set status = null where mar_check_id = ca and resident_id = ra;
+  delete from public.mar_check_issue where mar_check_id = ca and resident_id = ra;
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(rb, 'met')));
+  r := pg_temp.sm(u_a, ca);
+  perform pg_temp.chk('hold: an unanswered held resident does not block Submit and defaults to Yes (no tap)', (r->>'ok')::boolean and (r->>'tasks_created')::int = 0
+    and (select status from public.mar_check_resident where mar_check_id = ca and resident_id = ra) = 'met', r::text);
+  -- a hold that starts AFTER checks 6/7 were saved: those two problems are dropped at submit, the rest stay
+  update public.mar_check_resident set status = null where mar_check_id = ca;
+  update public.mar_check set status = 'draft', submitted_at = null where id = ca;
+  delete from public.resident_hold_event where resident_id = ra;
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'needs_attention', jsonb_build_array(pg_temp.iss('MAR6'), pg_temp.iss('MAR7'), pg_temp.iss('MAR3'))), pg_temp.ans(rb, 'met')));
+  insert into public.resident_hold_event (resident_id, status, hold_reason) values (ra, 'active', 'Hospital');
+  r := pg_temp.sm(u_a, ca);
+  perform pg_temp.chk('hold: a hold that begins after 6 and 7 were saved drops those two problems at submit and keeps the others', (r->>'ok')::boolean and (r->>'tasks_created')::int = 1
+    and (select i.item_code = 'MAR3' from public.mar_check_issue i where i.mar_check_id = ca and i.resident_id = ra), r::text);
+  delete from public.resident_hold_event where resident_id in (ra, rb);
+  perform pg_temp.chk('hold: Practice samples are never on hold', not exists (select 1 from public.overseer__mc_practice_residents() s where public.overseer__mc_on_hold(s.id)));
+
+  -- a home with ZERO residents: the check starts, submits and makes no task and no alert
+  update public.assignment set status = 'ended' where resident_id = rc;
+  ca := pg_temp.newcheck(u_b, f2, mon);
+  r := pg_temp.callas(u_b, 'authenticated', format('select public.mar_check_get(%L)', ca));
+  perform pg_temp.chk('empty home: the roster is empty', jsonb_array_length(r->'residents') = 0, r::text);
+  n0 := (select count(*) from public.task where task_type = 'mar_check_item');
+  r := pg_temp.sm(u_b, ca);
+  perform pg_temp.chk('empty home: submit goes through with no task and no alert', (r->>'ok')::boolean and (r->>'tasks_created')::int = 0 and (r->>'urgent_alerts')::int = 0
+    and (select count(*) from public.task where task_type = 'mar_check_item') = n0
+    and (select status from public.mar_check where id = ca) = 'submitted', r::text);
+  update public.assignment set status = 'active' where resident_id = rc;
+
   -- Practice opens before the first allowed week; a real home before it is blocked. The first week is the literal Monday 2026-12-07.
   update public.overseer_rule set value = to_jsonb('2026-12-07'::text) where key = 'mar_check_first_week';
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_start(NULL, %L, %L)', date '2026-11-30', gen_random_uuid()));
@@ -578,7 +628,7 @@ begin
     perform pg_temp.chk('SECURITY DEFINER with a fixed search_path: ' || fn,
       (select p.prosecdef and p.proconfig @> array['search_path=public'] from pg_proc p where p.oid = ('public.' || fn)::regprocedure));
   end loop;
-  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
+  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_on_hold(uuid)', 'overseer__mc_hold_na_codes()', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
     perform pg_temp.chk('internal helper has no client grant: ' || fn,
       not has_function_privilege('anon', 'public.' || fn, 'execute') and not has_function_privilege('authenticated', 'public.' || fn, 'execute'));
   end loop;

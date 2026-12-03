@@ -242,10 +242,22 @@ language sql stable security definer set search_path = public as $$
     'week_start', c.week_start, 'due_date', c.due_date, 'submitted_at', c.submitted_at)
 $$;
 
+-- Hospital hold: the rule the CRM already uses (v_active_resident_holds, Occupancy, ResidentSnapshot): an event with status 'active', any reason.
+create or replace function public.overseer__mc_on_hold(p_resident uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.resident_hold_event h where h.resident_id = p_resident and h.status = 'active')
+$$;
+
+-- The two checks that do not apply to a resident on hold (MAR is signed and live; PRN log).
+create or replace function public.overseer__mc_hold_na_codes() returns text[]
+language sql immutable set search_path = public as $$ select array['MAR6', 'MAR7'] $$;
+
 create or replace function public.overseer__mc_residents_json(p_id uuid) returns jsonb
 language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object('resident_id', m.resident_id, 'resident_name', m.resident_name, 'status', m.status,
     'note', m.note, 'left', m.left_at is not null,
+    'on_hold', (m.left_at is null and public.overseer__mc_on_hold(m.resident_id)),
+    'na_codes', case when m.left_at is null and public.overseer__mc_on_hold(m.resident_id) then to_jsonb(public.overseer__mc_hold_na_codes()) else '[]'::jsonb end,
     'issues', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'item_code', i.item_code, 'medication_name', i.medication_name,
               'days', i.days_left, 'note', i.note, 'status', i.status, 'urgent', i.urgent, 'task_id', i.task_id) order by t.sort, i.seq)
             from public.mar_check_issue i join public.mar_check_item t on t.code = i.item_code
@@ -380,6 +392,9 @@ begin
         if v_kind is null then
           return jsonb_build_object('ok', false, 'code', 'unknown_item', 'error', 'A problem points at a check that does not exist.');
         end if;
+        if v_code = any (public.overseer__mc_hold_na_codes()) and public.overseer__mc_on_hold(v_res) then
+          return jsonb_build_object('ok', false, 'code', 'not_applicable', 'error', 'That check does not apply while the resident is on hospital hold.');
+        end if;
         if char_length(coalesce(w ->> 'note', '')) > 300 then
           return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'A note on a problem can be at most 300 characters.');
         end if;
@@ -476,6 +491,12 @@ begin
   end if;
 
   perform public.overseer__mc_sync_roster(c);
+  -- a resident on hospital hold: the two checks that do not apply carry no problem, and an unanswered hold resident defaults to Yes (no tap needed)
+  delete from public.mar_check_issue i using public.mar_check_resident m
+   where i.mar_check_id = c.id and m.mar_check_id = c.id and m.resident_id = i.resident_id and m.left_at is null
+     and i.item_code = any (public.overseer__mc_hold_na_codes()) and public.overseer__mc_on_hold(m.resident_id);
+  update public.mar_check_resident m set status = 'met', updated_at = now()
+   where m.mar_check_id = c.id and m.left_at is null and m.status is null and public.overseer__mc_on_hold(m.resident_id);
   -- every resident still in the home needs an answer
   select coalesce(array_agg(m.resident_id order by m.resident_name, m.resident_id), '{}') into v_missing
     from public.mar_check_resident m where m.mar_check_id = c.id and m.left_at is null and m.status is null;
@@ -590,6 +611,8 @@ revoke all on function public.overseer__mc_days_urgent(integer) from public, ano
 revoke all on function public.overseer__mc_days_limits() from public, anon, authenticated;
 revoke all on function public.overseer__mc_practice_residents() from public, anon, authenticated;
 revoke all on function public.overseer__mc_home_roster(uuid) from public, anon, authenticated;
+revoke all on function public.overseer__mc_on_hold(uuid) from public, anon, authenticated;
+revoke all on function public.overseer__mc_hold_na_codes() from public, anon, authenticated;
 revoke all on function public.overseer__mc_sync_roster(public.mar_check) from public, anon, authenticated;
 revoke all on function public.overseer__mc_json(public.mar_check) from public, anon, authenticated;
 revoke all on function public.overseer__mc_residents_json(uuid) from public, anon, authenticated;

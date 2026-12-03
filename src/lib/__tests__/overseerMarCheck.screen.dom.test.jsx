@@ -171,6 +171,42 @@ describe("MarCheckPage", () => {
     await click(btn(card("res-a"), "Yes"));
     expect(bottom("Submit").disabled).toBe(false);
   });
+  it("a resident on hospital hold is listed, greyed, defaults to Yes, shows checks 6 and 7 as Not applicable and never blocks Submit", async () => {
+    const { transport, state } = createMarCheckStub({ hold: ["res-b"] }); setMarCheckTransport(transport);
+    await mount();
+    expect(card("res-b").getAttribute("data-on-hold")).toBe("true");
+    expect(card("res-b").textContent).toContain("(on hospital hold)");
+    expect(card("res-b").querySelector('[data-testid="hold-default"]')).not.toBeNull();
+    expect(host.textContent).toContain("1 of 2 residents answered");
+    await click(btn(card("res-a"), "Yes"));
+    expect(bottom("Submit").disabled).toBe(false);
+    await click(btn(card("res-b"), "Needs attention"));
+    expect(card("res-b").querySelector('[data-na-code="MAR6"]').textContent).toContain("Not applicable on hospital hold");
+    expect(card("res-b").querySelector('[data-na-code="MAR7"]')).not.toBeNull();
+    expect(tick("res-b", "MAR6")).toBeNull();
+    expect(tick("res-b", "MAR8")).not.toBeNull();
+    expect(tick("res-b", "MAR1")).not.toBeNull();
+    await click(btn(card("res-b"), "Yes"));
+    await click(bottom("Submit"));
+    expect(state.tasksCreated).toBe(0);
+  });
+  it("a held resident who was never tapped is not sent; the database defaults her to Yes", async () => {
+    const { transport, state } = createMarCheckStub({ hold: ["res-b"] }); setMarCheckTransport(transport);
+    await mount();
+    await click(btn(card("res-a"), "Yes"));
+    await click(bottom("Submit"));
+    const save = state.calls.find((c) => c.name === "mar_check_save");
+    expect(save.args.p_answers.map((a) => a.resident_id)).toEqual(["res-a"]);
+    expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toContain("Nothing needs fixing");
+  });
+  it("an empty home shows a plain sentence and can be submitted (nothing to check)", async () => {
+    const { transport } = createMarCheckStub({ residents: [] }); setMarCheckTransport(transport);
+    await mount();
+    expect(host.querySelector('[data-testid="no-residents"]')).not.toBeNull();
+    expect(bottom("Submit").disabled).toBe(false);
+    await click(bottom("Submit"));
+    expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toContain("Nothing needs fixing");
+  });
   it("a check already submitted opens read-only", async () => {
     setMarCheckTransport(createMarCheckStub({ startStatus: "submitted" }).transport);
     await mount();

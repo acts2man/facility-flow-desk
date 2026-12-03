@@ -55,7 +55,7 @@ describe("labels and rules", () => {
     const left = r.map((x) => (x.resident_id === B ? { ...x, left: true } : x));
     expect(missingResidents(left)).toEqual([]);
     expect(canSubmit(left)).toBe(true);
-    expect(canSubmit([])).toBe(false);
+    expect(canSubmit([])).toBe(true); // an empty home has nothing to check
   });
   it("medication rows: a name and a number of 14 or fewer; 15 or more, blank or text is not complete and blocks Submit", () => {
     let r = setStatus(setStatus(roster(), A, "needs_attention"), B, "met");

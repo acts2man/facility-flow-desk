@@ -18,6 +18,7 @@ export const STUB_RESIDENTS = [{ id: "res-a", name: "Alder Test" }, { id: "res-b
 export const STUB_PRACTICE_RESIDENTS = [{ id: "pra-1", name: "Sample Resident One" }, { id: "pra-2", name: "Sample Resident Two" }, { id: "pra-3", name: "Sample Resident Three" }];
 // the same two numbers as the database's days limits (a test pins them against the migration)
 const MET_AT = 15, URGENT_MAX = 7;
+const NA_ON_HOLD = ["MAR6", "MAR7"];
 const FLAGGED = ["needs_attention", "not_met"];
 
 /**
@@ -27,6 +28,7 @@ const FLAGGED = ["needs_attention", "not_met"];
  * opts.dueDate     due date the stub puts on tasks it "creates"
  * opts.residents   the roster of a real home [{id,name}]
  * opts.left        ids of residents the first start reports as having left
+ * opts.hold        ids of residents on hospital hold (checks 6 and 7 not applicable; unanswered = Yes)
  */
 export function createMarCheckStub(opts = {}) {
   const state = { calls: [], saved: {}, checks: {}, submitCount: 0, tasksCreated: 0 };
@@ -41,7 +43,8 @@ export function createMarCheckStub(opts = {}) {
   const people = () => (isPractice() ? STUB_PRACTICE_RESIDENTS : roster);
   const residentsJson = () => people().map((p) => {
     const s = state.saved[p.id];
-    return { resident_id: p.id, resident_name: p.name, status: s?.status ?? null, note: s?.note ?? null, left: (opts.left || []).includes(p.id), issues: s?.issues || [] };
+    return { resident_id: p.id, resident_name: p.name, status: s?.status ?? null, note: s?.note ?? null, left: (opts.left || []).includes(p.id), issues: s?.issues || [],
+      on_hold: (opts.hold || []).includes(p.id), na_codes: (opts.hold || []).includes(p.id) ? NA_ON_HOLD : [] };
   });
 
   async function transport(name, args = {}) {
@@ -70,6 +73,7 @@ export function createMarCheckStub(opts = {}) {
         const seen = new Set(); const out = [];
         for (const i of issues) {
           if (!items.some((x) => x.code === i.item_code)) return fail("unknown_item", "Unknown check.");
+          if (NA_ON_HOLD.includes(i.item_code) && (opts.hold || []).includes(a.resident_id)) return fail("not_applicable", "That check does not apply while the resident is on hospital hold.");
           const days = i.item_code === "MAR5";
           const med = String(i.medication_name ?? "").trim();
           if (!days && med) return fail("invalid_value", "Only the days of supply check names a medication.");
@@ -93,6 +97,7 @@ export function createMarCheckStub(opts = {}) {
       state.submitCount += 1;
       if (opts.refuse?.submit) return { data: { ok: false, ...opts.refuse.submit }, error: null };
       const live = people().filter((p) => !(opts.left || []).includes(p.id));
+      for (const p of live) if ((opts.hold || []).includes(p.id) && !state.saved[p.id]?.status) state.saved[p.id] = { status: "met", note: null, issues: [] };
       const missing = live.filter((p) => !state.saved[p.id]?.status).map((p) => p.id);
       if (missing.length) return fail("answer_missing", "Answer every resident before you submit.", { missing_residents: missing });
       const noIssue = live.filter((p) => FLAGGED.includes(state.saved[p.id].status) && !state.saved[p.id].issues.length).map((p) => p.id);
