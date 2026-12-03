@@ -17,4 +17,4 @@ while size < target - 3000:
     t = f"-- file {i}\ncreate function public.zz_f{i:04d}() returns text language plpgsql as $f$\nbegin\n{pad}\n  return 'zz_f{i:04d} ok';\nend $f$;\n"
     w(f"s{i:02d}_fn", t); size += len(t.encode()); i += 1
 w("s99_report", "do $r$ begin raise exception E'SYNTH REPORT: % functions, % marker rows, role %', (select count(*) from pg_proc where proname like 'zz\\_f%'), (select count(*) from public.zz_marker), current_user; end $r$;\n")
-print(subprocess.run([sys.executable, gb, f"{out}/synth.sql"] + files, capture_output=True, text=True, check=True).stdout.splitlines()[-1])
+print(subprocess.run([sys.executable, gb, f"{out}/synth.sql"] + files + os.environ.get("GUARD_FLAGS", "").split(), capture_output=True, text=True, check=True).stdout.splitlines()[-1])

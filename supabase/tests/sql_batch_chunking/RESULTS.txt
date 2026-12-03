@@ -5,7 +5,7 @@ PASS A2-authenticated authenticated is refused on select/insert/delete/truncate 
 PASS A2-service_role service_role is refused on select/insert/delete/truncate (42501) | {'select': '42501', 'insert': '42501', 'delete': '42501', 'truncate': '42501'}
 PASS A3 owner can read and write (RLS on, no policy, owner bypasses) | 
 PASS B0 all synthetic pieces stored, each echoes (seq, bytes, md5) | 11 pieces
-PASS B1 synthetic 420 KB: glue runs the whole multi-statement text and ends in its planned error | P0001 0.08s, error 22111 B
+PASS B1 synthetic 420 KB: glue runs the whole multi-statement text and ends in its planned error | P0001 0.04s, error 22111 B
 PASS B2 same SQLSTATE and byte-identical message as sending the 420 KB in ONE call (today's way) | direct 0.04s, error 22093 B vs glue 22111 B
 PASS B3 nothing persisted by either run (marker table, 265 functions gone) | (False, 0)
 PASS B4 REAL overseer batch (400,343 B, 35 segments): glue == direct, both pass the 35-file integrity check, then stop at file 1 (live base tables absent locally) | P0001 35 MATCH lines
@@ -57,8 +57,8 @@ PASS M2 canary reports canary_intact = false if the connector would do this in t
 SUITE FAILS: []
 PASS H1 creating the scratch table adds exactly these fingerprint items to public (and removes none) | 13 items: col:zz_batch_piece.batch_id; col:zz_batch_piece.body; col:zz_batch_piece.piece_bytes; col:zz_batch_piece.piece_md5; col:zz_batch_piece.seq; con:zz_
 PASS H2 400,343 B of pieces stored: size on disk (table+toast+index) | total 204800 B (heap 8192, toast 122880, pk index 24576), i.e. 0.51 x the raw text; pglz-compressed
-PASS H3 WAL written by storing the pieces: unlogged vs an ordinary table | unlogged 440 B, logged 125784 B
-PASS H4 the rolled-back RUN writes about the same WAL either way (catalog rows of the 265 temporary functions); the glue adds nothing of its own | direct 927864 B, glue 920312 B
+PASS H3 WAL written by storing the pieces: unlogged vs an ordinary table | unlogged 440 B, logged 125808 B
+PASS H4 the rolled-back RUN writes about the same WAL either way (catalog rows of the 265 temporary functions); the glue adds nothing of its own | direct 927888 B, glue 920288 B
 PASS H5 DELETE alone does not give the space back (dead rows stay until vacuum) | before delete 204800 B, after delete 204800 B
 PASS H6 TRUNCATE returns the data space at once (only empty index/toast-index pages remain) | 32768 B
 PASS H7 after DROP the public fingerprint is identical to before the method was used | 0 items before, 0 after, diff []
@@ -68,11 +68,11 @@ PASS J1 TODAY (multi-statement call): a `set local statement_timeout` in the tex
 PASS J2 INSIDE the glue (EXECUTE within one DO): a `set local statement_timeout` in the text does NOT shorten the already-running DO (this is why the glue sets the cap BEFORE the DO) | ok after 2.0s
 PASS J3 a cap set before the DO does apply to everything run inside it | 57014 after 1.0s
 PASS G1 max piece 20 KB: 22 pieces all stored, glue runs the full 420 KB batch | largest call 20197 B, 25 calls in total, store 0.08s
-PASS G1 max piece 30 KB: 15 pieces all stored, glue runs the full 420 KB batch | largest call 30191 B, 18 calls in total, store 0.05s
-PASS G1 max piece 40 KB: 11 pieces all stored, glue runs the full 420 KB batch | largest call 40197 B, 14 calls in total, store 0.04s
+PASS G1 max piece 30 KB: 15 pieces all stored, glue runs the full 420 KB batch | largest call 30191 B, 18 calls in total, store 0.06s
+PASS G1 max piece 40 KB: 11 pieces all stored, glue runs the full 420 KB batch | largest call 40197 B, 14 calls in total, store 0.05s
 PASS G1 max piece 50 KB: 9 pieces all stored, glue runs the full 420 KB batch | largest call 50192 B, 12 calls in total, store 0.04s
-PASS G1 max piece 60 KB: 8 pieces all stored, glue runs the full 420 KB batch | largest call 60180 B, 11 calls in total, store 0.03s
-PASS G1 max piece 80 KB: 6 pieces all stored, glue runs the full 420 KB batch | largest call 80182 B, 9 calls in total, store 0.03s
+PASS G1 max piece 60 KB: 8 pieces all stored, glue runs the full 420 KB batch | largest call 60180 B, 11 calls in total, store 0.04s
+PASS G1 max piece 80 KB: 6 pieces all stored, glue runs the full 420 KB batch | largest call 80182 B, 9 calls in total, store 0.04s
 PASS G1 max piece 100 KB: 5 pieces all stored, glue runs the full 420 KB batch | largest call 100172 B, 8 calls in total, store 0.03s
 PASS G1 max piece 150 KB: 3 pieces all stored, glue runs the full 420 KB batch | largest call 150192 B, 6 calls in total, store 0.02s
 PASS G1 max piece 200 KB: 3 pieces all stored, glue runs the full 420 KB batch | largest call 200120 B, 6 calls in total, store 0.02s
@@ -107,4 +107,109 @@ PASS LO18 after a crash (immediate stop) the large-object pieces are STILL store
 PASS LO19 read-only status query lists stored pieces with their md5 for resuming | 11 rows
 PASS LO20 cleanup: lo_unlink removes every piece; no large object left and catalog counts equal 'before' | pg_largeobject still 5824512 B on disk until vacuum
 SUITE FAILS: []
-TOTAL: PASS 106 FAIL 0
+PASS O1a the lock batch rebuilt from pr-b3 1de3967e is the 172,715-byte file with the sha256 the owner gave | 172715 B sha256 83bbda9d0d4d23efeda3dde73afadb9d24aedafe094ccae93291988a460e8a74
+PASS O1-lock one-line statement: zero LF, zero CR, zero control characters, zero bytes above 127; decoding its payload gives the batch back exactly; marker count = line count | 178961 chars, 6 statements, shape rollback, batch 172715 B in 2268 lines, 11 segmen
+PASS O1-real400 one-line statement: zero LF, zero CR, zero control characters, zero bytes above 127; decoding its payload gives the batch back exactly; marker count = line count | 408737 chars, 3 statements, shape plain, batch 399704 B in 3795 lines, 35 segmen
+PASS O1-synth one-line statement: zero LF, zero CR, zero control characters, zero bytes above 127; decoding its payload gives the batch back exactly; marker count = line count | 439652 chars, 3 statements, shape plain, batch 426471 B in 5869 lines, 266 segment
+PASS O1-probe_rb one-line statement: zero LF, zero CR, zero control characters, zero bytes above 127; decoding its payload gives the batch back exactly; marker count = line count | 6836 chars, 6 statements, shape rollback, batch 4946 B in 92 lines, 5 segments
+PASS O1-notice one-line statement: zero LF, zero CR, zero control characters, zero bytes above 127; decoding its payload gives the batch back exactly; marker count = line count | 4762 chars, 3 statements, shape plain, batch 3205 B in 59 lines, 2 segments
+PASS O1x the decoded lock batch inside the statement has the owner's sha256 | 
+PASS O2-lock the marker ~N~ occurs in no segment (checked one by one) and not in the rest of the batch | 11 segments checked
+PASS O2-real400 the marker ~N~ occurs in no segment (checked one by one) and not in the rest of the batch | 35 segments checked
+PASS O2a builder REFUSES when the marker occurs inside a segment | REFUSED: the marker '~N~' occurs in segment 1 (n1); choose another with --marker
+PASS O2b builder REFUSES a marker that is ambiguous next to the text (decoding would not give the batch back) | REFUSED: the marker '~N~' is ambiguous next to this text (decoding does not give the batch back); choose another with --marker
+PASS O2c builder REFUSES a batch containing a TAB | REFUSED: the batch contains TAB characters (an editor may turn them into spaces)
+PASS O2c builder REFUSES a batch containing a CR | REFUSED: the batch contains CR or NUL
+PASS O2c builder REFUSES a batch containing a non-ASCII byte | REFUSED: the batch has non-ASCII characters (build it with guard_build.py --ascii)
+PASS O2d builder REFUSES a batch that sets statement_timeout to two different values | REFUSED: statement_timeout is set to more than one value; one value for the whole run could change i
+PASS O3-lock one-line result = direct result (same SQLSTATE, same message text) | P0001 1096 chars of message; whole error text direct 1168 B vs one-line 1185 B; notices equal: True
+PASS O3n-lock notices (RAISE NOTICE) the batch printed are the same on both paths | 0 notices
+PASS O3-real400 one-line result = direct result (same SQLSTATE, same message text) | P0001 3062 chars of message; whole error text direct 3134 B vs one-line 3151 B; notices equal: True
+PASS O3n-real400 notices (RAISE NOTICE) the batch printed are the same on both paths | 0 notices
+PASS O3-synth one-line result = direct result (same SQLSTATE, same message text) | P0001 22021 chars of message; whole error text direct 22093 B vs one-line 22110 B; notices equal: True
+PASS O3n-synth notices (RAISE NOTICE) the batch printed are the same on both paths | 0 notices
+PASS O3-notice one-line result = direct result (same SQLSTATE, same message text) | P0001 327 chars of message; whole error text direct 399 B vs one-line 416 B; notices equal: True
+PASS O3n-notice notices (RAISE NOTICE) the batch printed are the same on both paths | 1 notices
+PASS O3m lock batch: the 11 per-file checks printed by the guard all say MATCH on both paths | 
+PASS O3z nothing persisted by any of these runs (catalog row counts equal, no marker table, no probe table) | ((415, 3124, 615, 112, 164, 1713, 4, 3297, 0), (415, 3124, 615, 112, 164, 1713, 4, 3297, 0), (False, 0, False))
+PASS O4a rollback-shape batch (begin repeatable read ... rollback; execute report) runs to its end on both paths and prints the report AFTER the rollback | direct ok=True None | one-line ok=True None
+PASS O4b the two reports are identical (isolation level, timeouts, role switches, snapshot, transaction id and catalog state after the rollback) | [{"iso": "repeatable read", "user": "sbadmin", "lock_timeout": "3s", "role_do_rows": "2", "role_do_user": "authen
+PASS O4c inside the batch the isolation level is repeatable read on both paths | ('repeatable read', 'repeatable read')
+PASS O4d SET LOCAL ROLE works through EXECUTE inside the DO: at top level of the executed text (role_top_*) and inside a nested DO (role_do_*); the role is back after RESET | {'user': 'sbadmin', 'role_do_rows': '2', 'role_do_user': 'authenticated', 'role_top_r
+PASS O4e snapshot unchanged by a concurrent commit (repeatable read) on both paths | rr_before == rr_after while another session committed
+PASS O4f after the rollback: no open transaction id, the probe table is gone, level back to read committed (the report runs in a new implicit transaction) | (None, 0, 'read committed')
+PASS O4g statement_timeout / lock_timeout seen by the first file are the batch's own values on both paths | ('7s', '3s')
+PASS O5a inside a DO, EXECUTE of BEGIN is refused (so the leading begin must stay a top-level statement) | 0A000 EXECUTE of transaction commands is not implemented
+PASS O5b inside a DO, SET TRANSACTION ISOLATION LEVEL is refused (a snapshot already exists) | 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query
+PASS O5c a DO on its own runs at read committed | iso=read committed
+PASS O5d the line without its leading BEGIN is REFUSED by the DO (isolation level read committed), nothing ran | ONE-LINE REFUSED - NOTHING WAS RUN. The first statement of the line (begin isolation level repeatable read;) did not run: the isolation level is re
+PASS O6a batch sets statement_timeout 5s, sleeps 3s, session default 2s: direct path is NOT cancelled (reaches its planned report) | INTEGRITY GUARD: ALL FILES MATCHED. Run stopped in file n2 (state P0001). /  / FILES (database
+PASS O6b ...and the one-line statement is NOT cancelled either, because the 5 s limit is hoisted in front of the DO | INTEGRITY GUARD: ALL FILES MATCHED. Run stopped in file n2 (state P0001).
+PASS O6c WITHOUT the hoisted SET LOCAL the same text IS cancelled at the session's 2 s (57014): a SET LOCAL inside EXECUTE does not re-arm the running DO | 57014 after 2.0s: ONE-LINE: the run was cancelled (statement timeout or cancel request). Rolled back.
+PASS O6d batch limit 1s, sleep 3s: both paths are cancelled with 57014 after about 1 s | direct 57014 1.0s | one-line 57014 1.0s, error 154 B
+PASS O6e the cancelled one-line run leaves nothing and the message the chat gets is short | 154 B
+PASS O7a-lock one CR inserted at 54 places in the payload (first char, last char, 50 random) is refused every time | {'refused': 54}
+PASS O7b-lock a CR before EVERY marker (what CRLF conversion would do to each line break) is refused, and the message counts the carriage returns | ONE-LINE REFUSED - NOTHING WAS RUN. The text received is 174983 bytes md5 077b63475c37dbef98146d9f8bc8a490 (2268
+PASS O7c-lock one CR inserted at 45 places OUTSIDE the payload (the wrapper's own code): refused, a syntax error, or whitespace that changes nothing; never a run with other text | {'same-as-baseline': 20, 'syntax': 21, 'refused': 4}
+PASS O7d-lock an editor that breaks the line between two statements with CR+LF changes nothing | same-as-baseline
+PASS O7e-lock a real LF typed INTO the payload is refused | refused
+PASS O7f-lock a real CRLF typed INTO the payload is refused | refused
+PASS O7g-lock one marker REMOVED (52 places: first, last, random): refused every time | {'refused': 52}
+PASS O7h-lock one marker DOUBLED (52 places): refused every time | {'refused': 52}
+PASS O7i-lock one marker ADDED inside a line (40 random places): refused every time | {'refused': 40}
+PASS O7j-lock a marker damaged to '~N' (20 places): refused every time | {'refused': 20}
+PASS O7k-lock cut off at 38 lengths (100,000 exactly, +-1, half, the payload's two ends, 30 random): the batch never runs; a syntax error (unterminated quote), or a harmless prefix whose COMMIT would be refused | {"('syntax', '')": 38, 'error_bytes_when_cut_at
+PASS O7a-real400 one CR inserted at 54 places in the payload (first char, last char, 50 random) is refused every time | {'refused': 54}
+PASS O7b-real400 a CR before EVERY marker (what CRLF conversion would do to each line break) is refused, and the message counts the carriage returns | ONE-LINE REFUSED - NOTHING WAS RUN. The text received is 403499 bytes md5 0db18d454892a1b86a92a9a54e849f01 (3
+PASS O7c-real400 one CR inserted at 45 places OUTSIDE the payload (the wrapper's own code): refused, a syntax error, or whitespace that changes nothing; never a run with other text | {'same-as-baseline': 16, 'syntax': 23, 'refused': 6}
+PASS O7d-real400 an editor that breaks the line between two statements with CR+LF changes nothing | same-as-baseline
+PASS O7e-real400 a real LF typed INTO the payload is refused | refused
+PASS O7f-real400 a real CRLF typed INTO the payload is refused | refused
+PASS O7g-real400 one marker REMOVED (51 places: first, last, random): refused every time | {'refused': 51}
+PASS O7h-real400 one marker DOUBLED (51 places): refused every time | {'refused': 51}
+PASS O7i-real400 one marker ADDED inside a line (40 random places): refused every time | {'refused': 40}
+PASS O7j-real400 a marker damaged to '~N' (20 places): refused every time | {'refused': 20}
+PASS O7k-real400 cut off at 38 lengths (100,000 exactly, +-1, half, the payload's two ends, 30 random): the batch never runs; a syntax error (unterminated quote), or a harmless prefix whose COMMIT would be refused | {"('syntax', '')": 38, 'error_bytes_when_cut
+PASS O7l probe line (runs to its end locally) cut right before 'rollback;': the DO ran inside the open BEGIN and succeeded; the COMMIT that would follow is refused by the commit guard, and nothing persisted | DO ok=True ... then COMMIT -> COMMIT BLOCKED: the p
+PASS O7m lock line cut right before 'rollback;': locally the DO stops at file 1 (base tables absent), the transaction is aborted, so a COMMIT can only roll back; nothing persisted | INTEGRITY GUARD: ALL FILES MATCHED. Run stopped in file ... COMMIT -> COMMIT r
+PASS O8a-lock one changed character in EACH of the 11 segments of the one-line statement: refused by the whole-text check, nothing ran | 11/11 []
+PASS O8b-lock same change made BEFORE wrapping (so the outer check passes): the unchanged inner guard refuses, naming the segment, nothing ran | 11/11
+PASS O8a-real400 one changed character in EACH of the 35 segments of the one-line statement: refused by the whole-text check, nothing ran | 35/35 []
+PASS O8b-real400 same change made BEFORE wrapping (so the outer check passes): the unchanged inner guard refuses, naming the segment, nothing ran | 35/35
+PASS O8a-synth one changed character in EACH of the 266 segments of the one-line statement: refused by the whole-text check, nothing ran | 266/266 []
+PASS O8b-synth same change made BEFORE wrapping (so the outer check passes): the unchanged inner guard refuses, naming the segment, nothing ran | 266/266
+PASS O9 after all one-line runs the catalogs hold exactly what they held before (no table, function, trigger, type, constraint; no prepared transaction); the prepared report statement lives only in its own closed session | ((415, 3124, 615, 112, 164, 1713, 4, 
+PASS P0 scratch table DDL (one line) runs | 
+PASS P1-lock every call (pieces, final, create, status, drop, both canaries) is ONE line of ASCII and at most 95,000 characters | 2 pieces, largest 94717 chars
+PASS P1-real400 every call (pieces, final, create, status, drop, both canaries) is ONE line of ASCII and at most 95,000 characters | 5 pieces, largest 94781 chars
+PASS P1-synth every call (pieces, final, create, status, drop, both canaries) is ONE line of ASCII and at most 95,000 characters | 5 pieces, largest 94756 chars
+PASS P2-08_canary read-only canary 08_canary reports intact | (True, 2192, '722f5b0eba93936063cc4360d7ebe37d')
+PASS P2-07_canary_long read-only canary 07_canary_long reports intact | (True, 94164, 1121, 0, 94164, 1121)
+PASS P3a-lock all pieces stored, each echoes (seq, bytes, md5) | 2 pieces
+PASS P3b-lock stored bytes and md5 are the manifest's | 
+PASS P4-lock final call result = direct result (same SQLSTATE and message) | P0001 error 1185 B vs direct 1168 B
+PASS P3a-real400 all pieces stored, each echoes (seq, bytes, md5) | 5 pieces
+PASS P3b-real400 stored bytes and md5 are the manifest's | 
+PASS P4-real400 final call result = direct result (same SQLSTATE and message) | P0001 error 3151 B vs direct 3134 B
+PASS P3a-synth all pieces stored, each echoes (seq, bytes, md5) | 5 pieces
+PASS P3b-synth stored bytes and md5 are the manifest's | 
+PASS P4-synth final call result = direct result (same SQLSTATE and message) | P0001 error 22110 B vs direct 22093 B
+PASS P5 rollback-shape batch through the pieces: same report as the direct path (the report is read after the rollback) | [{"iso": "repeatable read", "user": "sbadmin", "lock_timeout": "3s", "role_do_rows": "2", "role_do_user": "authenticated", "session_user":
+PASS P6a sending the same piece twice: second is a duplicate (23505), nothing double-stored | 23505
+PASS P6b one changed character in EACH of the 5 pieces (the md5 typed in the call stays): every piece rejected (23514-class error from the call's own check), nothing stored | [('P0001', 'PIECE 1 REJECTED - NOTHING STO', 0), ('P0001', 'PIECE 2 REJECTED - NOTHIN
+PASS P6c in each of the 5 pieces: a marker removed, a marker doubled, one CR, one real LF: all four rejected, nothing stored | ('PIECE 1 REJECTED - NOTHI', 'PIECE 1 REJECTED - NOTHI', 'PIECE 1 REJECTED - NOTHI', 'PIECE 1 REJECTED - NOTHI', 0)
+PASS P6d wrong md5 typed next to a correct piece is rejected | PIECE 1 REJECTED - NOTHING STORED: the text received is 9150
+PASS P6e wrong length typed is rejected | PIECE 1 REJECTED - NOTHING STORED: the text received is 9150
+PASS P7a piece 3 missing: final call refuses, naming it, runs nothing | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 3 
+PASS P7b pieces 2 and 3 swapped (each still self-consistent): final call refuses, naming 2 and 3 | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 2 3 
+PASS P7c piece 4 edited at rest AND its own md5 re-computed (passes the table's CHECK): final call still refuses, naming 4 | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 4 
+PASS P7d an extra piece stored for the batch: final call refuses | GLUE REFUSED - NOTHING WAS RUN. Extra pieces stored for batch real4001: 99
+PASS P7e only 2 of 5 pieces stored (a chat stopped): final call refuses, naming 3 4 5 | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 3 4 5 
+PASS P7f stored pieces of an OLDER cut (60,000-char pieces) of the same batch id: the 95,000-char manifest refuses them | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 1 2 3 4 5 
+PASS P7g the 60,000-char cut also stays under its limit | 7 pieces
+PASS P7h after all those refusals the untouched pieces still run, same result as direct | INTEGRITY GUARD: ALL FILES MATCHED. Run stopped in file core (state 42P01).
+PASS P7i editing a stored piece without fixing its md5 is refused by the table's own CHECK (23514) | 23514
+PASS P8 after the one-line piece mode's DROP TABLE the catalog row counts equal those from before the table existed | ((415, 3124, 615, 112, 164, 1713, 4, 3297, 0), (415, 3124, 615, 112, 164, 1713, 4, 3297, 0), '5 pieces of the 400 KB batch = 204800 B on disk'
+SUITE FAILS: []
+PASS O10 the committed one-line files (generated/) are byte-identical to freshly generated ones | 9a46f67a0e3e8f6c 9942ef6b33a97b61 
+TOTAL: PASS 210 FAIL 0

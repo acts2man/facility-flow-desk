@@ -16,4 +16,5 @@ args=( core="$m/20261203040000_overseer_portal_core.sql" setup_01a="$t/01a_setup
  rb3="$r/20261203120100_rollback_overseer_portal_storage_locks.sql" rb4="$r/20261203150000_rollback_overseer_resident_document_readonly.sql" )
 i=0; for f in "$p"/*.sql; do i=$((i+1)); args+=( "probe$i=$f" ); done
 args+=( pad_pm_check_a="$t/post_merge_check_a.sql" report_99="$t/99_report.sql" )
-python3 "$t/guard_build.py" "$OUT" "${args[@]}" | tail -1
+GB="${GUARD_BUILD:-$t/guard_build.py}"   # GUARD_BUILD / GUARD_FLAGS: use the pr-b3 guard_build.py (has --ascii) for the one-line mode
+python3 "$GB" "$OUT" "${args[@]}" ${GUARD_FLAGS:-} | tail -1

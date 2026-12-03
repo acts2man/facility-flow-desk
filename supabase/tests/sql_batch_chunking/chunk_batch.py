@@ -4,6 +4,12 @@
 NOTHING HERE TALKS TO A DATABASE. It only writes text files.  (Design + local proof: supabase/tests/sql_batch_chunking/README.md)
 
 usage: chunk_batch.py BATCH.sql --batch-id ID --max-bytes N --out DIR [--store table|lo] [--lo-base N] [--no-final-raise] [--allow-txn-control]
+       chunk_batch.py BATCH.sql --batch-id ID --layout oneline [--max-chars 95000] [--marker "~N~"] --out DIR      (FALLBACK to oneline.py; table store only)
+
+  --layout oneline  every call is ONE LINE of ASCII (no LF, no CR, no byte above 127), each whole call at most --max-chars characters, so an editor that turns
+                    LF into CR+LF cannot change it. Needs an ASCII batch (guard_build.py --ascii) without TAB. Handles both batch shapes (plain, and the
+                    "begin isolation level repeatable read; ... rollback; execute NAME;" shape of guard_build.py --rollback). The piece statement decodes the
+                    marker, checks md5 + length of its piece, and only then stores it; the final call is built like oneline.py's statement but reads the pieces.
 
   --store table  (default) pieces go into ONE scratch table. Needs live DDL: CREATE TABLE and DROP TABLE (an owner exception to CLAUDE.md 0A rule 1).
   --store lo     pieces go into PostgreSQL large objects numbered LO_BASE+1.. : NO live DDL at all. Same checks, same glue.
@@ -207,6 +213,96 @@ begin
     return len(final.encode())
 
 
+# ------------------------------------------------------------------------------------------------ one-line layout (fallback to oneline.py)
+CREATE_TABLE_1 = " ".join(x.strip() for x in CREATE_TABLE.splitlines() if not x.strip().startswith("--"))
+CANARY_1 = ("canary: backslash \\ and \\n and \\x41; dollar $$ and $x$ and $1; quote ' and ''; percent %s %% %L; angle <b> &amp; ; tilde ~ ~N ~~; at @@U20ACx1@@; "
+            "braces {} [] (); semicolon ; -- not a comment /* nor this */ end; trailing spaces   \n\n\n  indented\n-- a comment line\nlong "+ "0123456789abcdef" * 120 + "\nend\n")
+
+
+def split_oneline(text, M, limit):
+    """pieces of TEXT cut at line ends; the encoded payload of each (LF -> M) is at most LIMIT characters; one over-long line is cut inside."""
+    pieces, cur, cur_n = [], [], 0
+    for line in text.splitlines(keepends=True):
+        n = len(line) - line.endswith("\n") + (len(M) if line.endswith("\n") else 0)
+        if n > limit:
+            if cur: pieces.append("".join(cur)); cur, cur_n = [], 0
+            k = limit - len(M)
+            for i in range(0, len(line), k): pieces.append(line[i:i + k])
+            continue
+        if cur_n + n > limit and cur: pieces.append("".join(cur)); cur, cur_n = [], 0
+        cur.append(line); cur_n += n
+    if cur: pieces.append("".join(cur))
+    return pieces
+
+
+def piece_stmt(batch_id, i, p, M, md5v, nbytes):
+    payload = p.replace("\n", M)
+    import oneline
+    tag = oneline.pick_tag(payload, 1).replace("$ol", "$pq")
+    assert tag not in payload and (payload + tag).find(tag) == len(payload)
+    body = (f"declare v text := replace({tag}{payload}{tag}, '{M}', chr(10)); begin if md5(v) <> '{md5v}' or octet_length(v) <> {nbytes} then "
+            f"raise exception 'PIECE {i} REJECTED - NOTHING STORED: the text received is % bytes md5 % (% carriage returns), expected {nbytes} bytes md5 {md5v}', "
+            f"octet_length(v), md5(v), length(v) - length(replace(v, chr(13), '')); end if; "
+            f"insert into {TABLE} (batch_id, seq, body, piece_md5, piece_bytes) values ('{batch_id}', {i}, v, '{md5v}', {nbytes}); end")
+    assert "$pw$" not in body
+    return f"do $pw$ {body} $pw$; select seq, piece_bytes, piece_md5 from {TABLE} where batch_id = '{batch_id}' and seq = {i};"
+
+
+def oneline_layout(out, batch_id, text, raw, M, max_chars, final_raise):
+    import oneline
+    a = oneline.analyze(text)
+    if a["errors"]: sys.exit("REFUSED: " + "; ".join(a["errors"]))
+    oneline.check_marker(text, M)
+    overhead = len(piece_stmt(batch_id, 999, "", M, "0" * 32, 99999999)) + 200
+    pieces = split_oneline(text, M, max_chars - overhead)
+    assert "".join(pieces) == text
+    man = {"batch_id": batch_id, "store": "table", "layout": "oneline", "marker": M, "pieces": [], "bytes": len(raw), "md5": hashlib.md5(raw).hexdigest(),
+           "shape": a["shape"]}
+    for i, p in enumerate(pieces, 1):
+        pb = p.encode(); man["pieces"].append({"seq": i, "bytes": len(pb), "md5": hashlib.md5(pb).hexdigest()})
+        st = piece_stmt(batch_id, i, p, M, man["pieces"][-1]["md5"], len(pb))
+        assert len(st) <= max_chars and "\n" not in st and "\r" not in st and st.isascii(), f"piece {i}: {len(st)} chars"
+        open(os.path.join(out, f"piece_{i:02d}.sql"), "w", newline="").write(st)
+    n = len(pieces); arr = ", ".join(f"'{x['md5']}'" for x in man["pieces"])
+    inner = text[a["inner_from"]:a["inner_from"] + a["inner_len"]]
+    body = oneline.one_line(f"""
+ declare c_batch constant text := '{batch_id}'; c_n constant int := {n}; c_bytes constant int := {len(raw)}; c_md5 constant text := '{man["md5"]}';
+   c_pieces constant text[] := array[{arr}]; v_bad text := ''; v_i int; {oneline.DECLARE_TAIL}
+ begin
+   for v_i in 1..c_n loop
+     if not exists (select 1 from {TABLE} p where p.batch_id = c_batch and p.seq = v_i and p.piece_md5 = c_pieces[v_i] and md5(p.body) = c_pieces[v_i]) then v_bad := v_bad || v_i || ' '; end if;
+   end loop;
+   if v_bad <> '' then raise exception 'GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: %', v_bad; end if;
+   if (select count(*) from {TABLE} where batch_id = c_batch) <> c_n then
+     raise exception 'GLUE REFUSED - NOTHING WAS RUN. Extra pieces stored for batch %: %', c_batch, (select string_agg(seq::text, ',' order by seq) from {TABLE} where batch_id = c_batch and seq > c_n);
+   end if;
+   select string_agg(body, '' order by seq) into v_all from {TABLE} where batch_id = c_batch;
+   if md5(v_all) <> c_md5 or octet_length(v_all) <> c_bytes then
+     raise exception 'GLUE REFUSED - NOTHING WAS RUN. Whole text is % bytes md5 %, expected % bytes md5 %', octet_length(v_all), md5(v_all), c_bytes, c_md5;
+   end if;
+   {oneline.inner_step(a, inner)}
+ end""")
+    if not final_raise: body = body.replace(" raise exception 'ONE-LINE: the batch returned without its planned final error. Rolled back.';", "")
+    final, nst = oneline.assemble(a, "glue", body)
+    assert "\n" not in final and final.isascii()
+    open(os.path.join(out, "91_final.sql"), "w", newline="").write(final)
+    open(os.path.join(out, "00_create_table.sql"), "w", newline="").write(CREATE_TABLE_1)
+    open(os.path.join(out, "90_status.sql"), "w", newline="").write(
+        f"select seq, piece_bytes, piece_md5, (md5(body) = piece_md5) as intact from {TABLE} where batch_id = '{batch_id}' order by seq;")
+    open(os.path.join(out, "99_drop.sql"), "w", newline="").write(f"drop table {TABLE};")
+    cb = CANARY_1.encode("ascii"); payload = CANARY_1.replace("\n", M)
+    open(os.path.join(out, "08_canary.sql"), "w", newline="").write(
+        f"select md5(t) = '{hashlib.md5(cb).hexdigest()}' and octet_length(t) = {len(cb)} as canary_intact, octet_length(t) as bytes_received, md5(t) as md5_received "
+        f"from (select replace($cn${payload}$cn$, '{M}', chr(10)) as t) s;")
+    lc, info = oneline.long_canary(max_chars - 200)
+    open(os.path.join(out, "07_canary_long.sql"), "w", newline="").write(lc)
+    json.dump(man, open(os.path.join(out, "manifest.json"), "w"), indent=1)
+    sizes = [os.path.getsize(os.path.join(out, f"piece_{i:02d}.sql")) for i in range(1, n + 1)]
+    print(f"[oneline/table] batch {len(raw)} bytes md5 {man['md5']} shape {a['shape']} marker {M} -> {n} pieces, largest piece call {max(sizes)} chars, "
+          f"final call {len(final)} chars, {nst} statements")
+    return man
+
+
 def main():
     a = sys.argv[1:]; a_all = list(a)
     def flag(name):
@@ -218,12 +314,19 @@ def main():
         return default
     allow_txn = flag("--allow-txn-control"); final_raise = not flag("--no-final-raise")
     store = opt("--store", "table"); lo_base = int(opt("--lo-base", "880000000"))
+    layout = opt("--layout", "multiline"); max_chars = int(opt("--max-chars", "95000")); marker = opt("--marker", "~N~")
     batch_id = opt("--batch-id"); max_bytes = int(opt("--max-bytes", "40000")); out = opt("--out")
-    if not (batch_id and out and len(a) == 1 and store in ("table", "lo")): sys.exit(__doc__)
+    if not (batch_id and out and len(a) == 1 and store in ("table", "lo") and layout in ("multiline", "oneline")): sys.exit(__doc__)
+    if layout == "oneline" and store != "table": sys.exit("--layout oneline is built for the table store only")
     if not re.fullmatch(r"[a-z0-9_-]{1,40}", batch_id): sys.exit("batch id must match [a-z0-9_-]{1,40}")
     raw = open(a[0], "rb").read()
     if b"\r" in raw or b"\x00" in raw: sys.exit("batch contains CR or NUL; refusing")
     text = raw.decode("utf-8")
+    if layout == "oneline":
+        os.makedirs(out, exist_ok=True)
+        for old in os.listdir(out):
+            if re.fullmatch(r"piece_\d+\.sql", old): os.remove(os.path.join(out, old))
+        return oneline_layout(out, batch_id, text, raw, marker, max_chars, final_raise)
     bad = txn_control_findings(text)
     if bad and not allow_txn:
         sys.exit("REFUSED: the text has top-level transaction control, which cannot run inside the glue's EXECUTE: " + "; ".join(bad) +
