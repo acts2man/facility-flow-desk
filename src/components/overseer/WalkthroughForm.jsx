@@ -5,11 +5,12 @@ import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import PracticeBanner from "./PracticeBanner";
-import PhotoCapture from "./PhotoCapture";
+import StampPanel from "./StampPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
 import {
-  walkthroughItemsList, walkthroughStart, stampArrival, stampDeparture, saveAnswers, submitWalkthrough, newClientKey,
+  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
+import { emptyStamps } from "@/lib/stampLogic";
 import {
   submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
   saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
@@ -23,8 +24,12 @@ function fmtTime(iso) {
 }
 function storage() { try { return window.localStorage; } catch { return null; } }
 
-/** Props: facilityId (string|null), isPractice, careHome?, onDone?() */
-export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone }) {
+/**
+ * Props: facilityId (string|null), isPractice, careHome?, onDone?()
+ *   guided?        false or absent = the arrival and departure steps exactly as before. true adds the skip control and the location line (StampPanel).
+ *   onStateChange? ({ arrival, departure }) => void, each { at, photo, location } (the same value StampPanel takes). Fires when it changes.
+ */
+export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone, guided = false, onStateChange }) {
   const { loading: accessLoading, access } = useOverseerAccess();
   const gate = submitGate({ isPractice, access: accessLoading ? null : access });
   const [clientKey] = useState(() => newClientKey()); // generated once, kept in state
@@ -37,8 +42,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [arrivalPhoto, setArrivalPhoto] = useState([]);
-  const [departurePhoto, setDeparturePhoto] = useState([]);
+  const [stamps, setStamps] = useState(emptyStamps);
   const [result, setResult] = useState(null);
   const [saveState, setSaveState] = useState("");
   const timer = useRef(null);
@@ -95,21 +99,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     setWt(r.walkthrough);
     setStep(r.walkthrough.arrival_at ? "items" : "arrival");
   }
-  async function arrive() {
-    setBusy(true); setError("");
-    const r = await stampArrival(wt.id, arrivalPhoto[0]);
-    setBusy(false);
-    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-    setWt((w) => ({ ...w, arrival_at: r.arrival_at }));
+  // Arrival and departure stamps live in StampPanel. `at` stays mirrored on `wt` because the header line and the step jumps read it from there.
+  const stampValue = useMemo(() => ({
+    arrival: { ...stamps.arrival, at: wt?.arrival_at ?? stamps.arrival.at },
+    departure: { ...stamps.departure, at: wt?.departure_at ?? stamps.departure.at },
+  }), [stamps, wt?.arrival_at, wt?.departure_at]);
+  function onStampChange(kind, next) {
+    setStamps((prev) => ({ ...prev, [kind]: next[kind] }));
+    if (next[kind]?.at) setWt((w) => (w ? { ...w, [`${kind}_at`]: next[kind].at } : w));
   }
-  async function depart() {
-    setBusy(true); setError("");
-    if (!(await flush(wt.id)) ) { setBusy(false); setError("Your answers could not be saved yet. Check your signal and try again."); return; }
-    const r = await stampDeparture(wt.id, departurePhoto[0]);
-    setBusy(false);
-    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-    setWt((w) => ({ ...w, departure_at: r.departure_at }));
-  }
+  const beforeDepart = async () => ((await flush(wt.id)) ? null : "Your answers could not be saved yet. Check your signal and try again.");
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+  useEffect(() => { if (onStateChangeRef.current) onStateChangeRef.current(stampValue); }, [stampValue]);
   async function submit() {
     if (submitting.current || gate.locked) return;
     submitting.current = true;
@@ -160,15 +162,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="space-y-3">
           <h3 className="font-semibold">Arrival photo</h3>
           <p className="text-sm">Take a photo at the front of the home when you arrive.</p>
-          <PhotoCapture walkthroughId={wt.id} paths={arrivalPhoto} onChange={setArrivalPhoto} multiple={false} label="Take arrival photo" disabled={!!wt.arrival_at} />
-          {wt.arrival_at ? (
-            <>
-              <p className="text-sm text-green-700">Arrival recorded: {fmtTime(wt.arrival_at)}</p>
-              <Button onClick={() => setStep("items")}>Continue</Button>
-            </>
-          ) : (
-            <Button onClick={arrive} disabled={busy || !arrivalPhoto.length}>{busy ? "Saving..." : "Record arrival"}</Button>
-          )}
+          <StampPanel kind="arrival" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
+            onChange={(next) => onStampChange("arrival", next)} onError={setError} />
+          {wt.arrival_at && <Button onClick={() => setStep("items")}>Continue</Button>}
         </div>
       )}
 
@@ -204,15 +200,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="space-y-3">
           <h3 className="font-semibold">Departure photo</h3>
           <p className="text-sm">Take a photo as you leave.</p>
-          <PhotoCapture walkthroughId={wt.id} paths={departurePhoto} onChange={setDeparturePhoto} multiple={false} label="Take departure photo" disabled={!!wt.departure_at} />
-          {wt.departure_at ? (
-            <>
-              <p className="text-sm text-green-700">Departure recorded: {fmtTime(wt.departure_at)}</p>
-              <Button onClick={() => setStep("review")}>Review</Button>
-            </>
-          ) : (
-            <Button onClick={depart} disabled={busy || !departurePhoto.length}>{busy ? "Saving..." : "Record departure"}</Button>
-          )}
+          <StampPanel kind="departure" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
+            onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={setError} />
+          {wt.departure_at && <Button onClick={() => setStep("review")}>Review</Button>}
           <Button variant="ghost" onClick={() => setStep("items")}>Back to items</Button>
         </div>
       )}
