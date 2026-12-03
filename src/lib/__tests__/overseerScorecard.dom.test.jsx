@@ -183,7 +183,7 @@ describe("notes box reaches the call", () => {
     expect(saves(stub)[0].args).toEqual({ p_scorecard_id: "sc-resident", p_answers: [], p_notes: NOTES });
     expect(stub.state.notes).toBe(NOTES);
   });
-  it("answers and notes together are one call; later answer-only saves leave p_notes off", async () => {
+  it("answers and notes together are one call; later answer-only saves carry the same notes again (N1: every save)", async () => {
     const stub = createScorecardStub();
     await mount(stub);
     await click('[data-testid="status-RES-1-met"]');
@@ -195,15 +195,33 @@ describe("notes box reaches the call", () => {
     await click('[data-testid="rating-RES-1-9"]');
     await tick(900);
     expect(saves(stub)).toHaveLength(2);
-    expect("p_notes" in saves(stub)[1].args).toBe(false);
+    expect(saves(stub)[1].args.p_notes).toBe(NOTES);
   });
-  it("untouched notes: no save call carries p_notes at all", async () => {
-    const stub = createScorecardStub();
+  it("an answer-only save keeps the notes the server holds (the box was loaded from the server, so it does not wipe them)", async () => {
+    const stub = createScorecardStub({ initialNotes: "Held on the server." });
     await mount(stub);
     await click('[data-testid="status-RES-1-met"]');
     await tick(900);
     expect(saves(stub)).toHaveLength(1);
+    expect(saves(stub)[0].args.p_notes).toBe("Held on the server.");
+    expect(stub.state.notes).toBe("Held on the server.");
+  });
+  it("blank box over blank server notes: every save still carries p_notes (blank)", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await click('[data-testid="status-RES-1-met"]');
+    await tick(900);
+    expect(saves(stub)[0].args.p_notes).toBe("");
+  });
+  it("when the notes could not be read back, an answer-only save sends no p_notes (cannot clear what it never saw)", async () => {
+    const stub = createScorecardStub({ initialNotes: "Held on the server." });
+    const wrapped = async (name, args) => (name === "scorecard_get" ? { ok: false, error: "Not available yet." } : stub(name, args));
+    wrapped.calls = stub.calls;
+    await mount(wrapped);
+    await click('[data-testid="status-RES-1-met"]');
+    await tick(900);
     expect("p_notes" in saves(stub)[0].args).toBe(false);
+    expect(stub.state.notes).toBe("Held on the server.");
   });
   it("Submit saves the notes first, in the same breath, even when the debounce has not fired", async () => {
     const stub = createScorecardStub();

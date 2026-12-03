@@ -88,9 +88,10 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
   const flush = useCallback(async (id) => {
     const codes = [...dirty.current];
     const sentText = notesText.current;
-    const arg = notesArg({ dirty: notesDirty.current, text: sentText, serverNotes: serverNotes.current });
-    if (!notesDirty.current || arg === undefined) { if (notesDirty.current) { notesDirty.current = false; persist(); } }
-    if (!id || (!codes.length && arg === undefined)) return true;
+    // Emptied a box over notes that were already empty: nothing to say.
+    if (notesDirty.current && sentText.trim() === "" && serverNotes.current === "") { notesDirty.current = false; persist(); }
+    if (!id || (!codes.length && !notesDirty.current)) return true;
+    const arg = notesArg({ known: serverNotes.current !== null || notesDirty.current, text: sentText });
     setSaveState("Saving...");
     const r = await scorecardSave(id, answersToArray(items, latest.current, codes), arg);
     if (r?.ok) {

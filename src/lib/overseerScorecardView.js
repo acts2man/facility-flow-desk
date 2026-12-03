@@ -111,15 +111,12 @@ export const GENERAL = "_general"; // warnings that belong to no item (the notes
 export const NOTES_LABEL = "Notes and potential fires";
 
 /**
- * What to put in p_notes for this save: undefined = leave it off the call, a string = send it.
- * Nothing is sent unless the notes changed since the last good save. An emptied box sends '' (which clears
- * the saved notes) only when the server may hold some; an empty box over empty notes sends nothing.
+ * What to put in p_notes for a save: the box text, on every save (contract note N1). Blank text clears the saved notes.
+ * The one exception: when the server's notes were never read (the read failed) and she has not typed, the box
+ * cannot be trusted to match, so nothing is sent rather than risk clearing notes the server holds.
  */
-export function notesArg({ dirty, text, serverNotes }) {
-  if (!dirty) return undefined;
-  const t = String(text ?? "");
-  if (t.trim() === "") return serverNotes === "" ? undefined : "";
-  return t;
+export function notesArg({ known, text }) {
+  return known ? String(text ?? "") : undefined;
 }
 
 /** Warnings from a save, keyed by item code. Replaces the earlier warnings for the codes just sent. */
