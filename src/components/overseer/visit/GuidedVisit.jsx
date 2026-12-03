@@ -9,6 +9,7 @@ import StampPanel from "../StampPanel";
 import WalkthroughItemRow from "../WalkthroughItemRow";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
+import PinnedActionBar from "@/components/overseer/PinnedActionBar";
 import { loadStampState } from "@/lib/stampApi";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
@@ -32,6 +33,16 @@ const STATE_CLASS = {
   overrun: "border-red-500 bg-red-50 text-red-900",
 };
 
+// Shown once when visit_get answers no_visit after a real arrival (a walkthrough stamped before the visit table existed): she is never stranded.
+export const NO_VISIT_MESSAGE = "Timing is not available for this visit. You can still finish it.";
+const TRY_AGAIN_BTN = "inline-flex items-center min-h-11 px-2 underline"; // a tap target of at least 44px
+const REASON_VALUES = OVERRUN_REASONS.map((r) => r.value);
+// What the session store may hold for the over-time reason: a picker value and its text, nothing else.
+function savedReason(r) {
+  if (!r || typeof r !== "object") return { value: "", text: "" };
+  return { value: REASON_VALUES.includes(r.value) ? r.value : "", text: typeof r.text === "string" ? r.text.slice(0, 500) : "" };
+}
+
 function storage() { try { return window.localStorage; } catch { return null; } }
 
 /**
@@ -54,7 +65,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [wt, setWt] = useState(null);
   const [visit, setVisit] = useState(null); // visit_get's visit (parseVisit), or null until it has loaded. Kept when a later refresh fails.
   const visitRef = useRef(null);
-  const [visitLoad, setVisitLoad] = useState("idle"); // idle | loading | ok | failed
+  const [visitLoad, setVisitLoad] = useState("idle"); // idle | loading | ok | failed | no_visit
+  const lastLoad = useRef("idle"); // how the LATEST visit_get ended: ok | failed | no_visit (beforeDepart reads this right after its own read)
   const [stepNote, setStepNote] = useState("");
   const [open, setOpen] = useState({});
   const [stepIndex, setStepIndex] = useState(saved.current?.stepIndex ?? 0);
@@ -66,7 +78,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [now, setNow] = useState(() => serverNowMs(Date.now(), offsetRef.current));
   const [tipOpen, setTipOpen] = useState(false);
   const [stamps, setStamps] = useState(emptyStamps); // StampPanel's value: { arrival: { at, photo, location }, departure: same }
-  const [reason, setReason] = useState({ value: "", text: "" });
+  const [reason, setReason] = useState(() => (isPractice ? { value: "", text: "" } : savedReason(saved.current?.reason))); // kept in the session store (never in Practice)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
@@ -125,8 +137,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   const persist = useCallback((next) => {
     if (isPractice) return;
-    saveSession(storage(), skey, { clientKey, stepIndex, stepStarts, offsetMs: offsetRef.current, ...next });
+    saveSession(storage(), skey, { clientKey, stepIndex, stepStarts, offsetMs: offsetRef.current, reason: reasonRef.current, ...next });
   }, [isPractice, skey, clientKey, stepIndex, stepStarts]);
+
+  // The over-time reason (choice and typed text) is kept in the session store as she types, so a closed tab at check-out keeps it. Never in Practice.
+  useEffect(() => {
+    if (isPractice || !wt?.id || (phase !== "visit" && phase !== "checkout")) return;
+    persist({});
+  }, [reason, phase, wt?.id, isPractice, persist]);
 
   // ---- entering the visit --------------------------------------------------------------------------------------------
   function enterVisit(arrMs, startsFromSaved, nextPhase = "visit") {
@@ -146,7 +164,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     const receivedMs = Date.now();
     // Practice answers { practice:true, home_count, allowed_minutes, grace_minutes, enforce, server_now } and nothing else; a real walkthrough answers { visit }.
     const v = !r?.ok ? null : isPractice ? parsePractice(r) : r.practice ? null : parseVisit(r.visit);
-    if (!v) { if (!visitRef.current) setVisitLoad("failed"); return null; }
+    if (!v) {
+      // no_visit (and only that code) is "there is no timing for this walkthrough"; a network failure, 42501 or anything else is "failed".
+      const noVisit = !isPractice && r?.ok === false && r.code === "no_visit";
+      lastLoad.current = noVisit ? "no_visit" : "failed";
+      if (!visitRef.current) setVisitLoad(noVisit ? "no_visit" : "failed");
+      return null;
+    }
+    lastLoad.current = "ok";
     if (!isPractice && v.serverNowMs != null) {
       offsetRef.current = clockOffsetMs({ serverMs: v.serverNowMs, sentMs, receivedMs });
       setNow(serverNowMs(Date.now(), offsetRef.current));
@@ -283,7 +308,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     if (isPractice || !wt?.id) return Promise.resolve();
     const note = "Step time not saved (no signal). The visit total is not affected.";
     return visitStepMark({ walkthroughId: wt.id, stepNo, action, clientTimeMs: Date.now() })
-      .then((r) => { if (!r?.ok) setStepNote(note); })
+      .then((r) => { if (!r?.ok && r?.code !== "no_visit") setStepNote(note); }) // no_visit: there is no visit to time, and the screen already says so
       .catch(() => setStepNote(note));
   }
   // Each step's start is saved once, when she is on it (also after a reload; the database keeps the first stamp).
@@ -315,7 +340,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   async function beforeDepart() {
     if (!(await flush(wt.id))) return "Your answers could not be saved yet. Check your signal and try again.";
     const v = await loadVisit(wt.id);
-    if (!v) return "Could not check your time. Check your signal and tap again.";
+    // ONLY for the no_visit code the visit cannot be read and she may still check out untimed (the server allows it: no visit row, nothing to check).
+    // A network failure, 42501 or any other answer keeps blocking with the message below.
+    if (!v) return lastLoad.current === "no_visit" ? null : "Could not check your time. Check your signal and tap again.";
     if (reasonNeeded(v)) {
       const rs = reasonRef.current;
       const msg = reasonBlocker(true, rs);
@@ -379,7 +406,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         <p className="text-sm">Visit time: {formatClock(elapsed)}{allowed != null ? ` of ${minutesLabel(allowed)} allowed` : ""}.</p>
         <p className="text-sm">{submitSummary(result)}</p>
         {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was stored or sent to anyone.</p>}
-        {onDone && <Button onClick={onDone}>Back to Today</Button>}
+        {onDone && <Button onClick={onDone} className="min-h-11">Back to Today</Button>}
       </div>
     );
   }
@@ -389,8 +416,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       <div className="flex items-center gap-2"><Timer className="h-5 w-5" /><span className="text-2xl font-bold tabular-nums" data-testid="clock-face">{formatClock(elapsed)}</span></div>
       <div className="text-right text-xs">
         {allowed != null ? <div data-testid="allowed">Allowed: {minutesLabel(allowed)}</div>
+          : visitLoad === "no_visit" ? <div data-testid="no-visit-notice">{NO_VISIT_MESSAGE}</div>
           : visitLoad !== "failed" ? <div data-testid="allowed">Loading allowed time...</div>
-          : <div data-testid="allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></div>}
+          : <div data-testid="allowed">Allowed time not available. <button type="button" className={TRY_AGAIN_BTN} onClick={() => loadVisit(wt?.id)}>Try again</button></div>}
         {vState === "over" && <div className="font-semibold">Over your allowed time</div>}
         {vState === "overrun" && <div className="font-semibold">Over by more than {minutesLabel(grace)}. You may be asked for a reason at check-out.</div>}
         {departureMs != null && <div>Clock stopped at your departure photo</div>}
@@ -414,7 +442,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         <div className="space-y-3">
           <p className="text-sm">One clock runs for the whole visit: from your arrival photo to your departure photo. Travel is not counted.</p>
           {isPractice && <p className="text-xs text-amber-700">Practice shows the clock and stores nothing.</p>}
-          <Button onClick={start} disabled={busy}>{busy ? "Starting..." : "Start visit"}</Button>
+          <Button onClick={start} disabled={busy} className="h-12 px-5 text-base">{busy ? "Starting..." : "Start visit"}</Button>
         </div>
       )}
 
@@ -426,8 +454,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               <p className="text-sm">In a real visit you take a photo at the front of the home. Your clock starts when it is recorded.</p>
               {allowed != null
                 ? <p className="text-sm font-medium" data-testid="practice-allowed">Your allowed time for this visit: {minutesLabel(allowed)}.</p>
-                : <p className="text-sm text-muted-foreground" data-testid="practice-allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
-              <Button onClick={arrivePractice} disabled={busy}>Start practice clock (no photo is stored)</Button>
+                : <p className="text-sm text-muted-foreground" data-testid="practice-allowed">Allowed time not available. <button type="button" className={TRY_AGAIN_BTN} onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
+              <Button onClick={arrivePractice} disabled={busy} className="h-12 px-5 text-base">Start practice clock (no photo is stored)</Button>
             </>
           ) : (
             <>
@@ -519,9 +547,6 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           )}
 
           {stepNote && <p data-testid="step-note" className="text-xs text-amber-700">{stepNote}</p>}
-          <Button onClick={nextStep} disabled={busy} className="w-full h-12">
-            {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
-          </Button>
         </div>
       )}
 
@@ -533,7 +558,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             <p className="text-sm text-green-700">Departure recorded. Visit time: {formatClock(elapsed)}{allowed != null ? ` of ${minutesLabel(allowed)} allowed` : ""}.</p>
           )}
           {isPractice ? (
-            departureMs == null && <Button onClick={departPractice} disabled={busy || !!departBlocker}>Stop practice clock (no photo is stored)</Button>
+            departureMs == null && <Button onClick={departPractice} disabled={busy || !!departBlocker} className="h-12 px-5 text-base">Stop practice clock (no photo is stored)</Button>
           ) : (
             <>
               {departureMs == null && <p className="text-sm">Take a photo as you leave. Your clock stops when it is recorded.</p>}
@@ -547,8 +572,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               <p className="text-sm font-semibold text-red-900">This visit went over your allowed time. Why?</p>
               <div className="grid gap-2">
                 {OVERRUN_REASONS.map((r) => (
-                  <label key={r.value} className="flex items-center gap-2 text-sm">
-                    <input type="radio" name="overrun-reason" value={r.value} checked={reason.value === r.value}
+                  <label key={r.value} data-testid={`reason-row-${r.value}`} className="flex items-center gap-3 min-h-11 rounded-md border border-red-200 bg-white px-3 py-2 text-sm">
+                    <input type="radio" name="overrun-reason" value={r.value} checked={reason.value === r.value} className="h-5 w-5 shrink-0"
                       onChange={() => setReason((x) => ({ ...x, value: r.value }))} />
                     {r.label}
                   </label>
@@ -563,11 +588,25 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
           {departBlocker && <p data-testid="depart-blocker" className="text-sm text-red-700">{departBlocker}</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          {!isPractice && !visit && departureMs == null && <p data-testid="visit-loading" className="text-sm text-muted-foreground">Loading allowed time... <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
-          <Button onClick={finish} disabled={busy || departureMs == null || !!blocker || gate.locked} className="w-full h-12">
+          {!isPractice && !visit && departureMs == null && visitLoad !== "no_visit" && <p data-testid="visit-loading" className="text-sm text-muted-foreground">Loading allowed time... <button type="button" className={TRY_AGAIN_BTN} onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
+        </div>
+      )}
+
+      {/* The main action is pinned above the phone's tab bar (safe-area inset included) and is the LAST thing in the page, so the spacer it renders
+          keeps the content above it reachable. From md up it is plain flow. */}
+      {phase === "visit" && (
+        <PinnedActionBar label="Visit actions">
+          <Button onClick={nextStep} disabled={busy} className="h-12 flex-1">
+            {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
+          </Button>
+        </PinnedActionBar>
+      )}
+      {phase === "checkout" && (
+        <PinnedActionBar label="Check-out actions">
+          <Button onClick={finish} disabled={busy || departureMs == null || !!blocker || gate.locked} className="h-12 flex-1">
             {busy ? "Sending..." : "Finish visit"}
           </Button>
-        </div>
+        </PinnedActionBar>
       )}
     </div>
   );

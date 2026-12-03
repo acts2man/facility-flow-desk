@@ -24,7 +24,7 @@ const pacificDate = (ms) => PACIFIC.format(new Date(ms));
 const fresh = () => ({
   homeCount: 3, grace: 5, enforce: true, skewMs: 0,
   arrivalMs: null, departureMs: null, reason: null, forceOver: null, lateReason: false, snap: null,
-  steps: {}, calls: [], failNext: null, failAlways: new Set(), hangNext: null, practiceIds: new Set(),
+  steps: {}, calls: [], answers: {}, noVisit: false, failNext: null, failAlways: new Set(), hangNext: null, practiceIds: new Set(),
 });
 const state = fresh();
 
@@ -38,6 +38,8 @@ export const __mock = {
   forceOver(v) { state.forceOver = v; }, // true / false overrides the server's own over answer; null = compute it
   failNext(name) { state.failNext = name; },
   failAlways(name, on = true) { if (on) state.failAlways.add(name); else state.failAlways.delete(name); }, // every call to `name` fails until turned off
+  noVisit(on = true) { state.noVisit = on; }, // a REAL walkthrough with no visit row (arrival stamped before the migration): visit_get / step_mark / set_over_reason answer no_visit, and check-out is not checked
+  answerAlways(name, result) { if (result) state.answers[name] = result; else delete state.answers[name]; }, // `name` answers this exact result every time (e.g. a 42501 as the seam reports it)
   markPractice(id) { state.practiceIds.add(id); }, // this walkthrough id is a Practice walkthrough (walkthrough_start with no facility)
   hangNext(name) { state.hangNext = name; }, // the next call to `name` never answers (a call with no signal that never times out)
   tick() { return ++seqNo; }, // a shared clock so a test can order these calls against its other mocks'
@@ -53,7 +55,7 @@ export const __mock = {
    * visit. Late check-out (a later Pacific date) sets forgot_to_check_out itself and never refuses.
    */
   onDeparture(ms) {
-    if (state.arrivalMs == null) return null;
+    if (state.arrivalMs == null || state.noVisit) return null;
     if (pacificDate(ms) > pacificDate(state.arrivalMs)) { state.departureMs = ms; state.lateReason = true; state.reason = { code: "forgot_to_check_out", text: state.reason?.text ?? null }; return null; }
     if (state.snap.enforce && isOver(ms)) {
       if (!state.reason) return "Choose a reason before you check out. You are over your allowed time.";
@@ -75,6 +77,7 @@ function isOver(endMs) {
 let seqNo = 0;
 function record(name, args) { state.calls.push({ name, args, seq: ++seqNo }); }
 function maybeFail(name) {
+  if (state.answers[name]) return { ...state.answers[name] };
   if (state.failAlways.has(name)) return { ok: false, code: "unavailable", error: "Not available yet." };
   if (state.failNext === name) { state.failNext = null; return { ok: false, code: "unavailable", error: "Not available yet." }; }
   return null;
@@ -100,7 +103,7 @@ export async function visitGet({ walkthroughId }) {
     // Practice walkthrough: the real counts, nothing stored (no id, no over, no steps). Home count, allowed time and grace are the overseer's real ones.
     return { ok: true, practice: true, home_count: state.homeCount, allowed_minutes: 360 / Math.max(1, Math.floor(Number(state.homeCount) || 0)), grace_minutes: state.grace, enforce: state.enforce, server_now: new Date(serverNow()).toISOString() };
   }
-  if (state.arrivalMs == null) return { ...noVisit };
+  if (state.arrivalMs == null || state.noVisit) return { ...noVisit };
   const closed = state.departureMs != null;
   const now = serverNow();
   const end = closed ? state.departureMs : now;
@@ -138,7 +141,7 @@ export async function visitStepMark({ walkthroughId, stepNo, action, clientTimeM
   record("visitStepMark", { walkthroughId, stepNo, action, clientTimeMs });
   const h = maybeHang("visitStepMark"); if (h) return h;
   const f = maybeFail("visitStepMark"); if (f) return f;
-  if (state.arrivalMs == null) return { ...noVisit };
+  if (state.arrivalMs == null || state.noVisit) return { ...noVisit };
   if (!Number.isInteger(stepNo) || stepNo < 1 || stepNo > 5 || !["start", "end"].includes(action)) return { ok: false, code: "invalid_value", error: "That step or action is not valid." };
   const row = state.steps[stepNo] || (state.steps[stepNo] = { step_no: stepNo, started_at: null, ended_at: null, started_synced_late: false, ended_synced_late: false });
   if (action === "start") { row.started_at ??= new Date(serverNow()).toISOString(); }
@@ -156,7 +159,7 @@ export async function visitStepMark({ walkthroughId, stepNo, action, clientTimeM
 export async function visitSetOverReason({ walkthroughId, reasonCode, reasonText = null }) {
   record("visitSetOverReason", { walkthroughId, reasonCode, reasonText });
   const f = maybeFail("visitSetOverReason"); if (f) return f;
-  if (state.arrivalMs == null) return { ...noVisit };
+  if (state.arrivalMs == null || state.noVisit) return { ...noVisit };
   if (state.departureMs != null) return { ok: false, code: "already_checked_out", error: "This visit is already checked out." };
   if (!PICKER_CODES.includes(reasonCode)) return { ok: false, code: "invalid_value", error: "Choose one of the listed reasons." };
   if (reasonCode === "other" && isBlank(reasonText)) return { ok: false, code: "reason_text_required", error: "Add a few words for “other”." };

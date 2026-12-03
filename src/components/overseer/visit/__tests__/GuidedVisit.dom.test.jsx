@@ -1170,3 +1170,184 @@ describe("the over-run line is the server's exact rule (360 / homes, no rounding
     r.unmount();
   });
 });
+
+describe("no_visit after a real arrival: she is not stranded (only for that code)", () => {
+  const MSG = "Timing is not available for this visit. You can still finish it.";
+  const depart = async (r) => { await click(r.host, "Take departure photo"); await click(r.host, "Record departure"); };
+  it("shows the one plain message, never the 'step time not saved' note, and reaches check-out, the departure stamp and the submit with no reason asked", async () => {
+    __mock.noVisit(true);
+    const r = await realVisitToVisitPhase();
+    const notice = r.host.querySelectorAll('[data-testid="no-visit-notice"]');
+    expect(notice).toHaveLength(1);
+    expect(notice[0].textContent).toBe(MSG);
+    expect(text(r.host)).not.toContain("Allowed time not available");
+    expect(byTid(r.host, "visit-loading")).toBeNull();
+    for (let i = 0; i < 5; i++) {
+      await click(r.host, "Next step");
+      expect(byTid(r.host, "step-note")).toBeNull(); // visit_step_mark answered no_visit: no note
+    }
+    expect(visitCalls("visitStepMark").length).toBeGreaterThan(0); // the marks were still tried
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    await depart(r);
+    expect(names()).toContain("stampDeparture");
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    expect(text(r.host)).toContain("Departure recorded");
+    await click(r.host, "Finish visit");
+    expect(names()).toContain("submitWalkthrough");
+    expect(names().indexOf("stampDeparture")).toBeLessThan(names().indexOf("submitWalkthrough"));
+    expect(text(r.host)).toContain("Visit finished");
+    r.unmount();
+  });
+  it("a network failure on visit_get still blocks the departure with the existing message, and shows no no_visit message", async () => {
+    __mock.failAlways("visitGet"); // "Not available yet." / no code: no signal
+    const r = await realVisitToVisitPhase();
+    expect(byTid(r.host, "no-visit-notice")).toBeNull();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await depart(r);
+    expect(names()).not.toContain("stampDeparture");
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe("Could not check your time. Check your signal and tap again.");
+    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    r.unmount();
+  });
+  it("a 42501 on visit_get still blocks the departure with the existing message", async () => {
+    __mock.answerAlways("visitGet", { ok: false, code: "forbidden", error: "You do not have access to this." });
+    const r = await realVisitToVisitPhase();
+    expect(byTid(r.host, "no-visit-notice")).toBeNull();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await depart(r);
+    expect(names()).not.toContain("stampDeparture");
+    expect(r.host.querySelector('[role="alert"]').textContent).toBe("Could not check your time. Check your signal and tap again.");
+    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    r.unmount();
+  });
+  it("the unblock is decided by the LATEST read: if the signal drops after a no_visit answer, the departure is blocked again", async () => {
+    __mock.noVisit(true);
+    const r = await realVisitToVisitPhase();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    __mock.noVisit(false); __mock.failAlways("visitGet"); // now a network failure, not no_visit
+    await depart(r);
+    expect(names()).not.toContain("stampDeparture");
+    r.unmount();
+  });
+  it("a step-mark failure with no signal (not no_visit) still shows the small note", async () => {
+    __mock.failAlways("visitStepMark");
+    const r = await realVisitToVisitPhase();
+    await click(r.host, "Next step");
+    expect(text(byTid(r.host, "step-note"))).toContain("Step time not saved (no signal).");
+    r.unmount();
+  });
+});
+
+describe("phone rules: sizes, the pinned bar, the saved reason", () => {
+  const h = (el) => el.className;
+  it("Start visit is 48px (h-12), Back to Today is at least 44px, Try again is at least 44px", async () => {
+    const onDone = vi.fn();
+    let r = await mount({ onDone });
+    expect(h(button(r.host, "Start visit"))).toContain("h-12");
+    r.unmount();
+    window.localStorage.clear();
+    __mock.failAlways("visitGet");
+    r = await realVisitToVisitPhase();
+    expect(h(button(r.host, "Try again"))).toContain("min-h-11");
+    r.unmount();
+    __mock.reset(); window.localStorage.clear(); // a fresh phone for the last part
+    r = await realVisitToVisitPhase();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    await click(r.host, "Finish visit");
+    expect(h(button(r.host, "Back to Today"))).toContain("min-h-11");
+    r.unmount();
+  });
+  it("Start practice clock and Stop practice clock are 48px (h-12)", async () => {
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    expect(h(button(r.host, "Start practice clock"))).toContain("h-12");
+    await click(r.host, "Start practice clock");
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    expect(h(button(r.host, "Stop practice clock"))).toContain("h-12");
+    r.unmount();
+  });
+  it("the reason choices are padded rows at least 44px tall", async () => {
+    __mock.forceOver(true);
+    const r = await realVisitToVisitPhase();
+    await advance(130);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    const rows = [...r.host.querySelectorAll('[data-testid^="reason-row-"]')];
+    expect(rows).toHaveLength(4);
+    for (const row of rows) { expect(h(row)).toContain("min-h-11"); expect(h(row)).toMatch(/\bpx-3\b/); expect(h(row)).toMatch(/\bpy-2\b/); }
+    r.unmount();
+  });
+  it("Next step and Finish visit sit in the pinned action bar, and the bar is the LAST thing in the page", async () => {
+    const r = await realVisitToVisitPhase();
+    let bar = byTid(r.host, "pinned-action-bar");
+    expect(bar).toBeTruthy();
+    expect(bar.contains(button(r.host, "Next step"))).toBe(true);
+    expect(r.host.firstElementChild.lastElementChild).toBe(bar);
+    expect(bar.style.bottom).toContain("env(safe-area-inset-bottom)");
+    expect(byTid(r.host, "pinned-action-bar-spacer")).toBeTruthy();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    bar = byTid(r.host, "pinned-action-bar");
+    expect(bar.contains(button(r.host, "Finish visit"))).toBe(true);
+    expect(r.host.firstElementChild.lastElementChild).toBe(bar);
+    expect(byTid(r.host, "pinned-action-bar")).toBe(bar); // exactly one bar on the screen
+    expect(r.host.querySelectorAll('[data-testid="pinned-action-bar"]')).toHaveLength(1);
+    r.unmount();
+  });
+  describe("the over-time reason is kept in the session store", () => {
+    const sessionOf = () => { const k = Object.keys(window.localStorage).find((x) => x.startsWith("overseer-visit:")); return k ? JSON.parse(window.localStorage.getItem(k)) : null; };
+    const pick = async (r, v) => { await act(async () => { r.host.querySelector(`input[value="${v}"]`).click(); }); await flush(); };
+    const type = async (r, txt) => {
+      const ta = r.host.querySelector('textarea[aria-label="Reason details"]');
+      const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+      await act(async () => { set.call(ta, txt); ta.dispatchEvent(new Event("input", { bubbles: true })); }); await flush();
+    };
+    async function toOverCheckout() {
+      __mock.forceOver(true);
+      const r = await realVisitToVisitPhase();
+      await advance(130);
+      for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+      return r;
+    }
+    it("the choice and the typed text are in the session store as she types, and a reopened tab shows them again", async () => {
+      const r = await toOverCheckout();
+      await pick(r, "other"); await type(r, "Fire drill took long");
+      expect(sessionOf().reason).toEqual({ value: "other", text: "Fire drill took long" });
+      r.unmount(); // the tab closes
+      rpc.startArrival = new Date(T0).toISOString();
+      const r2 = await mount(); await flush();
+      expect(byTid(r2.host, "reason-picker")).toBeTruthy();
+      expect(r2.host.querySelector('input[value="other"]').checked).toBe(true);
+      expect(r2.host.querySelector('textarea[aria-label="Reason details"]').value).toBe("Fire drill took long");
+      r2.unmount();
+    });
+    it("a reason value that is not one of the four picker values is ignored when the session is read back", async () => {
+      const r = await toOverCheckout();
+      await pick(r, "staff_shortage");
+      r.unmount();
+      const k = Object.keys(window.localStorage).find((x) => x.startsWith("overseer-visit:"));
+      const st = JSON.parse(window.localStorage.getItem(k)); st.reason = { value: "forgot_to_check_out", text: 42 }; window.localStorage.setItem(k, JSON.stringify(st));
+      rpc.startArrival = new Date(T0).toISOString();
+      const r2 = await mount(); await flush();
+      expect(r2.host.querySelectorAll('input[name="overrun-reason"]:checked')).toHaveLength(0);
+      r2.unmount();
+    });
+    it("Finish clears it with the rest of the session", async () => {
+      const r = await toOverCheckout();
+      await pick(r, "staff_shortage");
+      await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+      await click(r.host, "Finish visit");
+      expect(sessionOf()).toBeNull();
+      r.unmount();
+    });
+    it("Practice keeps nothing on the phone, reason included", async () => {
+      const r = await mount({ facilityId: null, isPractice: true });
+      await click(r.host, "Start visit"); await click(r.host, "Start practice clock");
+      await advance(130);
+      for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+      await pick(r, "other"); await type(r, "x");
+      expect(window.localStorage.length).toBe(0);
+      r.unmount();
+    });
+  });
+});
