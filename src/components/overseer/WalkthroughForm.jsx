@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import PracticeBanner from "./PracticeBanner";
 import StampPanel from "./StampPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
@@ -12,18 +13,13 @@ import {
 } from "@/lib/overseerPortalApi";
 import { emptyStamps } from "@/lib/stampLogic";
 import {
-  submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
-  saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
-  visibleRows, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones,
+  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, visibleRows, submitSummary, NOT_AVAILABLE,
 } from "@/lib/overseerWalkthroughLogic";
-
-const SAVE_DELAY_MS = 800;
 
 function fmtTime(iso) {
   if (!iso) return "";
   try { return new Date(iso).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }); } catch { return ""; }
 }
-function storage() { try { return window.localStorage; } catch { return null; } }
 
 /**
  * Props: facilityId (string|null), isPractice, careHome?, onDone?()
@@ -38,18 +34,16 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [loadError, setLoadError] = useState("");
   const [date, setDate] = useState(todayLA());
   const [wt, setWt] = useState(null);
-  const [answers, setAnswers] = useState({});
-  const answersRef = useRef({}); // always the newest answers, so a handler never builds on a stale copy
-  const [rowNote, setRowNote] = useState("");
+  // The answers, the on-phone draft and the save queue (the hook has no screen of its own).
+  const {
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft,
+  } = useWalkthroughAnswers({ walkthroughId: wt?.id, clientKey, saveFn: saveAnswers });
   const [open, setOpen] = useState({});
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [stamps, setStamps] = useState(emptyStamps);
   const [result, setResult] = useState(null);
-  const [saveState, setSaveState] = useState("");
-  const timer = useRef(null);
-  const dirty = useRef({});
   const submitting = useRef(false);
 
   useEffect(() => {
@@ -62,73 +56,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     return () => { live = false; };
   }, []);
 
-  useEffect(() => {
-    const d = loadDraft(storage(), clientKey);
-    if (d?.answers) { answersRef.current = d.answers; setAnswers(d.answers); }
-  }, [clientKey]);
-
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
-
-  // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
-  const flush = useCallback(async (id) => {
-    const snapshot = dirty.current;
-    const patch = answersToArray(snapshot);
-    if (!id || !patch.length) return true;
-    setSaveState("Saving...");
-    const r = await saveAnswers(id, patch);
-    if (!r?.ok) { setSaveState("Saved on this phone. Will retry."); return false; }
-    dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
-    // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
-    const orphans = orphanTombstones(snapshot, answersRef.current);
-    const next = { ...markSaved(answersRef.current, snapshot), ...orphans };
-    answersRef.current = next;
-    setAnswers(next);
-    saveDraft(storage(), clientKey, { answers: next });
-    if (Object.keys(orphans).length) { dirty.current = { ...dirty.current, ...orphans }; return flush(id); }
-    setSaveState("Saved");
-    return true;
-  }, [clientKey]);
-
-  // One way in for every change: store the new answers, queue the rows that changed, drop the rows that are gone, save soon.
-  function apply(next, touch = [], drop = []) {
-    answersRef.current = next;
-    setAnswers(next);
-    saveDraft(storage(), clientKey, { answers: next });
-    const d = { ...dirty.current };
-    for (const k of drop) delete d[k];
-    for (const k of touch) if (next[k]) d[k] = next[k];
-    dirty.current = d;
-    if (timer.current) clearTimeout(timer.current);
-    const id = wt?.id;
-    timer.current = setTimeout(() => flush(id), SAVE_DELAY_MS);
-  }
-  // An ordinary item (one answer, keyed by the item id).
-  function change(itemId, patch) { apply(mergeAnswer(answersRef.current, itemId, patch), [itemId]); }
-  // A person item: one row per person.
-  function addRow(itemId) { setRowNote(""); apply(addBlankRow(answersRef.current, itemId).map); }
-  function changeName(key, text) { apply(changeRow(answersRef.current, key, { resident_label: text }), [key]); }
-  function commitRowName(key) {
-    const before = answersRef.current;
-    const r = commitName(before, key);
-    if (r.reused) setRowNote(`${r.map[r.key]?.resident_label || "That name"} is already on this list, so that row was reused.`);
-    if (r.map !== before) apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
-  }
-  function commitPendingNames() {
-    const r = commitAllNames(answersRef.current);
-    if (r.map !== answersRef.current) apply(r.map, r.touch, r.drop);
-  }
-  function changeRowAnswer(key, patch) {
-    const r = answerRow(answersRef.current, key, patch);
-    apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
-  }
-  function removeRowAt(key) {
-    setRowNote("");
-    const r = removeRow(answersRef.current, key);
-    apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
-  }
-  useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
   async function start() {
     setBusy(true); setError("");
@@ -159,7 +89,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); submitting.current = false; return; }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); submitting.current = false; return; }
-      clearDraft(storage(), clientKey);
+      discardDraft();
       setResult(r); setStep("done");
     } finally { setBusy(false); }
   }

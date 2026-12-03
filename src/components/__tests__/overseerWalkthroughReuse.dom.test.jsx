@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// Reuse for GuidedVisit: PersonRows, the answers helpers and the draft/save queue can be imported by name from their own files and used
+// without WalkthroughForm. Re-exports from the old paths must be the same objects, so nothing is duplicated.
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { act } from "react-dom/test-utils";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+import * as answersMod from "@/lib/walkthroughAnswers";
+import * as logicMod from "@/lib/overseerWalkthroughLogic";
+import PersonRowsDefault, { PersonRows } from "@/components/overseer/PersonRows";
+import ItemRowMod, { AnswerFields, PersonRows as PersonRowsViaItemRow } from "@/components/overseer/WalkthroughItemRow";
+import useWalkthroughAnswersDefault, { useWalkthroughAnswers, SAVE_DELAY_MS } from "@/hooks/useWalkthroughAnswers";
+
+const ANSWER_EXPORTS = [
+  "mergeAnswer", "mergeAnswers", "LABEL_MAX", "PERSON_NAME_WARNING", "EMPTY_PERSON_ITEM", "NAME_LOCKED_HINT", "NO_FULL_NAMES_WARNING",
+  "normLabel", "cleanLabel", "isPerPerson", "rowKey", "newRowId", "rowsOf", "visibleRows", "addBlankRow", "changeRow", "answerRow", "commitName",
+  "commitAllNames", "removeRow", "answersToArray", "clearSent", "markSaved", "orphanTombstones", "itemBlocker", "rowBlocker",
+  "missingRequiredPhoto", "reviewCounts", "itemDone", "sectionProgress", "groupSections",
+];
+
+describe("importable by name from their own files", () => {
+  it("every answers helper is exported by walkthroughAnswers.js and is the same object from the old overseerWalkthroughLogic path", () => {
+    for (const name of ANSWER_EXPORTS) {
+      expect(answersMod[name], name).toBeDefined();
+      expect(logicMod[name], `${name} via overseerWalkthroughLogic`).toBe(answersMod[name]);
+    }
+  });
+  it("PersonRows is a named and default export of its own file and the same component from WalkthroughItemRow", () => {
+    expect(typeof PersonRows).toBe("function");
+    expect(PersonRowsDefault).toBe(PersonRows);
+    expect(PersonRowsViaItemRow).toBe(PersonRows);
+    expect(typeof AnswerFields).toBe("function");
+    expect(typeof ItemRowMod).toBe("function");
+  });
+  it("the hook is a named and default export of its own file", () => {
+    expect(typeof useWalkthroughAnswers).toBe("function");
+    expect(useWalkthroughAnswersDefault).toBe(useWalkthroughAnswers);
+    expect(SAVE_DELAY_MS).toBe(800);
+  });
+});
+
+let host; let root;
+beforeEach(() => { window.localStorage.clear(); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
+afterEach(async () => { await act(async () => { root.unmount(); }); host.remove(); vi.useRealTimers(); });
+
+describe("PersonRows alone, with no walkthrough around it", () => {
+  it("renders the rows it is given, calls the handlers with the row key, and shows the generic add label", async () => {
+    const seen = [];
+    const rows = [{ key: "i#a", resident_label: "Mary", saved: true }, { key: "i#b", resident_label: "", saved: false }];
+    await act(async () => {
+      root.render(
+        <PersonRows
+          rows={rows}
+          addLabel="Add another person"
+          renderFields={(r) => <span data-testid={`f-${r.key}`}>fields</span>}
+          onAdd={() => seen.push("add")}
+          onRemove={(k) => seen.push(`remove:${k}`)}
+          onChangeName={(k, t) => seen.push(`name:${k}:${t}`)}
+          onCommitName={(k) => seen.push(`commit:${k}`)}
+        />,
+      );
+    });
+    expect(host.querySelectorAll("[data-row-key]")).toHaveLength(2);
+    expect(host.querySelector('[data-testid="f-i#a"]')).not.toBeNull();
+    const saved = host.querySelector('[data-row-key="i#a"] input');
+    expect(saved.disabled || saved.readOnly).toBe(true);
+    expect(host.querySelector('[data-row-key="i#b"] input').getAttribute("maxlength")).toBe("60");
+    const btn = (label) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.trim() === label || b.getAttribute("aria-label") === label);
+    await act(async () => { btn("Add another person").dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { btn("Remove Mary").dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(seen).toEqual(["add", "remove:i#a"]);
+  });
+  it("with no rows it shows the empty text", async () => {
+    await act(async () => { root.render(<PersonRows rows={[]} renderFields={() => null} onAdd={() => {}} onRemove={() => {}} onChangeName={() => {}} onCommitName={() => {}} />); });
+    expect(host.querySelector('[data-testid="person-rows-empty"]').textContent).toContain("No one is listed.");
+  });
+});
+
+describe("useWalkthroughAnswers alone, with a fake save function", () => {
+  function Harness({ saveFn, onApi, walkthroughId = "wt-9" }) {
+    const api = useWalkthroughAnswers({ walkthroughId, clientKey: "reuse-key", saveFn });
+    onApi(api);
+    return <pre data-testid="a">{JSON.stringify(api.answers)}</pre>;
+  }
+  async function mount(saveFn, walkthroughId) {
+    let api;
+    await act(async () => { root.render(<Harness saveFn={saveFn} walkthroughId={walkthroughId} onApi={(a) => { api = a; }} />); });
+    return () => api;
+  }
+
+  it("an ordinary item is saved whole after the quiet time, under the walkthrough id", async () => {
+    const saveFn = vi.fn(async () => ({ ok: true }));
+    const get = await mount(saveFn);
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    expect(saveFn).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn).toHaveBeenCalledTimes(1);
+    expect(saveFn.mock.calls[0][0]).toBe("wt-9");
+    expect(saveFn.mock.calls[0][1]).toEqual([expect.objectContaining({ item_id: "item-1", status: "met" })]);
+    expect(get().saveState).toBe("Saved");
+  });
+
+  it("two people on one item become two answers; the name locks once saved; removing a saved row re-sends it as N/A", async () => {
+    const saveFn = vi.fn(async () => ({ ok: true }));
+    const get = await mount(saveFn);
+    let k1; let k2;
+    await act(async () => { get().addRow("item-r"); });
+    k1 = Object.keys(get().answers).find((k) => k.startsWith("item-r#"));
+    await act(async () => { get().changeName(k1, "Mary"); get().commitRowName(k1); });
+    await act(async () => { get().changeRowAnswer(k1, { status: "met" }); });
+    await act(async () => { get().addRow("item-r"); });
+    k2 = Object.keys(get().answers).find((k) => k.startsWith("item-r#") && k !== k1);
+    await act(async () => { get().changeName(k2, "Jose"); get().commitRowName(k2); });
+    await act(async () => { get().changeRowAnswer(k2, { status: "needs_attention" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    const sent = saveFn.mock.calls.flatMap((c) => c[1]).map((a) => [a.resident_label, a.status]).sort();
+    expect(sent).toEqual([["Jose", "needs_attention"], ["Mary", "met"]]);
+    expect(get().answers[k1].saved).toBe(true);
+    await act(async () => { get().removeRowAt(k1); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn.mock.calls.at(-1)[1]).toEqual([expect.objectContaining({ resident_label: "Mary", status: "na" })]);
+  });
+
+  it("flush(id) resolves false when the save fails, keeps the draft on the phone, and true once a later save works", async () => {
+    let ok = false;
+    const saveFn = vi.fn(async () => ({ ok }));
+    const get = await mount(saveFn);
+    await act(async () => { get().change("item-1", { status: "not_met" }); });
+    let r;
+    await act(async () => { r = await get().flush("wt-9"); });
+    expect(r).toBe(false);
+    expect(get().saveState).toBe("Saved on this phone. Will retry.");
+    expect(window.localStorage.length).toBeGreaterThan(0);
+    ok = true;
+    await act(async () => { r = await get().flush("wt-9"); });
+    expect(r).toBe(true);
+  });
+
+  it("discardDraft removes the on-phone draft", async () => {
+    const get = await mount(vi.fn(async () => ({ ok: true })));
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    expect(window.localStorage.length).toBeGreaterThan(0);
+    await act(async () => { get().discardDraft(); });
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("nothing is sent while the walkthrough has no id", async () => {
+    const saveFn = vi.fn(async () => ({ ok: true }));
+    const get = await mount(saveFn, null);
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn).not.toHaveBeenCalled();
+  });
+});
