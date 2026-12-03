@@ -161,6 +161,7 @@ import BillingHierarchyAudit from '@/pages/BillingHierarchyAudit';
 import BankAccounts from '@/pages/BankAccounts';
 import BankConnections from '@/pages/BankConnections';
 import CardholdersManagement from '@/pages/CardholdersManagement';
+import CardCheckout from '@/pages/CardCheckout';
 import ReceiptSubmission from '@/pages/ReceiptSubmission';
 import ProfitabilityReport from '@/pages/ProfitabilityReport';
 import FinanceAlerts from '@/pages/FinanceAlerts';
@@ -537,6 +538,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-accounts" element={<BankAccounts />} />
         <Route path="/bank-connections" element={<BankConnections />} />
         <Route path="/cardholders" element={<CardholdersManagement />} />
+        <Route path="/card-checkout" element={<CardCheckout />} />
         <Route path="/submit-receipt/:token" element={<ReceiptSubmission />} />
         <Route path="/profitability" element={<ProfitabilityReport />} />
         <Route path="/finance-alerts" element={<FinanceAlerts />} />

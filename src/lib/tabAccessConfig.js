@@ -108,7 +108,7 @@ export const TAB_CHILDREN = {
   Setup: [
     { key: "bank-accounts",      label: "Bank Accounts",      paths: ["/bank-accounts"] },
     { key: "bank-connections",   label: "Bank Connections",   paths: ["/bank-connections"] },
-    { key: "cardholders",        label: "Card Holders",       paths: ["/cardholders"] },
+    { key: "cardholders",        label: "Card Holders",       paths: ["/cardholders", "/card-checkout"] },
     { key: "expense-categories", label: "Expense Categories", paths: ["/expense-categories"] },
     { key: "vendor-rules",       label: "Vendor Rules",       paths: ["/vendor-rules"] },
     { key: "vendors",            label: "Vendors",            paths: ["/vendors"] },
