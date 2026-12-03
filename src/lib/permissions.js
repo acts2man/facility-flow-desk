@@ -14,6 +14,7 @@
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
+import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -179,7 +180,9 @@ export const ROLE_NAV_ACCESS = {
   // enforces what she may really read or write.
   // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
   // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
-  home_overseer: ["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"],
+  // The list itself lives in overseerAccess.js (OVERSEER_ROUTE_ALLOW_LIST) so the phone tab bar and Today screen are checked
+  // against the same array. Copied, so nothing that holds ROLE_NAV_ACCESS can change the shared list.
+  home_overseer: [...OVERSEER_ROUTE_ALLOW_LIST],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
