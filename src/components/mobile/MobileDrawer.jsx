@@ -194,6 +194,7 @@ export default function MobileDrawer() {
               defaultOpenGroups={defaultOpenGroups}
               location={location}
               onNavigate={closeDrawer}
+              practiceHome={practiceHome}
             />
           )}
         </div>
@@ -316,7 +317,7 @@ function IOSInstallInstructions({ open, onClose }) {
   );
 }
 
-function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate }) {
+function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate, practiceHome = false }) {
   // Render the ungrouped (top-level Dashboard) items first, then accordions
   // for each labelled group. Mirrors the desktop sidebar grouping.
   const ungrouped = groups.find(g => !g.label);
