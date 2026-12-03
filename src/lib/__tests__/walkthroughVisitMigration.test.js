@@ -197,9 +197,11 @@ describe("walkthrough visit migration: step texts and rollback", () => {
     expect(step4).toContain("your allowed time");
   });
 
-  // The contract is a handed-over document, not a repo file: when its path is given the texts are compared to it byte for byte.
+  // The contract is a handed-over document, not a repo file, and is never committed. When SLICE2_CONTRACT_V15_PATH points at it, each of the
+  // five step texts in the migration ($hint$ ... $hint$) must appear in it as a substring, after every run of whitespace in both sides is
+  // collapsed to one space. Titles and keys are NOT compared here (keys and order are pinned above; titles by the SQL proof against the contract).
   const CONTRACT = process.env.SLICE2_CONTRACT_V15_PATH;
-  it.skipIf(!CONTRACT || !existsSync(CONTRACT))("step texts equal the contract's V2 texts (runs only when SLICE2_CONTRACT_V15_PATH points at the file)", () => {
+  it.skipIf(!CONTRACT || !existsSync(CONTRACT))("each step text appears in the contract (whitespace collapsed); runs only when SLICE2_CONTRACT_V15_PATH points at the file", () => {
     const contract = readFileSync(CONTRACT, "utf8");
     const mine = [...SQL.matchAll(/\(\d, '\w+', '[^']+', \$hint\$([\s\S]*?)\$hint\$/g)].map((m) => m[1]);
     expect(mine).toHaveLength(5);
