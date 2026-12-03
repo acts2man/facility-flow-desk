@@ -38,7 +38,7 @@ import { ScorecardMount, MarCheckMount } from "@/components/overseer/Slice2Mount
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
-  OVERSEER_SCORECARD_TAB, OVERSEER_MAR_CHECK_TAB, canSeeLeadershipReport,
+  OVERSEER_SCORECARD_TAB, OVERSEER_MAR_CHECK_TAB, canSeeLeadershipReport, guidedVisitFor,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -87,7 +87,7 @@ export default function CareHomeDetail() {
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
   // Slice 2 page switches (overseer_rules_public). Asked only for the overseer and for leadership; every other role makes no request.
   // A failed or missing answer is null, and null keeps every Slice 2 screen closed.
-  const { rules: overseerRules } = useOverseerRules({ enabled: isOverseerRole(functionalRole) || !!overseerAccess?.is_leadership });
+  const { rules: overseerRules, loading: overseerRulesLoading } = useOverseerRules({ enabled: isOverseerRole(functionalRole) || !!overseerAccess?.is_leadership });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
@@ -325,6 +325,7 @@ export default function CareHomeDetail() {
           isPractice={isPractice}
           careHome={isPractice ? undefined : careHome}
           tab={tab}
+          guidedVisit={guidedVisitFor({ role: functionalRole, rules: overseerRules, loading: overseerRulesLoading })}
         />
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import OverseerToday from "./OverseerToday";
-import WalkthroughForm from "./WalkthroughForm";
+import { WalkthroughEntry } from "./Slice2Mounts";
 import { listForHome } from "@/lib/overseerPortalApi";
 import { facilityArg } from "@/lib/overseerWalkthroughLogic";
 
@@ -24,19 +24,19 @@ function PastWalkthroughs({ facilityId, isPractice }) {
   );
 }
 
-/** Props: { facilityId, isPractice, careHome, tab: "today" | "walkthrough" } */
-export default function OverseerHomeTabs({ facilityId = null, isPractice = false, careHome, tab = "today" }) {
+/** Props: { facilityId, isPractice, careHome, tab: "today" | "walkthrough", guidedVisit: true | false | null (rules loading) } */
+export default function OverseerHomeTabs({ facilityId = null, isPractice = false, careHome, tab = "today", guidedVisit = false }) {
   if (tab === "walkthrough") {
     return (
       <div className="space-y-4">
-        <WalkthroughForm facilityId={facilityId} isPractice={isPractice} careHome={careHome} />
+        <WalkthroughEntry guided={guidedVisit} facilityId={facilityId} isPractice={isPractice} careHome={careHome} />
         <PastWalkthroughs facilityId={facilityId} isPractice={isPractice} />
       </div>
     );
   }
   return (
     <div className="space-y-2">
-      <OverseerToday facilityId={facilityId} isPractice={isPractice} />
+      <OverseerToday facilityId={facilityId} isPractice={isPractice} guidedVisit={guidedVisit} />
     </div>
   );
 }

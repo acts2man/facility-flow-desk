@@ -42,6 +42,18 @@ export function pageOpen(rules, page) {
   return v === true || v === "true";
 }
 
+/**
+ * Guided visit (SLICE2 contract v1.5, addendum V1): the overseer's walkthrough entry is GuidedVisit instead of WalkthroughForm only when
+ * page_open.visit_guide is 'true'. Overseers only: leadership and every other role keep WalkthroughForm.
+ * Returns null while the rules are still loading (the caller waits, so the choice is made once from a real answer), otherwise true/false.
+ * A failed or missing rules answer is false, which is today's form.
+ */
+export const OVERSEER_VISIT_GUIDE_PAGE = "visit_guide";
+export function guidedVisitFor({ role, rules, loading = false }) {
+  if (loading) return null;
+  return isOverseerRole(role) && pageOpen(rules, OVERSEER_VISIT_GUIDE_PAGE);
+}
+
 /** Leadership's report section inside Reports: switch on AND leadership AND not the overseer. */
 export function canSeeLeadershipReport({ role, access, rules }) {
   return pageOpen(rules, "report") && !!(access && access.is_leadership) && !isOverseerRole(role);

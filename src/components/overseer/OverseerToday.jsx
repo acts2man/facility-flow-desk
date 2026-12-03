@@ -2,15 +2,15 @@ import React, { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-react";
-import WalkthroughForm from "./WalkthroughForm";
+import { WalkthroughEntry } from "./Slice2Mounts";
 import PracticeBanner from "./PracticeBanner";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, facilityArg, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
 
 const WT_LABEL = { none: "Not started", draft: "In progress", submitted: "Submitted" };
 
-/** Props: facilityId (string|null), isPractice. */
-export default function OverseerToday({ facilityId = null, isPractice = false }) {
+/** Props: facilityId (string|null), isPractice, guidedVisit (true | false | null while the rules load; set by CareHomeDetail). */
+export default function OverseerToday({ facilityId = null, isPractice = false, guidedVisit = false }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState(null); // { facilityId, home }
@@ -23,7 +23,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   useEffect(() => { load(); }, [load]);
 
   if (form) {
-    return <WalkthroughForm facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); load(); }} />;
+    return <WalkthroughEntry guided={guidedVisit} facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); load(); }} />;
   }
   if (!data) return <div className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
 

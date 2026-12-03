@@ -51,9 +51,10 @@ function readFiles() {
 
 describe("Slice 2 stamps (stamps.env)", () => {
   const entries = parseStamps(fs.readFileSync(ENV_FILE, "utf8"));
-  it("lists the six first-set migrations in apply order, with no S4/S3b/S8/S9 line", () => {
+  it("lists the eight Slice 2 migrations in apply order (six first-set, visit core, S8a sweep), with no S4/S3b/S8/S9 line", () => {
     expect(entries.map((e) => e.stamp)).toEqual([
       "20261203160000", "20261203161000", "20261203162000", "20261203163000", "20261203164000", "20261203164100",
+      "20261203165000", "20261203166000",
     ]);
     expect(entries.every((e) => !e.stamp.startsWith("20261205"))).toBe(true);
   });
