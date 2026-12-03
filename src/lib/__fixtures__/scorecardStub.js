@@ -137,11 +137,11 @@ export function createScorecardStub(opts = {}) {
         return {
           ok: true,
           scorecard: {
-            id: args.p_scorecard_id, kind, basis: opts.noWalkthrough ? null : basis, notes: state.notes, status: state.status,
+            id: args.p_scorecard_id, kind, basis, notes: state.notes, status: state.status,
             due_date: state.weekStart ?? null, week_start: state.weekStart ?? null, facility_id: state.facilityId ?? null,
             is_practice: state.facilityId == null, submitted_at: null, late_work_days: 0,
           },
-          scores: { gap: null, basis: opts.noWalkthrough ? null : basis, computed: null, gap_flag: false, overseer: null, rating_only: [], counted_items: null },
+          scores: { gap: null, basis, computed: null, gap_flag: false, overseer: null, rating_only: [], counted_items: null },
           answers,
         };
       }
@@ -166,6 +166,7 @@ export function createScorecardStub(opts = {}) {
 export function stubScores(basis, noWalkthrough) {
   return {
     computed: noWalkthrough ? null : 6.4, overseer: 7.25, gap: noWalkthrough ? null : 0.85, gap_flag: false,
-    counted_items: 6, basis: noWalkthrough ? null : basis, rating_only: [{ item_code: "RES-7", rating: 8 }],
+    // the database defaults basis to 'monday' even with no walkthrough
+    counted_items: 6, basis, rating_only: [{ item_code: "RES-7", rating: 8 }],
   };
 }

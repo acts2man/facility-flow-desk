@@ -31,10 +31,13 @@ describe("view helpers read the rules object", () => {
     expect(bandFor({}, "met")).toBeNull();
   });
   it("basis label only for monday, text from the rules", () => {
-    expect(basisLabel(STUB_RULES, "monday")).toBe("Based on Monday's answers");
-    expect(basisLabel(STUB_RULES, "latest")).toBeNull();
-    expect(basisLabel(STUB_RULES, null)).toBeNull();
-    expect(basisLabel({ ...STUB_RULES, basis_label_monday: "X" }, "monday")).toBe("X");
+    expect(basisLabel(STUB_RULES, "monday", 5.4)).toBe("Based on Monday's answers");
+    expect(basisLabel(STUB_RULES, "monday", 0)).toBe("Based on Monday's answers"); // a zero score is still a score
+    expect(basisLabel(STUB_RULES, "monday", null)).toBeNull(); // no computed score: hidden, whatever the basis says
+    expect(basisLabel(STUB_RULES, "monday")).toBeNull();
+    expect(basisLabel(STUB_RULES, "latest", 5.4)).toBeNull();
+    expect(basisLabel(STUB_RULES, null, 5.4)).toBeNull();
+    expect(basisLabel({ ...STUB_RULES, basis_label_monday: "X" }, "monday", 1)).toBe("X");
   });
   it("computed line", () => {
     expect(computedLine({ source_labels: ["Q one", "Q two"], computed_status: "met", computed_points: 10 })).toBe("Computed from: Q one; Q two Met (10)");

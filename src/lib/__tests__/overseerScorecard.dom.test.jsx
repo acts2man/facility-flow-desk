@@ -129,10 +129,9 @@ async function fillResident(stub) {
 }
 
 describe("(d) basis label and the server's scores", () => {
-  it("the label shows when basis is monday, and after Submit the server's scores come back unchanged", async () => {
+  it("after Submit the server's scores come back unchanged", async () => {
     const stub = createScorecardStub();
     await mount(stub);
-    expect(q('[data-testid="basis-label"]').textContent).toBe("Based on Monday's answers");
     await fillResident(stub);
     await click('[data-testid="submit-resident"]');
     await tick(); await tick();
@@ -145,9 +144,13 @@ describe("(d) basis label and the server's scores", () => {
     expect(res.textContent).toContain("Based on Monday's answers");
     expect(res.textContent).toContain("STUB LABEL RES-7: 8");
   });
-  it("no label when basis is latest", async () => {
+  it("no label when basis is latest, even with a computed score", async () => {
     const stub = createScorecardStub({ basis: "latest" });
     await mount(stub);
+    await fillResident(stub);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(q('[data-testid="score-result"]').textContent).toContain("Computed score: 6.40");
     expect(q('[data-testid="basis-label"]')).toBeNull();
     expect(host.textContent).not.toContain("Based on Monday");
   });
@@ -337,7 +340,7 @@ describe("a card that already exists under another key (start answered already_e
     expect(q('[data-testid="status-RES-1-met"]').getAttribute("aria-pressed")).toBe("true");
     expect(q('[data-testid="rating-RES-1-9"]').getAttribute("aria-pressed")).toBe("true");
     expect(q('[data-testid="notes-resident"]').value).toBe("Held on the server.");
-    expect(q('[data-testid="basis-label"]').textContent).toBe("Based on Monday's answers");
+    expect(q('[data-testid="basis-label"]')).toBeNull(); // a draft has no computed score
   });
   it("a draft reopened on the same key also gets its saved answers back, not only the notes", async () => {
     const stub = createScorecardStub();
@@ -373,5 +376,45 @@ describe("refusals shaped like S3a's samples", () => {
     const err = Object.assign(new Error("You do not have access to this."), { code: "42501" });
     await mount(async () => { throw err; });
     expect(host.textContent).toContain("You do not have access to this.");
+  });
+});
+
+describe("Troy's ruling: the basis label shows only when the card has a computed score", () => {
+  it("draft with no computed score (the database says basis monday): hidden", async () => {
+    const stub = createScorecardStub(); // prefill rows say basis monday; a draft has no computed score yet
+    await mount(stub);
+    expect(stub.calls.find((c) => c.name === "scorecard_start")).toBeTruthy();
+    expect(q('[data-testid="kind-resident"]')).not.toBeNull();
+    expect(q('[data-testid="basis-label"]')).toBeNull();
+    expect(host.textContent).not.toContain("Based on Monday");
+    // a draft reopened from the server: still hidden
+    const again = createScorecardStub({ alreadyExists: true });
+    await act(async () => root.unmount()); host.remove(); window.localStorage.clear();
+    await mount(again);
+    expect(q('[data-testid="basis-label"]')).toBeNull();
+  });
+  it("submitted with no walkthrough (basis still monday, computed null): hidden, and the calm no-walkthrough notice shows", async () => {
+    const stub = createScorecardStub({ noWalkthrough: true });
+    await mount(stub);
+    await fillResident(stub);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    const res = q('[data-testid="score-result"]');
+    expect(res).not.toBeNull();
+    expect(stub.calls.find((c) => c.name === "scorecard_submit")).toBeTruthy();
+    expect(res.textContent).toContain("Computed score: None");
+    expect(q('[data-testid="basis-label"]')).toBeNull();
+    expect(res.textContent).not.toContain("Based on Monday");
+    expect(q('[data-testid="no-walkthrough"]').textContent).toContain("no submitted walkthrough");
+  });
+  it("submitted with a computed score and basis monday: shown", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await fillResident(stub);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(q('[data-testid="score-result"]').textContent).toContain("Computed score: 6.40");
+    expect(q('[data-testid="basis-label"]').textContent).toBe("Based on Monday's answers");
+    expect(q('[data-testid="no-walkthrough"]')).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ import {
 } from "@/lib/overseerScorecardApi";
 import {
   NOTES_MAX, NOT_AVAILABLE, NO_WALKTHROUGH_NOTICE, initialAnswers, mergeAnswer, answersToArray, mergeWarnings, blockersByItem,
-  basisLabel, answersFromServer, prefillFromServer, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
+  answersFromServer, prefillFromServer, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
 } from "@/lib/overseerScorecardView";
 import ScorecardItemRow from "./ScorecardItemRow";
 import ScoreResult from "./ScoreResult";
@@ -68,7 +68,7 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
       let none = !!st.no_walkthrough;
       if (existing) {
         rows = prefillFromServer(g.answers, g.scorecard?.basis);
-        none = g.scorecard?.basis == null && rows.every((r) => r.computed_status == null);
+        none = rows.every((r) => r.computed_status == null); // basis is 'monday' even with no walkthrough, so it cannot tell
       }
       setPrefill(Object.fromEntries((rows || []).map((p) => [p.item_code, p])));
       setNoWalkthrough(none);
@@ -164,11 +164,9 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
   if (card.status === "cancelled") return <p className="p-4 text-sm text-muted-foreground" data-testid="cancelled">This scorecard was cancelled.</p>;
   if (result) return <ScoreResult scores={result.scores} rules={rules} items={items} />;
 
-  const basis = basisLabel(rules, Object.values(prefill).find((p) => p.basis)?.basis);
   return (
     <div className="space-y-3" data-testid={`kind-${kind}`}>
       {noWalkthrough && <p data-testid="no-walkthrough" className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm">{NO_WALKTHROUGH_NOTICE}</p>}
-      {basis && <p data-testid="basis-label" className="text-sm text-muted-foreground">{basis}</p>}
       {items.map((it) => (
         <ScorecardItemRow
           key={it.code}

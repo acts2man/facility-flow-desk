@@ -69,8 +69,13 @@ export function gapChip(rules, computedPoints, rating) {
   return n >= t ? { n, text: `differs by ${n}` } : null;
 }
 
-/** The label to show beside the computed numbers, only when the server said the basis is Monday's answers. */
-export const basisLabel = (rules, basis) => (basis === "monday" ? rules?.basis_label_monday || null : null);
+/**
+ * The label beside the computed numbers: only when the server said the basis is Monday's answers AND the card has a
+ * computed score. The database defaults basis to 'monday' even when no walkthrough existed, so basis alone is not enough.
+ */
+export const basisLabel = (rules, basis, computed) => (basis === "monday" && computed != null ? rules?.basis_label_monday || null : null);
+export const NO_WALKTHROUGH_SUBMITTED_NOTICE =
+  "There was no submitted walkthrough for this week, so there was nothing to compare your ratings with.";
 
 /** "Computed from: <source_labels> <computed_status> (<points>)" */
 export function computedLine(row) {
