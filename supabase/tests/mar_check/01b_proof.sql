@@ -80,11 +80,11 @@ begin
   -- residents: two active in home 1, one active in home 2, one discharged and one soft-deleted in home 1
   insert into public.room (facility_id, room_number) values (f1, 'MAR-T') returning id into rm1;
   insert into public.room (facility_id, room_number) values (f2, 'MAR-T') returning id into rm2;
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Alder', 'Test', date '1931-03-03', 'mar-proof-Alder', 'active') returning id into ra;
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Birch', 'Test', date '1931-03-03', 'mar-proof-Birch', 'active') returning id into rb;
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Cedar', 'Other', date '1931-03-03', 'mar-proof-Cedar', 'active') returning id into rc;
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Dogwood', 'Gone', date '1931-03-03', 'mar-proof-Dogwood', 'discharged') returning id into rd;
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status, is_soft_deleted) values ('Elm', 'Deleted', date '1931-03-03', 'mar-proof-Elm', 'active', true) returning id into re_;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Alder', 'Vellacott', date '1930-02-11', 'mar-proof-Alder', 'active') returning id into ra;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Birch', 'Mantooth', date '1932-07-23', 'mar-proof-Birch', 'active') returning id into rb;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Cedar', 'Okonjo', date '1934-11-05', 'mar-proof-Cedar', 'active') returning id into rc;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Dogwood', 'Pellerin', date '1936-04-19', 'mar-proof-Dogwood', 'discharged') returning id into rd;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status, is_soft_deleted) values ('Elm', 'Xanthos', date '1938-09-28', 'mar-proof-Elm', 'active', true) returning id into re_;
   insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (ra, bd, current_date, 'active');
   insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (rb, bd, current_date, 'active');
   insert into public.bed (room_id, bed_label) values (rm2, 'MAR-T') returning id into bd; insert into public.assignment (resident_id, bed_id, start_date, status) values (rc, bd, current_date, 'active');
@@ -166,7 +166,7 @@ begin
   -- the resident picker
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_home_residents(%L)', f1));
   perform pg_temp.chk('picker: her own home lists its two active residents, by name, and nobody else', (r->>'ok')::boolean and jsonb_array_length(r->'residents') = 2
-    and r->'residents'->0->>'name' = 'Alder Test' and r->'residents'->1->>'name' = 'Birch Test' and not (r::text like '%Cedar%') and not (r::text like '%Dogwood%') and not (r::text like '%Elm%'), r::text);
+    and r->'residents'->0->>'name' = 'Alder Vellacott' and r->'residents'->1->>'name' = 'Birch Mantooth' and not (r::text like '%Cedar%') and not (r::text like '%Dogwood%') and not (r::text like '%Elm%'), r::text);
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_home_residents(%L)', f2));
   perform pg_temp.chk('picker: another overseer''s home: 42501', r->>'err' = '42501', r::text);
   r := pg_temp.callas(u_b, 'authenticated', format('select public.mar_check_home_residents(%L)', f1));
@@ -185,7 +185,7 @@ begin
   -- (b) the roster snapshot, resident answers, problems, submit rules
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', c1));
   perform pg_temp.chk('roster snapshot: the home''s two active residents, by name, nobody else, none answered',
-    jsonb_array_length(r->'residents') = 2 and r->'residents'->0->>'resident_name' = 'Alder Test' and r->'residents'->1->>'resident_name' = 'Birch Test'
+    jsonb_array_length(r->'residents') = 2 and r->'residents'->0->>'resident_name' = 'Alder Vellacott' and r->'residents'->1->>'resident_name' = 'Birch Mantooth'
     and not (r::text like '%Cedar%') and not (r::text like '%Dogwood%') and not (r::text like '%Elm%')
     and (select bool_and(x->>'status' is null and not (x->>'left')::boolean) from jsonb_array_elements(r->'residents') x), r::text);
   r := pg_temp.sm(u_a, c1);
@@ -257,7 +257,7 @@ begin
     (select bool_and(status = 'needs_attention') from public.mar_check_issue where mar_check_id = c1 and resident_id = ra)
     and (select status = 'not_met' from public.mar_check_issue where mar_check_id = c1 and resident_id = rb));
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', c1));
-  perform pg_temp.chk('get returns each resident with their problems', (select jsonb_array_length(x->'issues') = 4 from jsonb_array_elements(r->'residents') x where x->>'resident_name' = 'Alder Test'), r::text);
+  perform pg_temp.chk('get returns each resident with their problems', (select jsonb_array_length(x->'issues') = 4 from jsonb_array_elements(r->'residents') x where x->>'resident_name' = 'Alder Vellacott'), r::text);
 
   r := pg_temp.sm(u_a, c1);
   perform pg_temp.chk('submit: ok, 5 tasks (one per problem), no urgent alert', (r->>'ok')::boolean and (r->>'tasks_created')::int = 5 and (r->>'already_submitted')::boolean is false and (r->>'urgent_alerts')::int = 0 and (r->>'urgent_issues')::int = 0, r::text);
@@ -268,12 +268,12 @@ begin
   perform pg_temp.chk('no task is due on the Thursday (unless today is the Thursday)',
     (select count(*) from public.task where task_type = 'mar_check_item' and due_date <> today) = 0 and (today = thu or (select count(*) from public.task where task_type = 'mar_check_item' and due_date = thu) = 0));
   perform pg_temp.chk('two low-supply medications for one resident = two tasks (one each), each naming its own medication and days',
-    (select count(*) from public.task where task_type = 'mar_check_item' and description like '%Resident: Alder Test%' and description like '%Check: Days of supply left%') = 2
+    (select count(*) from public.task where task_type = 'mar_check_item' and description like '%Resident: Alder Vellacott%' and description like '%Check: Days of supply left%') = 2
     and exists (select 1 from public.task where description like '%Medication: Med Alpha%' and description like '%10 days of supply left%')
     and exists (select 1 from public.task where description like '%Medication: Med Beta%' and description like '%12 days of supply left%'));
   perform pg_temp.chk('the task names the resident and the problem; only supply names a medication',
-    exists (select 1 from public.task where description like '%Resident: Alder Test%' and description like '%Check: Nothing is expired%' and description not like '%Medication:%')
-    and exists (select 1 from public.task where description like '%Resident: Birch Test%' and description like '%Check: MAR is signed and live%' and description like '%Answer: No%')
+    exists (select 1 from public.task where description like '%Resident: Alder Vellacott%' and description like '%Check: Nothing is expired%' and description not like '%Medication:%')
+    and exists (select 1 from public.task where description like '%Resident: Birch Mantooth%' and description like '%Check: MAR is signed and live%' and description like '%Answer: No%')
     and (select bool_and(description like 'Category: Medications%') from public.task where task_type = 'mar_check_item'));
   perform pg_temp.chk('NO NAME in a task title, acceptance criteria or event (what the reminder emails are built from)',
     not exists (select 1 from public.task t where t.task_type = 'mar_check_item' and (t.title ~* '(alder|birch|test|med (alpha|beta))' or coalesce(t.acceptance_criteria, '') ~* '(alder|birch|med (alpha|beta))'))
@@ -472,7 +472,7 @@ begin
       perform pg_temp.chk('days ' || d || ': ONE task, due TODAY (the day of the check), not the Thursday unless today is Thursday',
         (r->>'tasks_created')::int = 1
         and (select t.due_date = today and t.assigned_to = u_a and t.task_type = 'mar_check_item' and t.source = 'auto' and t.facility_id = f1 and t.title = 'MAR check: Days of supply left'
-                    and t.description like '%Resident: Alder Test%' and t.description like '%Medication: Med Zeta%' and t.description like '%' || d || ' days of supply left%'
+                    and t.description like '%Resident: Alder Vellacott%' and t.description like '%Medication: Med Zeta%' and t.description like '%' || d || ' days of supply left%'
              from public.task t join public.mar_check_issue i on i.task_id = t.id where i.mar_check_id = ca), r::text);
       perform pg_temp.chk('days ' || d || ': the reply says due today', (r->'tasks'->0->>'due_date')::date = today, r::text);
       perform pg_temp.chk('days ' || d || ': priority ' || case when d <= 7 then 'high' else 'normal' end,
@@ -512,7 +512,7 @@ begin
   -- roster: a move-in, a move-out, a transfer, a return
   ca := pg_temp.newcheck(u_a, f1, mon);
   perform pg_temp.chk('roster starts with the two residents of the home', (select count(*) from public.mar_check_resident where mar_check_id = ca and left_at is null) = 2);
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Fir', 'Arrival', date '1931-03-03', 'mar-proof-Fir', 'active') returning id into rx;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Fir', 'Zabriskie', date '1940-01-14', 'mar-proof-Fir', 'active') returning id into rx;
   insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bx; insert into public.assignment (resident_id, bed_id, start_date, status) values (rx, bx, current_date, 'active');
   r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
   perform pg_temp.chk('a resident who moved in is added on the next save', (select count(*) from public.mar_check_resident where mar_check_id = ca and left_at is null) = 3
@@ -536,7 +536,7 @@ begin
   r := pg_temp.sm(u_a, ca);
   perform pg_temp.chk('a resident answered before leaving keeps the answer and the task', (r->>'ok')::boolean and (r->>'tasks_created')::int = 1
     and (select count(*) from public.task t join public.mar_check_issue i on i.task_id = t.id where i.mar_check_id = ca and i.resident_id = ra) = 1, r::text);
-  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Gum', 'Late', date '1931-03-03', 'mar-proof-Gum', 'active') returning id into ry;
+  insert into public.resident (first_name, last_name, date_of_birth, resident_match_key, status) values ('Gum', 'Yarborough', date '1942-06-30', 'mar-proof-Gum', 'active') returning id into ry;
   insert into public.bed (room_id, bed_label) values (rm1, 'MAR-T') returning id into bx; insert into public.assignment (resident_id, bed_id, start_date, status) values (ry, bx, current_date, 'active');
   r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', ca));
   perform pg_temp.chk('after submit the roster is final: a later arrival is not added', not (r::text like '%Gum%'), r::text);
@@ -631,7 +631,7 @@ begin
   perform pg_temp.chk('the order task is due the THURSDAY of the check week (overseer__thursday(week_start)), not today',
     (select t.due_date = greatest(thu, today) and t.assigned_to = u_a and t.task_type = 'mar_check_item' and t.title = 'MAR check: Order it now' and t.facility_id = f1
         and t.priority = 'normal' and t.source = 'auto' and t.status = 'pending'
-        and t.description like '%Resident: Alder Test%' and t.description like '%Medication: Med Twenty One%' and t.description like '%21 days of supply left%'
+        and t.description like '%Resident: Alder Vellacott%' and t.description like '%Medication: Med Twenty One%' and t.description like '%21 days of supply left%'
         and t.title !~* '(alder|twenty)' and t.acceptance_criteria !~* '(alder|twenty)'
      from public.task t join public.mar_check_notice n on n.task_id = t.id where n.mar_check_id = ca and n.order_requested));
   perform pg_temp.chk('the notices that were not ordered make no task', (select count(*) from public.mar_check_notice where mar_check_id = ca and task_id is null) = 2
