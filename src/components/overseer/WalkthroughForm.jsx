@@ -8,6 +8,8 @@ import { useAuth } from "@/lib/AuthContext";
 import PracticeBanner from "./PracticeBanner";
 import PhotoCapture from "./PhotoCapture";
 import WalkthroughItemRow from "./WalkthroughItemRow";
+import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   walkthroughItemsList, walkthroughStart, stampArrival, stampDeparture, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
@@ -34,6 +36,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const { loading: accessLoading, access } = useOverseerAccess();
   const gate = submitGate({ isPractice, access: accessLoading ? null : access });
   const auth = useAuth();
+  const isMobile = useIsMobile();
   // The REAL login, so "view as" never files a draft under someone else.
   const userId = auth?.actualUser?.id || auth?.user?.id || null;
   // One draft per person + home + week (that week's Monday). Looked up ONCE, when the screen opens.
@@ -194,6 +197,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     } finally { setBusy(false); }
   }
 
+  /** Phone bar: keep the draft on this phone now and send any waiting answers. */
+  function saveDraftNow() {
+    persist({ answers: answersRef.current });
+    if (wt?.id) flush(wt.id);
+  }
+  /** Phone bar: Submit sends from Review; before that it takes the person to the next step Submit needs. */
+  function submitFromBar() {
+    if (!wt) return;
+    if (step === "review") { submit(); return; }
+    setStep(wt.departure_at ? "review" : "departure");
+  }
+  const showBar = isMobile && !!wt && (step === "items" || step === "departure" || step === "review");
+
   const banner = isPractice ? <PracticeBanner /> : null;
   const homeName = careHome?.name ? `${careHome.home_number ? `#${careHome.home_number} ` : ""}${careHome.name}` : isPractice ? "Practice Home" : "This home";
 
@@ -213,7 +229,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   }
 
   return (
-    <div className="space-y-4 p-1">
+    <div className={`space-y-4 p-1${showBar ? ` ${OVERSEER_ACTION_BAR_PAGE_PADDING}` : ""}`}>
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -312,10 +328,20 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
-            <Button onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
+            <Button className="max-md:hidden" onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
           </div>
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
         </div>
+      )}
+
+      {showBar && (
+        <OverseerActionBar
+          onSaveDraft={saveDraftNow}
+          onSubmit={submitFromBar}
+          saveDisabled={busy}
+          submitDisabled={busy || !!blocker || (step === "review" && gate.locked)}
+          submitLabel={busy && step === "review" ? "Sending..." : "Submit"}
+        />
       )}
     </div>
   );
