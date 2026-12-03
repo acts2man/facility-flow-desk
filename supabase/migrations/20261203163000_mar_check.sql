@@ -110,6 +110,28 @@ create table if not exists public.mar_check_issue (
 create unique index if not exists mar_check_issue_no_duplicate
   on public.mar_check_issue (mar_check_id, resident_id, item_code, coalesce(lower(btrim(medication_name)), ''));
 
+-- A 15 to 21 day supply is NOT a problem: it is a notice ("will run low before next week's check"). It lives in its own table, so no issue count,
+-- no home ranking and no scorecard can include it. The overseer may ask to "Order it now": that makes one task due the Thursday of the check week.
+create table if not exists public.mar_check_notice (
+  id uuid primary key default gen_random_uuid(),
+  mar_check_id uuid not null,
+  resident_id uuid not null,
+  medication_name text not null,
+  days_left integer not null,
+  order_requested boolean not null default false,
+  task_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint mar_check_notice_resident_fk foreign key (mar_check_id, resident_id)
+    references public.mar_check_resident (mar_check_id, resident_id) on delete cascade,
+  constraint mar_check_notice_med_ck check (char_length(btrim(medication_name)) between 1 and 100),
+  constraint mar_check_notice_days_ck check (days_left between 0 and 3650)
+);
+create unique index if not exists mar_check_notice_no_duplicate
+  on public.mar_check_notice (mar_check_id, resident_id, lower(btrim(medication_name)));
+alter table public.mar_check_notice enable row level security;
+revoke all on public.mar_check_notice from public, anon, authenticated;
+
 -- Lock every new table: row security ON, no policy, nothing for anon / PUBLIC / signed-in logins. Only the functions below reach them.
 alter table public.mar_check_item enable row level security;
 revoke all on public.mar_check_item from public, anon, authenticated;
@@ -248,6 +270,10 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.resident_hold_event h where h.resident_id = p_resident and h.status = 'active')
 $$;
 
+-- The largest supply that still shows the notice (22 or more days: nothing). The one named place; the notice starts where a problem ends (met_at).
+create or replace function public.overseer__mc_notice_max() returns integer
+language sql immutable set search_path = public as $$ select 21 $$;
+
 -- The two checks that do not apply to a resident on hold (MAR is signed and live; PRN log).
 create or replace function public.overseer__mc_hold_na_codes() returns text[]
 language sql immutable set search_path = public as $$ select array['MAR6', 'MAR7'] $$;
@@ -258,6 +284,9 @@ language sql stable security definer set search_path = public as $$
     'note', m.note, 'left', m.left_at is not null,
     'on_hold', (m.left_at is null and public.overseer__mc_on_hold(m.resident_id)),
     'na_codes', case when m.left_at is null and public.overseer__mc_on_hold(m.resident_id) then to_jsonb(public.overseer__mc_hold_na_codes()) else '[]'::jsonb end,
+    'notices', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'medication_name', n.medication_name, 'days', n.days_left,
+              'order_now', n.order_requested, 'task_id', n.task_id) order by n.days_left, lower(n.medication_name))
+            from public.mar_check_notice n where n.mar_check_id = m.mar_check_id and n.resident_id = m.resident_id), '[]'::jsonb),
     'issues', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'item_code', i.item_code, 'medication_name', i.medication_name,
               'days', i.days_left, 'note', i.note, 'status', i.status, 'urgent', i.urgent, 'task_id', i.task_id) order by t.sort, i.seq)
             from public.mar_check_issue i join public.mar_check_item t on t.code = i.item_code
@@ -331,7 +360,7 @@ language plpgsql security definer set search_path = public as $$
 declare
   c public.mar_check; a jsonb; w jsonb; v_gate jsonb; v_res uuid; v_tmp text; v_status text; v_stored text; v_note text; v_n int := 0;
   v_code text; v_kind text; v_med text; v_days integer; v_seen text[]; v_key text; v_met_at integer; v_urgent boolean; v_has boolean;
-  v_days_err constant text := 'Enter a whole number of days, 0 or more.';
+  v_days_err constant text := 'Enter a whole number of days, 0 or more.'; v_nmax integer := public.overseer__mc_notice_max();
 begin
   if not public.overseer__is_overseer() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;
   select * into c from public.mar_check where id = p_mar_check_id and overseer_id = auth.uid() for update;
@@ -423,6 +452,35 @@ begin
         v_seen := v_seen || v_key;
       end loop;
     end if;
+    if a ? 'notices' then
+      if jsonb_typeof(a -> 'notices') is distinct from 'array' or jsonb_array_length(a -> 'notices') > 40 then
+        return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'Notices must be a list of at most 40.');
+      end if;
+      v_seen := '{}';
+      for w in select * from jsonb_array_elements(a -> 'notices') loop
+        if jsonb_typeof(w) is distinct from 'object' then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'A notice is not readable.');
+        end if;
+        v_med := btrim(coalesce(w ->> 'medication_name', ''));
+        if char_length(v_med) not between 1 and 100 then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'Type the medication (1 to 100 characters).');
+        end if;
+        v_days := public.overseer__mc_parse_days(w);
+        if v_days is null then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', v_days_err);
+        end if;
+        if v_days < v_met_at or v_days > v_nmax then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'A notice is for ' || v_met_at || ' to ' || v_nmax || ' days of supply.');
+        end if;
+        if w ? 'order_now' and jsonb_typeof(w -> 'order_now') not in ('boolean', 'null') then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'Order it now is yes or no.');
+        end if;
+        if lower(v_med) = any (v_seen) then
+          return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'The same medication is listed twice for one resident.');
+        end if;
+        v_seen := v_seen || lower(v_med);
+      end loop;
+    end if;
   end loop;
 
   -- pass 2: write
@@ -461,6 +519,12 @@ begin
        where x.mar_check_id = c.id and x.resident_id = v_res
          and x.item_code in (select t.code from public.mar_check_item t where t.answer_kind = 'choice');
     end if;
+    if a ? 'notices' then
+      delete from public.mar_check_notice where mar_check_id = c.id and resident_id = v_res;
+      insert into public.mar_check_notice (mar_check_id, resident_id, medication_name, days_left, order_requested)
+        select c.id, v_res, btrim(e.w ->> 'medication_name'), public.overseer__mc_parse_days(e.w), coalesce((e.w ->> 'order_now')::boolean, false)
+        from jsonb_array_elements(a -> 'notices') e(w);
+    end if;
     v_n := v_n + 1;
   end loop;
   update public.mar_check set updated_at = now() where id = c.id;
@@ -471,7 +535,7 @@ create or replace function public.mar_check_submit(p_mar_check_id uuid) returns 
 language plpgsql security definer set search_path = public as $$
 declare
   c public.mar_check; r record; v_missing uuid[]; v_noissue uuid[]; v_home text; v_due date; v_task uuid; v_n int := 0; v_tasks jsonb := '[]'::jsonb;
-  v_actor uuid := public.effective_actor_uuid(auth.uid()); v_desc text; v_urgent int := 0; v_max integer;
+  v_actor uuid := public.effective_actor_uuid(auth.uid()); v_desc text; v_urgent int := 0; v_max integer; v_orders int := 0; v_order_tasks jsonb := '[]'::jsonb;
 begin
   if not public.overseer__is_overseer() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;
   select * into c from public.mar_check where id = p_mar_check_id and overseer_id = auth.uid() for update;
@@ -517,6 +581,7 @@ begin
   if c.is_practice then
     update public.mar_check set status = 'submitted', submitted_at = now(), updated_at = now() where id = c.id;
     return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', 0, 'urgent_alerts', 0, 'urgent_issues', 0, 'practice', true,
+      'order_tasks_created', 0, 'order_tasks', '[]'::jsonb,
       'tasks', coalesce((select jsonb_agg(jsonb_build_object('item_code', i.item_code, 'question_text', t.question_text, 'urgent', i.urgent) order by m.resident_name, t.sort, i.seq)
                          from public.mar_check_issue i join public.mar_check_item t on t.code = i.item_code
                          join public.mar_check_resident m on m.mar_check_id = i.mar_check_id and m.resident_id = i.resident_id
@@ -570,9 +635,31 @@ begin
     on conflict (context_key) where resolved_at is null do nothing;
   end if;
 
+  -- "Order it now" on a 15 to 21 day notice: one task per medication, due the THURSDAY of the check week. A notice is not an issue and is not in any count above.
+  for r in
+    select n.id notice_id, n.medication_name, n.days_left, m.resident_name
+    from public.mar_check_notice n join public.mar_check_resident m on m.mar_check_id = n.mar_check_id and m.resident_id = n.resident_id
+    where n.mar_check_id = c.id and n.order_requested and n.task_id is null and m.left_at is null
+    order by m.resident_name, m.resident_id, lower(n.medication_name)
+  loop
+    insert into public.task (task_type, title, description, acceptance_criteria, due_date, assigned_to, assigned_by, priority, source, status, facility_id)
+    values ('mar_check_item', 'MAR check: Order it now',
+            'Category: Medications' || E'\nHome #' || coalesce(v_home, '?') || ' MAR check, week of ' || to_char(c.week_start, 'Mon DD')
+              || E'\nResident: ' || r.resident_name || E'\nMedication: ' || r.medication_name
+              || E'\n' || r.days_left || ' days of supply left. It will run low before next week''s check.',
+            'The medication is ordered. Add a short note when you close it.',
+            public.overseer__thursday(c.week_start), c.overseer_id, v_actor, 'normal', 'auto', 'pending', c.facility_id)
+    returning id into v_task;
+    update public.mar_check_notice set task_id = v_task, updated_at = now() where id = r.notice_id;
+    insert into public.task_event (task_id, event, to_status, actor_id, detail) values (v_task, 'created', 'pending', v_actor, 'Order it now, from the weekly MAR check');
+    v_orders := v_orders + 1;
+    v_order_tasks := v_order_tasks || jsonb_build_object('task_id', v_task, 'resident_id', (select n.resident_id from public.mar_check_notice n where n.id = r.notice_id),
+                                                         'due_date', public.overseer__thursday(c.week_start));
+  end loop;
+
   update public.mar_check set status = 'submitted', submitted_at = now(), updated_at = now() where id = c.id;
   return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', v_n, 'urgent_alerts', case when v_urgent > 0 then 1 else 0 end,
-    'urgent_issues', v_urgent, 'tasks', v_tasks);
+    'urgent_issues', v_urgent, 'tasks', v_tasks, 'order_tasks_created', v_orders, 'order_tasks', v_order_tasks);
 end $$;
 
 -- The roster of one home as the CRM lists it now. Only the overseer who holds that home (Practice: the three samples).
@@ -612,6 +699,7 @@ revoke all on function public.overseer__mc_days_limits() from public, anon, auth
 revoke all on function public.overseer__mc_practice_residents() from public, anon, authenticated;
 revoke all on function public.overseer__mc_home_roster(uuid) from public, anon, authenticated;
 revoke all on function public.overseer__mc_on_hold(uuid) from public, anon, authenticated;
+revoke all on function public.overseer__mc_notice_max() from public, anon, authenticated;
 revoke all on function public.overseer__mc_hold_na_codes() from public, anon, authenticated;
 revoke all on function public.overseer__mc_sync_roster(public.mar_check) from public, anon, authenticated;
 revoke all on function public.overseer__mc_json(public.mar_check) from public, anon, authenticated;

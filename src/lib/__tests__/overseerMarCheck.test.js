@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   STATUS_ORDER, STATUS_LABELS, capitalizeFirst, mondayOf, residentsFromServer, residentsToArray, setStatus, toggleTick, addMed, updateMed, removeMed,
   missingResidents, missingIssues, hasIncompleteMed, medComplete, canSubmit, counts, resultStatus, problemCount, submitSummary, parseDays, statusFromDays,
-  DAYS_MET_AT, DAYS_URGENT_MAX, DAYS_MAX,
+  DAYS_MET_AT, DAYS_URGENT_MAX, DAYS_MAX, NOTICE_MAX, addNotice, updateNotice, removeNotice, noticeComplete, noticeProblem,
 } from "@/components/overseer/marcheck/marCheckLogic";
 import {
   setMarCheckTransport, marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit, marCheckHomeResidents, normalizeError,
@@ -87,17 +87,17 @@ describe("labels and rules", () => {
     r = updateMed(r, A, r[0].meds[1].key, { medication_name: "Med Two", days: "12" });
     r = toggleTick(r, A, "MAR3");
     expect(problemCount(r[0])).toBe(3);
-    expect(counts(r)).toEqual({ total: 2, answered: 1, tasks: 3 });
+    expect(counts(r)).toEqual({ orders: 0, total: 2, answered: 1, tasks: 3 });
   });
   it("what a save sends: a Yes sends no issues key; a flagged resident sends ticks and complete medications; unanswered residents are not sent", () => {
     let r = setStatus(roster(), A, "needs_attention");
     r = toggleTick(r, A, "MAR2"); r = addMed(addMed(r, A), A);
     r = updateMed(r, A, r[0].meds[0].key, { medication_name: " Med One ", days: "10", note: "short" });
     expect(residentsToArray(r)).toEqual([{ resident_id: A, status: "needs_attention", note: null,
-      issues: [{ item_code: "MAR2" }, { item_code: "MAR5", medication_name: "Med One", days: 10, note: "short" }] }]);
+      issues: [{ item_code: "MAR2" }, { item_code: "MAR5", medication_name: "Med One", days: 10, note: "short" }], notices: [] }]);
     r = setStatus(r, B, "met");
     const out = residentsToArray(r);
-    expect(out[1]).toEqual({ resident_id: B, status: "met", note: null });
+    expect(out[1]).toEqual({ resident_id: B, status: "met", note: null, notices: [] });
     expect("issues" in out[1]).toBe(false);
   });
   it("the server's roster becomes ticks and medication rows", () => {
@@ -111,9 +111,63 @@ describe("labels and rules", () => {
     expect(submitSummary({ ok: true, practice: true, tasks: [{}, {}] })).toBe("Practice only. 2 tasks would have been made. Nothing was created.");
     expect(submitSummary({ ok: true, practice: true })).toBe("Practice only. Nothing was created.");
     expect(submitSummary({ ok: true, already_submitted: true })).toBe("This MAR check was already submitted.");
-    expect(submitSummary({ ok: true, tasks_created: 0 })).toBe("Submitted. Nothing needs fixing, so no tasks were added.");
+    expect(submitSummary({ ok: true, tasks_created: 0 })).toBe("Submitted. Nothing needs fixing, so no problem tasks were added.");
+    expect(submitSummary({ ok: true, tasks_created: 0, order_tasks_created: 1, order_tasks: [{ due_date: "2026-12-10" }] })).toBe("Submitted. Nothing needs fixing, so no problem tasks were added. 1 order task is due Thu, Dec 10.");
     expect(submitSummary({ ok: true, tasks_created: 2, urgent_alerts: 1, tasks: [{ due_date: "2026-12-08" }] })).toBe("Submitted. 2 tasks were added to your list. Due Tue, Dec 8. Leadership was alerted about the low supply.");
     expect(submitSummary({ ok: false })).toBe("");
+  });
+});
+
+describe("the 15 to 21 day notice", () => {
+  const withNotice = (days, med = "Med N", order_now = false) => {
+    let r = setStatus(roster(), A, "met");
+    r = addNotice(r, A);
+    return updateNotice(r, A, r[0].notices[0].key, { medication_name: med, days, order_now });
+  };
+  it("15 to 21 is a complete notice; 14 is a problem, 22 and more show nothing, blank and text are refused", () => {
+    for (const [d, ok] of [["15", true], ["18", true], ["21", true], ["14", false], ["22", false], ["100", false], ["", false], ["abc", false], ["16.5", false]]) {
+      expect([d, noticeComplete({ medication_name: "M", days: d })]).toEqual([d, ok]);
+    }
+    expect(noticeProblem({ days: "22" })).toContain("22 or more days needs nothing");
+    expect(noticeProblem({ days: "9" })).toContain("is a problem, not a notice");
+    expect(noticeProblem({ days: "abc" })).toBe("Enter a whole number of days, 0 or more.");
+    expect(noticeProblem({ days: "" })).toBe("");
+    expect(NOTICE_MAX).toBe(21);
+  });
+  it("a notice is not a problem: it adds no task, no problem count, and a Yes resident keeps it", () => {
+    const r = withNotice("19", "Med N", true);
+    expect(problemCount(r[0])).toBe(0);
+    expect(counts(r)).toEqual({ orders: 1, total: 2, answered: 1, tasks: 0 });
+    expect(resultStatus(r[0])).toBe("met");
+  });
+  it("a save sends the complete notices with the answer (an empty list clears them); a half-typed notice blocks Submit and is not sent", () => {
+    let r = withNotice("19", " Med N ", true);
+    expect(residentsToArray(r)[0].notices).toEqual([{ medication_name: "Med N", days: 19, order_now: true }]);
+    r = updateNotice(r, A, r[0].notices[0].key, { days: "30" });
+    expect(residentsToArray(r)[0].notices).toEqual([]);
+    r = setStatus(r, B, "met");
+    expect(canSubmit(r)).toBe(false);
+    r = removeNotice(r, A, r[0].notices[0].key);
+    expect(canSubmit(r)).toBe(true);
+  });
+  it("the server's notices come back as rows", () => {
+    const r = residentsFromServer([{ resident_id: A, resident_name: "Alder Test", status: "met", note: null, left: false, issues: [],
+      notices: [{ id: "n1", medication_name: "Med N", days: 20, order_now: true, task_id: null }] }]);
+    expect(r[0].notices[0]).toMatchObject({ medication_name: "Med N", days: "20", order_now: true });
+  });
+  it("the stub makes one order task per ordered notice, due Thursday, and no issue task", async () => {
+    const { transport } = createMarCheckStub({ thursday: "2026-12-10" }); setMarCheckTransport(transport);
+    const s = await marCheckStart("home-1", "2026-12-07", "k");
+    await marCheckSave(s.mar_check.id, [
+      { resident_id: A, status: "met", notices: [{ medication_name: "M1", days: 21, order_now: true }, { medication_name: "M2", days: 15 }] },
+      { resident_id: B, status: "met" }]);
+    expect((await marCheckSave(s.mar_check.id, [{ resident_id: B, status: "met", notices: [{ medication_name: "M", days: 22 }] }])).error).toBe("A notice is for 15 to 21 days of supply.");
+    const r = await marCheckSubmit(s.mar_check.id);
+    expect(r).toMatchObject({ ok: true, tasks_created: 0, order_tasks_created: 1 });
+    expect(r.order_tasks[0].due_date).toBe("2026-12-10");
+  });
+  it("the screen's 21 and the database's are the same number", () => {
+    expect(read("supabase/migrations/20261203163000_mar_check.sql")).toContain(`language sql immutable set search_path = public as $$ select ${NOTICE_MAX} $$;`);
   });
 });
 
@@ -285,7 +339,7 @@ describe("check 5: days of supply, one row per medication", () => {
     expect(sql).toContain("'MAR check: ' ||");
     const at = sql.indexOf("insert into public.system_alert");
     expect(at).toBeGreaterThan(0);
-    expect(sql.slice(at, at + 1800)).not.toMatch(/resident_name|medication_name|\.note/);
+    expect(sql.slice(at, sql.indexOf("on conflict (context_key)", at))).not.toMatch(/resident_name|medication_name|\.note/);
     expect(sql).not.toMatch(/overseer_urgent_outbox/); // the MAR check writes no outbox row and sends no email
   });
 });

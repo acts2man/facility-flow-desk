@@ -7,7 +7,7 @@ import ResidentList from "./ResidentList";
 import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit } from "@/lib/overseerMarCheckApi";
 import {
   NOT_AVAILABLE, mondayOf, formatDay, newClientKey, residentsFromServer, residentsToArray, setStatus, setNote, toggleTick,
-  addMed, updateMed, removeMed, canSubmit, counts, submitSummary, missingResidents, missingIssues, hasIncompleteMed,
+  addMed, updateMed, removeMed, addNotice, updateNotice, removeNotice, canSubmit, counts, submitSummary, missingResidents, missingIssues, hasIncompleteMed,
 } from "./marCheckLogic";
 
 /**
@@ -90,11 +90,12 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
       {residents.length === 0 && <p className="text-sm text-muted-foreground" data-testid="no-residents">No residents are listed for this home.</p>}
       <ResidentList residents={residents} items={items} disabled={submitted || busy}
         onStatus={edit(setStatus)} onNote={edit(setNote)} onTick={edit(toggleTick)} onAddMed={edit(addMed)}
-        onMed={edit(updateMed)} onRemoveMed={edit(removeMed)} />
+        onMed={edit(updateMed)} onRemoveMed={edit(removeMed)}
+        onAddNotice={edit(addNotice)} onNotice={edit(updateNotice)} onRemoveNotice={edit(removeNotice)} />
       {error && <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900" data-testid="mar-check-error">{error}</div>}
       {!submitted && (
         <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">{c.answered} of {c.total} residents answered{c.tasks ? `. ${c.tasks} ${c.tasks === 1 ? "task" : "tasks"} will be added to your list for today.` : "."}{practice ? " Practice makes no tasks." : ""}</p>
+          <p className="text-xs text-muted-foreground">{c.answered} of {c.total} residents answered{c.tasks ? `. ${c.tasks} ${c.tasks === 1 ? "task" : "tasks"} will be added to your list for today.` : "."}{c.orders ? ` ${c.orders} order ${c.orders === 1 ? "task" : "tasks"} will be due Thursday.` : ""}{practice ? " Practice makes no tasks." : ""}</p>
           {missingIssues(residents).length > 0 && <p className="text-xs text-amber-800" data-testid="issues-needed-note">Each resident marked Needs attention or No needs at least one problem.</p>}
           {hasIncompleteMed(residents) && <p className="text-xs text-amber-800" data-testid="rows-incomplete-note">Finish or remove the medication rows that are not complete.</p>}
           <div className="flex gap-2">

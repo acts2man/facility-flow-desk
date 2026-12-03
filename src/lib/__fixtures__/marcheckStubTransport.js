@@ -17,7 +17,7 @@ export const MAR_QUESTIONS = [
 export const STUB_RESIDENTS = [{ id: "res-a", name: "Alder Test" }, { id: "res-b", name: "Birch Test" }];
 export const STUB_PRACTICE_RESIDENTS = [{ id: "pra-1", name: "Sample Resident One" }, { id: "pra-2", name: "Sample Resident Two" }, { id: "pra-3", name: "Sample Resident Three" }];
 // the same two numbers as the database's days limits (a test pins them against the migration)
-const MET_AT = 15, URGENT_MAX = 7;
+const MET_AT = 15, URGENT_MAX = 7, NOTICE_MAX = 21;
 const NA_ON_HOLD = ["MAR6", "MAR7"];
 const FLAGGED = ["needs_attention", "not_met"];
 
@@ -43,7 +43,7 @@ export function createMarCheckStub(opts = {}) {
   const people = () => (isPractice() ? STUB_PRACTICE_RESIDENTS : roster);
   const residentsJson = () => people().map((p) => {
     const s = state.saved[p.id];
-    return { resident_id: p.id, resident_name: p.name, status: s?.status ?? null, note: s?.note ?? null, left: (opts.left || []).includes(p.id), issues: s?.issues || [],
+    return { resident_id: p.id, resident_name: p.name, status: s?.status ?? null, note: s?.note ?? null, left: (opts.left || []).includes(p.id), issues: s?.issues || [], notices: s?.notices || [],
       on_hold: (opts.hold || []).includes(p.id), na_codes: (opts.hold || []).includes(p.id) ? NA_ON_HOLD : [] };
   });
 
@@ -88,7 +88,21 @@ export function createMarCheckStub(opts = {}) {
             status: days ? (n > URGENT_MAX ? "needs_attention" : "not_met") : a.status, urgent: days && n <= URGENT_MAX, task_id: null });
         }
         const forced = out.some((x) => x.urgent) && a.status !== "met" ? "not_met" : a.status;
-        next[a.resident_id] = { status: forced, note: a.note ?? null, issues: a.status === "met" ? [] : ("issues" in a ? out : state.saved[a.resident_id]?.issues || []) };
+        const notices = [];
+        if ("notices" in a) {
+          const seenN = new Set();
+          for (const n of a.notices || []) {
+            const d = parseDays(n.days); const med = String(n.medication_name ?? "").trim();
+            if (!med) return fail("invalid_value", "Type the medication (1 to 100 characters).");
+            if (d === null) return fail("invalid_value", "Enter a whole number of days, 0 or more.");
+            if (d < MET_AT || d > NOTICE_MAX) return fail("invalid_value", `A notice is for ${MET_AT} to ${NOTICE_MAX} days of supply.`);
+            if (seenN.has(med.toLowerCase())) return fail("invalid_value", "The same medication is listed twice for one resident.");
+            seenN.add(med.toLowerCase());
+            notices.push({ id: `n-${notices.length}`, medication_name: med, days: d, order_now: !!n.order_now, task_id: null });
+          }
+        }
+        next[a.resident_id] = { status: forced, note: a.note ?? null, issues: a.status === "met" ? [] : ("issues" in a ? out : state.saved[a.resident_id]?.issues || []),
+          notices: "notices" in a ? notices : (state.saved[a.resident_id]?.notices || []) };
       }
       Object.assign(state.saved, next);
       return { data: { ok: true, saved: (args.p_answers || []).length }, error: null };
@@ -107,9 +121,11 @@ export function createMarCheckStub(opts = {}) {
         tasks.push({ task_id: `t-${tasks.length}`, item_code: i.item_code, question_text: MAR_QUESTIONS.find(([c]) => c === i.item_code)[1], resident_id: p.id, due_date: due, urgent: i.urgent });
       }
       const urgent = tasks.filter((t) => t.urgent).length;
-      if (isPractice()) return { data: { ok: true, already_submitted: false, tasks_created: 0, practice: true, urgent_alerts: 0, urgent_issues: urgent, tasks }, error: null };
-      state.tasksCreated += tasks.length;
-      return { data: { ok: true, already_submitted: false, tasks_created: tasks.length, urgent_alerts: urgent ? 1 : 0, urgent_issues: urgent, tasks }, error: null };
+      const orderTasks = [];
+      for (const p of live) for (const n of state.saved[p.id].notices || []) if (n.order_now) orderTasks.push({ task_id: `o-${orderTasks.length}`, resident_id: p.id, due_date: opts.thursday || "2026-12-10" });
+      if (isPractice()) return { data: { ok: true, already_submitted: false, tasks_created: 0, practice: true, urgent_alerts: 0, urgent_issues: urgent, tasks, order_tasks_created: 0, order_tasks: [] }, error: null };
+      state.tasksCreated += tasks.length; state.orderTasksCreated = (state.orderTasksCreated || 0) + orderTasks.length;
+      return { data: { ok: true, already_submitted: false, tasks_created: tasks.length, urgent_alerts: urgent ? 1 : 0, urgent_issues: urgent, tasks, order_tasks_created: orderTasks.length, order_tasks: orderTasks }, error: null };
     }
     if (name === "mar_check_get") return { data: { ok: true, mar_check: {}, residents: residentsJson() }, error: null };
     return { data: null, error: { code: "42883", message: "function does not exist" } };

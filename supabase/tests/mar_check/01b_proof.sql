@@ -586,6 +586,80 @@ begin
   delete from public.resident_hold_event where resident_id in (ra, rb);
   perform pg_temp.chk('hold: Practice samples are never on hold', not exists (select 1 from public.overseer__mc_practice_residents() s where public.overseer__mc_on_hold(s.id)));
 
+  -- (c) the 15 to 21 day notice and "Order it now"
+  perform pg_temp.chk('the notice range is 15 to 21 and starts where a problem ends', (select public.overseer__mc_notice_max() = 21 and l.met_at = 15 from public.overseer__mc_days_limits() l));
+  update public.assignment set status = 'ended' where resident_id in (rx, ry);
+  foreach d in array array[14, 22, 100] loop
+    ca := pg_temp.newcheck(u_a, f1, mon);
+    r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+      '[{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med N","days":' || d || '}]}]'));
+    perform pg_temp.chk('notice with ' || d || ' days is refused (a notice is for 15 to 21)', r->>'code' = 'invalid_value' and r->>'error' = 'A notice is for 15 to 21 days of supply.'
+      and (select count(*) from public.mar_check_notice where mar_check_id = ca) = 0, r::text);
+  end loop;
+  foreach s in array array['"abc"', 'null', '"15.5"', '-3'] loop
+    r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+      '[{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med N","days":' || s || '}]}]'));
+    perform pg_temp.chk('notice days ' || s || ' refused', r->>'code' = 'invalid_value', r::text);
+  end loop;
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+    '[{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med N","days":16},{"medication_name":" med n ","days":17}]}]'));
+  perform pg_temp.chk('the same medication twice is refused', r->>'code' = 'invalid_value', r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+    '[{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med N","days":16,"order_now":"yes"}]}]'));
+  perform pg_temp.chk('order_now must be true or false', r->>'code' = 'invalid_value', r::text);
+
+  ca := pg_temp.newcheck(u_a, f1, mon);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca, '[' ||
+    '{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med Fifteen","days":15},{"medication_name":"Med Twenty One","days":21,"order_now":true},{"medication_name":"Med Eighteen","days":18,"order_now":false}]},' ||
+    '{"resident_id":"' || rb || '","status":"met"}]'));
+  perform pg_temp.chk('save: three notices (15, 18, 21 days) on a Yes resident', (r->>'ok')::boolean and (select count(*) from public.mar_check_notice where mar_check_id = ca) = 3, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_get(%L)', ca));
+  perform pg_temp.chk('get shows the notices on the resident, with their own key, and no issue', (select jsonb_array_length(x->'notices') = 3 and jsonb_array_length(x->'issues') = 0 and x->>'status' = 'met'
+    from jsonb_array_elements(r->'residents') x where x->>'resident_id' = ra::text), r::text);
+  r := pg_temp.sm(u_a, ca);
+  perform pg_temp.chk('submit: ZERO issue tasks, zero urgent, and ONE order task (only the 21-day medication was ordered)',
+    (r->>'ok')::boolean and (r->>'tasks_created')::int = 0 and (r->>'urgent_alerts')::int = 0 and (r->>'urgent_issues')::int = 0 and (r->>'order_tasks_created')::int = 1
+    and jsonb_array_length(r->'tasks') = 0 and jsonb_array_length(r->'order_tasks') = 1, r::text);
+  perform pg_temp.chk('a notice is in no issue count: the check has no issue row and no alert', (select count(*) from public.mar_check_issue where mar_check_id = ca) = 0
+    and not exists (select 1 from public.system_alert where source_entity_id = ca::text));
+  perform pg_temp.chk('the order task is due the THURSDAY of the check week (overseer__thursday(week_start)), not today',
+    (select t.due_date = public.overseer__thursday(mon) and t.assigned_to = u_a and t.task_type = 'mar_check_item' and t.title = 'MAR check: Order it now' and t.facility_id = f1
+        and t.priority = 'normal' and t.source = 'auto' and t.status = 'pending'
+        and t.description like '%Resident: Alder Test%' and t.description like '%Medication: Med Twenty One%' and t.description like '%21 days of supply left%'
+        and t.title !~* '(alder|twenty)' and t.acceptance_criteria !~* '(alder|twenty)'
+     from public.task t join public.mar_check_notice n on n.task_id = t.id where n.mar_check_id = ca and n.order_requested));
+  perform pg_temp.chk('the notices that were not ordered make no task', (select count(*) from public.mar_check_notice where mar_check_id = ca and task_id is null) = 2
+    and (select count(*) from public.task t where t.task_type = 'mar_check_item' and t.title = 'MAR check: Order it now' and t.created_at >= now() - interval '1 minute') >= 1);
+  perform pg_temp.chk('one created event for the order task', (select count(*) from public.task_event e join public.mar_check_notice n on n.task_id = e.task_id where n.mar_check_id = ca and e.event = 'created') = 1);
+  r := pg_temp.sm(u_a, ca);
+  perform pg_temp.chk('second submit: no second order task', (r->>'already_submitted')::boolean and (select count(*) from public.mar_check_notice where mar_check_id = ca and task_id is not null) = 1, r::text);
+
+  -- a notice beside real problems: the problems are counted, the notice is not; 22 days shows nothing
+  ca := pg_temp.newcheck(u_a, f1, mon);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca, '[' ||
+    '{"resident_id":"' || ra || '","status":"needs_attention","issues":[{"item_code":"MAR5","medication_name":"Med Low","days":9}],"notices":[{"medication_name":"Med Soon","days":20,"order_now":true}]},' ||
+    '{"resident_id":"' || rb || '","status":"met"}]'));
+  r := pg_temp.sm(u_a, ca);
+  perform pg_temp.chk('problem plus notice: ONE issue task due today, ONE order task due Thursday, the notice is not an issue',
+    (r->>'tasks_created')::int = 1 and (r->>'order_tasks_created')::int = 1
+    and (select count(*) from public.mar_check_issue where mar_check_id = ca) = 1
+    and (select t.due_date from public.task t join public.mar_check_issue i on i.task_id = t.id where i.mar_check_id = ca) = today
+    and (select t.due_date from public.task t join public.mar_check_notice n on n.task_id = t.id where n.mar_check_id = ca) = public.overseer__thursday(mon), r::text);
+
+  ca := pg_temp.newcheck(u_a, f1, mon);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+    '[{"resident_id":"' || ra || '","status":"met","notices":[{"medication_name":"Med K","days":19}]}]'));
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
+  perform pg_temp.chk('saving without a notices key keeps the notices', (select count(*) from public.mar_check_notice where mar_check_id = ca) = 1);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca, '[{"resident_id":"' || ra || '","status":"met","notices":[]}]'));
+  perform pg_temp.chk('saving an empty list clears them', (select count(*) from public.mar_check_notice where mar_check_id = ca) = 0, r::text);
+  r := pg_temp.callas(u_a, 'authenticated', format('select public.mar_check_save(%L, %L::jsonb)', ca,
+    '[{"resident_id":"' || ra || '","status":"needs_attention","issues":[{"item_code":"MAR3"}],"notices":[{"medication_name":"Med K","days":19}]}]'));
+  r := pg_temp.sv(u_a, ca, jsonb_build_array(pg_temp.ans(ra, 'met')));
+  perform pg_temp.chk('a Yes answer keeps the notices and drops the issues', (select count(*) from public.mar_check_notice where mar_check_id = ca) = 1 and (select count(*) from public.mar_check_issue where mar_check_id = ca) = 0);
+  update public.assignment set status = 'active' where resident_id in (rx, ry);
+  update public.assignment set status = 'ended' where resident_id in (rx, ry);
+
   -- a home with ZERO residents: the check starts, submits and makes no task and no alert
   update public.assignment set status = 'ended' where resident_id = rc;
   ca := pg_temp.newcheck(u_b, f2, mon);
@@ -611,7 +685,7 @@ begin
   update public.overseer_rule set value = to_jsonb((mon - 14)::text) where key = 'mar_check_first_week';
 
   -- (f) locks
-  foreach s in array array['mar_check_item', 'mar_check', 'mar_check_resident', 'mar_check_issue'] loop
+  foreach s in array array['mar_check_item', 'mar_check', 'mar_check_resident', 'mar_check_issue', 'mar_check_notice'] loop
     perform pg_temp.chk('row security ON: ' || s, (select relrowsecurity from pg_class where oid = ('public.' || s)::regclass));
     perform pg_temp.chk('no policy on ' || s, (select count(*) from pg_policies where schemaname = 'public' and tablename = s) = 0);
     perform pg_temp.chk('no privilege for anon / authenticated on ' || s,
@@ -628,7 +702,7 @@ begin
     perform pg_temp.chk('SECURITY DEFINER with a fixed search_path: ' || fn,
       (select p.prosecdef and p.proconfig @> array['search_path=public'] from pg_proc p where p.oid = ('public.' || fn)::regprocedure));
   end loop;
-  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_on_hold(uuid)', 'overseer__mc_hold_na_codes()', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
+  foreach fn in array array['overseer__mar_check_gate(date,boolean)', 'overseer__mc_json(mar_check)', 'overseer__mc_residents_json(uuid)', 'overseer__mc_on_hold(uuid)', 'overseer__mc_notice_max()', 'overseer__mc_hold_na_codes()', 'overseer__mc_home_roster(uuid)', 'overseer__mc_sync_roster(mar_check)', 'overseer__mc_parse_days(jsonb)', 'overseer__mc_days_status(integer)', 'overseer__mc_days_urgent(integer)', 'overseer__mc_days_limits()', 'overseer__mc_practice_residents()', 'overseer__mc_practice_residents()'] loop
     perform pg_temp.chk('internal helper has no client grant: ' || fn,
       not has_function_privilege('anon', 'public.' || fn, 'execute') and not has_function_privilege('authenticated', 'public.' || fn, 'execute'));
   end loop;

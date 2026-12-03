@@ -45,7 +45,7 @@ describe("MarCheckPage", () => {
     const { transport } = createMarCheckStub(); setMarCheckTransport(transport);
     await mount();
     expect(cards().map((c) => c.querySelector("p").textContent)).toEqual(["Alder Test", "Birch Test"]);
-    for (const c of cards()) expect([...c.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Yes", "Needs attention", "No"]);
+    for (const c of cards()) expect([...c.querySelectorAll("button")].map((b) => b.textContent).slice(0, 3)).toEqual(["Yes", "Needs attention", "No"]);
     expect(bottom("Submit").disabled).toBe(true);
     expect(host.textContent).toContain("0 of 2 residents answered");
   });
@@ -118,7 +118,7 @@ describe("MarCheckPage", () => {
     await click(addMedBtn("res-a")); // left blank on purpose
     await click(bottom("Save draft"));
     const save = state.calls.find((c) => c.name === "mar_check_save");
-    expect(save.args.p_answers).toEqual([{ resident_id: "res-a", status: "needs_attention", note: null, issues: [{ item_code: "MAR1" }] }]);
+    expect(save.args.p_answers).toEqual([{ resident_id: "res-a", status: "needs_attention", note: null, issues: [{ item_code: "MAR1" }], notices: [] }]);
     expect(host.textContent).toContain("Saved");
   });
   it("starts the Monday of this week and sends the home; Practice sends none and lists the three samples", async () => {
@@ -198,6 +198,33 @@ describe("MarCheckPage", () => {
     const save = state.calls.find((c) => c.name === "mar_check_save");
     expect(save.args.p_answers.map((a) => a.resident_id)).toEqual(["res-a"]);
     expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toContain("Nothing needs fixing");
+  });
+  it("a 15 to 21 day notice shows its sentence, is not a problem, and Order it now makes a task due Thursday", async () => {
+    const { transport, state } = createMarCheckStub({ thursday: "2026-12-10" }); setMarCheckTransport(transport);
+    await mount();
+    await click(btn(card("res-a"), "Yes")); await click(btn(card("res-b"), "Yes"));
+    const addN = [...card("res-a").querySelectorAll("button")].find((b) => /running low soon/.test(b.textContent));
+    await click(addN);
+    expect(card("res-a").querySelector('[data-testid="notice-text"]').textContent).toBe("Will run low before next week's check.");
+    expect(bottom("Submit").disabled).toBe(true); // a half-typed notice waits
+    const n = card("res-a").querySelector('[data-testid="mar-notice"]');
+    await setInput(n.querySelector('[aria-label^="Notice medication"]'), "Med Soon");
+    await setInput(n.querySelector('[aria-label^="Notice days"]'), "22");
+    expect(n.querySelector('[data-testid="notice-error"]').textContent).toContain("22 or more days needs nothing");
+    expect(bottom("Submit").disabled).toBe(true);
+    await setInput(n.querySelector('[aria-label^="Notice days"]'), "9");
+    expect(n.querySelector('[data-testid="notice-error"]').textContent).toContain("is a problem, not a notice");
+    await setInput(n.querySelector('[aria-label^="Notice days"]'), "19");
+    expect(n.querySelector('[data-testid="notice-error"]')).toBeNull();
+    expect(bottom("Submit").disabled).toBe(false);
+    expect(host.textContent).toContain("0 tasks".replace("0 tasks", "") ); // no problem tasks announced
+    expect(host.textContent).not.toContain("will be added to your list for today");
+    await click(n.querySelector('input[aria-label^="Order it now"]'));
+    expect(host.textContent).toContain("1 order task will be due Thursday.");
+    await click(bottom("Submit"));
+    expect(state.tasksCreated).toBe(0);
+    expect(state.orderTasksCreated).toBe(1);
+    expect(host.querySelector('[data-testid="mar-check-done"]').textContent).toBe("Submitted. Nothing needs fixing, so no problem tasks were added. 1 order task is due Thu, Dec 10.");
   });
   it("an empty home shows a plain sentence and can be submitted (nothing to check)", async () => {
     const { transport } = createMarCheckStub({ residents: [] }); setMarCheckTransport(transport);

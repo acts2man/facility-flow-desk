@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Plus, Trash2 } from "lucide-react";
 import {
-  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, capitalizeFirst, medProblem, problemCount,
+  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, NOTICE_MAX, NOTICE_TEXT, capitalizeFirst, medProblem, noticeProblem, problemCount,
 } from "./marCheckLogic";
 
 const STATUS_STYLE = {
@@ -18,7 +18,7 @@ const STATUS_STYLE = {
  * The days-of-supply check is typed per medication. Each tick or medication row becomes its own task when the check is submitted.
  * Props: residents (screen state), items (the 11 checks), disabled, and the change callbacks.
  */
-export default function ResidentList({ residents, items, disabled, onStatus, onNote, onTick, onAddMed, onMed, onRemoveMed }) {
+export default function ResidentList({ residents, items, disabled, onStatus, onNote, onTick, onAddMed, onMed, onRemoveMed, onAddNotice, onNotice, onRemoveNotice }) {
   const ticks = items.filter((i) => i.code !== DAYS_CODE);
   const daysItem = items.find((i) => i.code === DAYS_CODE);
   return (
@@ -81,6 +81,36 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                   </div>
                 )}
             {problemCount(r) === 0 && !disabled && <p className="text-xs text-amber-800" data-testid="problem-needed">Tick at least one problem.</p>}
+              </div>
+            )}
+            {!r.left && (
+              <div className="space-y-2" data-testid="notices">
+                {(r.notices || []).map((n, idx) => {
+                  const bad = noticeProblem(n);
+                  return (
+                    <div key={n.key} className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-2 text-foreground" data-testid="mar-notice">
+                      <p className="text-xs text-sky-900" data-testid="notice-text">{NOTICE_TEXT}</p>
+                      <Input type="text" value={n.medication_name} disabled={disabled} maxLength={MEDICATION_MAX} placeholder="Medication"
+                        aria-label={`Notice medication ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
+                        onChange={(e) => onNotice(r.resident_id, n.key, { medication_name: e.target.value })} />
+                      <Input type="text" inputMode="numeric" pattern="[0-9]*" value={n.days} disabled={disabled} placeholder={`Days of supply left (${DAYS_MET_AT} to ${NOTICE_MAX})`}
+                        aria-label={`Notice days ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
+                        onChange={(e) => onNotice(r.resident_id, n.key, { days: e.target.value })} />
+                      {bad && <p role="alert" className="text-xs text-red-700" data-testid="notice-error">{bad}</p>}
+                      <label className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" className="h-5 w-5" disabled={disabled} checked={!!n.order_now} aria-label={`Order it now ${idx + 1}, ${r.resident_name}`}
+                          onChange={(e) => onNotice(r.resident_id, n.key, { order_now: e.target.checked })} />
+                        <span>Order it now (a task is due Thursday)</span>
+                      </label>
+                      <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onRemoveNotice(r.resident_id, n.key)}>
+                        <Trash2 className="mr-1 h-4 w-4" /> Remove
+                      </Button>
+                    </div>
+                  );
+                })}
+                <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => onAddNotice(r.resident_id)}>
+                  <Plus className="mr-1 h-4 w-4" /> Add a medication running low soon
+                </Button>
               </div>
             )}
             <Textarea value={r.note} disabled={disabled || r.left} maxLength={NOTE_MAX} rows={2} placeholder="Note (optional)"

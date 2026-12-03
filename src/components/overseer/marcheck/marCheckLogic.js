@@ -17,6 +17,9 @@ export function statusLabel(s) { return STATUS_LABELS[s] || ""; }
 export const DAYS_MET_AT = 15;
 export const DAYS_URGENT_MAX = 7;
 export const DAYS_MAX = 3650;
+/** 15 to 21 days of supply is a notice, not a problem ("will run low before next week's check"). 22 or more shows nothing. The database holds the same 21. */
+export const NOTICE_MAX = 21;
+export const NOTICE_TEXT = "Will run low before next week's check.";
 export const DAYS_ERROR = "Enter a whole number of days, 0 or more.";
 export const ISSUE_MAX = 40;
 export const MEDICATION_MAX = 100;
@@ -70,6 +73,26 @@ export function newClientKey() {
 }
 
 let rowCounter = 0;
+/** A new empty notice row (a medication with 15 to 21 days left). Not a problem: it makes no task unless Order it now is on. */
+export function newNotice(seed = {}) {
+  rowCounter += 1;
+  return { key: `notice-${rowCounter}`, medication_name: "", days: "", order_now: false, ...seed };
+}
+export function noticeComplete(n) {
+  if (!n || !String(n.medication_name || "").trim()) return false;
+  const d = parseDays(n.days);
+  return d !== null && d >= DAYS_MET_AT && d <= NOTICE_MAX;
+}
+/** What the screen says about a typed notice row, or "" when it is fine or blank. */
+export function noticeProblem(n) {
+  const raw = String(n?.days ?? "").trim();
+  if (raw === "") return "";
+  const d = parseDays(n.days);
+  if (d === null) return DAYS_ERROR;
+  if (d < DAYS_MET_AT) return `${d} days is a problem, not a notice. Put it under the problems above.`;
+  if (d > NOTICE_MAX) return `A notice is for ${DAYS_MET_AT} to ${NOTICE_MAX} days of supply. ${NOTICE_MAX + 1} or more days needs nothing.`;
+  return "";
+}
 /** A new empty medication row (days of supply). The key is only for React; it is never sent. */
 export function newMed(seed = {}) {
   rowCounter += 1;
@@ -102,8 +125,9 @@ export function residentsFromServer(list) {
       if (i.item_code === DAYS_CODE) meds.push(newMed({ medication_name: i.medication_name || "", days: i.days === null || i.days === undefined ? "" : String(i.days), note: i.note || "" }));
       else ticks[i.item_code] = true;
     }
+    const notices = (r.notices || []).map((n) => newNotice({ medication_name: n.medication_name || "", days: n.days === null || n.days === undefined ? "" : String(n.days), order_now: !!n.order_now }));
     return { resident_id: r.resident_id, resident_name: r.resident_name || "", status: r.status || null, note: r.note || "", left: !!r.left,
-      on_hold: !!r.on_hold, na_codes: r.na_codes || [], ticks, meds };
+      on_hold: !!r.on_hold, na_codes: r.na_codes || [], ticks, meds, notices };
   });
 }
 
@@ -120,6 +144,15 @@ export function addMed(residents, id) {
 }
 export function updateMed(residents, id, key, patch) {
   return patchResident(residents, id, (r) => ({ ...r, meds: r.meds.map((m) => (m.key === key ? { ...m, ...patch } : m)) }));
+}
+export function addNotice(residents, id) {
+  return patchResident(residents, id, (r) => ((r.notices || []).length >= ISSUE_MAX ? r : { ...r, notices: [...(r.notices || []), newNotice()] }));
+}
+export function updateNotice(residents, id, key, patch) {
+  return patchResident(residents, id, (r) => ({ ...r, notices: (r.notices || []).map((n) => (n.key === key ? { ...n, ...patch } : n)) }));
+}
+export function removeNotice(residents, id, key) {
+  return patchResident(residents, id, (r) => ({ ...r, notices: (r.notices || []).filter((n) => n.key !== key) }));
 }
 export function removeMed(residents, id, key) {
   return patchResident(residents, id, (r) => ({ ...r, meds: r.meds.filter((m) => m.key !== key) }));
@@ -154,6 +187,8 @@ export function residentsToArray(residents, items = null) {
       }
       entry.issues = issues;
     }
+    // the list always goes with an answer, so removing the last notice clears it; a notice is not a problem and is never counted as one
+    entry.notices = (r.notices || []).filter(noticeComplete).map((n) => ({ medication_name: String(n.medication_name).trim(), days: parseDays(n.days), order_now: !!n.order_now }));
     out.push(entry);
   }
   return out;
@@ -166,7 +201,7 @@ export function missingResidents(residents) { return active(residents).filter((r
 export function missingIssues(residents) { return active(residents).filter((r) => isFlagged(r.status) && problemCount(r) === 0).map((r) => r.resident_id); }
 /** True when a medication row is started but not complete. */
 export function hasIncompleteMed(residents) {
-  return active(residents).some((r) => isFlagged(r.status) && (r.meds || []).some((m) => !medComplete(m)));
+  return active(residents).some((r) => (isFlagged(r.status) && (r.meds || []).some((m) => !medComplete(m))) || (r.notices || []).some((n) => !noticeComplete(n)));
 }
 export function canSubmit(residents) {
   const a = active(residents);
@@ -176,7 +211,8 @@ export function canSubmit(residents) {
 /** answered = residents with an answer; tasks = how many tasks the problems will make. */
 export function counts(residents) {
   const a = active(residents);
-  return { total: a.length, answered: a.filter((r) => r.status || r.on_hold).length, tasks: a.reduce((n, r) => n + (isFlagged(r.status) ? problemCount(r) : 0), 0) };
+  const orders = a.reduce((n, r) => n + (r.notices || []).filter((x) => x.order_now && noticeComplete(x)).length, 0);
+  return { orders, total: a.length, answered: a.filter((r) => r.status || r.on_hold).length, tasks: a.reduce((n, r) => n + (isFlagged(r.status) ? problemCount(r) : 0), 0) };
 }
 
 /** One plain sentence for the page, from a submit answer. */
@@ -189,8 +225,10 @@ export function submitSummary(r) {
   }
   if (r.already_submitted) return "This MAR check was already submitted.";
   const n = Number(r.tasks_created || 0);
-  if (n === 0) return "Submitted. Nothing needs fixing, so no tasks were added.";
+  const o = Number(r.order_tasks_created || 0);
+  const orders = o > 0 ? ` ${o} ${o === 1 ? "order task is" : "order tasks are"} due ${formatDay(r.order_tasks && r.order_tasks[0] && r.order_tasks[0].due_date)}.` : "";
+  if (n === 0) return `Submitted. Nothing needs fixing, so no problem tasks were added.${orders}`;
   const due = r.tasks && r.tasks[0] && r.tasks[0].due_date ? ` Due ${formatDay(r.tasks[0].due_date)}.` : "";
   const urgent = Number(r.urgent_alerts || 0) > 0 ? " Leadership was alerted about the low supply." : "";
-  return `Submitted. ${n} ${n === 1 ? "task was" : "tasks were"} added to your list.${due}${urgent}`;
+  return `Submitted. ${n} ${n === 1 ? "task was" : "tasks were"} added to your list.${due}${urgent}${orders}`;
 }
