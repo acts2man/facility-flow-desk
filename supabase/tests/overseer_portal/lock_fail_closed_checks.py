@@ -43,6 +43,12 @@ HOME_A = 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c'
 HOME_B = '9dc95263-0e93-4909-ac53-c881b802c542'
 OV_UID = '00000000-dead-4bee-8f00-202612030001'
 OV_EMAIL = 'dryrun.overseer.20261203@example.invalid'
+# made-up facility_document rows (fixed ids, fake names), inserted as postgres inside the rolled-back transaction: on 2026-12-03 live had
+# no facility_document row at all, so without these the facility_document checks could not fail
+DOC_A = '00000000-dead-4bee-8f00-2026120300d1'      # home A, entity_type 'general'
+DOC_B = '00000000-dead-4bee-8f00-2026120300d2'      # home B, entity_type 'general'
+DOC_A_LV = '00000000-dead-4bee-8f00-2026120300d3'   # home A, entity_type 'licensing_visit' (hidden from an overseer)
+DOC_LV_ENTITY = '00000000-dead-4bee-8f00-2026120300d9'  # fake entity_id (chk_facdoc_entity needs one for a non-general row; no FK)
 
 def checks_function(seats):
     """One temp function holding the per-seat checks; called with 'before' (10a), 'mid' (10m, after migrations 1-6) and 'after' (10b)."""
@@ -181,7 +187,7 @@ out.append(f"""
 do $ov$
 declare ok boolean; acc jsonb := '{{}}'::jsonb; t text; n bigint; v text; undo boolean; j jsonb;
   inv_target uuid; home_res uuid[]; a_assign uuid; a_res uuid; bed_b uuid; bed_a_other uuid; other_res uuid; inv_total bigint; rooms_a bigint; beds_a bigint; res_all bigint;
-  room_ids_a uuid[]; bed_ids_a uuid[]; care_homes_a bigint; facdocs_a bigint; facdocs_a_expected bigint; facility_a bigint;
+  room_ids_a uuid[]; bed_ids_a uuid[]; care_homes_a bigint; facdocs_a bigint; facdocs_a_expected bigint; facility_a bigint; facdocs_b_expected bigint;
 begin
   select l.v = 'true' into ok from dr_log l where l.k = 'all_applied';
   if not coalesce(ok, false) then insert into dr_log (k, v) values ('overseer_test', 'SKIPPED: migrations did not all apply'); return; end if;
@@ -197,6 +203,15 @@ begin
   select count(*) into inv_total from public.accounting_invoice;
   select r.id into other_res from public.resident r where not (r.id = any(home_res)) order by r.id limit 1;
   select id into inv_target from dr_target where label = 'accounting_invoice';
+  -- made-up documents first, so every facility_document fact below includes them
+  begin
+    insert into public.facility_document (id, facility_id, entity_type, entity_id, title, file_name, storage_path) values
+      ('{DOC_A}', '{HOME_A}', 'general', null, 'ZZ DRYRUN FAKE DOC HOME A', 'zz-dryrun-fake-doc-a.pdf', 'zz-dryrun/fake-doc-a.pdf'),
+      ('{DOC_B}', '{HOME_B}', 'general', null, 'ZZ DRYRUN FAKE DOC HOME B', 'zz-dryrun-fake-doc-b.pdf', 'zz-dryrun/fake-doc-b.pdf'),
+      ('{DOC_A_LV}', '{HOME_A}', 'licensing_visit', '{DOC_LV_ENTITY}', 'ZZ DRYRUN FAKE LICENSING VISIT HOME A', 'zz-dryrun-fake-lv-a.pdf', 'zz-dryrun/fake-lv-a.pdf');
+  exception when others then
+    insert into dr_log (k, v) values ('facility_document_fixture_FAILED', sqlstate || ' ' || sqlerrm); return;
+  end;
   select count(*) into rooms_a from public.room where facility_id = '{HOME_A}';
   select count(*) into beds_a from public.bed b join public.room rm on rm.id = b.room_id where rm.facility_id = '{HOME_A}';
   select count(*) into res_all from public.resident;
@@ -208,8 +223,10 @@ begin
   -- is_facility_licensing_access(), and home_overseer is not one of those seats
   select count(*) into facdocs_a_expected from public.facility_document where facility_id = '{HOME_A}' and entity_type is distinct from 'licensing_visit';
   select count(*) into facility_a from public.facility where id = '{HOME_A}';
+  select count(*) into facdocs_b_expected from public.facility_document where facility_id = '{HOME_B}' and entity_type is distinct from 'licensing_visit';
   acc := acc || jsonb_build_object('fact:home_a_care_homes', care_homes_a, 'fact:home_a_facility_documents', facdocs_a,
-    'fact:home_a_facility_documents_expected', facdocs_a_expected, 'fact:home_a_facility', facility_a);
+    'fact:home_a_facility_documents_expected', facdocs_a_expected, 'fact:home_a_facility', facility_a,
+    'fact:home_b_facility_documents_expected', facdocs_b_expected);
   acc := acc || jsonb_build_object('fact:home_a_active_residents', cardinality(home_res), 'fact:residents_total', res_all,
     'fact:invoices_total', inv_total, 'fact:home_a_rooms', rooms_a, 'fact:home_a_beds', beds_a,
     'fact:test_assignment', a_assign, 'fact:bed_in_other_home', bed_b, 'fact:other_bed_in_own_home', bed_a_other);
@@ -351,25 +368,25 @@ def _n(src, k):
     return f"pg_temp.lfc_n({src}, '{k}')"
 
 def _home_scope(src, p):
-    """Her own home's rooms, beds, facility, care_home and facility_document rows: visible count EQUALS her home's count, rooms / beds / facility
-    above 0, care_home and facility_document above 0 whenever her home has any, and 0 outside her home for all five."""
+    """Her own home's rooms, beds, facility, care_home and facility_document rows: visible count EQUALS her home's count and is above 0, and 0
+    outside her home, for all five; home B has a document (outside is not vacuous); she sees exactly 1 document (licensing_visit excluded)."""
     c = []
-    for vis, fact, must_be_positive in [("rooms", "fact:home_a_rooms", True), ("beds", "fact:home_a_beds", True),
-                                        ("facility", "fact:home_a_facility", True), ("care_home", "fact:home_a_care_homes", False),
-                                        ("facility_document", "fact:home_a_facility_documents_expected", False)]:
+    for vis, fact in [("rooms", "fact:home_a_rooms"), ("beds", "fact:home_a_beds"), ("facility", "fact:home_a_facility"),
+                      ("care_home", "fact:home_a_care_homes"), ("facility_document", "fact:home_a_facility_documents_expected")]:
         c.append(f"{_n(src, p + ':' + vis + '_visible')} = {_n(src, fact)}")
-        if must_be_positive:
-            c.append(f"{_n(src, p + ':' + vis + '_visible')} > 0")
-        else:
-            c.append(f"({_n(src, fact)} = 0 or {_n(src, p + ':' + vis + '_visible')} > 0)")
+        c.append(f"{_n(src, p + ':' + vis + '_visible')} > 0")
         c.append(f"{_n(src, p + ':' + vis + '_outside')} = 0")
+    # the outside check is not vacuous: home B has a document she must not see
+    c.append(f"{_n(src, 'fact:home_b_facility_documents_expected')} > 0")
+    # the licensing exclusion is proven: her home holds 2 made-up documents, she sees exactly the 1 that is not licensing_visit
+    c.append(f"{_n(src, p + ':facility_document_visible')} = 1")
     return c
 
 def _got(src, keys):
     return "jsonb_build_object(" + ", ".join(f"'{k}', {src}->'{k}'" for k in keys) + ")"
 
 FACT_KEYS = ["fact:home_a_rooms", "fact:home_a_beds", "fact:home_a_facility", "fact:home_a_care_homes", "fact:home_a_facility_documents",
-             "fact:home_a_facility_documents_expected"]
+             "fact:home_a_facility_documents_expected", "fact:home_b_facility_documents_expected"]
 def _scope_keys(p):
     return [f"{p}:{v}_{w}" for v in ("rooms", "beds", "facility", "care_home", "facility_document") for w in ("visible", "outside")]
 

@@ -59,7 +59,7 @@ end $mar$;
 do $ov$
 declare ok boolean; acc jsonb := '{}'::jsonb; t text; n bigint; v text; undo boolean; j jsonb;
   inv_target uuid; home_res uuid[]; a_assign uuid; a_res uuid; bed_b uuid; bed_a_other uuid; other_res uuid; inv_total bigint; rooms_a bigint; beds_a bigint; res_all bigint;
-  room_ids_a uuid[]; bed_ids_a uuid[]; care_homes_a bigint; facdocs_a bigint; facdocs_a_expected bigint; facility_a bigint;
+  room_ids_a uuid[]; bed_ids_a uuid[]; care_homes_a bigint; facdocs_a bigint; facdocs_a_expected bigint; facility_a bigint; facdocs_b_expected bigint;
 begin
   select l.v = 'true' into ok from dr_log l where l.k = 'all_applied';
   if not coalesce(ok, false) then insert into dr_log (k, v) values ('overseer_test', 'SKIPPED: migrations did not all apply'); return; end if;
@@ -75,6 +75,15 @@ begin
   select count(*) into inv_total from public.accounting_invoice;
   select r.id into other_res from public.resident r where not (r.id = any(home_res)) order by r.id limit 1;
   select id into inv_target from dr_target where label = 'accounting_invoice';
+  -- made-up documents first, so every facility_document fact below includes them
+  begin
+    insert into public.facility_document (id, facility_id, entity_type, entity_id, title, file_name, storage_path) values
+      ('00000000-dead-4bee-8f00-2026120300d1', 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c', 'general', null, 'ZZ DRYRUN FAKE DOC HOME A', 'zz-dryrun-fake-doc-a.pdf', 'zz-dryrun/fake-doc-a.pdf'),
+      ('00000000-dead-4bee-8f00-2026120300d2', '9dc95263-0e93-4909-ac53-c881b802c542', 'general', null, 'ZZ DRYRUN FAKE DOC HOME B', 'zz-dryrun-fake-doc-b.pdf', 'zz-dryrun/fake-doc-b.pdf'),
+      ('00000000-dead-4bee-8f00-2026120300d3', 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c', 'licensing_visit', '00000000-dead-4bee-8f00-2026120300d9', 'ZZ DRYRUN FAKE LICENSING VISIT HOME A', 'zz-dryrun-fake-lv-a.pdf', 'zz-dryrun/fake-lv-a.pdf');
+  exception when others then
+    insert into dr_log (k, v) values ('facility_document_fixture_FAILED', sqlstate || ' ' || sqlerrm); return;
+  end;
   select count(*) into rooms_a from public.room where facility_id = 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c';
   select count(*) into beds_a from public.bed b join public.room rm on rm.id = b.room_id where rm.facility_id = 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c';
   select count(*) into res_all from public.resident;
@@ -86,8 +95,10 @@ begin
   -- is_facility_licensing_access(), and home_overseer is not one of those seats
   select count(*) into facdocs_a_expected from public.facility_document where facility_id = 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c' and entity_type is distinct from 'licensing_visit';
   select count(*) into facility_a from public.facility where id = 'd7f27084-3d7e-46de-bc6a-2166a1e8c15c';
+  select count(*) into facdocs_b_expected from public.facility_document where facility_id = '9dc95263-0e93-4909-ac53-c881b802c542' and entity_type is distinct from 'licensing_visit';
   acc := acc || jsonb_build_object('fact:home_a_care_homes', care_homes_a, 'fact:home_a_facility_documents', facdocs_a,
-    'fact:home_a_facility_documents_expected', facdocs_a_expected, 'fact:home_a_facility', facility_a);
+    'fact:home_a_facility_documents_expected', facdocs_a_expected, 'fact:home_a_facility', facility_a,
+    'fact:home_b_facility_documents_expected', facdocs_b_expected);
   acc := acc || jsonb_build_object('fact:home_a_active_residents', cardinality(home_res), 'fact:residents_total', res_all,
     'fact:invoices_total', inv_total, 'fact:home_a_rooms', rooms_a, 'fact:home_a_beds', beds_a,
     'fact:test_assignment', a_assign, 'fact:bed_in_other_home', bed_b, 'fact:other_bed_in_own_home', bed_a_other);
@@ -324,13 +335,15 @@ begin
                     and pg_temp.lfc_n(ov, 'inactive:facility_visible') > 0
                     and pg_temp.lfc_n(ov, 'inactive:facility_outside') = 0
                     and pg_temp.lfc_n(ov, 'inactive:care_home_visible') = pg_temp.lfc_n(ov, 'fact:home_a_care_homes')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_care_homes') = 0 or pg_temp.lfc_n(ov, 'inactive:care_home_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'inactive:care_home_visible') > 0
                     and pg_temp.lfc_n(ov, 'inactive:care_home_outside') = 0
                     and pg_temp.lfc_n(ov, 'inactive:facility_document_visible') = pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected') = 0 or pg_temp.lfc_n(ov, 'inactive:facility_document_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'inactive:facility_document_visible') > 0
                     and pg_temp.lfc_n(ov, 'inactive:facility_document_outside') = 0
+                    and pg_temp.lfc_n(ov, 'fact:home_b_facility_documents_expected') > 0
+                    and pg_temp.lfc_n(ov, 'inactive:facility_document_visible') = 1
                     then 'PASS' else 'FAIL' end,
-    'got', jsonb_build_object('inactive:lock_applies', ov->'inactive:lock_applies', 'inactive:residents_visible', ov->'inactive:residents_visible', 'inactive:invoices_visible', ov->'inactive:invoices_visible', 'inactive:rooms_visible', ov->'inactive:rooms_visible', 'inactive:rooms_outside', ov->'inactive:rooms_outside', 'inactive:beds_visible', ov->'inactive:beds_visible', 'inactive:beds_outside', ov->'inactive:beds_outside', 'inactive:facility_visible', ov->'inactive:facility_visible', 'inactive:facility_outside', ov->'inactive:facility_outside', 'inactive:care_home_visible', ov->'inactive:care_home_visible', 'inactive:care_home_outside', ov->'inactive:care_home_outside', 'inactive:facility_document_visible', ov->'inactive:facility_document_visible', 'inactive:facility_document_outside', ov->'inactive:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected'));
+    'got', jsonb_build_object('inactive:lock_applies', ov->'inactive:lock_applies', 'inactive:residents_visible', ov->'inactive:residents_visible', 'inactive:invoices_visible', ov->'inactive:invoices_visible', 'inactive:rooms_visible', ov->'inactive:rooms_visible', 'inactive:rooms_outside', ov->'inactive:rooms_outside', 'inactive:beds_visible', ov->'inactive:beds_visible', 'inactive:beds_outside', ov->'inactive:beds_outside', 'inactive:facility_visible', ov->'inactive:facility_visible', 'inactive:facility_outside', ov->'inactive:facility_outside', 'inactive:care_home_visible', ov->'inactive:care_home_visible', 'inactive:care_home_outside', ov->'inactive:care_home_outside', 'inactive:facility_document_visible', ov->'inactive:facility_document_visible', 'inactive:facility_document_outside', ov->'inactive:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected', 'fact:home_b_facility_documents_expected', ov->'fact:home_b_facility_documents_expected'));
   t := t || jsonb_build_object('test', 'older_second_role_overseer_locked_no_residents_no_invoices_her_home_rows_equal_her_home',
     'result', case when ov->>'older_second_role:lock_applies' = 'true'
                     and pg_temp.lfc_n(ov, 'older_second_role:residents_visible') = 0
@@ -345,13 +358,15 @@ begin
                     and pg_temp.lfc_n(ov, 'older_second_role:facility_visible') > 0
                     and pg_temp.lfc_n(ov, 'older_second_role:facility_outside') = 0
                     and pg_temp.lfc_n(ov, 'older_second_role:care_home_visible') = pg_temp.lfc_n(ov, 'fact:home_a_care_homes')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_care_homes') = 0 or pg_temp.lfc_n(ov, 'older_second_role:care_home_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'older_second_role:care_home_visible') > 0
                     and pg_temp.lfc_n(ov, 'older_second_role:care_home_outside') = 0
                     and pg_temp.lfc_n(ov, 'older_second_role:facility_document_visible') = pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected') = 0 or pg_temp.lfc_n(ov, 'older_second_role:facility_document_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'older_second_role:facility_document_visible') > 0
                     and pg_temp.lfc_n(ov, 'older_second_role:facility_document_outside') = 0
+                    and pg_temp.lfc_n(ov, 'fact:home_b_facility_documents_expected') > 0
+                    and pg_temp.lfc_n(ov, 'older_second_role:facility_document_visible') = 1
                     then 'PASS' else 'FAIL' end,
-    'got', jsonb_build_object('older_second_role:lock_applies', ov->'older_second_role:lock_applies', 'older_second_role:residents_visible', ov->'older_second_role:residents_visible', 'older_second_role:invoices_visible', ov->'older_second_role:invoices_visible', 'older_second_role:rooms_visible', ov->'older_second_role:rooms_visible', 'older_second_role:rooms_outside', ov->'older_second_role:rooms_outside', 'older_second_role:beds_visible', ov->'older_second_role:beds_visible', 'older_second_role:beds_outside', ov->'older_second_role:beds_outside', 'older_second_role:facility_visible', ov->'older_second_role:facility_visible', 'older_second_role:facility_outside', ov->'older_second_role:facility_outside', 'older_second_role:care_home_visible', ov->'older_second_role:care_home_visible', 'older_second_role:care_home_outside', ov->'older_second_role:care_home_outside', 'older_second_role:facility_document_visible', ov->'older_second_role:facility_document_visible', 'older_second_role:facility_document_outside', ov->'older_second_role:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected'));
+    'got', jsonb_build_object('older_second_role:lock_applies', ov->'older_second_role:lock_applies', 'older_second_role:residents_visible', ov->'older_second_role:residents_visible', 'older_second_role:invoices_visible', ov->'older_second_role:invoices_visible', 'older_second_role:rooms_visible', ov->'older_second_role:rooms_visible', 'older_second_role:rooms_outside', ov->'older_second_role:rooms_outside', 'older_second_role:beds_visible', ov->'older_second_role:beds_visible', 'older_second_role:beds_outside', ov->'older_second_role:beds_outside', 'older_second_role:facility_visible', ov->'older_second_role:facility_visible', 'older_second_role:facility_outside', ov->'older_second_role:facility_outside', 'older_second_role:care_home_visible', ov->'older_second_role:care_home_visible', 'older_second_role:care_home_outside', ov->'older_second_role:care_home_outside', 'older_second_role:facility_document_visible', ov->'older_second_role:facility_document_visible', 'older_second_role:facility_document_outside', ov->'older_second_role:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected', 'fact:home_b_facility_documents_expected', ov->'fact:home_b_facility_documents_expected'));
   t := t || jsonb_build_object('test', 'active_overseer_unchanged_her_home_residents_no_invoices_her_home_rows_equal_her_home',
     'result', case when ov->>'lock_applies' = 'true'
                     and pg_temp.lfc_n(ov, 'her_home_residents_visible') = pg_temp.lfc_n(ov, 'fact:home_a_active_residents')
@@ -369,13 +384,15 @@ begin
                     and pg_temp.lfc_n(ov, 'active:facility_visible') > 0
                     and pg_temp.lfc_n(ov, 'active:facility_outside') = 0
                     and pg_temp.lfc_n(ov, 'active:care_home_visible') = pg_temp.lfc_n(ov, 'fact:home_a_care_homes')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_care_homes') = 0 or pg_temp.lfc_n(ov, 'active:care_home_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'active:care_home_visible') > 0
                     and pg_temp.lfc_n(ov, 'active:care_home_outside') = 0
                     and pg_temp.lfc_n(ov, 'active:facility_document_visible') = pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected')
-                    and (pg_temp.lfc_n(ov, 'fact:home_a_facility_documents_expected') = 0 or pg_temp.lfc_n(ov, 'active:facility_document_visible') > 0)
+                    and pg_temp.lfc_n(ov, 'active:facility_document_visible') > 0
                     and pg_temp.lfc_n(ov, 'active:facility_document_outside') = 0
+                    and pg_temp.lfc_n(ov, 'fact:home_b_facility_documents_expected') > 0
+                    and pg_temp.lfc_n(ov, 'active:facility_document_visible') = 1
                     then 'PASS' else 'FAIL' end,
-    'got', jsonb_build_object('lock_applies', ov->'lock_applies', 'her_home_residents_visible', ov->'her_home_residents_visible', 'fact:home_a_active_residents', ov->'fact:home_a_active_residents', 'residents_visible_outside_her_home', ov->'residents_visible_outside_her_home', 'rooms_visible_outside_her_home', ov->'rooms_visible_outside_her_home', 'read:accounting_invoice', ov->'read:accounting_invoice', 'active:rooms_visible', ov->'active:rooms_visible', 'active:rooms_outside', ov->'active:rooms_outside', 'active:beds_visible', ov->'active:beds_visible', 'active:beds_outside', ov->'active:beds_outside', 'active:facility_visible', ov->'active:facility_visible', 'active:facility_outside', ov->'active:facility_outside', 'active:care_home_visible', ov->'active:care_home_visible', 'active:care_home_outside', ov->'active:care_home_outside', 'active:facility_document_visible', ov->'active:facility_document_visible', 'active:facility_document_outside', ov->'active:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected'));
+    'got', jsonb_build_object('lock_applies', ov->'lock_applies', 'her_home_residents_visible', ov->'her_home_residents_visible', 'fact:home_a_active_residents', ov->'fact:home_a_active_residents', 'residents_visible_outside_her_home', ov->'residents_visible_outside_her_home', 'rooms_visible_outside_her_home', ov->'rooms_visible_outside_her_home', 'read:accounting_invoice', ov->'read:accounting_invoice', 'active:rooms_visible', ov->'active:rooms_visible', 'active:rooms_outside', ov->'active:rooms_outside', 'active:beds_visible', ov->'active:beds_visible', 'active:beds_outside', ov->'active:beds_outside', 'active:facility_visible', ov->'active:facility_visible', 'active:facility_outside', ov->'active:facility_outside', 'active:care_home_visible', ov->'active:care_home_visible', 'active:care_home_outside', ov->'active:care_home_outside', 'active:facility_document_visible', ov->'active:facility_document_visible', 'active:facility_document_outside', ov->'active:facility_document_outside', 'fact:home_a_rooms', ov->'fact:home_a_rooms', 'fact:home_a_beds', ov->'fact:home_a_beds', 'fact:home_a_facility', ov->'fact:home_a_facility', 'fact:home_a_care_homes', ov->'fact:home_a_care_homes', 'fact:home_a_facility_documents', ov->'fact:home_a_facility_documents', 'fact:home_a_facility_documents_expected', ov->'fact:home_a_facility_documents_expected', 'fact:home_b_facility_documents_expected', ov->'fact:home_b_facility_documents_expected'));
   t := t || jsonb_build_object('test', 'active_overseer_home_count_is_14_as_on_2026_12_03',
     'result', case when pg_temp.lfc_n(ov, 'her_home_residents_visible') = 14
                     and pg_temp.lfc_n(ov, 'fact:home_a_active_residents') = 14
