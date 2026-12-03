@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ShieldAlert, StickyNote, FileText } from "lucide-react";
+import { ArrowLeft, ShieldAlert, StickyNote, FileText, PauseCircle, RotateCcw } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -24,14 +24,18 @@ import OverseerComplianceTab from "@/components/overseer/resident/OverseerCompli
 import OverseerDocumentsTab from "@/components/overseer/resident/OverseerDocumentsTab";
 import OverseerContactsTab from "@/components/overseer/resident/OverseerContactsTab";
 import OverseerTransportTab from "@/components/overseer/resident/OverseerTransportTab";
+import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
-  overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows,
+  overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
 } from "@/lib/overseerResident";
 
 // Administrator Overseer's resident page (see src/lib/overseerResident.js and docs/overseer-portal/CONTRACT_RESIDENT.md).
 // Screen rules only. It mounts no billing, income or communications tab, no ResidentStickyHeader, and no
-// transfer / discharge / hold / status control, so none of those can be reached from here, including by ?tab= link.
+// transfer / discharge / status control, so none of those can be reached from here, including by ?tab= link.
+// Holds (Troy, 2026-12-03: one source of truth): the staff page's own Place on Hold / Mark Returned buttons and the same
+// HoldEventDialog, gated by overseerHoldAction (overseer role + her home). Update Hold is not offered. The dialog's discharge
+// override is not reachable for her: its canOverride role list does not include home_overseer.
 
 // Assessments, Alerts and Tasks are view only for her. Those components carry their own add / edit buttons and are not
 // editable from here, so the wrapper disables every control inside it and hides the buttons and the "new task" link.
@@ -82,11 +86,13 @@ export default function OverseerResidentView() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [searchParams] = useSearchParams();
-  const { actualFunctionalRole, actualUser } = useAuth();
+  const { actualFunctionalRole, actualUser, functionalRole } = useAuth();
   const { allowedFacilityIds, isReady } = useFacilityAccess();
   const [activeTab, setActiveTab] = useState(() => overseerTabOrDefault(searchParams.get("tab") || "notes"));
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteText, setNoteText] = useState("");
+  const [holdDialogOpen, setHoldDialogOpen] = useState(false);
+  const [holdDialogMode, setHoldDialogMode] = useState("place"); // "place" | "return"
 
   const { data: resident, isLoading } = useQuery({
     queryKey: ["residents", "by-id", id, "overseer"],
@@ -97,6 +103,13 @@ export default function OverseerResidentView() {
   const { data: assignments = [], isLoading: loadingAssign } = useQuery({
     queryKey: ["resident-assignments", id],
     queryFn: () => base44.entities.Assignment.filter({ resident_id: id }),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  // Same query and key as ResidentDetail, so the dialog's invalidation refreshes this page too.
+  const { data: holdEvents = [] } = useQuery({
+    queryKey: ["hold-events", id],
+    queryFn: () => base44.entities.ResidentHoldEvent.filter({ resident_id: id }, "-hold_start", 20),
     enabled: !!id,
     staleTime: 30000,
   });
@@ -144,6 +157,8 @@ export default function OverseerResidentView() {
   const activeFacility = facilityMap[activeRoom?.facility_id];
   const name = `${resident.first_name} ${resident.last_name}`;
   const tab = overseerTabOrDefault(activeTab);
+  const activeHoldEvent = holdEvents.find(e => e.status === "active");
+  const holdAction = overseerHoldAction({ functionalRole, access, resident, activeHoldEvent });
 
   return (
     <div>
@@ -159,6 +174,19 @@ export default function OverseerResidentView() {
           <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
             <StickyNote className="w-3.5 h-3.5 mr-1.5" />Add Care Note
           </Button>
+          {holdAction === "return" && (
+            <Button size="sm" variant="outline"
+              className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+              onClick={() => { setHoldDialogMode("return"); setHoldDialogOpen(true); }}>
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />Mark Returned
+            </Button>
+          )}
+          {holdAction === "place" && (
+            <Button size="sm" variant="outline"
+              onClick={() => { setHoldDialogMode("place"); setHoldDialogOpen(true); }}>
+              <PauseCircle className="w-3.5 h-3.5 mr-1.5" />Place on Hold
+            </Button>
+          )}
         </div>
       </div>
 
@@ -191,6 +219,19 @@ export default function OverseerResidentView() {
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />
         </TabsContent>
       </Tabs>
+
+      {holdAction && (
+        // billingProfiles is left empty on purpose: an overseer reads no billing_profile or payer_alias row, so the dialog
+        // records the hold with no payer (as 15 existing holds already are); billing finds holds by resident_id.
+        <HoldEventDialog
+          open={holdDialogOpen}
+          onOpenChange={setHoldDialogOpen}
+          mode={holdDialogMode}
+          resident={resident}
+          activeHoldEvent={activeHoldEvent}
+          billingProfiles={[]}
+        />
+      )}
 
       <Dialog open={noteOpen} onOpenChange={(v) => { setNoteOpen(v); if (!v) setNoteText(""); }}>
         <DialogContent className="max-w-sm">
