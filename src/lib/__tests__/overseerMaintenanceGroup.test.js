@@ -9,8 +9,8 @@ import {
 } from "@/lib/overseerAccess";
 
 const root = join(__dirname, "../../..");
-const MIGRATION = readFileSync(join(root, "supabase/migrations/20261204043000_maintenance_group_exec_office_manager.sql"), "utf8");
-const ROLLBACK = readFileSync(join(root, "supabase/rollbacks/20261204043000_rollback_maintenance_group_exec_office_manager.sql"), "utf8");
+const MIGRATION = readFileSync(join(root, "supabase/migrations/20261204015000_maintenance_group_exec_office_manager.sql"), "utf8");
+const ROLLBACK = readFileSync(join(root, "supabase/rollbacks/20261204015000_rollback_maintenance_group_exec_office_manager.sql"), "utf8");
 const CARE_HOME = readFileSync(join(root, "src/pages/CareHomeDetail.jsx"), "utf8");
 
 const none = { is_overseer: false, is_leadership: false, is_maintenance_member: false };

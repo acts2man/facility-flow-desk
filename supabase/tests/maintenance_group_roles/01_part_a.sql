@@ -1,4 +1,4 @@
--- Maintenance group: who may see and change it, BEFORE and AFTER 20261204043000_maintenance_group_exec_office_manager.sql.
+-- Maintenance group: who may see and change it, BEFORE and AFTER 20261204015000_maintenance_group_exec_office_manager.sql.
 -- One rolled-back batch: part A (setup + the matrix with today's functions), then the migration text, then part C (the same
 -- matrix, the comparison, the lifecycle runs, the report). It ends in RAISE EXCEPTION, so nothing persists.
 -- Every probe runs inside its own sub-transaction that is rolled back, so each role starts from the same group.
