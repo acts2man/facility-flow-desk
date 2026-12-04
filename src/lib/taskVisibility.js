@@ -51,6 +51,29 @@ export function isOwnTask(task, userId, coveredUserIds = new Set()) {
   return (coveredUserIds || new Set()).has(task.assigned_to);
 }
 
+// Shared / system task types that never belong in a person's "Created by me" view.
+const NOT_CREATED_BY_ME_TYPES = new Set([
+  "legal_case",
+  "permit_item",
+  "licensing_item",
+  "recurring_task",
+]);
+
+/**
+ * The "Created by me" rule: a task the given (effective) user assigned, including
+ * ones assigned to someone else. Shared executive review tasks and recurring
+ * copies are excluded. Never widens what the page loads (canSeeTask already
+ * includes assigned_by); it only selects among rows already visible.
+ * @param {object} task
+ * @param {string|null|undefined} userId
+ * @returns {boolean}
+ */
+export function isCreatedByMe(task, userId) {
+  if (!task || !userId) return false;
+  if (NOT_CREATED_BY_ME_TYPES.has(task.task_type)) return false;
+  return task.assigned_by === userId;
+}
+
 /**
  * Whether the given user id may see a single task — either as a direct party to
  * it, or because they are covering for one of its parties.
