@@ -33,10 +33,15 @@ shift date, shift end). Nobody past due: no task, and her earlier open task of t
 
 `supabase/functions/task-reminder-sweep` reads every open task with **no task-type filter** and emails the assignee "Due today: <title>" on the due date and "Overdue"
 every second day after. A new task type would be emailed (a test runs the real sweep code against a fake database and shows it). The repo copy now skips
-`past_due_timesheets`. **The function is deployed by hand, not by a merge**, and the live copy may differ from the repo copy, so:
+`past_due_timesheets`. **The function is deployed by hand, not by a merge.**
 
-1. Read the live function (`get_edge_function`) and diff it against `main`. Do not overwrite live changes this repo does not have.
-2. Deploy the sweep with the one skip.
+**Live drift found 2026-12-04 (VERIFIED, live function version 53):** the deployed sweep already carries the recurring-task rules (work days only, cadence list,
+`recurring_task_occurrence` lookup) that `main`'s copy did not have. Deploying `main`'s old copy would have silently removed them. This PR therefore makes the repo copy
+**the live source plus the one skip**, so it is safe to deploy:
+
+1. Read the live function again right before deploying (`get_edge_function`) and diff it against `supabase/functions/task-reminder-sweep/index.ts`. The only difference must be the
+   `SKIP_SWEEP_TASK_TYPES` set, its comment block and the one check at the top of the loop.
+2. Deploy it with JWT verification OFF (it authenticates on `CRON_TOKEN`).
 3. Only then turn the cron on.
 
 ## Turning it on (owner's OK only; the cron is registered INACTIVE)
@@ -60,3 +65,11 @@ Found by running the screen's real `isChaseable` over the same rows (`pastDueScr
 - **Database only:** a status spelled "canceled"; a time report linked to the shift by id but for another caregiver or day.
 - **Screen only:** a time report for the same caregiver and day at **another home** (the database counts the shift as covered); a shift with no caregiver (the screen lists "(unassigned)", the database skips it).
 - Period selection (locked periods) and `<` vs `<=` at the shift-end boundary also differ; the live comparison reports every difference on real data.
+
+## Live proof, 2026-12-04 (rolled back; nothing persisted)
+
+Batch sha256 `7aedbd6f613b80e709db401e9f32c5b6690a7c37616bfb5acd1b824f35281873` (`assemble_live_proof.sh`). **42 pass, 0 fail.** Ledger max read `20261203182100` (stamp is later).
+Per overseer the dry run equalled the direct `pay_period_outstanding_shifts` rows at her homes: 2 / 1 / 1 / 0, plus 1 for the test login (flag not set yet; it shares a home with the first overseer).
+A real run created 4 tasks (one per overseer with someone past due), no `system_alert`, thread or message; a second run created none; 11 neighbouring tables unchanged (count + row hash); the cron job registered inactive.
+A read-only export of the shifts the screen rule and the database rule could disagree on (4 ended shifts with no same-home timecard, no covering timecards) gave **no difference** for any of the 5 logins.
+After the batch: generator, index, cron job, tasks of the type, and stray events all absent (read-only leftover query).

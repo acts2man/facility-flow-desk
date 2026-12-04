@@ -98,8 +98,12 @@ describe('task-reminder-sweep source', () => {
   it('skips exactly one type, before any reminder or escalation logic', () => {
     expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets"\]\);/);
     expect(SWEEP).toContain(SKIP_LINE);
-    expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = dayDiff(todayPT, t.due_date)'));
-    expect(SWEEP).toMatch(/escalated_at, escalated_to, task_type"\)/);
+    expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = dayDiff(today, t.due_date)'));
+    expect(SWEEP).toMatch(/escalated_at, escalated_to, task_type, source_entity_id"\)/);
+    // the repo copy is the version live ran on 2026-12-04 (v53) plus the one skip: the recurring-task rules must still be in it,
+    // so a hand-deploy from this file cannot drop them
+    expect(SWEEP).toContain('const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);');
+    expect(SWEEP).toContain('recurring_task_occurrence');
   });
 });
 
