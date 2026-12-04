@@ -103,7 +103,15 @@ type Task = {
   assigned_to: string | null; assigned_by: string | null; reviewer_id: string | null;
   reminder_stage: string | null; last_reminder_at: string | null;
   escalated_at: string | null; escalated_to: string | null;
+  task_type: string | null;
 };
+
+// Task types that are NEVER reminded or escalated by this sweep (no email, no alert).
+//   past_due_timesheets - the overseers' 7 AM "past-due time reports" list
+//     (supabase/migrations/20261204017000_past_due_timesheet_tasks.sql). It is replaced every
+//     weekday morning, and a "Due today" or "Overdue" email about it is exactly the extra
+//     email that task exists to avoid. Add a type here only with the owner's OK.
+const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets"]);
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -127,7 +135,7 @@ Deno.serve(async (req) => {
 
   // Only open work is reminded/escalated.
   const { data: tasks, error } = await supabase.from("task")
-    .select("id, title, acceptance_criteria, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to")
+    .select("id, title, acceptance_criteria, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to, task_type")
     .in("status", ["pending", "rework"]);
   if (error) return json({ ok: false, error: error.message }, 500);
 
@@ -241,6 +249,7 @@ Deno.serve(async (req) => {
   let remindersSent = 0, escalationsSent = 0, skipped = 0;
 
   for (const t of (tasks ?? []) as Task[]) {
+    if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }
     if (!t.due_date) { skipped++; continue; }
     const d = dayDiff(todayPT, t.due_date); // >0 overdue, 0 due, <0 upcoming
     const priority = t.priority || "normal";
