@@ -21,8 +21,10 @@ Owner decisions this rests on are in the conversation record; the ones that matt
   database cannot express as a sentence raises SQLSTATE 42501; clients show "You do not have access to this."
 - Email stays in sandbox. Nothing in the client sends email.
 - Photos are NEVER of a resident. The UI says so next to every photo button.
-- The first launch routes: repairs to the Maintenance group, urgent items to the home director and team leads,
-  everything else to the overseer who did the walkthrough. The "Home administrator" routing choice is HIDDEN
+- The first launch routes: a maintenance finding goes to the Maintenance group ONLY when the overseer ticks
+  "Forward to leadership" (section 3, "The maintenance choice"); with "I'll handle it" it stays with the overseer.
+  Urgent items go to the home director and team leads whichever box is ticked. Everything else goes to the overseer
+  who did the walkthrough. The "Home administrator" routing choice is HIDDEN
   everywhere (setting `route_to_home_admin_enabled`, false); the UI must not show it while false.
 
 ## 1. Settings and access
@@ -109,10 +111,32 @@ All take `p_` arguments; all return jsonb with `ok`.
   call returns `already_submitted: true` and creates nothing new.
 - `p_answers` is an array: `{ "item_id": "uuid", "status": "met|needs_attention|not_met|na", "note": "text",
   "urgent": false, "photo_paths": ["<walkthrough_id>/<uuid>.jpg"], "resident_label": "text|null" }`.
-  A partial array merges by `item_id`.
+  A partial array merges by `item_id`. A maintenance answer may also carry `"maintenance_route": "self|refer"` (below).
 - Arrival and departure times come ONLY from the server. The client sends a photo path, never a time.
 - Practice (`p_facility_id` NULL): same RPCs; the rows carry `is_practice = true`; submit creates practice tasks
   visible only to the caller and sends nothing to anyone.
+
+### The maintenance choice (migration 20261204012000)
+
+On a **maintenance** item answered **Needs attention** or **Not met** the overseer picks one of two tick boxes. Neither
+is preselected.
+
+| Box | Stored in `walkthrough_answer.maintenance_route` | What Submit does |
+|---|---|---|
+| "I'll handle it" | `self` | Task is the overseer's only. No `overseer_repair_state` row, no Maintenance-group alert or notice. |
+| "Forward to leadership" | `refer` | Task goes to `overseer__repair_owner()` (the Maintenance Primary) with the repair row, the Maintenance alert and notice, as before. |
+
+- `walkthrough_save_answers` accepts only `self` or `refer` (anything else: `{ok:false}`) and keeps the value ONLY on a
+  maintenance item answered Needs attention or Not met; on anything else it stores nothing, so flipping back to Met
+  clears it. Drafts save with no pick. `walkthrough_get` returns `maintenance_route` on each answer.
+- `walkthrough_submit` **refuses** while any such finding has no pick: `{ok:false, error:"Choose \"I'll handle it\" or
+  \"Forward to leadership\" on each maintenance item ... Still missing: <labels>"}`. The screen blocks Submit the same way.
+- Safety net: a maintenance finding that reaches the task loop with no pick is assigned to the overseer, never to
+  leadership; its description and `task_event` read "Decide: handle it yourself or forward it to leadership."
+- Urgent items create the same `walkthrough_urgent` alert for the home director and team leads with either box. When the
+  task becomes `approved` (the overseer's Mark done, or a Maintenance member's Close) trigger
+  `trg_task_walkthrough_item_clear_urgent_alert` resolves that alert (`resolved_by = 'walkthrough_task_closed'`).
+- Not built: moving a task to leadership AFTER it was created.
 
 Due date of every task from a walkthrough = the Thursday of the walkthrough's week (Pacific; if that Thursday is in
 `public.holidays`, the previous work day).
@@ -121,8 +145,9 @@ Due date of every task from a walkthrough = the Thursday of the walkthrough's we
 
 Tasks are normal rows in `task` (`task_type = 'walkthrough_item'`), created only by `walkthrough_submit`.
 `source_entity_type = 'walkthrough_answer'`, `source_entity_id = <answer id>`, `facility_id` set, `priority` is
-`urgent` or `normal`. Overseer-owned categories are assigned to the walkthrough's overseer; `maintenance` to the
-Maintenance Primary.
+`urgent` or `normal`. Overseer-owned categories are assigned to the walkthrough's overseer. A `maintenance` item goes
+to the Maintenance Primary only when the overseer picked "Forward to leadership" (`maintenance_route = 'refer'`);
+"I'll handle it" (or, as a safety net, no pick) keeps it with the overseer.
 
 ### `overseer_today(p_facility_id uuid default null)` -> jsonb
 
