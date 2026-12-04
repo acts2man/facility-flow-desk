@@ -25,6 +25,9 @@ function flattenChildPaths(group) {
 
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
+  // Administrator Overseer: the same transportation permission the staff PCP & Transportation tab uses (Troy 2026-12-04).
+  // The database limits it to residents in her own homes (overseer_can_access_resident); nothing else is granted here.
+  home_overseer: ["manage_transportation"],
   caregiver: [
     "clock_in_out",
     "view_own_timesheet",
@@ -1706,7 +1709,8 @@ export function canEditPCP(functionalRole, platformRole) {
     functionalRole === "home_admin" ||
     functionalRole === "home_director" ||
     functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager"
+    functionalRole === "accounting_manager" ||
+    functionalRole === "home_overseer"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;

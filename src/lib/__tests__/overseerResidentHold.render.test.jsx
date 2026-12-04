@@ -33,7 +33,7 @@ vi.mock("@/components/residents/AssignmentHistory", () => ({ default: () => null
 vi.mock("@/components/overseer/resident/OverseerComplianceTab", () => ({ default: () => null }));
 vi.mock("@/components/overseer/resident/OverseerDocumentsTab", () => ({ default: () => null }));
 vi.mock("@/components/overseer/resident/OverseerContactsTab", () => ({ default: () => null }));
-vi.mock("@/components/overseer/resident/OverseerTransportTab", () => ({ default: () => null }));
+vi.mock("@/components/residents/TransportationTab", () => ({ default: () => null }));
 // The real dialog is mounted closed; record that it is mounted and with which props.
 vi.mock("@/components/billing/HoldEventDialog.jsx", () => ({ default: (p) => { DIALOG.props = p; return null; } }));
 

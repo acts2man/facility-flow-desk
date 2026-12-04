@@ -77,9 +77,12 @@ describe("tabs", () => {
   });
   it("the Face Sheet button shows", () => { expect(view).toContain("Face Sheet"); expect(view).toContain("/face-sheet"); });
   it("placeholder tabs come from Builder C's components", () => {
-    for (const c of ["OverseerComplianceTab", "OverseerDocumentsTab", "OverseerContactsTab", "OverseerTransportTab"]) {
+    for (const c of ["OverseerComplianceTab", "OverseerDocumentsTab", "OverseerContactsTab"]) {
       expect(view).toContain(`@/components/overseer/resident/${c}`);
     }
+    // PR A (Troy 2026-12-03): the PCP & Transportation tab is the staff tab, not a second copy.
+    expect(view).toContain("@/components/residents/TransportationTab");
+    expect(view).not.toContain("OverseerTransportTab");
   });
   it("assessments, alerts and tasks are wrapped read-only", () => {
     expect(view).toContain("<ReadOnly><AssessmentsTab");
@@ -240,7 +243,7 @@ describe("overseer holds reuse the staff hold dialog", () => {
     expect(view).not.toMatch(/ResidentHoldEvent\.(create|update)/);
     expect(view).toContain('queryKey: ["hold-events", id]');
     expect(page).toContain('queryKey: ["hold-events", id]');
-    expect(view).toContain("billingProfiles={[]}");
+    expect(view).toContain("billingProfiles={overseerPayerProfiles}"); // payer facts via the two read-only functions (2026-12-04)
   });
   it("the discharge override stays out of her reach: home_overseer is not in the dialog's canOverride list", () => {
     const dialog = readFileSync("src/components/billing/HoldEventDialog.jsx", "utf8");
