@@ -10,6 +10,6 @@ out="${1:?usage: assemble_with_slice1.sh OUT.sql S1_OVERSEER_RULES.sql}"; s1="${
   echo "begin;"
   cat "$m/20261203040000_overseer_portal_core.sql"; echo
   cat "$s1"; echo
-  cat "$d/01a_before.sql" "$m/20261203163000_mar_check.sql" "$d/01b_proof.sql"
+  cat "$d/01a_before.sql" "$m/20261203181000_mar_check.sql" "$d/01b_proof.sql"
 } > "$out"
 echo "wrote $out"

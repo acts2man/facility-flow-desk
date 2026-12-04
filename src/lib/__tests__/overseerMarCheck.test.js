@@ -167,7 +167,7 @@ describe("the 15 to 21 day notice", () => {
     expect(r.order_tasks[0].due_date).toBe("2026-12-10");
   });
   it("the screen's 21 and the database's are the same number", () => {
-    expect(read("supabase/migrations/20261203163000_mar_check.sql")).toContain(`language sql immutable set search_path = public as $$ select ${NOTICE_MAX} $$;`);
+    expect(read("supabase/migrations/20261203181000_mar_check.sql")).toContain(`language sql immutable set search_path = public as $$ select ${NOTICE_MAX} $$;`);
   });
 });
 
@@ -256,12 +256,12 @@ describe("api against the contract-shaped stub", () => {
 });
 
 describe("the files stay inside the lines the contract draws", () => {
-  const migration = read("supabase/migrations/20261203163000_mar_check.sql");
+  const migration = read("supabase/migrations/20261203181000_mar_check.sql");
   // Files that must carry no 14-digit stamp anywhere in their text. The two runner scripts name the migration FILE (a stamp in a
   // file name is the only place a stamp may appear), and this test file names the paths it reads, so those three are checked by an exact allow-list.
   const mustBeClean = [
-    "supabase/migrations/20261203163000_mar_check.sql",
-    "supabase/rollbacks/20261203163000_rollback_mar_check.sql",
+    "supabase/migrations/20261203181000_mar_check.sql",
+    "supabase/rollbacks/20261203181000_rollback_mar_check.sql",
     "supabase/tests/mar_check/00_local_fixture.sql", "supabase/tests/mar_check/01a_before.sql", "supabase/tests/mar_check/01b_proof.sql",
     "src/lib/overseerMarCheckApi.js", "src/components/overseer/marcheck/MarCheckPage.jsx", "src/components/overseer/marcheck/ResidentList.jsx", "src/components/overseer/marcheck/marCheckLogic.js",
     "src/lib/__fixtures__/marcheckStubTransport.js", "src/lib/__tests__/overseerMarCheck.screen.dom.test.jsx",
@@ -271,7 +271,7 @@ describe("the files stay inside the lines the contract draws", () => {
     for (const f of ["supabase/tests/mar_check/assemble.sh", "supabase/tests/mar_check/run_local.sh"]) {
       const stamps = new Set(read(f).match(/\b\d{14}\b/g) || []);
       // the migration to apply, and the Slice 1 migration the runner extracts helpers from: nothing else
-      for (const s of stamps) expect(["20261203163000", "20261203040000"]).toContain(s);
+      for (const s of stamps) expect(["20261203181000", "20261203040000"]).toContain(s);
     }
   });
   it("the migration never touches a medication table, MARTab or marPhase", () => {
@@ -337,7 +337,7 @@ describe("check 5: days of supply, one row per medication", () => {
     expect(statusFromDays("abc")).toBeNull();
   });
   it("the screen's limits and the database's are the same two numbers, kept in one named place on each side", () => {
-    const sql = read("supabase/migrations/20261203163000_mar_check.sql");
+    const sql = read("supabase/migrations/20261203181000_mar_check.sql");
     expect([DAYS_MET_AT, DAYS_URGENT_MAX]).toEqual([15, 7]);
     expect(sql).toContain(`language sql immutable set search_path = public as $$ select ${DAYS_MET_AT}, ${DAYS_URGENT_MAX} $$;`);
     expect(sql).toContain("when p_days >= l.met_at then 'met' when p_days > l.urgent_max then 'needs_attention' else 'not_met' end");
@@ -350,12 +350,12 @@ describe("check 5: days of supply, one row per medication", () => {
     }
   });
   it("a MAR check task is due the day the check is done, not the Thursday", () => {
-    const sql = read("supabase/migrations/20261203163000_mar_check.sql");
+    const sql = read("supabase/migrations/20261203181000_mar_check.sql");
     expect(sql).toMatch(/v_due := public\.overseer__today\(\);/);
     expect(sql).not.toMatch(/v_due := public\.overseer__thursday/);
   });
   it("names stay out of every email path: the task title, acceptance criteria, event and alert carry none", () => {
-    const sql = read("supabase/migrations/20261203163000_mar_check.sql");
+    const sql = read("supabase/migrations/20261203181000_mar_check.sql");
     expect(sql).toContain("'MAR check: ' ||");
     const at = sql.indexOf("insert into public.system_alert");
     expect(at).toBeGreaterThan(0);

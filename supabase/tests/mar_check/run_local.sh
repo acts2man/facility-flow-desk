@@ -13,7 +13,7 @@ export PATH
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$T/../../.." && pwd)"
 S1="$REPO/supabase/migrations/20261203040000_overseer_portal_core.sql"
-MIG="${MIGRATION_FILE:-$REPO/supabase/migrations/20261203163000_mar_check.sql}"
+MIG="${MIGRATION_FILE:-$REPO/supabase/migrations/20261203181000_mar_check.sql}"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55461}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 initdb -U postgres -A trust -E UTF8 --locale=C -D "$WORK/data" >/dev/null
