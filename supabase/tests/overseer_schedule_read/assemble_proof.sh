@@ -5,6 +5,7 @@
 #        add UNATTENDED=1 to also leave out the two `drop policy if exists` lines: the Supabase MCP holds any statement containing DROP for a
 #        confirmation prompt, and neither policy exists on live before this migration (the CREATE POLICY lines are still run), so the
 #        substitution changes nothing the proof measures.
+#        assemble_proof.sh OUT.sql pilot      -> 03_pilot_overseers_proof.sql.in (two pilot overseers with 4 homes each; full migration, so use UNATTENDED=1)
 # Each output always ends in RAISE EXCEPTION, so nothing is kept.
 set -e
 d="$(cd "$(dirname "$0")" && pwd)"
@@ -12,6 +13,7 @@ mig="$d/../../migrations/20261204011000_overseer_schedule_read.sql"
 if grep -q '\$mig\$' "$mig"; then echo "migration contains the \$mig\$ delimiter" >&2; exit 1; fi
 tpl="$d/01_proof.sql.in"; strip=0
 if [ "${2:-}" = "timing" ]; then tpl="$d/02_timing_proof.sql.in"; strip=1; fi
+if [ "${2:-}" = "pilot" ]; then tpl="$d/03_pilot_overseers_proof.sql.in"; fi
 python3 - "$tpl" "$mig" "${1:-/dev/stdout}" "$strip" "${UNATTENDED:-0}" <<'PY'
 import re, sys
 tpl, mig, out, strip, unattended = sys.argv[1:6]
