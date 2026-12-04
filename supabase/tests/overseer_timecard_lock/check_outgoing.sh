@@ -11,7 +11,7 @@ chk "exactly one DO block"                                       "[ \$(grep -c -
 chk "no COMMIT / ROLLBACK / SAVEPOINT / apply_migration text"    "! grep -n -i -E '(^|[^a-z_])(commit|savepoint|apply_migration)([^a-z_]|\$)' \"$f\" | grep -v -E '^[0-9]+:\\s*--'"
 chk "no email address, password, token, key or secret text"      "! grep -n -i -E '@[a-z0-9-]+\\.[a-z]{2,}|password|secret|api[_-]?key|bearer|token' \"$f\""
 chk "no TRUNCATE / DROP TABLE / DROP SCHEMA / ALTER TABLE"       "! grep -n -i -E 'truncate|drop (table|schema|function|view|column)|alter table' \"$f\""
-chk "DROP statements are only the two POLICY lines the migrations carry (reviewed)" "[ \$(grep -c -i -E '^\\s*drop ' \"$f\") -eq \$(grep -c -i -E '^\\s*drop policy if exists' \"$f\") ] && grep -i -E '^\\s*drop ' \"$f\" | grep -q ."
+chk "every DROP statement is a DROP POLICY IF EXISTS line from the two inlined migrations (reviewed)" "[ \$(grep -c -i -E '^\\s*drop ' \"$f\") -eq \$(grep -c -i -E '^\\s*drop policy if exists' \"$f\") ] && grep -i -E '^\\s*drop ' \"$f\" | grep -q ."
 chk "writes are only: the two inlined migrations, role emulation on functional_assignment, and the undone time-card probes" \
     "[ \$(grep -c -i -E '^\\s*(insert into|update|delete from) ' \"$f\") -le 6 ]"
 chk "the lock policy text is in the file"                        "grep -q 'create policy timecard_overseer_lock on public.timecard as restrictive for all to authenticated' \"$f\""
