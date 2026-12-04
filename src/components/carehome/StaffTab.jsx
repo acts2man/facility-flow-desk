@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles } from "@/lib/permissions";
+import { isOverseerRole } from "@/lib/overseerAccess";
 import { Plus, Mail, Phone, User } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,10 @@ export default function StaffTab({ careHome, canManage }) {
   // refuses it for anyone else — guard_functional_assignment_role_email). Other
   // seats can still add the person to this home's staff; the role is left alone.
   const mayEditRoles = canEditUserRoles(me?.role, functionalRole);
+  // Administrator Overseer (owner decision 2026-12-04): a VIEW-ONLY list of the people at her homes with name, role, status, phone and email,
+  // and nothing else. The database already limits what she can read (staff_directory returns only her homes' people and blanks every other
+  // column, migration 20261204014000); this only decides what the screen draws. Every other role keeps exactly what it had.
+  const overseerView = isOverseerRole(functionalRole);
   const [addOpen, setAddOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState("");
   const [selectedRole, setSelectedRole] = useState("caregiver");
@@ -51,12 +56,23 @@ export default function StaffTab({ careHome, canManage }) {
 
   const facilityId = careHome?.facility_id;
 
+  // Overseer only: people who hold an ACTIVE role row at this home (the other way, besides being assigned to it, that a person belongs to a
+  // home). Read through staff_role_assignment_directory, which returns her only active rows at her own homes. Other roles never run this.
+  const { data: homeRoleRows = [] } = useQuery({
+    queryKey: ["staff-role-assignments", "overseer-home", facilityId],
+    queryFn: () => base44.entities.StaffRoleAssignment.filter({ facility_id: facilityId, status: "active" }),
+    enabled: overseerView && !!facilityId,
+  });
+  const homeRoleStaffIds = useMemo(() => new Set(homeRoleRows.map(r => r.staff_id)), [homeRoleRows]);
+
   const staff = useMemo(() =>
-    allStaff.filter(s =>
-      s.care_home_assignments?.includes(careHome?.id) ||
-      (facilityId && s.assigned_facility_id === facilityId)
-    ),
-    [allStaff, careHome?.id, facilityId]
+    overseerView
+      ? allStaff.filter(s => !!facilityId && (s.assigned_facility_id === facilityId || homeRoleStaffIds.has(s.id)))
+      : allStaff.filter(s =>
+          s.care_home_assignments?.includes(careHome?.id) ||
+          (facilityId && s.assigned_facility_id === facilityId)
+        ),
+    [allStaff, careHome?.id, facilityId, overseerView, homeRoleStaffIds]
   );
 
   const isFloat = s => (s.care_home_assignments?.length > 1) || normalizeStaffRole(s.role) === "placement_agent";
@@ -147,6 +163,50 @@ export default function StaffTab({ careHome, canManage }) {
       toast({ title: "Cannot add staff", description: err?.message || String(err), variant: "destructive" });
     },
   });
+
+  if (overseerView) {
+    return (
+      <div className="space-y-4" data-testid="overseer-staff-tab">
+        <h3 className="text-sm font-medium">Staff Members ({staff.length})</h3>
+        {isLoading ? (
+          <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+        ) : staff.length === 0 ? (
+          <EmptyState icon={User} title="No staff assigned" description="No staff are assigned to this care home." />
+        ) : (
+          <div className="space-y-2">
+            {staff.map(s => {
+              const name = `${s.first_name || ""} ${s.last_name || ""}`.trim();
+              return (
+                <Card key={s.id}>
+                  <CardContent className="p-4 flex items-center gap-4">
+                    <div className="w-9 h-9 rounded-full bg-muted flex items-center justify-center text-sm font-bold shrink-0">
+                      {(name || "?")[0]?.toUpperCase()}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-medium">{name}</p>
+                        <Badge className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(s.role)] || ""}`}>{staffRoleLabel(s.role)}</Badge>
+                      </div>
+                      <div className="flex gap-4 mt-1 text-xs text-muted-foreground flex-wrap">
+                        {s.contact_email && <span className="flex items-center gap-1"><Mail className="w-3 h-3" />{s.contact_email}</span>}
+                        {s.contact_phone && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{s.contact_phone}</span>}
+                      </div>
+                    </div>
+                    <div className="text-right text-xs shrink-0">
+                      <div className="flex items-center gap-1.5 justify-end">
+                        <span className={`w-1.5 h-1.5 rounded-full ${s.status === "active" ? "bg-green-500" : s.status === "on_leave" ? "bg-amber-500" : "bg-gray-400"}`} />
+                        <span className="capitalize text-muted-foreground">{s.status}</span>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
