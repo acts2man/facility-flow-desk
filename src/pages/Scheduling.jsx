@@ -241,7 +241,6 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
 
   const todayISO = useMemo(() => pacificTodayISO(), []);
 
-  const bootstrapQ = useQuery({ queryKey: ["sched-bootstrap"], queryFn: getSchedulingBootstrap, staleTime: 5 * 60 * 1000 });
   const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000, enabled: !readOnly });
 
   const periodQ = useQuery({
@@ -270,6 +269,20 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
     queryFn: () => (readOnly ? getPeriodAssignmentsOverseer(rangeStart, rangeEnd) : getPeriodAssignments(rangeStart, rangeEnd)),
     enabled: !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
+  });
+
+  // Staff, homes and LLC labels. Everyone but the view-only seat reads the whole directory, as before. The view-only seat (the
+  // Administrator Overseer) reads the SAME directory narrowed to the caregivers on shifts at her homes (ids taken from the rows
+  // just loaded from schedule_assignment_overseer) and without phone or email, so it waits for those rows.
+  const overseerStaffIds = useMemo(
+    () => (readOnly ? [...new Set((assignmentsQ.data || []).map((a) => a.staff_id).filter(Boolean))].sort() : null),
+    [readOnly, assignmentsQ.data],
+  );
+  const bootstrapQ = useQuery({
+    queryKey: readOnly ? ["sched-bootstrap", "overseer", overseerStaffIds] : ["sched-bootstrap"],
+    queryFn: () => getSchedulingBootstrap(readOnly ? { staffIds: overseerStaffIds } : undefined),
+    enabled: !readOnly || !!assignmentsQ.data,
+    staleTime: 5 * 60 * 1000,
   });
 
   // Split-shift metadata (BUILD 1/2) — best-effort; empty until the additive
@@ -755,8 +768,10 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
         // Opt-in exactly like the link map: null until the cards have actually
         // loaded, so a slow or failed read never invents (or silences) a flag.
         timecards: timecardsQ.data || null,
+        // The view-only board's staff read carries no email addresses, so NO EMAIL is not judged there.
+        emailsKnown: !readOnly,
       }),
-    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardKeys, timecardsQ.data],
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardKeys, timecardsQ.data, readOnly],
   );
   const cellIssues = detection.cellIssues;
 

@@ -1,0 +1,27 @@
+Timing proof (02_timing_proof.sql.in), run on live 2026-12-04 through the Supabase connector (project ntkmjjfjlipdqxkykrtw), rolled back on purpose.
+Migration text applied WITHOUT its two policy statements (see the proof's header). Output kept verbatim:
+
+ERROR:  P0001: DRY RUN, ROLLED BACK ON PURPOSE
+schedule_assignment rows (owner): 19561;  14-day window used: 2026-11-27 .. 2026-12-10
+overseer   whole view, no date filter  rows old=500 new=500 | time old=18894 ms  new=1 ms
+overseer   board 14-day filter         rows old=11 new=11 | time old=512 ms  new=1 ms
+overseer plan for the board read (the role check is an InitPlan, run once):
+    Aggregate
+      ->  Index Only Scan using ix_assign_fac on schedule_assignment sa
+            Index Cond: ((facility_id = ANY ((InitPlan 1).col1)) AND (service_date >= '2026-11-27'::date) AND (service_date <= '2026-12-10'::date))
+            InitPlan 1
+              ->  Result
+accountant whole view, no date filter  rows old=0 new=0 | time old=4900 ms  new=0 ms
+accountant board 14-day filter         rows old=0 new=0 | time old=132 ms  new=1 ms
+executive  whole view, no date filter  rows old=0 new=0 | time old=4929 ms  new=0 ms
+executive  board 14-day filter         rows old=0 new=0 | time old=132 ms  new=1 ms
+home_admin whole view, no date filter  rows old=0 new=0 | time old=4951 ms  new=0 ms
+home_admin board 14-day filter         rows old=0 new=0 | time old=132 ms  new=0 ms
+FAILURES: 0
+
+Notes
+- "old" = the first draft's view (overseer_can_read_schedule(facility_id) called once per row), rebuilt under another name inside the rolled-back block.
+- "new" = this migration's view. Same rows from both for every seat.
+- Whole-view "old" time is one run (slow); filtered and every "new" time are the best of three.
+- An earlier run of this same proof FAILED on purpose-of-the-proof: the draft wrote `= any ((select ...))`, which Postgres reads as a sub-select
+  ("operator does not exist: uuid = uuid[]"). It was rolled back and the migration now casts the sub-select to uuid[].

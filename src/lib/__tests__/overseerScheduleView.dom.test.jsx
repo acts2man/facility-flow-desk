@@ -16,7 +16,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { S, HOME_MINE, HOME_OTHER, PERIOD, track } = vi.hoisted(() => {
-  const S = { role: "home_overseer", calls: {} };
+  const S = { role: "home_overseer", calls: {}, bootstrapArgs: [] };
   const track = (name, value) => (...args) => { S.calls[name] = (S.calls[name] || 0) + 1; return Promise.resolve(typeof value === "function" ? value(...args) : value); };
   return {
     S, track, HOME_MINE: "home-16", HOME_OTHER: "home-02",
@@ -39,7 +39,7 @@ vi.mock("@/lib/schedulingData", async (orig) => {
   const staff = [{ id: "s1", first: "Ana", last: "Linked", name: "Ana Linked", aka: [], role: "caregiver", status: "active", email: null, phone: null }];
   return {
     ...real,
-    getSchedulingBootstrap: track("getSchedulingBootstrap", () => ({
+    getSchedulingBootstrap: track("getSchedulingBootstrap", (opts) => (S.bootstrapArgs.push(opts), {
       staff, staffById: { s1: staff[0] }, homes,
       facById: Object.fromEntries(homes.map((h) => [h.id, { ...h, status: "active", facility_type: "main" }])),
       llcOptions: homes.map((h) => ({ llc_id: h.llc_id, label: h.llc_label })), llcLabelFor: (c) => c, docNounForFacility: () => "Timesheet",
@@ -65,7 +65,7 @@ import { MemoryRouter } from "react-router-dom";
 
 let root, host;
 async function mount(role, url = "/scheduling") {
-  S.role = role; S.calls = {};
+  S.role = role; S.calls = {}; S.bootstrapArgs = [];
   host = document.createElement("div"); document.body.appendChild(host);
   root = createRoot(host);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -103,11 +103,22 @@ describe("Scheduling board as a home_overseer (view only)", () => {
   });
 });
 
+describe("Scheduling board as a home_overseer: which staff it asks for", () => {
+  it("asks for ONLY the caregivers on shifts at her homes (not the whole directory), and flags no one for 'No email'", async () => {
+    await mount("home_overseer");
+    expect(S.bootstrapArgs.length).toBeGreaterThan(0);
+    for (const a of S.bootstrapArgs) expect(a).toEqual({ staffIds: ["s1"] });
+    expect(text()).toContain("Ana Linked");
+    expect(text()).not.toMatch(/No email on file/i);
+  });
+});
+
 describe("Scheduling board as an executive_director (unchanged)", () => {
   it("reads the table and every reader as before, never the view, and keeps its controls", async () => {
     await mount("executive_director");
     expect(S.calls.getPeriodAssignmentsOverseer || 0).toBe(0);
     expect(S.calls.overseerAccess || 0).toBe(0);
+    for (const a of S.bootstrapArgs) expect(a).toBeUndefined();
     for (const f of ["getPeriodAssignments", "getStaffWithPayRate", "getPeriodSplitMeta", "getPeriodTimesheetLinks", "getPeriodTimecards", "fetchAcknowledgedUnavailability"]) {
       expect(S.calls[f] || 0, f).toBeGreaterThan(0);
     }

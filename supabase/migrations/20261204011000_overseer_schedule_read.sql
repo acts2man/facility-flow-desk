@@ -7,7 +7,16 @@
 -- "moved his appointment"). source_name is left out as well (owner choice); the board shows "Unassigned name" for a chip with
 -- no linked caregiver.
 --
+-- SPEED (second draft, 2026-12-04): the first draft's view called overseer_can_read_schedule(sa.facility_id) for EVERY row, which
+-- re-ran the role lookup once per row (an unfiltered read took ~3.7 s even for a seat that gets 0 rows). The view now compares
+-- facility_id with ONE array, public.overseer_schedule_homes(), asked once per query through a scalar sub-select (an InitPlan). The
+-- ::uuid[] cast is required: without it Postgres reads ANY ((select ...)) as a sub-select and fails with "operator does not exist: uuid = uuid[]"
+-- (caught by the first rolled-back run of this draft).
+--
 -- WHAT IT ADDS
+--   0. public.overseer_schedule_homes() uuid[]. SECURITY DEFINER, same grants as (1). Returns the caller's own homes when her primary
+--      role is home_overseer (overseer__is_overseer + overseer__my_homes), otherwise an EMPTY array. It answers only about the caller
+--      (auth.uid()); it takes no argument. The view and nothing else calls it.
 --   1. public.overseer_can_read_schedule(p_facility uuid default null) boolean. SECURITY DEFINER, built like
 --      public.overseer_lock_applies(): signed-in users may EXECUTE it, PUBLIC and anon may not. True only when the caller's
 --      primary functional role is home_overseer (public.overseer__is_overseer()) and, when a home is given, that home is one
@@ -34,8 +43,26 @@
 -- changed. Staff names reach her through the existing public.staff_directory view (pay only as has_* booleans).
 --
 -- ORDER: after 20261203172000 (#1392) and 20261204010000 (#1362). Needs the overseer__ helpers (already on main).
+-- STAMP: 20261204011000 is above the live ledger max (20261203172000, read 2026-12-04) and above #1362 (20261204010000). Other unmerged
+-- files that sort BELOW it and so must merge BEFORE it, or be re-stamped: 20261204000000 (medication_rbac_policies, branch
+-- claude/medication-rbac-policies-12zi1v, no open PR) and 20261204010000 (#1362). Re-check the ledger max right before merge.
 -- ROLLBACK: supabase/rollbacks/20261204011000_rollback_overseer_schedule_read.sql
 -- PROOF: supabase/tests/overseer_schedule_read/assemble_proof.sh (one rolled-back batch on live).
+
+create or replace function public.overseer_schedule_homes()
+returns uuid[]
+language sql
+stable
+security definer
+set search_path to 'public'
+as $$
+  select case when public.overseer__is_overseer()
+              then coalesce(array(select public.overseer__my_homes()), '{}'::uuid[])
+              else '{}'::uuid[] end
+$$;
+
+revoke all on function public.overseer_schedule_homes() from public, anon;
+grant execute on function public.overseer_schedule_homes() to authenticated, service_role;
 
 create or replace function public.overseer_can_read_schedule(p_facility uuid default null)
 returns boolean
@@ -70,7 +97,7 @@ select
   sa.break_3_end,
   sa.status
 from public.schedule_assignment sa
-where public.overseer_can_read_schedule(sa.facility_id);
+where sa.facility_id = any ((select public.overseer_schedule_homes())::uuid[]);
 
 comment on view public.schedule_assignment_overseer is
   'Administrator Overseer read-only door to the scheduling board: her own homes only, no free-text, name-text or who/when columns. Migration 20261204011000.';

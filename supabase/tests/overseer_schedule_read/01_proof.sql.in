@@ -2,6 +2,9 @@
 -- nothing is kept. Built by assemble_proof.sh, which puts the migration text where the marker line below is.
 -- Seats, read from live by role: the test overseer, one accounting_manager, the executive_director seat 7c46209b..., and the
 -- one active home_admin (no active care_home_staff / caregiver login exists on live; home_admin is the care-home seat).
+-- Second draft (2026-12-04): also proves the once-per-query homes function (overseer = her homes, every other seat = empty array, anon
+-- cannot run it), that the security barrier still holds with the new WHERE clause (leak probe), and what the view-only board's NARROWED
+-- staff read returns (only caregivers on shifts at her homes, no phone / email column). Timings are in 02_timing_proof.sql.in.
 -- Proves: the overseer reads 0 rows from the table and only her homes' rows from the view, never a left-out column, cannot
 -- write through the view or the table, reads no staff pay; the other three seats read exactly what they read before and 0 rows
 -- from the view.
@@ -20,6 +23,9 @@ declare
     'locked','missed_shift','missed_reason','expected_arrival','match_confidence','source','source_home_number','is_trainee',
     'split_group_id','is_pay_home'];
   viewcols text[];
+  ids uuid[]; st_cols text[]; n_found bigint; n_not_on_homes bigint; old_rows bigint; old_ph bigint; old_em bigint; old_not_mine_ph bigint; old_not_mine_em bigint;
+  narrow_sql constant text := 'select id, first_name, last_name, aka_names, role, status from public.staff_directory where id = any($1)';
+  nh int;
 begin
   select up.id into acct from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
     where fa.assigned_role = 'accounting_manager' and up.is_active order by up.id limit 1;
@@ -52,6 +58,11 @@ begin
              || ' update=' || has_table_privilege('authenticated', 'public.schedule_assignment_overseer', 'update')
              || ' delete=' || has_table_privilege('authenticated', 'public.schedule_assignment_overseer', 'delete')
              || '; anon select=' || has_table_privilege('anon', 'public.schedule_assignment_overseer', 'select');
+      r := r || E'\nfunction EXECUTE overseer_schedule_homes: authenticated=' || has_function_privilege('authenticated', 'public.overseer_schedule_homes()', 'execute')
+             || ' anon=' || has_function_privilege('anon', 'public.overseer_schedule_homes()', 'execute');
+      if has_function_privilege('anon', 'public.overseer_schedule_homes()', 'execute')
+         or not has_function_privilege('authenticated', 'public.overseer_schedule_homes()', 'execute') then
+        fails := fails + 1; r := r || ' FAIL(overseer_schedule_homes privileges)'; end if;
       if has_function_privilege('anon', 'public.overseer_can_read_schedule(uuid)', 'execute')
          or has_table_privilege('anon', 'public.schedule_assignment_overseer', 'select')
          or has_table_privilege('authenticated', 'public.schedule_assignment_overseer', 'insert')
@@ -75,6 +86,12 @@ begin
         r := r || format(E'\n%s %-10s VIEW  schedule_assignment_overseer her_homes=%s other_homes=%s', phase, seat.label, n_mine, n_other);
         if seat.label = 'overseer' and (n_mine <> owner_mine or n_other <> 0) then fails := fails + 1; r := r || ' FAIL(expected all her rows, none other)'; end if;
         if seat.label <> 'overseer' and n_mine + n_other <> 0 then fails := fails + 1; r := r || ' FAIL(non-overseer reads the view)'; end if;
+      end if;
+      if phase = 'AFTER' then
+        select coalesce(array_length(public.overseer_schedule_homes(), 1), 0) into nh;
+        r := r || format(E'\n%s %-10s overseer_schedule_homes() returns %s home(s)', phase, seat.label, nh);
+        if seat.label = 'overseer' and nh <> array_length(my_homes, 1) then fails := fails + 1; r := r || ' FAIL(not her homes)'; end if;
+        if seat.label <> 'overseer' and nh <> 0 then fails := fails + 1; r := r || ' FAIL(non-overseer got homes)'; end if;
       end if;
       foreach k in array array['pay_period', 'pay_cycle_setting', 'staff', 'staff_role_assignment', 'staff_directory'] loop
         begin
@@ -156,6 +173,53 @@ begin
     execute 'select pay_rate from public.staff_directory limit 1';
     r := r || E'\nPAY staff_directory.pay_rate: column exists FAIL'; fails := fails + 1;
   exception when others then r := r || E'\nPAY staff_directory.pay_rate: ' || sqlstate || ' (expected 42703)'; if sqlstate <> '42703' then fails := fails + 1; end if; end;
+  execute 'reset role';
+
+  -- AFTER, as the overseer: the security barrier still holds with the new WHERE clause. A leaky function (cheap, so the planner would
+  -- like to run it first) counts every row of a home that is NOT hers that it is handed; it must be handed none.
+  execute 'reset role';
+  execute $f$create function public._leak_probe(f uuid) returns boolean language plpgsql cost 0.0000001 as $b$
+    begin
+      if f <> all (string_to_array(current_setting('leak.homes'), ',')::uuid[]) then
+        perform set_config('leak.other', (current_setting('leak.other')::int + 1)::text, true);
+      end if;
+      return true;
+    end $b$$f$;
+  execute 'grant execute on function public._leak_probe(uuid) to authenticated';
+  perform set_config('leak.homes', array_to_string(my_homes, ','), true);
+  perform set_config('leak.other', '0', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', ov, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  select count(*) into n from public.schedule_assignment_overseer where public._leak_probe(facility_id);
+  r := r || format(E'\nLEAK PROBE via the view: rows returned=%s, rows of OTHER homes handed to the probe=%s (expected 0)', n, current_setting('leak.other'));
+  if current_setting('leak.other')::int <> 0 or n <> owner_mine then fails := fails + 1; r := r || ' FAIL(barrier)'; end if;
+  execute 'reset role';
+
+  -- AFTER, as the overseer: the view-only board's NARROWED staff read. ids = caregivers on shifts at her homes in the current pay
+  -- period (the rows the board already loaded); the read is the same staff_directory read, narrowed to those ids and to six display
+  -- columns (the same column list as getSchedulingBootstrap's narrow path; overseerScheduleView.test.js keeps the two in step).
+  perform set_config('request.jwt.claims', json_build_object('sub', ov, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  select * into pp from public.get_pay_period((now() at time zone 'America/Los_Angeles')::date);
+  select array_agg(distinct staff_id) into ids from public.schedule_assignment_overseer
+    where staff_id is not null and service_date between pp.period_start and pp.period_end;
+  r := r || format(E'\nSTAFF period %s..%s: caregivers on shifts at her homes=%s', pp.period_start, pp.period_end, coalesce(array_length(ids, 1), 0));
+  execute 'select count(*), count(*) filter (where not (q.id = any($1))) from (' || narrow_sql || ') q' into n_found, n_not_on_homes using ids;
+  execute 'select array_agg(distinct k) from (' || narrow_sql || ') q, jsonb_object_keys(to_jsonb(q)) k' into st_cols using ids;
+  r := r || format(E'\nSTAFF narrowed read returns %s people; people NOT on her homes=%s (expected 0); columns=%s', n_found, n_not_on_homes, st_cols);
+  if n_not_on_homes <> 0 or n_found > coalesce(array_length(ids, 1), 0) then fails := fails + 1; r := r || ' FAIL(narrowed read)'; end if;
+  if exists (select 1 from unnest(st_cols) c where c ~* 'phone|email|bounce|rehire|pay|payment|payout|tax|notes') then
+    fails := fails + 1; r := r || ' FAIL(contact or pay column in the narrowed read)'; end if;
+  if st_cols is distinct from array['aka_names', 'first_name', 'id', 'last_name', 'role', 'status'] then
+    fails := fails + 1; r := r || ' FAIL(column list differs from the board''s)'; end if;
+  -- What the board read BEFORE this change (whole directory with phone and email), for contrast, as the same overseer.
+  select count(*), count(nullif(btrim(contact_phone), '')), count(nullif(btrim(contact_email), '')),
+         count(nullif(btrim(contact_phone), '')) filter (where not (id = any(coalesce(ids, '{}')))),
+         count(nullif(btrim(contact_email), '')) filter (where not (id = any(coalesce(ids, '{}'))))
+    into old_rows, old_ph, old_em, old_not_mine_ph, old_not_mine_em from public.staff_directory;
+  r := r || format(E'\nSTAFF old board read (whole directory): %s people, %s phones, %s emails, of which %s phones and %s emails belong to people NOT on her homes; new board read: 0 phones, 0 emails',
+    old_rows, old_ph, old_em, old_not_mine_ph, old_not_mine_em);
+  r := r || E'\nRESIDUAL (not changed by this migration, reported only): a direct read of staff_directory by the overseer still returns the whole directory, because any signed-in login can read it.';
   execute 'reset role';
 
   r := r || E'\nFAILURES: ' || fails;

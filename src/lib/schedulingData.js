@@ -206,21 +206,35 @@ export async function getPayCycleSetting() {
 // One call feeds the whole tab: the canonical schedulable homes (grid rows),
 // the active staff directory (assign pool + display/aka lookup), and friendly
 // LLC labels (row sub-label, filters, "Paid by" badges).
-export async function getSchedulingBootstrap() {
+//
+// `staffIds` (view-only board, Administrator Overseer): when an ARRAY is given the staff read is narrowed to those ids and to the
+// display columns only (no phone, no email, no bounce or do-not-rehire fields), through the SAME staff_directory read. The ids are the
+// caregivers on shifts at her homes, taken from the rows the board already loaded from schedule_assignment_overseer. Any other call
+// (including a React Query context object, as PayoutPreview / PayoutRuns pass) reads exactly what it always did.
+const STAFF_ID_CHUNK = 100;
+export async function getSchedulingBootstrap(opts) {
+  const staffIds = Array.isArray(opts?.staffIds) ? [...new Set(opts.staffIds.filter(Boolean))] : null;
   // FETCH-level pay-rate enforcement: only include the pay columns in the SELECT
   // when the viewer is authorized (payRateVisibility.js). This query bypasses the
   // Supabase entity adapter, so it must gate the columns itself — otherwise a
   // scheduler / Team Lead loading the coverage board would receive pay_rate in
   // the network response even though the Payout Preview page is gated away.
   const canSeePay = getPayRateVisibility();
-  const staffCols = canSeePay
+  const staffCols = staffIds
+    ? 'id,first_name,last_name,aka_names,role,status'
+    : canSeePay
     ? 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,email_bounced_at,email_bounce_reason,pay_rate,payment_method,payout_llc_override'
     : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,email_bounced_at,email_bounce_reason';
+  const readStaff = () => supabase.from(readTableFor('staff')).select(staffCols).order('first_name', { ascending: true });
+  const readStaffNarrow = async () => {
+    const chunks = [];
+    for (let i = 0; i < staffIds.length; i += STAFF_ID_CHUNK) chunks.push(staffIds.slice(i, i + STAFF_ID_CHUNK));
+    const parts = await Promise.all(chunks.map((c) => readStaff().in('id', c)));
+    const failed = parts.find((r) => r.error);
+    return { data: failed ? null : parts.flatMap((r) => r.data || []), error: failed ? failed.error : null };
+  };
   const [staffR, facR, senderR, llcR] = await Promise.all([
-    supabase
-      .from(readTableFor('staff'))
-      .select(staffCols)
-      .order('first_name', { ascending: true }),
+    staffIds ? readStaffNarrow() : readStaff(),
     supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type,break_count'),
     // doc_noun = the caregiver-facing name each LLC gives the document ("Activity
     // Log", "Time Log", "Service Log", …). Caregivers are 1099 contractors, so the
