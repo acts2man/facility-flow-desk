@@ -144,8 +144,10 @@ Due date of every task from a walkthrough = the Thursday of the walkthrough's we
 ## 4. Tasks and "Today"
 
 Tasks are normal rows in `task` (`task_type = 'walkthrough_item'`), created only by `walkthrough_submit`.
-`source_entity_type = 'walkthrough_answer'`, `source_entity_id = <answer id>`, `facility_id` set, `priority` is
-`urgent` or `normal`. Overseer-owned categories are assigned to the walkthrough's overseer. A `maintenance` item goes
+`facility_id` set, `priority` is `high` (urgent item) or `normal`. The task is NOT linked to its answer through
+`task.source_entity_*` (`walkthrough_submit` leaves those empty); the link runs the other way, `walkthrough_answer.task_id`
+= the task id. Anything that needs the answer behind a task (for example the urgent-alert clearing trigger) joins on
+that column. Overseer-owned categories are assigned to the walkthrough's overseer. A `maintenance` item goes
 to the Maintenance Primary only when the overseer picked "Forward to leadership" (`maintenance_route = 'refer'`);
 "I'll handle it" (or, as a safety net, no pick) keeps it with the overseer.
 
