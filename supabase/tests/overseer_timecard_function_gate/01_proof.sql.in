@@ -1,0 +1,194 @@
+-- LIVE proof for 20261204019000_overseer_timecard_function_gate.sql. ONE batch that ALWAYS ends in RAISE EXCEPTION, so nothing is kept.
+-- Build it with assemble_proof.sh (it inlines the migration text and its three guard blocks where the declarations below say so). Read the
+-- answer in the error text that starts PROOF_REPORT. Do NOT run it without the owner watching: the Supabase connector asks for a
+-- confirmation. Do not run it between 15:15 and 15:45 UTC: the three nightly jobs fire then and the batch briefly holds row locks.
+--
+-- Method, all inside the one rolled-back transaction:
+--   PASS 1 (before) and PASS 2 (after the migration text): as each login (JWT claims + SET LOCAL ROLE authenticated; service_role; and the
+--   nightly pg_cron job = the database owner with no login), call
+--       check_mismatched_timesheet_links(true), check_mismatched_timesheet_links(false), check_missing_timesheet_links(), check_pay_period_coverage()
+--   each inside a sub-transaction that is always undone, recording (a) what came back (row count + checksum, or the error code) and
+--   (b) a fingerprint of what the call wrote to system_alert and timesheet_link_dispatch, read as the database owner before the undo.
+--   Then, as the owner: for each of the three functions the body, attributes, privileges and comment; a fingerprint of every other
+--   function / policy / table / trigger; and the cron job rows that call them.
+--   Everyone who is not an overseer must be IDENTICAL before and after; the five overseers must get nothing and write nothing.
+--   Two seats have no active login on live (resident_services_coordinator, caregiver). They are EMULATED: the placement agent's
+--   functional_assignment role is changed inside the transaction, measured, and put back; the rollback discards it anyway.
+do $proof$
+declare
+  mig text := $mig$@@MIGRATION@@$mig$;
+  g_mism text := $g1$@@GUARD_MISMATCHED@@$g1$;
+  g_miss text := $g2$@@GUARD_MISSING@@$g2$;
+  g_cov  text := $g3$@@GUARD_COVERAGE@@$g3$;
+  -- md5(prosrc) of the three bodies as READ FROM LIVE on 2026-12-04, before this change
+  exp_md5 jsonb := '{"check_mismatched_timesheet_links":"2cf3eeafec2e0b03ac1a5a9235b7c0fc","check_missing_timesheet_links":"8646f3f0501f9dd97535558dcc2ef99d","check_pay_period_coverage":"8ce0991be68d876f1b84ff73a5634f2f"}'::jsonb;
+  guards jsonb;
+  seats jsonb := '[
+    {"seat":"app_manager","uid":"41e48971-5109-4b7f-b81c-02177f6cf06a"},
+    {"seat":"executive_director","uid":"7c46209b-2489-4f63-a2eb-8dacb8e0f1a0"},
+    {"seat":"office_manager","uid":"4e2c7f9b-da59-41a4-80e8-711fcaf3c0de"},
+    {"seat":"compliance_manager","uid":"00e331ef-95d2-4d7a-bed9-96900b569ccf"},
+    {"seat":"home_director","uid":"56e8c703-491b-4d22-98b5-cb982d92dd1a"},
+    {"seat":"home_admin","uid":"06e47972-6378-461c-8706-4d1204a95267"},
+    {"seat":"accounting_manager","uid":"115f6bc1-ba33-400d-9dc2-c4a0e1c842e0"},
+    {"seat":"resident_services_coordinator (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"resident_services_coordinator"},
+    {"seat":"placement_agent","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b"},
+    {"seat":"caregiver (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"caregiver"},
+    {"seat":"service_role (edge functions)","api":"service_role"},
+    {"seat":"nightly pg_cron job (owner, no login)","api":"owner"},
+    {"seat":"overseer pilot 1","uid":"fb7c36ca-93b7-4be0-b627-b5499df59b7f","overseer":true},
+    {"seat":"overseer pilot 2","uid":"bfbe687a-fc4e-4089-a85c-ed788e33f0f2","overseer":true},
+    {"seat":"overseer pilot 3","uid":"ee98cddc-9d87-403a-8aca-85ce4a9064f1","overseer":true},
+    {"seat":"overseer pilot 4","uid":"afda7cd9-f4ac-4a54-9bdd-754637a61da6","overseer":true},
+    {"seat":"overseer test login","uid":"9951dc70-566d-4dca-af54-24f110540de3","overseer":true}
+  ]'::jsonb;
+  probe_keys text[] := array['mismatched_dry','mismatched_real','missing','coverage'];
+  probes jsonb := jsonb_build_array(
+    jsonb_build_object('k','mismatched_dry','sql','select * from public.check_mismatched_timesheet_links(true)'),
+    jsonb_build_object('k','mismatched_real','sql','select * from public.check_mismatched_timesheet_links(false)'),
+    jsonb_build_object('k','missing','sql','select public.check_missing_timesheet_links()::text'),
+    jsonb_build_object('k','coverage','sql','select public.check_pay_period_coverage()::text'));
+  fns text[] := array['check_mismatched_timesheet_links','check_missing_timesheet_links','check_pay_period_coverage'];
+  digest_sql constant text := $d$
+    select md5(coalesce((select string_agg(a.context_key || '|' || (a.resolved_at is not null)::text || '|' || coalesce(a.severity,'') || '|' || coalesce(a.title,'') || '|' || coalesce(a.description,''), E'\n' order by a.context_key, a.description)
+                           from public.system_alert a where a.alert_type in ('missing_timesheet_links','timesheet_link_mismatch','pay_period_gap','pay_period_runway')), '')
+            || '#' || coalesce((select string_agg(d.schedule_assignment_id::text || '|' || coalesce(d.reason,'') || '|' || coalesce(d.status,''), ',' order by d.schedule_assignment_id::text)
+                                  from public.timesheet_link_dispatch d where d.status = 'queued'), ''))$d$;
+  pr jsonb; seat jsonb; pass int; snap jsonb := '{}'::jsonb; r jsonb; n bigint; h text; dg text; v_lock text; orig_role text; pemail text; fn text; k text;
+  lines text[] := '{}'; npass int; nfail int; ok boolean; sname text; lock_logins int; lock_listed int; t_start timestamptz := clock_timestamp();
+  before_s text; after_s text; a_dry text; a_real text; a_miss text; a_cov text; blk text; body text; i int;
+begin
+  guards := jsonb_build_object('check_mismatched_timesheet_links', g_mism, 'check_missing_timesheet_links', g_miss, 'check_pay_period_coverage', g_cov);
+
+  for pass in 1..2 loop
+    if pass = 2 then execute mig; end if;
+    -- what the alert table and the send queue look like when nobody has called anything (read as the owner)
+    execute digest_sql into dg;
+    snap := snap || jsonb_build_object(format('%s|base', pass), to_jsonb(dg));
+    for seat in select * from jsonb_array_elements(seats) loop
+      sname := seat->>'seat'; orig_role := null;
+      if seat ? 'as_role' then
+        select lower(email) into pemail from public.user_profile where id = (seat->>'uid')::uuid;
+        select assigned_role into orig_role from public.functional_assignment where lower(user_email) = pemail limit 1;
+        update public.functional_assignment set assigned_role = seat->>'as_role' where lower(user_email) = pemail;
+      end if;
+      if seat->>'api' = 'service_role' then
+        perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
+        set local role service_role;
+      elsif seat->>'api' = 'owner' then
+        perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
+        reset role;
+      else
+        perform set_config('request.jwt.claims', json_build_object('sub', seat->>'uid', 'role', 'authenticated')::text, true);
+        perform set_config('request.jwt.claim.sub', seat->>'uid', true);
+        set local role authenticated;
+      end if;
+      begin v_lock := public.overseer_lock_applies()::text; exception when others then v_lock := 'ERR ' || sqlstate; end;
+      snap := snap || jsonb_build_object(format('%s|%s|lock', pass, sname), to_jsonb(v_lock));
+      for pr in select * from jsonb_array_elements(probes) loop
+        r := null; dg := null;
+        begin
+          execute 'select count(*), md5(coalesce(string_agg(x::text, ''|'' order by x::text), '''')) from (' || (pr->>'sql') || ') x' into n, h;
+          r := jsonb_build_object('n', n, 'h', h);
+          reset role;                       -- read what the call left behind as the database owner
+          execute digest_sql into dg;
+          raise exception 'undo' using errcode = 'P0990';
+        exception when sqlstate 'P0990' then null;
+                  when others then r := jsonb_build_object('err', sqlstate || ' ' || left(sqlerrm, 90));
+        end;
+        snap := snap || jsonb_build_object(format('%s|%s|%s', pass, sname, pr->>'k'), r, format('%s|%s|%s|fp', pass, sname, pr->>'k'), to_jsonb(coalesce(dg, 'nothing written')));
+      end loop;
+      reset role;
+      if seat ? 'as_role' then update public.functional_assignment set assigned_role = orig_role where lower(user_email) = pemail; end if;
+    end loop;
+    -- the three functions and everything around them (as the owner)
+    foreach fn in array fns loop
+      snap := snap || jsonb_build_object(format('%s|fn|%s', pass, fn), (
+        select jsonb_build_object('md5', md5(p.prosrc), 'len', length(p.prosrc), 'secdef', p.prosecdef, 'cfg', coalesce(p.proconfig::text, '-'), 'vol', p.provolatile::text,
+                                  'owner', p.proowner::regrole::text, 'result', pg_get_function_result(p.oid), 'acl', coalesce(p.proacl::text, '-'),
+                                  'comment', coalesce(obj_description(p.oid, 'pg_proc'), '-'), 'src', p.prosrc,
+                                  'anon', has_function_privilege('anon', p.oid, 'execute'), 'authenticated', has_function_privilege('authenticated', p.oid, 'execute'),
+                                  'service_role', has_function_privilege('service_role', p.oid, 'execute'))
+          from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = fn));
+    end loop;
+    snap := snap || jsonb_build_object(
+      format('%s|other', pass), to_jsonb(md5(
+          coalesce((select string_agg(tablename || '.' || policyname || coalesce(qual, '') || coalesce(with_check, ''), '|' order by tablename, policyname) from pg_policies where schemaname = 'public'), '')
+       || coalesce((select string_agg(proname || '(' || pg_get_function_identity_arguments(oid) || ')' || md5(prosrc) || coalesce(proacl::text, ''), '|' order by proname, oid::text)
+                      from pg_proc where pronamespace = 'public'::regnamespace and proname <> all (fns)), '')
+       || coalesce((select string_agg(relname || relkind::text || coalesce(relacl::text, ''), '|' order by relname) from pg_class where relnamespace = 'public'::regnamespace), '')
+       || coalesce((select string_agg(tgrelid::regclass::text || tgname || pg_get_triggerdef(oid), '|' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal and tgrelid in (select oid from pg_class where relnamespace = 'public'::regnamespace)), ''))),
+      format('%s|cron', pass), to_jsonb(md5(coalesce((select string_agg(jobid::text || jobname || schedule || active::text || command, '|' order by jobid) from cron.job), ''))),
+      format('%s|cron_callers', pass), to_jsonb((select count(*) from cron.job where command ~* 'check_mismatched_timesheet_links|check_missing_timesheet_links|check_pay_period_coverage')));
+  end loop;
+
+  -- ---------- compare ----------
+  lines := lines || 'A. EVERY SEAT THAT IS NOT AN OVERSEER, and the nightly job: what each of the three functions returns and what it writes, before vs after'::text;
+  for seat in select * from jsonb_array_elements(seats) where not (value ? 'overseer') loop
+    sname := seat->>'seat'; ok := true;
+    foreach k in array probe_keys loop
+      ok := ok and (snap->format('1|%s|%s', sname, k)) = (snap->format('2|%s|%s', sname, k)) and (snap->format('1|%s|%s|fp', sname, k)) = (snap->format('2|%s|%s|fp', sname, k));
+    end loop;
+    ok := ok and (snap->>format('2|%s|lock', sname)) = 'false' and (snap->>format('1|%s|lock', sname)) = 'false';
+    lines := lines || format('%s  %-40s mismatched(dry) %s->%s rows, mismatched(real) %s->%s rows, missing check %s->%s, coverage check %s->%s | what each call returned and wrote is identical before vs after: %s | lock=%s',
+      case when ok then 'PASS' else 'FAIL' end, sname,
+      coalesce(snap->format('1|%s|mismatched_dry', sname)->>'n', 'E'), coalesce(snap->format('2|%s|mismatched_dry', sname)->>'n', 'E'),
+      coalesce(snap->format('1|%s|mismatched_real', sname)->>'n', 'E'), coalesce(snap->format('2|%s|mismatched_real', sname)->>'n', 'E'),
+      case when snap->format('1|%s|missing', sname) ? 'n' then 'ok' else 'E' end, case when snap->format('2|%s|missing', sname) ? 'n' then 'ok' else 'E' end,
+      case when snap->format('1|%s|coverage', sname) ? 'n' then 'ok' else 'E' end, case when snap->format('2|%s|coverage', sname) ? 'n' then 'ok' else 'E' end,
+      case when ok then 'yes' else 'NO' end, snap->>format('2|%s|lock', sname));
+  end loop;
+  lines := lines || '   (E = the call was refused or raised; for a seat that is not an overseer it must be the same before and after)'::text;
+
+  lines := lines || 'B. THE FIVE OVERSEERS (four pilots and the test login): before = what she could do, after = nothing'::text;
+  for seat in select * from jsonb_array_elements(seats) where value ? 'overseer' loop
+    sname := seat->>'seat';
+    a_dry := snap->format('2|%s|mismatched_dry', sname); a_real := snap->format('2|%s|mismatched_real', sname);
+    a_miss := snap->format('2|%s|missing', sname); a_cov := snap->format('2|%s|coverage', sname);
+    ok := (snap->>format('1|%s|lock', sname)) = 'true' and (snap->>format('2|%s|lock', sname)) = 'true'
+          -- before: all four calls worked for her (the hole)
+          and (snap->format('1|%s|mismatched_dry', sname) ? 'n') and (snap->format('1|%s|mismatched_real', sname) ? 'n') and (snap->format('1|%s|missing', sname) ? 'n') and (snap->format('1|%s|coverage', sname) ? 'n')
+          -- after: a dry run returns no rows; the three that write are refused 42501; nothing was written
+          and (snap->format('2|%s|mismatched_dry', sname)->>'n') = '0' and (snap->format('2|%s|mismatched_dry', sname)) ? 'h'
+          and (snap->format('2|%s|mismatched_real', sname)->>'err') like '42501%' and (snap->format('2|%s|missing', sname)->>'err') like '42501%' and (snap->format('2|%s|coverage', sname)->>'err') like '42501%'
+          and (snap->>format('2|%s|mismatched_dry|fp', sname)) = (snap->>'2|base') and (snap->>format('2|%s|mismatched_real|fp', sname)) = 'nothing written'
+          and (snap->>format('2|%s|missing|fp', sname)) = 'nothing written' and (snap->>format('2|%s|coverage|fp', sname)) = 'nothing written';
+    lines := lines || format('%s  %-20s BEFORE: dry run %s rows, real run %s rows, missing check %s, coverage check %s | AFTER: dry run %s rows, real run %s, missing check %s, coverage check %s | written after: %s',
+      case when ok then 'PASS' else 'FAIL' end, sname,
+      coalesce(snap->format('1|%s|mismatched_dry', sname)->>'n', 'refused'), coalesce(snap->format('1|%s|mismatched_real', sname)->>'n', 'refused'),
+      case when snap->format('1|%s|missing', sname) ? 'n' then 'ran' else 'refused' end, case when snap->format('1|%s|coverage', sname) ? 'n' then 'ran' else 'refused' end,
+      coalesce(snap->format('2|%s|mismatched_dry', sname)->>'n', 'refused'), coalesce(snap->format('2|%s|mismatched_real', sname)->>'err', 'ran'),
+      coalesce(snap->format('2|%s|missing', sname)->>'err', 'ran'), coalesce(snap->format('2|%s|coverage', sname)->>'err', 'ran'),
+      case when (snap->>format('2|%s|missing|fp', sname)) = 'nothing written' and (snap->>format('2|%s|coverage|fp', sname)) = 'nothing written' and (snap->>format('2|%s|mismatched_real|fp', sname)) = 'nothing written' then 'nothing' else 'SOMETHING' end);
+  end loop;
+
+  lines := lines || 'C. THE THREE FUNCTIONS AND EVERYTHING AROUND THEM'::text;
+  foreach fn in array fns loop
+    before_s := snap->format('1|fn|%s', fn)->>'src'; after_s := snap->format('2|fn|%s', fn)->>'src'; blk := guards->>fn;
+    -- the guard text appears exactly once in the new body, and removing it gives back the body read from live
+    i := (length(after_s) - length(replace(after_s, blk, ''))) / nullif(length(blk), 0);
+    lines := lines || format('%s  %s: body before = the md5 read from live (%s); after, the guard block appears %s time(s) and removing it gives back the identical body',
+      case when (snap->format('1|fn|%s', fn)->>'md5') = (exp_md5->>fn) and i = 1 and replace(after_s, blk, '') = before_s and (snap->format('1|fn|%s', fn)->>'md5') = md5(replace(after_s, blk, '')) then 'PASS' else 'FAIL' end,
+      fn, left(exp_md5->>fn, 8), i);
+    lines := lines || format('%s  %s: owner, security definer, search_path, volatility, return type, privileges and comment are unchanged (acl %s; anon %s, authenticated %s, service_role %s)',
+      case when (snap->format('1|fn|%s', fn)) - 'src' - 'md5' - 'len' = (snap->format('2|fn|%s', fn)) - 'src' - 'md5' - 'len' and (snap->format('2|fn|%s', fn)->>'secdef') = 'true'
+                and (snap->format('2|fn|%s', fn)->>'anon') = 'false' and (snap->format('2|fn|%s', fn)->>'authenticated') = 'true' and (snap->format('2|fn|%s', fn)->>'service_role') = 'true' then 'PASS' else 'FAIL' end,
+      fn, snap->format('2|fn|%s', fn)->>'acl', snap->format('2|fn|%s', fn)->>'anon', snap->format('2|fn|%s', fn)->>'authenticated', snap->format('2|fn|%s', fn)->>'service_role');
+  end loop;
+  lines := lines || format('%s  every other function (body and privileges), policy, table and trigger has the same fingerprint before and after', case when (snap->'1|other') = (snap->'2|other') then 'PASS' else 'FAIL' end);
+  lines := lines || format('%s  the cron jobs are unchanged and exactly %s of them call these functions (rows identical before and after)', case when (snap->'1|cron') = (snap->'2|cron') and (snap->>'2|cron_callers') = '3' then 'PASS' else 'FAIL' end, snap->>'2|cron_callers');
+  select count(*) into lock_logins from public.user_profile up where exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer');
+  select count(*) into lock_listed from public.user_profile up where up.id::text in (select e->>'uid' from jsonb_array_elements(seats) e where e ? 'overseer')
+     and exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer');
+  lines := lines || format('%s  exactly the five listed logins hold a home_overseer row (%s logins hold one; %s of them are the five listed)', case when lock_logins = 5 and lock_listed = 5 then 'PASS' else 'FAIL' end, lock_logins, lock_listed);
+  lines := lines || format('INFO  do the nightly job''s calls actually write something today? (if not, "identical" says less) mismatched(real): %s, missing: %s, coverage: %s',
+    case when (snap->>'2|nightly pg_cron job (owner, no login)|mismatched_real|fp') is distinct from (snap->>'2|base') then 'yes' else 'no' end,
+    case when (snap->>'2|nightly pg_cron job (owner, no login)|missing|fp') is distinct from (snap->>'2|base') then 'yes' else 'no' end,
+    case when (snap->>'2|nightly pg_cron job (owner, no login)|coverage|fp') is distinct from (snap->>'2|base') then 'yes' else 'no' end);
+  lines := lines || format('INFO  text that ran: migration md5 %s | batch took %s s', md5(mig), round(extract(epoch from clock_timestamp() - t_start)::numeric, 1));
+
+  select count(*) filter (where l like 'PASS%'), count(*) filter (where l like 'FAIL%') into npass, nfail from unnest(lines) l;
+  lines := lines || format('SUMMARY  PASS %s  FAIL %s', npass, nfail);
+  raise exception E'PROOF_REPORT\n%', array_to_string(lines, E'\n');
+end
+$proof$;
