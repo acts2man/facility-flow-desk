@@ -1,0 +1,27 @@
+Pilot-overseer proof (03_pilot_overseers_proof.sql.in), run on live project ntkmjjfjlipdqxkykrtw, 2026-12-04.
+Built with: UNATTENDED=1 assemble_proof.sh OUT.sql pilot   (comment lines stripped before pasting into the Supabase tool; statements identical).
+The block always ends in RAISE EXCEPTION, so nothing was kept. Counts only; no phone, email or name of a caregiver is printed.
+Verbatim result:
+
+--- migration 20261204011000 applied inside this block ---
+== Diana Garcia Lara ==
+real assigned homes (user_facility_access, active main) = 4; overseer_schedule_homes() returns 4
+view rows at OTHER homes = 0 (must be 0); view rows at her homes = 2011; owner count of table rows at her homes = 2011 (must be equal)
+rows per home through the view:  221e0f84:500, 8c749002:506, ba9443d6:500, e0c26237:505
+rows per home as owner (table): 221e0f84:500, 8c749002:506, ba9443d6:500, e0c26237:505
+pay period 2026-11-28..2026-12-11: caregivers on shifts at her homes = 5 (through the view); owner count from the table = 5 (must be equal)
+narrowed staff read returns 5 people for 5 caregivers on her shifts; people returned who are NOT on her shifts = 0 (must be 0); columns={aka_names,first_name,id,last_name,role,status}
+whole directory = 178 people; 173 people NOT on her shifts are left out of the board's read (the old board read carried their phone and email)
+leak probe: rows returned=2011, rows of OTHER homes handed to the probe=0 (must be 0)
+== Lyenna Bigelow ==
+real assigned homes (user_facility_access, active main) = 4; overseer_schedule_homes() returns 4
+view rows at OTHER homes = 0 (must be 0); view rows at her homes = 2012; owner count of table rows at her homes = 2012 (must be equal)
+rows per home through the view:  166ea0df:500, 19cab6ac:500, 4f7a2623:512, 7feffb08:500
+rows per home as owner (table): 166ea0df:500, 19cab6ac:500, 4f7a2623:512, 7feffb08:500
+pay period 2026-11-28..2026-12-11: caregivers on shifts at her homes = 5 (through the view); owner count from the table = 5 (must be equal)
+narrowed staff read returns 5 people for 5 caregivers on her shifts; people returned who are NOT on her shifts = 0 (must be 0); columns={aka_names,first_name,id,last_name,role,status}
+whole directory = 178 people; 173 people NOT on her shifts are left out of the board's read (the old board read carried their phone and email)
+leak probe: rows returned=2012, rows of OTHER homes handed to the probe=0 (must be 0)
+FAILURES: 0
+
+Leftover check afterwards (read-only): max ledger version=20261203172000; the view, overseer_schedule_homes(), overseer_can_read_schedule(uuid) and _leak_probe(uuid) do not exist; 0 overseer policies on pay_period / pay_cycle_setting; schedule_assignment rows=19561.
