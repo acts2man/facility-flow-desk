@@ -8,6 +8,7 @@ end $$;
 create temp table sigs (phase text, task_type text, sig text, primary key (phase, task_type));
 create temp table trgs (phase text, tgname text, def_md5 text);
 create temp table ctx (k text primary key, v text);
+create temp table extra (i serial, line text);
 -- One scenario: two sibling copies of task type t (same source_entity_id), each with an open alert, and a TRAP: an open
 -- walkthrough_urgent alert whose walkthrough_answer points at the copy that is about to be closed. If the new trigger ever
 -- fired for this task type it would resolve the trap. Then close one copy and describe everything that happened.
