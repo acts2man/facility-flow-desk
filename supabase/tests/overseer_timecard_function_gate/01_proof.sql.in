@@ -1,4 +1,4 @@
--- LIVE proof for 20261204019000_overseer_timecard_function_gate.sql. ONE batch that ALWAYS ends in RAISE EXCEPTION, so nothing is kept.
+-- LIVE proof for 20261204016500_overseer_timecard_function_gate.sql. ONE batch that ALWAYS ends in RAISE EXCEPTION, so nothing is kept.
 -- Build it with assemble_proof.sh (it inlines the migration text and its three guard blocks where the declarations below say so). Read the
 -- answer in the error text that starts PROOF_REPORT. Do NOT run it without the owner watching: the Supabase connector asks for a
 -- confirmation. Do not run it between 15:15 and 15:45 UTC: the three nightly jobs fire then and the batch briefly holds row locks.

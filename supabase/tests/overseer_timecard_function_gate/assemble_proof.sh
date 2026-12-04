@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the LIVE rolled-back proof for 20261204019000_overseer_timecard_function_gate.sql with the migration text and its three guard
+# Builds the LIVE rolled-back proof for 20261204016500_overseer_timecard_function_gate.sql with the migration text and its three guard
 # blocks inlined, and prints the fingerprints a second reader needs to confirm it is the same text.
 #   assemble_proof.sh OUT.sql
 # The migration is inlined from its first "create or replace function" on (the header prose is dropped). Comment lines INSIDE the function

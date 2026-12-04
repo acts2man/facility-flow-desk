@@ -1,5 +1,5 @@
 // Administrator Overseer: three nightly detectors that read (and write) time-card data stop answering to an overseer.
-// Migration 20261204019000_overseer_timecard_function_gate.sql. Owner decision 2026-12-04: anyone holding a home_overseer role row gets nothing
+// Migration 20261204016500_overseer_timecard_function_gate.sql. Owner decision 2026-12-04: anyone holding a home_overseer role row gets nothing
 // from check_mismatched_timesheet_links(boolean), check_missing_timesheet_links() and check_pay_period_coverage(); everyone else, and the three
 // pg_cron jobs that call them, are unchanged. These tests pin the migration TEXT, that the rollback is mechanically "the migration minus the
 // guard blocks", the md5 of the three original bodies as read from live, and the premise that nothing in the app calls the three functions.
@@ -14,7 +14,7 @@ const ROOT = path.resolve(__dirname, "../../..");
 const MIGS = path.join(ROOT, "supabase/migrations");
 const file = fs.readdirSync(MIGS).find((f) => f.endsWith("_overseer_timecard_function_gate.sql"));
 const SQL = fs.readFileSync(path.join(MIGS, file), "utf8");
-const RB = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261204019000_rollback_overseer_timecard_function_gate.sql"), "utf8");
+const RB = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261204016500_rollback_overseer_timecard_function_gate.sql"), "utf8");
 const FNS = ["check_mismatched_timesheet_links", "check_missing_timesheet_links", "check_pay_period_coverage"];
 // md5(prosrc) and length of the three bodies as READ FROM LIVE on 2026-12-04, before this change
 const LIVE = {
@@ -35,8 +35,11 @@ const walk = (dir, out = []) => {
 };
 
 describe("migration shape", () => {
-  it("is stamped after the live ledger max read 2026-12-04 (20261204015000) and after the time card lock (20261204016000)", () => {
-    expect(Number(file.slice(0, 14))).toBeGreaterThan(20261204016000);
+  it("is stamped right after the time card lock (20261204016000, #1413) and BEFORE the files stamped 20261204017000 and 20261204018000 (owner decision 2026-12-04)", () => {
+    const v = Number(file.slice(0, 14));
+    expect(v).toBe(20261204016500);
+    expect(v).toBeGreaterThan(20261204016000);
+    expect(v).toBeLessThan(20261204017000);
   });
   it("replaces exactly the three functions, and creates nothing else", () => {
     const code = SQL.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
@@ -108,7 +111,7 @@ describe("the rollback", () => {
     }
   });
   it("lives outside supabase/migrations on purpose", () => {
-    expect(fs.existsSync(path.join(MIGS, "20261204019000_rollback_overseer_timecard_function_gate.sql"))).toBe(false);
+    expect(fs.existsSync(path.join(MIGS, "20261204016500_rollback_overseer_timecard_function_gate.sql"))).toBe(false);
   });
   it("the migration's bodies, minus the guards, are the same bodies", () => {
     const m = bodies(SQL.replace(BLOCK, ""));
