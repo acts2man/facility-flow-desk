@@ -55,7 +55,7 @@ begin
   select v::uuid into w from ctx where k = 'w'; select v::uuid into i_item from ctx where k = 'item';
   insert into trgs select 'after', t.tgname, md5(pg_get_triggerdef(t.oid)) from pg_trigger t where t.tgrelid = 'public.task'::regclass and not t.tgisinternal;
   foreach t in array array['birthday_report', 'cash_envelope_pickup', 'pcp_chase_home', 'recurring_task'] loop
-    insert into sigs values ('after', t, pg_temp.scen(t, w, i_item, '00e331ef-95d2-4d7a-bed9-96900b569ccf'));
+    insert into sigs values ('after', t, pg_temp.scen(t, w, i_item, '00e331ef-95d2-4d7a-bed9-96900b569ccf', '06e47972-6378-461c-8706-4d1204a95267'));
   end loop;
   foreach t in array array['birthday_report', 'cash_envelope_pickup', 'pcp_chase_home', 'recurring_task'] loop
     select sig into b from sigs where phase = 'before' and task_type = t;
