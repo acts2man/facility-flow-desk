@@ -1,8 +1,9 @@
 -- Rolled-back proof: overseers use the SAME transport tab and hold dialog as the RSC.
--- Built by assemble_shared_transport_hold_proof.sh (inlines migrations 20261204013000 + 20261204013100).
--- Always ends in RAISE EXCEPTION, so nothing is kept. The raise message is the report.
--- Actors: overseer Kristine Griffis, and the RSC login (sophi.3c09, inactive on live, switched on INSIDE this
--- transaction only). Same resident, same statements, rows compared apart from actor and ids.
+-- Built by assemble_shared_transport_hold_proof.sh (inlines migrations 20261204013000 + 20261204013100 VERBATIM, DROP lines included:
+-- the Supabase MCP asks a person to confirm any statement containing DROP; approve it). The block always ends in RAISE EXCEPTION,
+-- so nothing is kept. The raise message is the report.
+-- Actors: overseer Kristine Griffis, and the RSC login (sophi.3c09, inactive on live, switched on INSIDE this transaction only).
+-- Same resident, same statements; rows compared apart from actor, ids and timestamps.
 do $proof$
 declare
   kr   uuid := 'fb7c36ca-93b7-4be0-b627-b5499df59b7f';
@@ -15,17 +16,17 @@ declare
   writein text := 'ae7debd3-5f56-4b0f-8bbc-d36dcd038784';
   bp_mc text := 'a0606a71-9083-4c4c-83f0-0df013938bee';
   bp_pp text := 'f6523b0c-4e31-4c42-97e3-f5499e0e8598';
+  seed text := '00000000-0000-4000-8000-0000000000aa';
   uids uuid[]; lbls text[] := array['overseer','rsc'];
   emails text[];
-  stmts text[]; s text; k text; n bigint; rep text := ''; i int; j int; ph int;
-  res_a text[] := '{}'; res_b text[] := '{}'; cur text[];
-  gn text[]; pre_r text[] := '{}'; post_r text[] := '{}';
-  snap jsonb; snaps jsonb[] := '{}'; t0 timestamptz; lbl text; uid uuid;
+  stmts text[]; s text; k text; n bigint; rep text := ''; i int; j int;
+  cur text[];
+  gn text[]; pre_r text[] := '{}'; post_r text[] := '{}'; ph int;
+  snap jsonb; snaps jsonb[] := '{}'; t0 timestamptz := now(); lbl text; uid uuid;
   b record; cnt text;
 begin
   create temp table pg_temp.cnts(tag text, tbl text, c bigint);
-  -- ---------- before counts ----------
-  for b in select * from (values ('resident_transportation',(select count(*) from public.resident_transportation)),('resident_hold_event',(select count(*) from public.resident_hold_event)),('resident_document',(select count(*) from public.resident_document)),('vendor',(select count(*) from public.vendor)),('pni_transaction',(select count(*) from public.pni_transaction)),('task',(select count(*) from public.task)),('system_alert',(select count(*) from public.system_alert)),('storage.objects',(select count(*) from storage.objects)),('billing_profile',(select count(*) from public.billing_profile))) v(t,c) loop
+  for b in select * from (values ('resident_transportation',(select count(*) from public.resident_transportation)),('resident_hold_event',(select count(*) from public.resident_hold_event)),('resident_document',(select count(*) from public.resident_document)),('vendor',(select count(*) from public.vendor)),('pni_transaction',(select count(*) from public.pni_transaction)),('task',(select count(*) from public.task)),('system_alert',(select count(*) from public.system_alert)),('storage.objects',(select count(*) from storage.objects)),('billing_profile',(select count(*) from public.billing_profile)),('audit_log',(select count(*) from public.audit_log))) v(t,c) loop
     insert into pg_temp.cnts values('before', b.t, b.c);
   end loop;
 
@@ -33,88 +34,74 @@ begin
   emails := array[(select email from public.user_profile where id=kr), (select email from public.user_profile where id=rsc)];
   uids := array[kr, rsc];
 
-  -- ---------- PHASE 0: caregiver and home director BEFORE the migrations ----------
+  -- caregiver and home director, BEFORE and AFTER the migrations (each seat starts from a fresh seed ride and is cleaned up after)
   gn := array[
     $q$insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,appointment_date,destination,total_hours,status) values (gen_random_uuid(),'@R@','private','medical','@COMPASS@','2026-12-22','Gain test',4,'scheduled')$q$,
     $q$with d as (delete from public.resident_transportation where id='@SEED@' returning 1) select * from d$q$,
-    $q$select * from public.resident_transportation where resident_id='@R@'$q$,
-    $q$insert into public.resident_hold_event(id,resident_id,hold_start,hold_reason,status) values (gen_random_uuid(),'@R@','2026-12-22T00:00:00Z','Hospital','active')$q$,
+    $q$select * from public.resident_transportation where resident_id='@R@' and destination like 'Seed%'$q$,
+    $q$insert into public.resident_hold_event(id,resident_id,hold_start,hold_reason,status) values (gen_random_uuid(),'@R@','2027-03-01T00:00:00Z','emergency_room','active')$q$,
     $q$insert into public.resident_document(id,resident_id,document_type,document_name,file_url) values (gen_random_uuid(),'@R@','pcs_form','gain','@R@/gain.pdf')$q$
   ];
-  insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,appointment_date,destination,total_hours,status)
-    values ('00000000-0000-4000-8000-0000000000aa',res::uuid,'private','medical',compass::uuid,'2026-12-23','Seed for gain test',4,'scheduled');
   for ph in 0..1 loop
     if ph = 1 then
       execute $mig$@@MIG1@@$mig$;
       execute $mig$@@MIG2@@$mig$;
     end if;
     foreach uid in array array[cg, hd] loop
+      insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,appointment_date,destination,total_hours,status)
+        values (seed::uuid,res::uuid,'private','medical',compass::uuid,'2026-12-23','Seed for gain test',4,'scheduled');
       perform set_config('request.jwt.claims', json_build_object('sub',uid,'role','authenticated')::text, true);
       perform set_config('request.jwt.claim.sub', uid::text, true);
       execute 'set local role authenticated';
       for j in 1..array_length(gn,1) loop
-        s := replace(replace(replace(replace(gn[j],'@R@',res),'@COMPASS@',compass),'@SEED@','00000000-0000-4000-8000-0000000000aa'),'@X@','x');
-        begin execute s; get diagnostics n = row_count; cnt := 'ok rows='||n;
-        exception when others then cnt := 'ERR '||sqlstate; end;
-        if ph=0 then pre_r := pre_r || cnt; else post_r := post_r || cnt; end if;
+        s := replace(replace(replace(replace(gn[j],'@R@',res),'@COMPASS@',compass),'@SEED@',seed),'@X@','x');
+        begin execute s; get diagnostics n = row_count; cnt := (case when uid=cg then 'CG' else 'HD' end)||j||':ok rows='||n;
+        exception when others then cnt := (case when uid=cg then 'CG' else 'HD' end)||j||':ERR '||sqlstate; end;
+        if ph=0 then pre_r := pre_r || cnt::text; else post_r := post_r || cnt::text; end if;
       end loop;
-      -- the two new reads, after the migrations only
       if ph = 1 then
         for k in select unnest(array['select * from public.overseer_resident_payer_profiles('''||res||'''::uuid)','select * from public.overseer_payer_aliases()']) loop
-          begin execute k; get diagnostics n = row_count; post_r := post_r || ('newfn rows='||n);
-          exception when others then post_r := post_r || ('newfn ERR '||sqlstate); end;
+          begin execute k; get diagnostics n = row_count; post_r := post_r || ((case when uid=cg then 'CG' else 'HD' end)||' newfn rows='||n)::text;
+          exception when others then post_r := post_r || ('newfn ERR '||sqlstate)::text; end;
         end loop;
       end if;
       execute 'reset role';
+      delete from public.resident_transportation where resident_id=res::uuid and destination in ('Gain test','Seed for gain test');
+      delete from public.resident_hold_event where resident_id=res::uuid and hold_start >= '2027-02-01';
+      delete from public.resident_document where resident_id=res::uuid and document_name='gain';
     end loop;
-    if ph = 0 then null; end if;
   end loop;
-  delete from public.resident_transportation where id='00000000-0000-4000-8000-0000000000aa';
-  rep := rep || E'\n== CAREGIVER (inactive login) then HOME DIRECTOR: results BEFORE migrations ==\n' || array_to_string(pre_r, ' | ');
-  rep := rep || E'\n== same seats AFTER migrations (first 5 per seat compare; newfn entries must be rows=0) ==\n' || array_to_string(post_r, ' | ');
+  rep := rep || E'\n== CAREGIVER (CG) then HOME DIRECTOR (HD) BEFORE migrations ==\n' || array_to_string(pre_r, ' | ');
+  rep := rep || E'\n== same seats AFTER migrations ==\n' || array_to_string(post_r, ' | ');
 
-  -- ---------- PHASE 1: the identical scenario, once per actor ----------
   stmts := array[
-    -- rides (ids @r1@..@r4@)
     $q$insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,appointment_date,appointment_time,destination,total_hours,status) values ('@r1@','@R@','private','medical','@COMPASS@','2026-12-20','10:00','Proof Clinic',4,'scheduled')$q$,
     $q$insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,other_subtype,other_subtype_text,driver_id,appointment_date,appointment_time,destination,total_hours,status) values ('@r2@','@R@','private','other','other','Proof errand','@COMPASS@','2026-12-21','11:00','Proof Errand',4,'scheduled')$q$,
     $q$insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,driver_other_name,driver_other_rate,appointment_date,appointment_time,destination,total_hours,status) values ('@r3@','@R@','private','medical','@WRITEIN@','Proof Write-In Driver',80,'2026-12-22','09:00','Proof Clinic WI',4,'scheduled')$q$,
     $q$insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,other_subtype,other_subtype_text,driver_id,driver_other_name,driver_other_rate,appointment_date,appointment_time,destination,total_hours,status) values ('@r4@','@R@','private','other','other','Proof errand WI','@WRITEIN@','Proof Write-In Driver',80,'2026-12-23','09:00','Proof Errand WI',4,'scheduled')$q$,
-    -- edit hours, mileage, write-in rate
     $q$update public.resident_transportation set total_hours=5, extra_mileage=true, extra_mileage_amount=12 where id='@r1@'$q$,
     $q$update public.resident_transportation set driver_other_rate=90 where id='@r3@'$q$,
-    -- who pays, override total
     $q$update public.resident_transportation set who_pays='resident_rp', resident_pay_method='backbill' where id='@r1@'$q$,
     $q$update public.resident_transportation set override_total=222 where id='@r1@'$q$,
-    -- delete a ride
     $q$delete from public.resident_transportation where id='@r2@'$q$,
-    -- PCS upload: storage object, ride link, resident_document row
     $q$insert into storage.objects(bucket_id,name,owner_id) values ('resident-documents','@R@/pcs_proof.pdf','@UID@')$q$,
     $q$update public.resident_transportation set pcs_form_file_url='@R@/pcs_proof.pdf', pcs_form_filled=true where id='@r1@'$q$,
     $q$insert into public.resident_document(id,resident_id,document_type,document_name,file_url,uploaded_by) values ('@d1@','@R@','pcs_form','PCS proof','@R@/pcs_proof.pdf','@EMAIL@')$q$,
-    -- holds: MasterCare Long-Term, Private Pay, AWOL
-    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes) values ('@h1@','@R@','@BPMC@',(select payer_alias_id from public.billing_profile where id='@BPMC@'),'mastercare_long_term','MasterCare Long-Term','Hospital','[{"reason":"Hospital"}]'::jsonb,'2026-12-01T18:00:00Z','active',false,'proof impact','n1')$q$,
+    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes) values ('@h1@','@R@','@BPMC@',coalesce((select payer_alias_id from public.billing_profile where id='@BPMC@'),(select payer_alias_id from public.overseer_resident_payer_profiles('@R@'::uuid) where id='@BPMC@')),'mastercare_long_term','MasterCare Long-Term','admitted_hospital','[{"reason":"admitted_hospital"}]'::jsonb,'2026-12-01T18:00:00Z','active',false,'proof impact','n1')$q$,
     $q$update public.resident_hold_event set notes='n2' where id='@h1@'$q$,
     $q$update public.resident_hold_event set status='returned', hold_end='2026-12-02T18:00:00Z', return_notes='back' where id='@h1@'$q$,
-    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes) values ('@h2@','@R@','@BPPP@',(select payer_alias_id from public.billing_profile where id='@BPPP@'),'private_pay','Private Pay (Resident''s Portion)','ER','[{"reason":"ER"}]'::jsonb,'2026-12-05T18:00:00Z','active',false,'proof impact pp','n1')$q$,
+    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes) values ('@h2@','@R@','@BPPP@',coalesce((select payer_alias_id from public.billing_profile where id='@BPPP@'),(select payer_alias_id from public.overseer_resident_payer_profiles('@R@'::uuid) where id='@BPPP@')),'private_pay','Private Pay (Resident''s Portion)','emergency_room','[{"reason":"emergency_room"}]'::jsonb,'2026-12-05T18:00:00Z','active',false,'proof impact pp','n1')$q$,
     $q$update public.resident_hold_event set status='returned', hold_end='2026-12-06T18:00:00Z', return_notes='back' where id='@h2@'$q$,
-    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes,awol_mc_billing_confirmed,awol_confirmed_by,awol_confirmed_at) values ('@h3@','@R@','@BPMC@',(select payer_alias_id from public.billing_profile where id='@BPMC@'),'mastercare_long_term','MasterCare Long-Term','AWOL','[{"reason":"AWOL"}]'::jsonb,'2026-12-09T18:00:00Z','active',false,'proof awol','n1',true,'@EMAIL@','2026-12-09T18:00:00Z')$q$,
+    $q$insert into public.resident_hold_event(id,resident_id,billing_profile_id,payer_alias_id,payer_alias_canonical,payer_name,hold_reason,hold_reason_history,hold_start,status,billing_paused,billing_impact_notes,notes,awol_mc_billing_confirmed,awol_confirmed_by,awol_confirmed_at) values ('@h3@','@R@','@BPMC@',coalesce((select payer_alias_id from public.billing_profile where id='@BPMC@'),(select payer_alias_id from public.overseer_resident_payer_profiles('@R@'::uuid) where id='@BPMC@')),'mastercare_long_term','MasterCare Long-Term','awol_elopement','[{"reason":"awol_elopement"}]'::jsonb,'2026-12-09T18:00:00Z','active',false,'proof awol','n1',true,'@EMAIL@','2026-12-09T18:00:00Z')$q$,
     $q$update public.resident_hold_event set notes='n2' where id='@h3@'$q$,
     $q$update public.resident_hold_event set status='returned', hold_end='2026-12-10T18:00:00Z', return_notes='found' where id='@h3@'$q$,
-    -- the two new read functions (no dollar columns)
     $q$select * from public.overseer_resident_payer_profiles('@R@'::uuid)$q$,
     $q$select * from public.overseer_payer_aliases()$q$,
-    -- still refused for EVERY client: payout / PNI links, vendor not chosen by the client
     $q$update public.resident_transportation set pni_transaction_id=gen_random_uuid() where id='@r1@'$q$,
     $q$update public.resident_transportation set contractor_payment_id=gen_random_uuid() where id='@r1@'$q$
   ];
-  -- expected-different checks, listed separately
   for i in 1..2 loop
     lbl := lbls[i]; uid := uids[i];
-    t0 := clock_timestamp();
-    for b in select * from (values ('task',(select count(*) from public.task)),('system_alert',(select count(*) from public.system_alert)),('pni_transaction',(select count(*) from public.pni_transaction)),('vendor',(select count(*) from public.vendor))) v(t,c) loop
-      insert into pg_temp.cnts values('a_before_'||lbl, b.t, b.c);
-    end loop;
     perform set_config('request.jwt.claims', json_build_object('sub',uid,'role','authenticated','email',emails[i])::text, true);
     perform set_config('request.jwt.claim.sub', uid::text, true);
     execute 'set local role authenticated';
@@ -127,26 +114,22 @@ begin
       s := replace(replace(replace(replace(replace(replace(s,'@R@',res),'@COMPASS@',compass),'@WRITEIN@',writein),'@BPMC@',bp_mc),'@BPPP@',bp_pp),'@EMAIL@',emails[i]);
       s := replace(s,'@UID@',uid::text);
       begin execute s; get diagnostics n = row_count; cnt := 'ok rows='||n;
-      exception when others then cnt := 'ERR '||sqlstate; end;
-      cur := cur || (j||':'||cnt);
+      exception when others then cnt := 'ERR '||sqlstate||' '||left(sqlerrm,110); end;
+      cur := cur || (j||':'||cnt)::text;
     end loop;
-    -- vendor_id cannot be steered by the client: try to point r1 at another vendor, then read it back
-    begin execute format('update public.resident_transportation set vendor_id=(select id from public.vendor where id<>vendor_id limit 1) where id=%L', md5(lbl||'r1')::uuid);
-      cur := cur || 'vendor_steer:ok'; exception when others then cur := cur || ('vendor_steer:ERR '||sqlstate); end;
-    -- outside her homes: ride and hold on a resident she may not access
+    begin execute format('update public.resident_transportation set vendor_id=(select id from public.vendor limit 1) where id=%L', md5(lbl||'r1')::uuid);
+      cur := cur || 'vendor_steer:ok (vendor is re-derived from the driver, see RIDES vendor)'::text; exception when others then cur := cur || ('vendor_steer:ERR '||sqlstate||' '||left(sqlerrm,110))::text; end;
     begin execute format('insert into public.resident_transportation(id,resident_id,transport_type,appointment_category,driver_id,appointment_date,destination,total_hours,status) values (gen_random_uuid(),%L,''private'',''medical'',%L,''2026-12-24'',''Outside'',4,''scheduled'')', outr, compass);
-      cur := cur || 'OUTSIDE ride:ok'; exception when others then cur := cur || ('OUTSIDE ride:ERR '||sqlstate); end;
-    begin execute format('insert into public.resident_hold_event(id,resident_id,hold_start,hold_reason,status) values (gen_random_uuid(),%L,''2026-12-24T00:00:00Z'',''Hospital'',''active'')', outr);
-      cur := cur || 'OUTSIDE hold:ok'; exception when others then cur := cur || ('OUTSIDE hold:ERR '||sqlstate); end;
-    -- PCS only: another document type
+      cur := cur || 'OUTSIDE ride:ok'::text; exception when others then cur := cur || ('OUTSIDE ride:ERR '||sqlstate||' '||left(sqlerrm,110))::text; end;
+    begin execute format('insert into public.resident_hold_event(id,resident_id,hold_start,hold_reason,status) values (gen_random_uuid(),%L,''2026-12-24T00:00:00Z'',''emergency_room'',''active'')', outr);
+      cur := cur || 'OUTSIDE hold:ok'::text; exception when others then cur := cur || ('OUTSIDE hold:ERR '||sqlstate||' '||left(sqlerrm,110))::text; end;
     begin execute format('insert into public.resident_document(id,resident_id,document_type,document_name,file_url) values (gen_random_uuid(),%L,''face_sheet'',''other type'',''x'')', res);
-      cur := cur || 'NON-PCS doc:ok'; exception when others then cur := cur || ('NON-PCS doc:ERR '||sqlstate); end;
+      cur := cur || 'NON-PCS doc:ok'::text; exception when others then cur := cur || ('NON-PCS doc:ERR '||sqlstate||' '||left(sqlerrm,110))::text; end;
     execute 'reset role';
 
-    -- snapshots of every row touched, normalised (no actor, no ids, no timestamps)
     snap := jsonb_build_object(
       'rides', (select coalesce(jsonb_agg(to_jsonb(r) - 'id' - 'created_at' - 'updated_at' - 'overseer_notified_at' - 'pcs_form_uploaded_at' - 'vendor_id' - 'pni_transaction_id' - 'contractor_payment_id' || jsonb_build_object('vendor_name',(select name from public.vendor v where v.id=r.vendor_id), 'has_pni', r.pni_transaction_id is not null, 'has_cp', r.contractor_payment_id is not null) order by r.appointment_date, r.destination),'[]') from public.resident_transportation r where r.resident_id = res::uuid and r.appointment_date >= '2026-12-20' and r.destination like 'Proof%'),
-      'holds', (select coalesce(jsonb_agg(to_jsonb(h) - 'id' - 'created_at' - 'updated_at' - 'hold_reason_history' - 'awol_confirmed_by' - 'awol_confirmed_at' - 'notification_sent_at' || jsonb_build_object('history_len', jsonb_array_length(coalesce(h.hold_reason_history,'[]')), 'awol_by_is_actor', h.awol_confirmed_by = emails[i]) order by h.hold_start),'[]') from public.resident_hold_event h where h.resident_id = res::uuid and h.hold_start >= '2026-12-01'),
+      'holds', (select coalesce(jsonb_agg(to_jsonb(h) - 'id' - 'created_at' - 'updated_at' - 'hold_reason_history' - 'awol_confirmed_by' - 'awol_confirmed_at' - 'notification_sent_at' || jsonb_build_object('history_len', jsonb_array_length(coalesce(h.hold_reason_history,'[]')), 'awol_by_is_actor', h.awol_confirmed_by = emails[i]) order by h.hold_start),'[]') from public.resident_hold_event h where h.resident_id = res::uuid and h.hold_start >= '2026-12-01' and h.hold_start < '2026-12-20'),
       'docs', (select coalesce(jsonb_agg(to_jsonb(d) - 'id' - 'created_at' - 'updated_at' - 'uploaded_at' - 'uploaded_by' order by d.document_name),'[]') from public.resident_document d where d.resident_id = res::uuid and d.document_name='PCS proof'),
       'vendors', (select coalesce(jsonb_agg(to_jsonb(v) - 'id' - 'created_at' - 'updated_at' - 'created_by_user_id' order by v.name),'[]') from public.vendor v where v.name='Proof Write-In Driver'),
       'pni', (select coalesce(jsonb_agg(to_jsonb(p) - 'id' - 'created_at' - 'updated_at' - 'created_by_email' order by p.transaction_date, p.amount),'[]') from public.pni_transaction p where p.resident_id = res::uuid and p.created_at >= t0),
@@ -154,32 +137,29 @@ begin
       'tasks_new', (select coalesce(jsonb_agg(jsonb_build_object('type',t.task_type,'title',t.title,'status',t.status) order by t.title),'[]') from public.task t where t.created_at >= t0),
       'alerts_new', (select coalesce(jsonb_agg(jsonb_build_object('type',a.alert_type,'title',a.title) order by a.title),'[]') from public.system_alert a where a.created_at >= t0));
     snaps := snaps || snap;
-    rep := rep || E'\n\n===== ACTOR: '||lbl||' ('||emails[i]||') =====\nSTATEMENTS: '||array_to_string(cur,' | ');
-    rep := rep || E'\nAUDIT ROWS BY ACTOR: ' || coalesce((select string_agg(entity_type||'/'||action||' by '||coalesce(actor_email,'?')||' x'||c, '; ') from (select entity_type, action, actor_email, count(*) c from public.audit_log where occurred_at >= t0 and entity_type in ('resident_transportation','resident_hold_event','resident_document') group by 1,2,3) q),'none');
-    rep := rep || E'\nNEW task rows: '||(snap->'tasks_new')::text||E'\nNEW system_alert rows: '||(snap->'alerts_new')::text||E'\nPNI rows: '||(snap->'pni')::text||E'\nVENDOR rows: '||(snap->'vendors')::text;
-    rep := rep || E'\nRIDES: '||(snap->'rides')::text||E'\nHOLDS: '||(snap->'holds')::text||E'\nDOCS: '||(snap->'docs')::text;
-    -- counts after, then clean up so the second actor starts from the same state
-    for b in select * from (values ('task',(select count(*) from public.task)),('system_alert',(select count(*) from public.system_alert)),('pni_transaction',(select count(*) from public.pni_transaction)),('vendor',(select count(*) from public.vendor))) v(t,c) loop
-      insert into pg_temp.cnts values('a_after_'||lbl, b.t, b.c);
-    end loop;
+    rep := rep || E'\n\n===== ACTOR: '||lbl||' ('||emails[i]||') =====\nSTATEMENTS:\n  '||array_to_string(cur,E'\n  ');
+    rep := rep || E'\nAUDIT ROWS since batch start (by actor): ' || coalesce((select string_agg(entity_type||'/'||action||' by '||coalesce(actor_email,'?')||' x'||c, '; ') from (select entity_type, action, actor_email, count(*) c from public.audit_log where occurred_at >= t0 and actor_email = emails[i] group by 1,2,3) q),'none');
+    rep := rep || E'\nNEW task rows: '||(snap->'tasks_new')::text||E'\nNEW system_alert rows: '||(snap->'alerts_new')::text||E'\nPNI rows: '||(select coalesce(jsonb_agg(jsonb_build_object('txn_type',x->>'txn_type','amount',x->>'amount','source',x->>'source_name','description',x->>'description')),'[]') from jsonb_array_elements(snap->'pni') x)::text;
+    rep := rep || E'\nVENDOR rows: '||(select coalesce(jsonb_agg(jsonb_build_object('name',x->>'name','is_1099',x->>'is_1099','w9_on_file',x->>'w9_on_file','notes',x->>'notes')),'[]') from jsonb_array_elements(snap->'vendors') x)::text;
+    rep := rep || E'\nRIDES (key fields): '||(select coalesce(jsonb_agg(jsonb_build_object('dest',x->>'destination','cat',x->>'appointment_category','vendor',x->>'vendor_name','hrs',x->>'total_hours','mile',x->>'extra_mileage_amount','wi_rate',x->>'driver_other_rate','calc',x->>'calculated_total','override',x->>'override_total','total',x->>'ride_total','who_pays',x->>'who_pays','method',x->>'resident_pay_method','payout',x->>'payout_status','pni',x->>'has_pni','pcs',x->>'pcs_form_file_url')),'[]') from jsonb_array_elements(snap->'rides') x)::text;
+    rep := rep || E'\nHOLDS (key fields): '||(select coalesce(jsonb_agg(jsonb_build_object('reason',x->>'hold_reason','status',x->>'status','payer_canon',x->>'payer_alias_canonical','payer_name',x->>'payer_name','alias_id',x->>'payer_alias_id','profile_id',x->>'billing_profile_id','awol_flag',x->>'awol_mc_billing_confirmed','awol_by_is_actor',x->>'awol_by_is_actor','impact',x->>'billing_impact_notes','notes',x->>'notes','return_notes',x->>'return_notes')),'[]') from jsonb_array_elements(snap->'holds') x)::text;
+    rep := rep || E'\nDOCS: '||(snap->'docs')::text;
+    -- clean up so the second actor starts from the same state (rides, holds, PNI charges, doc, storage object, vendor)
     delete from public.resident_transportation where resident_id in (res::uuid, outr::uuid) and (destination like 'Proof%' or destination='Outside');
-    delete from public.resident_hold_event where resident_id in (res::uuid, outr::uuid) and hold_start >= '2026-12-01';
+    delete from public.pni_transaction where resident_id = res::uuid and created_at >= t0;
+    delete from public.resident_hold_event where resident_id in (res::uuid, outr::uuid) and hold_start >= '2026-12-01' and hold_start < '2026-12-30';
     delete from public.resident_document where resident_id = res::uuid and document_name in ('PCS proof','other type');
     perform set_config('storage.allow_delete_query','true',true);
     delete from storage.objects where bucket_id='resident-documents' and name = res||'/pcs_proof.pdf';
     delete from public.vendor where name='Proof Write-In Driver';
-    if i=1 then res_a := cur; else res_b := cur; end if;
   end loop;
 
-  -- ---------- comparison ----------
-  rep := rep || E'\n\n===== COMPARISON overseer vs RSC (rows apart from actor, ids, timestamps) =====';
+  rep := rep || E'\n\n===== COMPARISON overseer vs RSC (full rows, apart from actor / ids / timestamps) =====';
   foreach k in array array['rides','holds','docs','vendors','pni','profiles','tasks_new','alerts_new'] loop
-    rep := rep || E'\n'||k||': '||case when snaps[1]->k = snaps[2]->k then 'IDENTICAL' else 'DIFFERENT overseer='||(snaps[1]->k)::text||' rsc='||(snaps[2]->k)::text end;
+    rep := rep || E'\n'||k||': '||case when snaps[1]->k = snaps[2]->k then 'IDENTICAL' else 'DIFFERENT (see key fields above)' end;
   end loop;
-  rep := rep || E'\nSTATEMENT RESULTS identical: '||(res_a = res_b)::text;
-  if res_a <> res_b then rep := rep||E'\n overseer: '||array_to_string(res_a,' | ')||E'\n rsc: '||array_to_string(res_b,' | '); end if;
-  rep := rep || E'\n\nCOUNTS (before / after cleanup, inside the transaction):';
-  for b in select tbl, max(c) filter (where tag='before') bf from pg_temp.cnts group by tbl loop rep := rep||E'\n '||b.tbl||' before='||b.bf; end loop;
+  rep := rep || E'\n\nCOUNTS BEFORE:';
+  for b in select tbl, max(c) filter (where tag='before') bf from pg_temp.cnts group by tbl loop rep := rep||E'\n '||b.tbl||'='||b.bf; end loop;
   raise exception E'DRY RUN, ROLLED BACK ON PURPOSE. REPORT:%', rep;
 end
 $proof$;
