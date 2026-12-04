@@ -182,7 +182,32 @@ export function visibleCareHomeTabIds({ role, access, practice = false, allTabId
     return all.filter((id) => allow.has(id));
   }
   const showNew = canSeeOverseerTabs(access);
-  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id));
+  // The office manager gets the Today tab too, but only to reach the Maintenance group (see isMaintenanceGroupOnly).
+  const groupOnly = isMaintenanceGroupOnly(role, access);
+  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB));
+}
+
+/**
+ * Who may CHANGE the Maintenance group (add a member, make a member the Primary, remove a member).
+ * Database twin: maintenance_member_add / _set_primary / _remove allow public.is_role_admin() (a platform admin, or an
+ * app_manager) or overseer__role() in ('executive_director', 'office_manager'). overseerMaintenanceGroup.test.js fails if the
+ * two lists drift. The screen only decides what to show; the database decides what is allowed.
+ */
+export const MAINTENANCE_GROUP_EDIT_ROLES = Object.freeze(["executive_director", "office_manager"]);
+
+export function canEditMaintenanceGroup({ platformRole = null, functionalRole = null } = {}) {
+  return platformRole === "admin" || functionalRole === "app_manager" || MAINTENANCE_GROUP_EDIT_ROLES.includes(functionalRole);
+}
+
+/**
+ * The office manager is not in the portal's "leadership" group (that group also opens the walkthrough lists and every home),
+ * so for her the Today tab holds ONLY the Maintenance group section. Anyone who already sees the overseer tabs keeps the
+ * full Today tab, office manager or not.
+ */
+export const MAINTENANCE_GROUP_ONLY_ROLES = Object.freeze(["office_manager"]);
+
+export function isMaintenanceGroupOnly(role, access) {
+  return MAINTENANCE_GROUP_ONLY_ROLES.includes(role) && !canSeeOverseerTabs(access);
 }
 
 /** Maintenance panels (CONTRACT section 8). */
@@ -192,6 +217,7 @@ export function canActOnRepairs(access) {
 export function canSeeRepairQueue(access) {
   return !!(access && (access.is_maintenance_member || access.is_leadership));
 }
-export function canSeeMaintenanceSettings(access) {
-  return !!(access && access.is_leadership);
+// Leadership sees the Maintenance group list; so does the office manager (second argument, her role). One argument = unchanged.
+export function canSeeMaintenanceSettings(access, role = null) {
+  return !!(access && (access.is_leadership || MAINTENANCE_GROUP_ONLY_ROLES.includes(role)));
 }

@@ -37,6 +37,7 @@ import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  canEditMaintenanceGroup, isMaintenanceGroupOnly,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -311,21 +312,26 @@ export default function CareHomeDetail() {
     if (portalClosedForOverseer && tab !== "walkthrough") {
       return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
     }
+    // The office manager's Today tab holds only the Maintenance group: the walkthrough widgets are for the overseer and leadership.
+    const groupOnly = isMaintenanceGroupOnly(functionalRole, overseerAccess);
+    const canEditGroup = canEditMaintenanceGroup({ platformRole: authUser?.role, functionalRole });
     return (
       <>
-        <OverseerHomeTabs
-          facilityId={isPractice ? null : homeFacilityId}
-          isPractice={isPractice}
-          careHome={isPractice ? undefined : careHome}
-          tab={tab}
-        />
+        {!groupOnly && (
+          <OverseerHomeTabs
+            facilityId={isPractice ? null : homeFacilityId}
+            isPractice={isPractice}
+            careHome={isPractice ? undefined : careHome}
+            tab={tab}
+          />
+        )}
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
           <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} /></div>
         )}
-        {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess) && (
+        {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess, functionalRole) && (
           <div className="mt-6">
-            <MaintenanceGroupSettings canEdit={authUser?.role === "admin" || functionalRole === "app_manager"} />
+            <MaintenanceGroupSettings canEdit={canEditGroup} />
           </div>
         )}
       </>
