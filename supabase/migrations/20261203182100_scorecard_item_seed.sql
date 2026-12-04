@@ -1,4 +1,4 @@
--- DRAFT v3 (2026-12-03). NOT RUN. NOT FOR MERGE until reviewed and dry-run. Same 21 items and 25 source rows as v2.
+-- Scorecard item seed (stamp 20261203182100, after the scorecard core 20261203182000): 21 items and 26 walkthrough source links. Data only; no table, function or grant.
 -- Needs the S3a tables: scorecard_item, scorecard_item_source.
 -- 21 items approved: Resident 7 + Facility 6 + Staff 8. The notes box is NOT a row here; it is the notes column on each scorecard.
 -- Edit (a): RES-7 has no walkthrough overlaps (rating only). Edit (b): STF-3 starts_na = true (per-item setting the overseer can change).

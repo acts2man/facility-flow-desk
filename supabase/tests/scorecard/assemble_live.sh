@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SUPERSEDED for the live dry run by 05_live_rolled_back_proof.sql (real roles, real item seed). That file is built into one guarded batch with
+# the S1 rules migration, the ASCII-folded core, the seed migration and itself (see the PR body). This older script is kept for the stand-in proof only.
 # Assembles the ONE rolled-back batch for the live proof (runs only on Troy's go). Usage: assemble_live.sh S1_MIGRATION.sql OUT.sql
 # Order: S1 migration text (overseer_rule), the scorecard migration, live setup, test items, run file, report (always RAISE).
 set -e

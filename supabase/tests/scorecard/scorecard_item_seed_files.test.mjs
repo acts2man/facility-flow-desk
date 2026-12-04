@@ -1,4 +1,4 @@
-// File checks for the scorecard seed (20261203164100). Plain node: node --test supabase/tests/scorecard/
+// File checks for the scorecard seed (20261203182100). Plain node: node --test supabase/tests/scorecard/
 // Moved here from supabase/tests/overseer_seed/s2_files.test.mjs when the seed moved from #1376 to the scorecard core PR.
 import { test } from "node:test";
 import assert from "node:assert/strict";
