@@ -4,7 +4,10 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Lightbulb } from "lucide-react";
 import PhotoCapture from "./PhotoCapture";
-import { STATUS_ORDER, STATUS_LABELS, showsHint, itemBlocker, NO_FULL_NAMES_WARNING } from "@/lib/overseerWalkthroughLogic";
+import MaintenanceRoutePicker from "./MaintenanceRoutePicker";
+import {
+  STATUS_ORDER, STATUS_LABELS, showsHint, itemBlocker, NO_FULL_NAMES_WARNING, showsRouteChoice, pickedRoute, statusPatch,
+} from "@/lib/overseerWalkthroughLogic";
 
 const STATUS_STYLE = {
   met: "bg-green-600 hover:bg-green-700 text-white",
@@ -29,7 +32,7 @@ export default function WalkthroughItemRow({ item, answer = {}, walkthroughId, o
             type="button"
             disabled={disabled}
             aria-pressed={status === s}
-            onClick={() => onChange({ status: s })}
+            onClick={() => onChange(statusPatch(item, answer, s))}
             className={`h-12 text-sm ${status === s ? STATUS_STYLE[s] : "bg-muted text-foreground hover:bg-muted/70"}`}
           >
             {STATUS_LABELS[s]}
@@ -44,6 +47,14 @@ export default function WalkthroughItemRow({ item, answer = {}, walkthroughId, o
           {item.check_text && <p><span className="font-semibold">Check:</span> {item.check_text}</p>}
           {item.then_text && <p><span className="font-semibold">Then:</span> {item.then_text}</p>}
         </div>
+      )}
+
+      {showsRouteChoice(item, answer) && (
+        <MaintenanceRoutePicker
+          value={pickedRoute(answer)}
+          disabled={disabled}
+          onChange={(route) => onChange({ maintenance_route: route })}
+        />
       )}
 
       {item.per_resident && (

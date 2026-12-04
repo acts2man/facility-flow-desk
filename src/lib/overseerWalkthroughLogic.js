@@ -15,9 +15,32 @@ export const NO_FULL_NAMES_WARNING = "No full names. Use first name or room.";
 export const PRACTICE_NOTE = "Practice walkthrough: nothing is real and nothing is sent to anyone.";
 export const NOT_AVAILABLE = "Not available yet.";
 
+// The maintenance choice (walkthrough_answer.maintenance_route). Neither is preselected. The two values and the sentence
+// the database refuses with must match supabase/migrations/20261204012000_walkthrough_maintenance_route.sql.
+export const MAINTENANCE_ROUTES = ["self", "refer"];
+export const ROUTE_LABELS = { self: "I'll handle it", refer: "Forward to leadership" };
+export const ROUTE_PROMPT = "Who handles this repair?";
+export const ROUTE_MISSING_MESSAGE = "Choose \"I'll handle it\" or \"Forward to leadership\" before you move on.";
+
 export const statusLabel = (s) => STATUS_LABELS[s] || "Not answered";
 export const categoryLabel = (c) => CATEGORY_LABELS[c] || (c ? String(c).replace(/_/g, " ") : "Task");
 export const showsHint = (status) => status === "needs_attention" || status === "not_met";
+
+/** Is this a maintenance item answered Needs attention or Not met? Then the overseer must pick who handles it. */
+export const showsRouteChoice = (item, answer) => item?.category === "maintenance" && showsHint(answer?.status);
+
+/** The picked route, or null when nothing is picked (or the value is not one of the two). Never defaults to either box. */
+export const pickedRoute = (answer) => (MAINTENANCE_ROUTES.includes(answer?.maintenance_route) ? answer.maintenance_route : null);
+
+/**
+ * The patch to merge when the status button `nextStatus` is pressed. Moving to any status that does not need a pick
+ * clears a stale pick, so a draft never holds a choice for an answer that no longer needs one (the database does the same).
+ */
+export function statusPatch(item, answer, nextStatus) {
+  const patch = { status: nextStatus };
+  if (!showsRouteChoice(item, { status: nextStatus }) && answer?.maintenance_route != null) patch.maintenance_route = null;
+  return patch;
+}
 
 /** Practice walkthroughs always send a NULL facility id. */
 export const facilityArg = (isPractice, facilityId) => (isPractice ? null : facilityId || null);
@@ -42,6 +65,7 @@ export function itemBlocker(item, answer) {
   if (item.photo_requirement === "required" && !(answer.photo_paths && answer.photo_paths.length)) {
     return "This item needs a photo before you can move on.";
   }
+  if (showsRouteChoice(item, answer) && !pickedRoute(answer)) return ROUTE_MISSING_MESSAGE;
   return null;
 }
 export function firstBlocker(items, map) {
