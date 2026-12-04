@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // The Administrator Overseer's Staff tab (owner decision 2026-12-04): a VIEW-ONLY list of the people at her home, showing only
-// name, role, status, phone and email. No Add Staff, no stat tiles, no photo, no flags, no click-through. Every other role keeps
+// name, role, status, phone and email. No Add Staff, no stat tiles, no photo, no flags, no click-through. The ONE link is the phone
+// number (tap to call, owner decision 2026-12-04, via the shared telHref helper); nothing else is clickable. Every other role keeps
 // the tab it had. This renders the REAL StaffTab in a DOM for the overseer and for a role that is not an overseer.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import React from "react";
@@ -19,6 +20,10 @@ const STAFF = [
   { id: "s2", first_name: "Rae", last_name: "RoleRow", role: "caregiver", status: "active", assigned_facility_id: null, contact_email: "rae@example.test", contact_phone: null },
   // on a shift here this pay period only (a floater): in the database view for the board, NOT on this home's Staff tab
   { id: "s3", first_name: "Flo", last_name: "Floater", role: "caregiver", status: "active", assigned_facility_id: null, contact_email: null, contact_phone: "555-0103" },
+  // assigned to this home, number typed with punctuation: the link must carry digits only
+  { id: "s5", first_name: "Fay", last_name: "Formatted", role: "caregiver", status: "active", assigned_facility_id: HOME, contact_email: null, contact_phone: "(916) 555-0142" },
+  // assigned to this home, a "number" with nothing dialable in it: shown as text, never as a link
+  { id: "s6", first_name: "Nan", last_name: "NoDigits", role: "caregiver", status: "active", assigned_facility_id: HOME, contact_email: null, contact_phone: "n/a" },
   // at a different home of hers
   { id: "s4", first_name: "Otto", last_name: "OtherHome", role: "caregiver", status: "active", assigned_facility_id: OTHER_HOME, contact_email: "otto@example.test", contact_phone: "555-0104" },
 ];
@@ -64,7 +69,7 @@ describe("StaffTab for the Administrator Overseer", () => {
     expect(t).toContain("Rae RoleRow");
     expect(t).not.toContain("Flo Floater");
     expect(t).not.toContain("Otto OtherHome");
-    expect(t).toContain("Staff Members (2)");
+    expect(t).toContain("Staff Members (4)");
   });
   it("shows name, role, status, phone and email only", async () => {
     await render("home_overseer");
@@ -82,9 +87,21 @@ describe("StaffTab for the Administrator Overseer", () => {
     await render("home_overseer");
     expect(host.textContent).not.toContain("Add Staff");
     expect(host.querySelectorAll("button").length).toBe(0);
-    expect(host.querySelectorAll("a").length).toBe(0);
     expect(host.querySelectorAll("input, select, textarea").length).toBe(0);
     expect(state.calls.users).toBe(0); // the "choose a user" list is never loaded for her
+  });
+  it("the only links are phone numbers (tap to call): one per person with a dialable number, digits only, nothing else clickable", async () => {
+    await render("home_overseer");
+    const links = [...host.querySelectorAll("a")];
+    expect(links.map((a) => a.getAttribute("href")).sort()).toEqual(["tel:5550101", "tel:9165550142"]);
+    expect(links.map((a) => a.textContent).sort()).toEqual(["(916) 555-0142", "555-0101"]);
+    expect(host.querySelectorAll("a[href^='mailto:']").length).toBe(0); // email stays plain text
+    expect(host.querySelectorAll("[onclick], [role='button']").length).toBe(0);
+    // a number with nothing dialable stays visible as plain text, not a dead link
+    expect(host.textContent).toContain("n/a");
+    expect(links.some((a) => a.textContent === "n/a")).toBe(false);
+    // a person with no phone gets no link and no phone icon text
+    expect(host.textContent).toContain("Rae RoleRow");
   });
   it("reads the role rows for this home through the role-assignment directory call, once", async () => {
     await render("home_overseer");

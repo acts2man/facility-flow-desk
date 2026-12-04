@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles } from "@/lib/permissions";
 import { isOverseerRole } from "@/lib/overseerAccess";
+import { telHref } from "@/lib/telHref";
 import { Plus, Mail, Phone, User } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -35,8 +36,8 @@ export default function StaffTab({ careHome, canManage }) {
   // refuses it for anyone else — guard_functional_assignment_role_email). Other
   // seats can still add the person to this home's staff; the role is left alone.
   const mayEditRoles = canEditUserRoles(me?.role, functionalRole);
-  // Administrator Overseer (owner decision 2026-12-04): a VIEW-ONLY list of the people at her homes with name, role, status, phone and email,
-  // and nothing else. The database already limits what she can read (staff_directory returns only her homes' people and blanks every other
+  // Administrator Overseer (owner decision 2026-12-04): a VIEW-ONLY list of the people at her homes with name, role, status, phone (tap to
+  // call) and email, and nothing else. The database already limits what she can read (staff_directory returns only her homes' people and blanks every other
   // column, migration 20261204014000); this only decides what the screen draws. Every other role keeps exactly what it had.
   const overseerView = isOverseerRole(functionalRole);
   const [addOpen, setAddOpen] = useState(false);
@@ -189,7 +190,11 @@ export default function StaffTab({ careHome, canManage }) {
                       </div>
                       <div className="flex gap-4 mt-1 text-xs text-muted-foreground flex-wrap">
                         {s.contact_email && <span className="flex items-center gap-1"><Mail className="w-3 h-3" />{s.contact_email}</span>}
-                        {s.contact_phone && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{s.contact_phone}</span>}
+                        {/* Tap to call (owner decision 2026-12-04): the phone is the ONLY link on this view-only tab. telHref() is the shared
+                            helper that strips a free-text number to dialable digits; a number with nothing dialable stays plain text. */}
+                        {s.contact_phone && (telHref(s.contact_phone)
+                          ? <a href={telHref(s.contact_phone)} className="flex items-center gap-1 text-primary hover:underline"><Phone className="w-3 h-3" />{s.contact_phone}</a>
+                          : <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{s.contact_phone}</span>)}
                       </div>
                     </div>
                     <div className="text-right text-xs shrink-0">
