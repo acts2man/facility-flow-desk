@@ -2315,6 +2315,14 @@ export const ROLE_LABELS = {
   operations: "Operations",
 };
 
+/** The platform owner's login id (Troy). Same id as OWNER_USER_ID in the edge functions. */
+export const PLATFORM_OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+/** Whether a login id may be offered in a person picker to this viewer. The owner's name is not shown to Administrator Overseers. */
+export function canSeePersonInPicker(viewerRole, personId) {
+  return !(viewerRole === "home_overseer" && personId === PLATFORM_OWNER_USER_ID);
+}
+
 /** My Homes overseer portal: the Administrator Overseer seat. */
 export function canUseOverseerPortal(role) {
   return role === "home_overseer";

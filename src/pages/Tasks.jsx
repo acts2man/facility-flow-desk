@@ -48,7 +48,7 @@ import {
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
 import { makeLegalAuthorLabel } from "@/lib/legalCases";
-import { canViewPermitsProjects } from "@/lib/permissions";
+import { canViewPermitsProjects, canSeePersonInPicker } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
@@ -580,8 +580,8 @@ export default function Tasks() {
   // roles + caregivers). (Pre-migration the exclude column is undefined, so that
   // clause is a no-op until the migration is applied.)
   const assignableUsers = useMemo(
-    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
-    [activeUsers, vis],
+    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u) && canSeePersonInPicker(functionalRole, u.id)),
+    [activeUsers, vis, functionalRole],
   );
   // Who may be NAMED as the approver on a request — the PICKER tier
   // (executive_director + home_director), off the UNFILTERED active list and the
