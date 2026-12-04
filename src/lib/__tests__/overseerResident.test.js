@@ -243,7 +243,7 @@ describe("overseer holds reuse the staff hold dialog", () => {
     expect(view).not.toMatch(/ResidentHoldEvent\.(create|update)/);
     expect(view).toContain('queryKey: ["hold-events", id]');
     expect(page).toContain('queryKey: ["hold-events", id]');
-    expect(view).toContain("billingProfiles={[]}");
+    expect(view).toContain("billingProfiles={overseerPayerProfiles}"); // payer facts via the two read-only functions (2026-12-04)
   });
   it("the discharge override stays out of her reach: home_overseer is not in the dialog's canOverride list", () => {
     const dialog = readFileSync("src/components/billing/HoldEventDialog.jsx", "utf8");

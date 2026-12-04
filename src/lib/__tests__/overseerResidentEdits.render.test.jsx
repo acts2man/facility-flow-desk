@@ -29,7 +29,6 @@ vi.mock("@/components/alerts/PCPBypassReviewedBanner", () => ({ default: () => n
 import OverseerDocumentsTab from "@/components/overseer/resident/OverseerDocumentsTab";
 import OverseerComplianceTab from "@/components/overseer/resident/OverseerComplianceTab";
 import OverseerContactsTab from "@/components/overseer/resident/OverseerContactsTab";
-import OverseerTransportTab, { OverseerPcpView, OverseerAppointmentsView } from "@/components/overseer/resident/OverseerTransportTab";
 
 const resident = { id: "res-1", first_name: "Test", last_name: "Resident" };
 const fut = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }; // eslint-disable-line no-restricted-syntax
@@ -99,33 +98,5 @@ describe("OverseerContactsTab", () => {
     expect(html).toContain("916-555-0100");
     expect(html).toContain("Add");
     expect(html).not.toMatch(/billing|\$\d/i);
-  });
-});
-
-describe("OverseerTransportTab", () => {
-  const appts = [
-    { id: "a1", appointment_date: "2026-12-20", appointment_time: "10:00", destination: "Clinic A", status: "scheduled", transport_mode: "ambulatory", ambulatory_status: "ambulatory" },
-    { id: "a2", appointment_date: "2026-12-22", destination: "Clinic B", status: "scheduled", driver_id: "d1", ride_total: 123.45, who_pays: "home", payout_status: "owed", driver_other_rate: 55 },
-  ];
-  it("shows PCP, ZIP and appointments, with no dollar, payer, driver-rate or payout control", () => {
-    DATA.byKey = { "transportation-appointments": appts, "transportation-profile": [{ id: "p", motivcare_zip_on_record: "95814" }] };
-    const html = renderToString(<OverseerTransportTab resident={{ ...resident, pcp_status: "existing", current_pcp_name: "Dr Example" }} />);
-    expect(html).toContain("Dr Example");
-    expect(html).toContain("95814");
-    expect(html).toContain("Clinic A");
-    expect(html).toContain("Clinic B");
-    expect(html).toContain("Add Appointment");
-    expect(html).toContain("Ride with our driver");
-    for (const bad of ["123.45", "$", "Driver rates", "Set payer", "Payer", "Paid by", "payout", "Owed"]) expect(html, bad).not.toContain(bad);
-  });
-  it("PCP view: Edit shown only when an edit handler is given; Medicare and bypass render", () => {
-    expect(renderToString(<OverseerPcpView resident={{ pcp_status: "medicare_no_pcp" }} />)).not.toContain("Edit");
-    expect(renderToString(<OverseerPcpView resident={{ pcp_status: "medicare_no_pcp" }} onEdit={() => {}} />)).toContain("Edit");
-    expect(renderToString(<OverseerPcpView resident={{ pcp_status: "override", pcp_override_reason_category: "hospice" }} />)).toContain("Hospice");
-    expect(renderToString(<OverseerPcpView resident={{}} />)).toContain("No PCP information");
-  });
-  it("only plain MotiveCare appointments get an edit button", () => {
-    const html = renderToString(<OverseerAppointmentsView appointments={appts} onEdit={() => {}} />);
-    expect((html.match(/Edit appointment/g) || []).length).toBe(1);
   });
 });

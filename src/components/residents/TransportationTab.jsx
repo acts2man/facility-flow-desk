@@ -19,7 +19,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format, addDays } from "date-fns";
-import { hasPermission, canUseOverseerPortal } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
 import { PCS_ROUTES } from "@/lib/transportationRoutes";
 import { daysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPrescheduling";
 import {
@@ -168,13 +168,6 @@ function pcsOnFileState(record) {
 export default function TransportationTab({ residentId, resident }) {
   const { user, functionalRole } = useAuth();
   const canManageTransportation = hasPermission(functionalRole, user?.role, "manage_transportation");
-  // Administrator Overseer (owner decision 2026-12-03): uses this same tab for her homes. She may add and edit
-  // appointments (details, ride and driver choice) but sees no money: canManageTransportation stays the ONE flag that
-  // shows the money fields, payer, totals, payout and Driver rates. The database refuses her money writes
-  // (trg_transport_ride_00_overseer_money_guard), so this is display, not the control.
-  const isOverseer = canUseOverseerPortal(functionalRole);
-  const canEditAppointments = canManageTransportation || isOverseer;
-  const canSeeMoney = canManageTransportation;
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -297,7 +290,6 @@ export default function TransportationTab({ residentId, resident }) {
         if (rideError) throw new Error(rideError);
       }
       const ridePayload = ridesLive ? buildRidePayload(formData, driver, editing) : {};
-      if (!canSeeMoney) delete ridePayload.override_total; // an overseer never sends a total
 
       // ── Private company appointment ──────────────────────────────────────
       // Stores ONLY company / date / time / location. No MotiveCare fields are
@@ -452,7 +444,7 @@ export default function TransportationTab({ residentId, resident }) {
       toast({ title: editing ? "Appointment updated" : "Appointment added" });
       // First save (or any save that still has no payer): the required
       // "Who is paying?" question. Not for cancelled rides.
-      if (canSeeMoney && drivers.length > 0 && saved?.id && !saved.who_pays && saved.status !== "cancelled") {
+      if (drivers.length > 0 && saved?.id && !saved.who_pays && saved.status !== "cancelled") {
         setPayerRequired(true);
         setPayerRide(saved);
       }
@@ -572,14 +564,12 @@ export default function TransportationTab({ residentId, resident }) {
     <div className="space-y-4">
       {/* ── PCP (moved here from ResidentOverviewCard — PCP & Transportation) ── */}
       <PCPSection
-        forceCanEdit={isOverseer}
         resident={resident}
         onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
       />
 
       {/* ── Dentist (directly under the PCP block) ───────────────────────── */}
       <DentistSection
-        forceCanEdit={isOverseer}
         resident={resident}
         onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
       />
@@ -597,7 +587,7 @@ export default function TransportationTab({ residentId, resident }) {
             {!zipEditing ? (
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium">{profile?.motivcare_zip_on_record || "— not set —"}</span>
-                {canEditAppointments && (
+                {canManageTransportation && (
                   <Button size="sm" variant="outline" className="h-7 text-xs"
                     onClick={() => { setZipDraft(profile?.motivcare_zip_on_record || ""); setZipEditing(true); }}>
                     <Pencil className="w-3 h-3 mr-1" />Edit
@@ -620,10 +610,10 @@ export default function TransportationTab({ residentId, resident }) {
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h3 className="text-base font-semibold text-foreground">Transportation Appointments</h3>
         <div className="flex gap-2">
-          {canSeeMoney && canEditRates && drivers.length > 0 && (
+          {canEditRates && drivers.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setRatesOpen(true)}>Driver rates</Button>
           )}
-          {canEditAppointments && (
+          {canManageTransportation && (
             <AddAppointmentButton onAdd={handleNew} />
           )}
         </div>
@@ -639,7 +629,7 @@ export default function TransportationTab({ residentId, resident }) {
         </div>
       )}
 
-      {canSeeMoney && ridesNeedingPayer(appointments).length > 0 && (
+      {ridesNeedingPayer(appointments).length > 0 && (
         <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 flex items-start gap-2" role="alert">
           <AlertTriangle className="w-4 h-4 text-red-700 mt-0.5 shrink-0" />
           <p className="text-xs text-red-800">
@@ -694,13 +684,13 @@ export default function TransportationTab({ residentId, resident }) {
                     {STATUS_OPTIONS.find(s => s.value === appt.status)?.label || appt.status}
                   </Badge>
                   {!isPrivate && <PrescheduledPill appt={appt} />}
-                  {canSeeMoney && appt.driver_id && appt.ride_total != null && (
+                  {appt.driver_id && appt.ride_total != null && (
                     <Badge className="bg-white text-foreground border text-xs">{USD.format(Number(appt.ride_total))}</Badge>
                   )}
-                  {canSeeMoney && appt.who_pays && (
+                  {appt.who_pays && (
                     <Badge className="bg-slate-50 text-slate-700 border text-xs">Paid by {payerLabel(appt)}</Badge>
                   )}
-                  {canSeeMoney && appt.driver_id && PAYOUT_STATUS_BADGE[appt.payout_status] && (
+                  {appt.driver_id && PAYOUT_STATUS_BADGE[appt.payout_status] && (
                     <Badge className={`text-xs ${PAYOUT_STATUS_BADGE[appt.payout_status].className}`}>
                       {PAYOUT_STATUS_BADGE[appt.payout_status].label}
                     </Badge>
@@ -710,9 +700,9 @@ export default function TransportationTab({ residentId, resident }) {
                     : <Badge className="bg-blue-100 text-blue-700 text-xs">PCS {pcsDone}/{PCS_STEPS.length}</Badge>
                   )}
                 </div>
-                {canEditAppointments && (
+                {canManageTransportation && (
                   <div className="flex gap-1 items-center">
-                    {canSeeMoney && drivers.length > 0 && appt.status !== "cancelled" && !appt.contractor_payment_id && (
+                    {drivers.length > 0 && appt.status !== "cancelled" && !appt.contractor_payment_id && (
                       <Button variant={appt.who_pays ? "ghost" : "destructive"} size="sm" className="h-7 text-xs"
                         onClick={() => { setPayerRequired(false); setPayerRide(appt); }}>
                         {appt.who_pays ? "Change payer" : "Set payer"}
@@ -721,14 +711,12 @@ export default function TransportationTab({ residentId, resident }) {
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    {canSeeMoney && (
                     <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
                         if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
                         deleteMutation.mutate(appt.id);
                       }}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
-                    )}
                   </div>
                 )}
               </CardHeader>
@@ -826,7 +814,7 @@ export default function TransportationTab({ residentId, resident }) {
       <TransportDriverRatesDialog open={ratesOpen} onOpenChange={setRatesOpen} drivers={drivers} />
 
       <TransportPayerDialog
-        ride={canSeeMoney ? payerRide : null}
+        ride={payerRide}
         required={payerRequired}
         onDone={handlePayerSaved}
         onCancel={() => { if (!payerRequired) setPayerRide(null); }}
@@ -951,7 +939,7 @@ export default function TransportationTab({ residentId, resident }) {
                 <TransportRideDriverFields form={form} setForm={setForm} drivers={
                   // Keep a now-inactive driver selectable on an existing ride.
                   formDriver && formDriver.active === false ? [...activeDrivers, formDriver] : activeDrivers
-                } driver={formDriver} showMoney={canSeeMoney} />
+                } driver={formDriver} />
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label>Appointment Date *</Label>
@@ -1225,8 +1213,7 @@ export default function TransportationTab({ residentId, resident }) {
                       </div>
                     </div>
 
-                    {/* PCS form attachment. Hidden for an overseer: it mirrors a row into Documents, which she cannot write. */}
-                    {!isOverseer && (
+                    {/* PCS form attachment */}
                     <div>
                       <Label className="text-xs">PCS Form (signed / returned)</Label>
                       <div className="flex items-center gap-2 mt-1">
@@ -1244,7 +1231,6 @@ export default function TransportationTab({ residentId, resident }) {
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1">Max 25 MB. Mirrored to Documents tab.</p>
                     </div>
-                    )}
 
                     {/* Read-only submission route */}
                     {form.pcs_plan && <SubmissionRouteCard plan={form.pcs_plan} onCopy={copyToClipboard} />}

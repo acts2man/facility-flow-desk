@@ -1,7 +1,6 @@
-// The ONE "Add Appointment" button for a resident's PCP & Transportation tab. Both the staff tab
-// (src/components/residents/TransportationTab.jsx) and the Administrator Overseer's copy
-// (src/components/overseer/resident/OverseerTransportTab.jsx) render this component, so the transportation steps below
-// are shown first on every Add Appointment click, from either tab, and the wording lives in one place.
+// The ONE "Add Appointment" button for a resident's PCP & Transportation tab. The staff tab
+// (src/components/residents/TransportationTab.jsx) renders it, and the Administrator Overseer uses that same tab, so the
+// transportation steps below are shown first on every Add Appointment click and the wording lives in one place.
 //
 // Continue runs the tab's own onAdd (which opens that tab's appointment form, unchanged). Cancel runs nothing.
 // Screen only: nothing here reads or writes data.

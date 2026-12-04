@@ -6,6 +6,7 @@ import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
+import { fetchOverseerPayerProfiles, fetchOverseerPayerAliases } from "@/lib/overseerHoldPayerApi";
 import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -113,6 +114,18 @@ export default function OverseerResidentView() {
     queryFn: () => base44.entities.ResidentHoldEvent.filter({ resident_id: id }, "-hold_start", 20),
     enabled: !!id,
     staleTime: 30000,
+  });
+  // Payer facts for the shared hold dialog (no amounts). She cannot read billing_profile / payer_alias directly.
+  const { data: overseerPayerProfiles = [] } = useQuery({
+    queryKey: ["overseer-payer-profiles", id],
+    queryFn: () => fetchOverseerPayerProfiles(id),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  const { data: overseerPayerAliases = [] } = useQuery({
+    queryKey: ["overseer-payer-aliases"],
+    queryFn: fetchOverseerPayerAliases,
+    staleTime: 60000,
   });
   const { data: beds = [] } = useQuery({ queryKey: ["all-beds"], queryFn: () => base44.entities.Bed.list(), staleTime: 60000 });
   const { data: rooms = [] } = useQuery({ queryKey: ["all-rooms"], queryFn: () => base44.entities.Room.list(), staleTime: 60000 });
@@ -229,15 +242,15 @@ export default function OverseerResidentView() {
       </Tabs>
 
       {holdAction && (
-        // billingProfiles is left empty on purpose: an overseer reads no billing_profile or payer_alias row, so the dialog
-        // records the hold with no payer (as 15 existing holds already are); billing finds holds by resident_id.
+        // The payer facts come from two read-only database functions (she reads no billing_profile or payer_alias row).
         <HoldEventDialog
           open={holdDialogOpen}
           onOpenChange={setHoldDialogOpen}
           mode={holdDialogMode}
           resident={resident}
           activeHoldEvent={activeHoldEvent}
-          billingProfiles={[]}
+          billingProfiles={overseerPayerProfiles}
+          payerAliases={overseerPayerAliases}
         />
       )}
 

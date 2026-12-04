@@ -31,7 +31,6 @@ vi.mock("@/components/residents/TransportRideDriverFields", () => ({ default: ()
 vi.mock("@/components/alerts/PCPBypassReviewedBanner", () => ({ default: () => null }));
 
 import TransportationTab from "@/components/residents/TransportationTab";
-import OverseerTransportTab from "@/components/overseer/resident/OverseerTransportTab";
 import AddAppointmentButton, { TRANSPORT_STEPS, TRANSPORT_STEPS_INTRO } from "@/components/transportation/AddAppointmentButton";
 
 const resident = { id: "res-1", first_name: "Test", last_name: "Resident" };
@@ -84,7 +83,6 @@ describe("AddAppointmentButton", () => {
 
 for (const [label, el] of [
   ["staff TransportationTab", () => <TransportationTab residentId="res-1" resident={resident} />],
-  ["overseer OverseerTransportTab", () => <OverseerTransportTab resident={resident} />],
 ]) {
   describe(label, () => {
     it("Add Appointment shows the steps before the form; Cancel opens no form; Continue opens it", async () => {
@@ -117,8 +115,8 @@ describe("one source of truth", () => {
     walk("src");
     expect(hits).toEqual([path.join("src", "components", "transportation", "AddAppointmentButton.jsx")]);
   });
-  it("both tabs import the shared component", () => {
-    for (const f of ["src/components/residents/TransportationTab.jsx", "src/components/overseer/resident/OverseerTransportTab.jsx"]) {
+  it("the transportation tab imports the shared component", () => {
+    for (const f of ["src/components/residents/TransportationTab.jsx"]) {
       expect(fs.readFileSync(f, "utf8")).toContain('import AddAppointmentButton from "@/components/transportation/AddAppointmentButton"');
     }
   });
