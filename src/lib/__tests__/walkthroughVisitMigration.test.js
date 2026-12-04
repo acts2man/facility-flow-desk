@@ -81,12 +81,11 @@ describe("walkthrough visit migration: the live batch files", () => {
     expect((b.match(/;/g) || []).length).toBe(0);
   });
 
-  it("the assembler reads Slice 1 core and S1 by git show from named commits, embeds the visit migration and the proof, and spells no stamp", () => {
-    expect(ASSEMBLER).toContain('CORE_COMMIT="${CORE_COMMIT:-fa7b7fcfa7855acb549ea97da034f51d9c85e9ca}"');
-    expect(ASSEMBLER).toContain('S1_RULES_COMMIT="${S1_RULES_COMMIT:-b723fa15a366e5869e7dff1b6523dda08b84dbca}"');
-    expect(ASSEMBLER).toMatch(/g show "\$CORE_COMMIT:\$core_path"/);
+  it("the assembler reads S1 by git show from a named commit, embeds the visit migration and the proof, does not replay Slice 1 core, and spells no stamp", () => {
+    expect(ASSEMBLER).not.toContain("CORE_COMMIT"); // Slice 1 core is live; the batch no longer replays it
+    expect(ASSEMBLER).toContain('S1_RULES_COMMIT="${S1_RULES_COMMIT:-baa1ca6ab51c4605312805bf5a2b851a4f0ec93b}"');
     expect(ASSEMBLER).toMatch(/g show "\$S1_RULES_COMMIT:\$s1_path"/);
-    for (const seg of ["core=", "s1_rules=", "visit=", "fn_check=", "fixture=", "proof="]) expect(ASSEMBLER).toContain(seg);
+    for (const seg of ["s1_rules=", "visit=", "fn_check=", "fixture=", "proof="]) expect(ASSEMBLER).toContain(seg);
     expect(ASSEMBLER).not.toMatch(/\b(curl|psql|supabase|apply_migration)\b.*\b(http|db push)\b/);
   });
 });
@@ -117,9 +116,9 @@ describe("walkthrough visit migration: the live batch is ASCII only", () => {
     expect(read("supabase/tests/visit/assemble_live_batch.sh")).toContain("backslash-u");
   });
 
-  it("the assembler folds core and S1 with ascii_fold.py and refuses a batch with any non-ASCII byte", () => {
+  it("the assembler folds S1 with ascii_fold.py and refuses a batch with any non-ASCII byte", () => {
     const a = read("supabase/tests/visit/assemble_live_batch.sh");
-    expect(a).toMatch(/ascii_fold\.py" fold "\$W\/core_raw\.sql" "\$W\/core\.sql"/);
+    expect(a).not.toContain("core_raw");
     expect(a).toMatch(/ascii_fold\.py" fold "\$W\/s1_rules_raw\.sql" "\$W\/s1_rules\.sql"/);
     expect(a).toMatch(/grep -q -P '\[\^\\x00-\\x7F\]' "\$OUT"/);
   });

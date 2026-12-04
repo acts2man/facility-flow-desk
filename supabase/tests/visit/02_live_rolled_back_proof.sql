@@ -2,8 +2,8 @@
 -- is made by the build session). It is a smaller twin of 01_proof.sql, for the real database.
 --
 -- HOW IT RUNS: this file is pure SQL, with no psql command and no transaction statement, so it can be embedded in a batch.
---   * LIVE: supabase/tests/visit/assemble_live_batch.sh builds ONE batch (integrity guard, then Slice 1 core, S1 rules, the visit
---     migration, 04_live_fixture.sql, this file). The batch always ends in RAISE EXCEPTION, so the migration, the fixture rows and
+--   * LIVE: supabase/tests/visit/assemble_live_batch.sh builds ONE batch (integrity guard, then S1 rules, the visit
+--     migration, 04_live_fixture.sql, this file; Slice 1 core is applied on live so it is not replayed). The batch always ends in RAISE EXCEPTION, so the migration, the fixture rows and
 --     every check roll back together; nothing persists. It never calls apply_migration and never commits (CLAUDE.md section 0A).
 --   * THROWAWAY CLUSTER: scripts/verify-walkthrough-visit-sql.sh wraps this file in BEGIN ... ROLLBACK.
 --   It was NOT run on live by the build session: it waits for the owner's written go.
@@ -81,6 +81,25 @@ create function proof_t.dep(p_w uuid, p_ts timestamptz) returns void language sq
 create function proof_t.v(p_w uuid) returns public.walkthrough_visit language sql volatile as $$ select * from public.walkthrough_visit where walkthrough_id = p_w $$;
 create function proof_t.us(p_n bigint) returns interval language sql immutable as $$ select (p_n / 1000000) * interval '1 second' + (p_n % 1000000) * interval '1 microsecond' $$;
 
+create table proof_t.seat (role text primary key, uid uuid not null);
+create table proof_t.cnt (k text primary key, n bigint not null);
+create function proof_t.try(p_uid uuid, p_sql text, p_role text default 'authenticated') returns text language plpgsql as $$
+declare v text; st text;
+begin
+  perform set_config('request.jwt.claim.sub', coalesce(p_uid::text, ''), true);
+  perform set_config('request.jwt.claims', json_build_object('sub', p_uid, 'role', p_role)::text, true);
+  execute format('set local role %I', p_role);
+  begin
+    execute p_sql into v;
+    execute 'reset role';
+    return 'ok:' || coalesce(v, '');
+  exception when others then
+    get stacked diagnostics st = returned_sqlstate;
+    execute 'reset role';
+    return 'err:' || st;
+  end;
+end $$;
+
 -- -- setup: one real overseer with a real active main home --------------------------------------------------------
 insert into proof_t.pick (uid, email, fac, n_homes)
 select up.id, up.email,
@@ -102,6 +121,9 @@ end $$;
 select proof_t.rule('page_open.visit_guide', '"true"'::jsonb);
 select proof_t.rule('visit_grace_minutes', '5'::jsonb);
 insert into public.overseer_practice_access (user_id) select uid from proof_t.pick on conflict (user_id) do nothing;
+insert into proof_t.cnt select 'task', count(*) from public.task;
+insert into proof_t.cnt select 'system_alert', count(*) from public.system_alert;
+insert into proof_t.cnt select 'communication_thread', count(*) from public.communication_thread;
 
 -- -- 1. objects and locks -----------------------------------------------------------------------------------------
 do $$
@@ -256,6 +278,97 @@ begin
   perform proof_t.as_user(p.uid);
   r := proof_t.c(format('select public.visit_get(%L)', w));
   perform proof_t.ok('3 the owner reads her visit, with allowed_minutes, grace, enforce, server_now and minutes_so_far', (r->>'ok')::boolean and r->'visit' ?& array['allowed_minutes', 'grace_minutes', 'enforce', 'server_now', 'minutes_so_far', 'over', 'home_count']);
+end $$;
+
+-- -- 4. who can and cannot use it, as the real roles, and nothing else is created ------------------------------------
+do $$
+declare p record; s record; w uuid; v text; v_uid uuid; v_email text; others text[]; fn text; n int; before_row text; after_row text; bad text;
+  v_owner_calls text[];
+begin
+  select * into p from proof_t.pick;
+  -- seats: the borrowed owner, a second overseer (a borrowed role-less login; visit functions check ownership, not homes), the real leadership / accounting / home admin logins, and a caregiver
+  insert into proof_t.seat (role, uid) values ('home_overseer', p.uid);
+  for v_uid, v_email in
+    select up.id, up.email from public.user_profile up
+     where coalesce(up.is_active, false) and up.email is not null and up.role is distinct from 'admin' and up.id <> p.uid
+       and not exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email))
+     order by up.created_at, up.id limit 2
+  loop
+    n := coalesce(n, 0) + 1;
+    insert into public.functional_assignment (user_email, assigned_role) values (v_email, case n when 1 then 'home_overseer' else 'caregiver' end);
+    insert into proof_t.seat (role, uid) values (case n when 1 then 'overseer_other' else 'caregiver' end, v_uid);
+  end loop;
+  insert into proof_t.seat (role, uid)
+  select r.role, x.id
+    from (values ('compliance_manager'), ('home_director'), ('executive_director'), ('accounting_manager'), ('home_admin'), ('app_manager')) r(role)
+    cross join lateral (
+      select up.id from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+       where fa.assigned_role = r.role and coalesce(up.is_active, false) and up.email is not null and up.id <> p.uid
+         and not exists (select 1 from public.functional_assignment f2 where lower(f2.user_email) = lower(up.email) and f2.assigned_role = 'home_overseer')
+       order by (up.role = 'admin'), up.created_at, up.id limit 1) x;
+  perform proof_t.ok('4 seats found for the matrix: owner, other overseer, caregiver, team lead, home director, executive, accountant, home admin',
+    (select count(*) from proof_t.seat where role in ('home_overseer', 'overseer_other', 'caregiver', 'compliance_manager', 'home_director', 'executive_director', 'accounting_manager', 'home_admin')) = 8,
+    (select string_agg(role, ',') from proof_t.seat));
+
+  -- the three tables: no seat reads or writes them directly
+  for s in select * from proof_t.seat loop
+    perform proof_t.ok('4 ' || s.role || ': no direct read of walkthrough_visit / walkthrough_visit_step / overseer_visit_step, no direct write',
+      proof_t.try(s.uid, 'select count(*)::text from public.walkthrough_visit') = 'err:42501'
+      and proof_t.try(s.uid, 'select count(*)::text from public.walkthrough_visit_step') = 'err:42501'
+      and proof_t.try(s.uid, 'select count(*)::text from public.overseer_visit_step') = 'err:42501'
+      and proof_t.try(s.uid, 'update public.overseer_visit_step set title = title') = 'err:42501'
+      and proof_t.try(s.uid, 'delete from public.walkthrough_visit') = 'err:42501');
+  end loop;
+  perform proof_t.ok('4 anon: no direct read or write of the three tables',
+    proof_t.try(null, 'select count(*)::text from public.walkthrough_visit', 'anon') = 'err:42501'
+    and proof_t.try(null, 'select count(*)::text from public.walkthrough_visit_step', 'anon') = 'err:42501'
+    and proof_t.try(null, 'select count(*)::text from public.overseer_visit_step', 'anon') = 'err:42501');
+
+  -- the step list: overseers and the four leadership roles may read the five steps; accountant, home admin, caregiver, anon may not
+  for s in select * from proof_t.seat loop
+    v := proof_t.try(s.uid, 'select public.visit_steps_get()::text');
+    if s.role in ('home_overseer', 'overseer_other', 'compliance_manager', 'home_director', 'executive_director', 'app_manager') then
+      perform proof_t.ok('4 ' || s.role || ': may read the five visit steps', case when v like 'ok:%' then jsonb_array_length((substr(v, 4)::jsonb)->'steps') = 5 else false end, v);
+    else
+      perform proof_t.ok('4 ' || s.role || ': may NOT read the visit steps (42501)', v = 'err:42501', v);
+    end if;
+  end loop;
+  perform proof_t.ok('4 anon: may NOT read the visit steps', proof_t.try(null, 'select public.visit_steps_get()::text', 'anon') = 'err:42501');
+
+  -- one real visit owned by the borrowed overseer; nobody else can read or change it
+  w := proof_t.mk(proof_t.a0());
+  select md5(row(v.*)::text) into before_row from public.walkthrough_visit v where v.walkthrough_id = w;
+  perform proof_t.ok('4 the owner reads her own visit', proof_t.try(p.uid, format('select public.visit_get(%L)::text', w)) like 'ok:%');
+  v_owner_calls := array[
+    format('select public.visit_get(%L)::text', w),
+    format('select public.visit_step_mark(%L, 1, %L)::text', w, 'start'),
+    format('select public.visit_skip_arrival(%L, %L)::text', w, 'a reason that is long enough'),
+    format('select public.visit_skip_departure(%L, %L)::text', w, 'a reason that is long enough'),
+    format('select public.visit_set_location(%L, %L, %L, 38.5, -121.5, 9)::text', w, 'arrival', 'saved'),
+    format('select public.visit_set_over_reason(%L, %L, %L)::text', w, 'other', 'text')];
+  for s in select * from proof_t.seat where role <> 'home_overseer' loop
+    bad := null;
+    foreach fn in array v_owner_calls loop
+      if proof_t.try(s.uid, fn) is distinct from 'err:42501' then bad := coalesce(bad || ' | ', '') || left(fn, 40) || ' -> ' || proof_t.try(s.uid, fn); end if;
+    end loop;
+    perform proof_t.ok('4 ' || s.role || ': none of the six owner-only visit functions works on someone else''s visit (all 42501)', bad is null, bad);
+  end loop;
+  bad := null;
+  foreach fn in array v_owner_calls loop
+    if proof_t.try(null, fn, 'anon') is distinct from 'err:42501' then bad := coalesce(bad || ' | ', '') || left(fn, 40); end if;
+  end loop;
+  perform proof_t.ok('4 anon: none of the six owner-only visit functions works (all 42501)', bad is null, bad);
+  select md5(row(v.*)::text) into after_row from public.walkthrough_visit v where v.walkthrough_id = w;
+  perform proof_t.ok('4 after all those refusals the visit row is byte-for-byte unchanged', before_row = after_row);
+
+  -- no task, no alert, no message: the migration creates none, and the proof saw none appear
+  perform proof_t.ok('4 no task created', (select count(*) from public.task) = (select c.n from proof_t.cnt c where c.k = 'task'));
+  perform proof_t.ok('4 no system alert created', (select count(*) from public.system_alert) = (select c.n from proof_t.cnt c where c.k = 'system_alert'));
+  perform proof_t.ok('4 no communication thread created', (select count(*) from public.communication_thread) = (select c.n from proof_t.cnt c where c.k = 'communication_thread'));
+  perform proof_t.ok('4 none of the visit functions or triggers names a task, alert, message, payout or pay table',
+    not exists (select 1 from pg_proc p2 join pg_namespace n2 on n2.oid = p2.pronamespace
+                 where n2.nspname = 'public' and (p2.proname like 'visit\_%' or p2.proname like 'walkthrough\_visit\_%')
+                   and p2.prosrc ~* '(public\.)?(task|system_alert|communication_thread|communication_message|contractor_payment|check_register|timecard|pay_period|staff_payroll)\y'));
 end $$;
 
 -- -- report -------------------------------------------------------------------------------------------------------

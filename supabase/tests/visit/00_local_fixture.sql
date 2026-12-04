@@ -43,6 +43,7 @@ create table public.system_alert (id uuid primary key default gen_random_uuid(),
   assigned_role text, notify_roles text[], assigned_to_user_id text, facility_id uuid, triggered_at timestamptz, context_key text,
   title text, description text, source_entity_type text, source_entity_id text, resolved_at timestamptz, task_id uuid);
 create unique index system_alert_context_open on public.system_alert (context_key) where resolved_at is null;
+create table public.communication_thread (id uuid primary key default gen_random_uuid(), subject text);  -- stand-in so the proof can count threads
 
 -- The three helpers below are live's, read with pg_get_functiondef on 2026-12-03 (read-only). Core, S1 and visit CALL them and define none.
 -- effective_actor_uuid and is_role_admin are the bodies of their last committed migrations (same md5 as live). normalize_role has no committed

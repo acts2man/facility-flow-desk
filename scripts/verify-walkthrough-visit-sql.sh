@@ -26,7 +26,7 @@ T="$REPO/supabase/tests/visit"
 CORE="$(ls "$REPO"/supabase/migrations/*_overseer_portal_core.sql | head -1)"
 MIGRATION="${MIGRATION_FILE:-$(ls "$REPO"/supabase/migrations/*_walkthrough_visit.sql | head -1)}"
 # S1's rules migration is NOT committed on this branch: it is read from the commit that carries it.
-S1_RULES_COMMIT="b723fa15a366e5869e7dff1b6523dda08b84dbca"
+S1_RULES_COMMIT="baa1ca6ab51c4605312805bf5a2b851a4f0ec93b"
 S1_RULES_PATH="$(git -c safe.directory="$REPO" -C "$REPO" ls-tree -r --name-only "$S1_RULES_COMMIT" supabase/migrations | grep "_overseer_rules\.sql$" | head -1)"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55461}"
@@ -120,6 +120,7 @@ if [ -n "${GUARD_BUILD:-}" ]; then
   run -q -c 'create database live_sim' >/dev/null
   sim() { psql -h "$WORK/run" -p "$PORT" -U postgres -d live_sim "$@"; }
   sim -q -v ON_ERROR_STOP=1 -f "$T/00_local_fixture.sql" >/dev/null
+  sim -q -v ON_ERROR_STOP=1 -f "$CORE" >/dev/null   # Slice 1 is live now, so the simulated live database has it
   sim -q -v ON_ERROR_STOP=1 -f "$T/05_live_sim_seed.sql" >/dev/null
   BATCH="$WORK/live_batch.sql"
   bash "$T/assemble_live_batch.sh" "$BATCH" "$WORK/emit"
@@ -134,7 +135,7 @@ if [ -n "${GUARD_BUILD:-}" ]; then
   if echo "$OUT3" | grep -qE "^FAIL |MISMATCH|COMMIT BLOCKED|FIXTURE:|SETUP:"; then echo "live batch (simulated): FAILED"; exit 1; fi
   echo "$OUT3" | grep -qE "RESULT: [0-9]+ PASS, 0 FAIL" || { echo "live batch (simulated): no result line with 0 FAIL"; echo "$OUT3" | tail -20; exit 1; }
   AFTER="$(sim -qAt -c 'select (select count(*) from public.functional_assignment) || '"'"'/'"'"' || (select count(*) from public.user_facility_access) || '"'"'/'"'"' || (select count(*) from public.user_profile)')"
-  GONE="$(sim -qAt -c "select (to_regclass('public.walkthrough') is null and to_regclass('public.walkthrough_visit') is null and to_regclass('public.overseer_rule') is null and to_regnamespace('proof_t') is null)::text")"
+  GONE="$(sim -qAt -c "select (to_regclass('public.walkthrough') is not null and to_regclass('public.walkthrough_visit') is null and to_regclass('public.overseer_rule') is null and to_regnamespace('proof_t') is null)::text")"
   echo "   role rows / home rows / profiles before $BEFORE, after $AFTER; nothing of the batch left behind: $GONE"
   [ "$BEFORE" = "$AFTER" ] && [ "$GONE" = "true" ] || { echo "live batch (simulated): it did not roll back"; exit 1; }
 fi

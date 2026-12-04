@@ -20,3 +20,16 @@ insert into public.functional_assignment (user_email, assigned_role) values
 -- a login that already has a home row but no role row must be skipped by the fixture
 insert into public.user_facility_access (user_id, user_email, facility_id)
   values ('00000000-0000-0000-0000-0000000000c3', 'sim.staff1@example.test', '00000000-0000-0000-0000-0000000000b1');
+
+-- more role-less logins and one login per role the by-role section (4) of 02 tries (the batch borrows two role-less logins besides
+-- the overseer it borrows, and uses the real role holders for the rest)
+insert into public.user_profile (id, email, display_name, role, is_active, created_at) values
+  ('00000000-0000-0000-0000-0000000000d1', 'sim.staff3@example.test', 'Sim staff 3', 'staff', true, now() - interval '5 days'),
+  ('00000000-0000-0000-0000-0000000000d2', 'sim.staff4@example.test', 'Sim staff 4', 'staff', true, now() - interval '4 days'),
+  ('00000000-0000-0000-0000-0000000000d3', 'sim.lead@example.test',  'Sim team lead', 'user', true, now() - interval '20 days'),
+  ('00000000-0000-0000-0000-0000000000d4', 'sim.hd@example.test',    'Sim home director', 'user', true, now() - interval '19 days'),
+  ('00000000-0000-0000-0000-0000000000d5', 'sim.acct@example.test',  'Sim accountant', 'user', true, now() - interval '18 days'),
+  ('00000000-0000-0000-0000-0000000000d6', 'sim.homeadmin@example.test', 'Sim home admin', 'user', true, now() - interval '17 days');
+insert into public.functional_assignment (user_email, assigned_role) values
+  ('sim.lead@example.test', 'compliance_manager'), ('sim.hd@example.test', 'home_director'),
+  ('sim.acct@example.test', 'accounting_manager'), ('sim.homeadmin@example.test', 'home_admin');

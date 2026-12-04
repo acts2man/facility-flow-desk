@@ -1,6 +1,6 @@
 -- Local proof for the walkthrough_visit migration (the stamp lives only in its file name). Run ONLY by scripts/verify-walkthrough-visit-sql.sh on a throwaway
 -- PostgreSQL cluster, after: 00_local_fixture.sql -> the real Slice 1 core migration -> the real S1 rules migration
--- (read with `git show b723fa15a366e5869e7dff1b6523dda08b84dbca:<the *_overseer_rules.sql file under supabase/migrations>`;
+-- (read with `git show baa1ca6ab51c4605312805bf5a2b851a4f0ec93b:<the *_overseer_rules.sql file under supabase/migrations>`;
 -- no copy is committed) -> the visit migration (applied twice).
 --
 -- One transaction that always ends in RAISE EXCEPTION; the exception text is the report. Every function call goes through
