@@ -27,7 +27,9 @@ shift date, shift end). Nobody past due: no task, and her earlier open task of t
 - **One per overseer per day:** `source_entity_id = md5('past_due_timesheets:' || overseer_id || ':' || Pacific date)::uuid`, partial unique index on `(source_entity_id, assigned_to)`. A second run is a no-op (`skipped: already created`).
 - **A new day replaces the old one:** an earlier open task of this type is closed as replaced, so yesterday's list never stacks under today's.
 - **Privacy:** names appear only in `task.description`. The title ("Past-due time reports at your homes (N)"), the acceptance text and the `task_event` text are generic. **No `system_alert` is written** (every signed-in login can read that table, and the 15:50 UTC digest emails any alert with a `task_id`). No hours, pay, phone or email address.
-- **Due date is today.** A Friday task therefore shows overdue over the weekend; holidays are not skipped. (Owner decision pending.)
+- **Due the next work day (owner decision 2026-12-05):** Monday-Thursday the next day, **Friday's task is due Monday**. One small function holds it: `public.past_due_task_due_date(date)` (not callable by anyone signed in). **Weekday holidays are not skipped** (the job only runs Monday-Friday).
+- **Each morning's task replaces yesterday's (owner decision 2026-12-05):** yesterday's open task closes as "replaced" (status cancelled, a `superseded` event), and if nobody is past due no task is made and her open one is closed.
+- **The rule is the database's** (`pay_period_outstanding_shifts`); it is not changed to match the screen's differences.
 
 ## The 15:00 UTC reminder sweep (answer: yes, it WOULD email)
 
@@ -66,7 +68,11 @@ Found by running the screen's real `isChaseable` over the same rows (`pastDueScr
 - **Screen only:** a time report for the same caregiver and day at **another home** (the database counts the shift as covered); a shift with no caregiver (the screen lists "(unassigned)", the database skips it).
 - Period selection (locked periods) and `<` vs `<=` at the shift-end boundary also differ; the live comparison reports every difference on real data.
 
-## Live proof, 2026-12-04 (rolled back; nothing persisted)
+## Live proof, 2026-12-04 (rolled back; nothing persisted) - covers the FIRST version of the migration
+
+> The due date changed afterwards (owner decision 2026-12-05: next work day, `past_due_task_due_date()`). The batch for the **current** migration is a different batch with sha256
+> `a2b361d447fb551caa42e842646d4bd44bb75721c2148a37dc4f672aaeea458b` (`assemble_live_proof.sh`); it has been rehearsed on the throwaway cluster but **not yet run on live**. The record below is for the earlier version.
+
 
 Batch sha256 `7aedbd6f613b80e709db401e9f32c5b6690a7c37616bfb5acd1b824f35281873` (`assemble_live_proof.sh`). **42 pass, 0 fail.** Ledger max read `20261203182100` (stamp is later).
 Per overseer the dry run equalled the direct `pay_period_outstanding_shifts` rows at her homes: 2 / 1 / 1 / 0, plus 1 for the test login (flag not set yet; it shares a home with the first overseer).

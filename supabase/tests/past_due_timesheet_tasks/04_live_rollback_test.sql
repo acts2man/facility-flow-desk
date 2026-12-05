@@ -28,6 +28,7 @@ begin
     and to_regprocedure('public.overseer_lock_applies()') is not null);
   perform pg_temp.say('A3 the generator, its index and its cron job do not exist yet',
     to_regprocedure('public.generate_past_due_timesheet_tasks(boolean,date,timestamptz)') is null
+    and to_regprocedure('public.past_due_task_due_date(date)') is null
     and not exists (select 1 from pg_indexes where indexname = 'uq_task_past_due_timesheets_once')
     and not v_cj);
   perform pg_temp.say('A4 no task of the new type exists', not exists (select 1 from public.task where task_type = 'past_due_timesheets'));
@@ -84,6 +85,15 @@ begin
     and not has_function_privilege('authenticated', 'public.generate_past_due_timesheet_tasks(boolean,date,timestamptz)', 'execute')
     and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                      where p.oid = 'public.generate_past_due_timesheet_tasks(boolean,date,timestamptz)'::regprocedure and a.grantee = 0));
+  perform pg_temp.say('B1c the due date is the next work day (Fri -> Mon, Sat -> Mon, Sun -> Mon, holidays not skipped) and its function is not callable by anon / authenticated',
+    public.past_due_task_due_date(date '2026-12-07') = date '2026-12-08'
+    and public.past_due_task_due_date(date '2026-12-10') = date '2026-12-11'
+    and public.past_due_task_due_date(date '2026-12-11') = date '2026-12-14'
+    and public.past_due_task_due_date(date '2026-12-12') = date '2026-12-14'
+    and public.past_due_task_due_date(date '2026-12-13') = date '2026-12-14'
+    and public.past_due_task_due_date(date '2026-12-31') = date '2027-01-01'
+    and not has_function_privilege('anon', 'public.past_due_task_due_date(date)', 'execute')
+    and not has_function_privilege('authenticated', 'public.past_due_task_due_date(date)', 'execute'));
   perform pg_temp.say('B2 the partial unique index exists',
     exists (select 1 from pg_indexes where indexname = 'uq_task_past_due_timesheets_once'
               and indexdef ilike '%unique%' and indexdef ilike '%source_entity_id%assigned_to%' and indexdef ilike '%past_due_timesheets%'));
@@ -163,7 +173,7 @@ begin
   perform pg_temp.say('B8c every new task has the agreed shape',
     not exists (select 1 from public.task t where t.task_type = 'past_due_timesheets'
                   and not (t.status = 'pending' and t.source = 'auto' and t.priority = 'normal' and t.reviewer_id is null
-                           and t.due_date = (now() at time zone 'America/Los_Angeles')::date
+                           and t.due_date = public.past_due_task_due_date((now() at time zone 'America/Los_Angeles')::date)
                            and t.title like 'Past-due time reports at your homes (%)' and t.source_entity_type = 'past_due_timesheets'
                            and t.assigned_to is not null and t.assigned_by is not null)));
   -- privacy: no caregiver name outside the description; nothing but name / home / date / shift end inside it

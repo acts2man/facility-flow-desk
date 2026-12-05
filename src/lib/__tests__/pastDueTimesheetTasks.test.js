@@ -51,6 +51,18 @@ describe('migration: reuse, privacy, safety', () => {
     expect(CODE).toMatch(/not coalesce\(up\.exclude_from_task_assignment, false\)/);
   });
 
+  it('due date: the next work day, from ONE small function the generator calls', () => {
+    expect(CODE).toMatch(/create or replace function public\.past_due_task_due_date\(p_date date\)/);
+    expect(CODE).toMatch(/when 5 then 3\s+-- Friday -> Monday/);
+    expect(CODE).toMatch(/when 6 then 2\s+-- Saturday -> Monday/);
+    expect(CODE).toMatch(/revoke all on function public\.past_due_task_due_date\(date\) from public, anon, authenticated;/);
+    const insertTask = CODE.slice(CODE.indexOf('insert into public.task ('), CODE.indexOf('on conflict do nothing'));
+    expect(insertTask).toMatch(/public\.past_due_task_due_date\(v_today\), 'normal'/);
+    expect(insertTask).not.toMatch(/\bv_today, 'normal'/); // never due the same day
+    // no holiday table is read: weekday holidays are deliberately not skipped
+    expect(CODE.replace(/--[^\n]*/g, '')).not.toMatch(/\bholidays?\b/i);
+  });
+
   it('one task per overseer per day: key, partial unique index, and a safe re-run', () => {
     expect(CODE).toMatch(/md5\('past_due_timesheets:' \|\| r\.id::text \|\| ':' \|\| v_today::text\)::uuid/);
     expect(CODE).toMatch(/create unique index if not exists uq_task_past_due_timesheets_once\s+on public\.task \(source_entity_id, assigned_to\)\s+where task_type = 'past_due_timesheets'/);

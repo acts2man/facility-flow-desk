@@ -22,6 +22,10 @@
 -- ONE TASK PER OVERSEER PER DAY: task_type 'past_due_timesheets', source_entity_id = md5('past_due_timesheets:' || overseer_id || ':' ||
 --   Pacific date)::uuid, partial unique index on (source_entity_id, assigned_to). A second run the same day creates nothing.
 --
+-- DUE DATE (owner decision 2026-12-05): the NEXT WORK DAY after the day the task is made. Monday-Thursday -> the next day, Friday -> Monday.
+--   (Saturday / Sunday, which only a hand run can reach, -> Monday.) Weekday holidays are NOT skipped (the job only runs Monday-Friday).
+--   One small function holds the rule: public.past_due_task_due_date(date).
+--
 -- WHEN NOBODY IS PAST DUE: nothing is created and her earlier open task of this type is closed (status 'cancelled', a task_event row).
 -- WHEN SOMEONE IS: today's task is created and her earlier open tasks of this type are closed as replaced, so yesterday's stale list
 --   never stacks under today's.
@@ -54,6 +58,23 @@
 create unique index if not exists uq_task_past_due_timesheets_once
   on public.task (source_entity_id, assigned_to)
   where task_type = 'past_due_timesheets';
+
+-- ── 1b. the due date: the next work day ─────────────────────────────────────
+-- Monday-Thursday -> the next day; Friday -> Monday; Saturday -> Monday (+2); Sunday -> Monday (+1). Holidays are not skipped.
+create or replace function public.past_due_task_due_date(p_date date)
+returns date
+language sql
+immutable
+set search_path = public, pg_temp
+as $$
+  select p_date + case extract(dow from p_date)::int
+                    when 5 then 3   -- Friday -> Monday
+                    when 6 then 2   -- Saturday -> Monday
+                    else 1          -- Sunday -> Monday, Monday..Thursday -> next day
+                  end
+$$;
+
+revoke all on function public.past_due_task_due_date(date) from public, anon, authenticated;
 
 -- ── 2. the generator ────────────────────────────────────────────────────────
 create or replace function public.generate_past_due_timesheet_tasks(
@@ -253,7 +274,7 @@ begin
                                last_activity_at)
       values (v_title, v_desc,
               'Each caregiver listed has turned in a time report, or you have told the office why one is not owed.',
-              v_today, 'normal', 'auto', 'past_due_timesheets',
+              public.past_due_task_due_date(v_today), 'normal', 'auto', 'past_due_timesheets',
               r.id, v_by, null, 'pending', 'past_due_timesheets', v_key, now())
       on conflict do nothing
       returning id into v_task;

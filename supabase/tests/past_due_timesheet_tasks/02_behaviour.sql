@@ -1,6 +1,10 @@
 -- Behaviour proof for 20261204017000_past_due_timesheet_tasks, on the throwaway cluster, over 01_fixture.sql.
 -- Every check prints one line: "PASS <name>" or "FAIL <name> <detail>". The wrapper script fails on any FAIL line.
 create temp table chk (n serial, name text, ok boolean, detail text);
+-- The expected due date, written out independently of the helper: next work day (Fri -> Mon, Sat -> Mon, Sun -> Mon).
+create or replace function pg_temp.exp_due(p_d date) returns date language sql as $$
+  select p_d + (case extract(dow from p_d)::int when 5 then 3 when 6 then 2 else 1 end)
+$$;
 create or replace function pg_temp.say(p_name text, p_ok boolean, p_detail text default null) returns void language sql as $$
   insert into chk (name, ok, detail) values (p_name, coalesce(p_ok, false), p_detail)
 $$;
@@ -119,10 +123,10 @@ begin
   perform pg_temp.say('no outbound message written (tripwire)', (select hits from public.tripwire where name = 'communication_message') = 0);
 
   -- the shape of each task
-  perform pg_temp.say('task fields: type, source, status, due today, key, creator by role, no reviewer',
+  perform pg_temp.say('task fields: type, source, status, due the next work day, key, creator by role, no reviewer',
     not exists (select 1 from public.task t
                  where t.task_type = 'past_due_timesheets'
-                   and not (t.source = 'auto' and t.status = 'pending' and t.due_date = public.t_today()
+                   and not (t.source = 'auto' and t.status = 'pending' and t.due_date = pg_temp.exp_due(public.t_today())
                             and t.priority = 'normal' and t.source_entity_type = 'past_due_timesheets'
                             and t.source_entity_id = md5('past_due_timesheets:' || t.assigned_to::text || ':' || public.t_today()::text)::uuid
                             and t.assigned_by = 'a0000000-0000-0000-0000-000000000001' and t.reviewer_id is null)));
@@ -196,12 +200,12 @@ begin
   perform pg_temp.say('Kristine: yesterday''s task closed as replaced, today''s open',
     (select status from public.task where assigned_to = v_k and task_type = 'past_due_timesheets' and due_date = public.t_today() - 1) = 'cancelled'
     and (select review_note from public.task where assigned_to = v_k and task_type = 'past_due_timesheets' and due_date = public.t_today() - 1) = 'Replaced by today''s list.'
-    and (select count(*) from public.task where assigned_to = v_k and task_type = 'past_due_timesheets' and status = 'pending' and due_date = public.t_today()) = 1);
+    and (select count(*) from public.task where assigned_to = v_k and task_type = 'past_due_timesheets' and status = 'pending' and due_date = pg_temp.exp_due(public.t_today())) = 1);
   perform pg_temp.say('Lyenna and Nora: earlier task closed, nothing new created',
     (select count(*) from public.task where assigned_to in (v_l, v_n) and task_type = 'past_due_timesheets' and status = 'cancelled'
         and review_note = 'Nothing is past due at your homes any more.') = 2
     and (select count(*) from public.task where assigned_to in (v_l, v_n) and task_type = 'past_due_timesheets' and status in ('pending','rework','submitted')) = 0
-    and (select count(*) from public.task where assigned_to in (v_l, v_n) and task_type = 'past_due_timesheets' and due_date = public.t_today()) = 0);
+    and (select count(*) from public.task where assigned_to in (v_l, v_n) and task_type = 'past_due_timesheets' and status = 'pending') = 0);
   perform pg_temp.say('at most one OPEN task per overseer after replacement',
     not exists (select 1 from public.task where task_type = 'past_due_timesheets' and status in ('pending','rework','submitted') group by assigned_to having count(*) > 1));
   perform pg_temp.say('a "superseded" event is written for each closed task',
@@ -216,7 +220,7 @@ begin
   perform * from public.generate_past_due_timesheet_tasks(false);
   perform pg_temp.say('everyone caught up: her open task closes, no new one',
     (select count(*) from public.task where assigned_to = v_d and task_type = 'past_due_timesheets' and status in ('pending','rework','submitted')) = 0
-    and (select status from public.task where assigned_to = v_d and task_type = 'past_due_timesheets' and due_date = public.t_today()) = 'cancelled');
+    and (select status from public.task where assigned_to = v_d and task_type = 'past_due_timesheets' and due_date = pg_temp.exp_due(public.t_today())) = 'cancelled');
   delete from public.timecard where schedule_assignment_id = 'd0000000-0000-0000-0000-000000000005';
 end $$;
 
@@ -293,6 +297,37 @@ begin
   end;
   perform pg_temp.say('the cap test ran to its rollback', v_err = 'rollback_cap_test', v_err);
   perform pg_temp.say('a long list stops at 60 lines and says how many more', v_lines = 60 and v_more, 'lines=' || v_lines);
+end $$;
+
+-- ── 11. the due date is the next work day, for every day of the week ────────
+do $$
+declare r record; bad text := '';
+begin
+  for r in select * from (values
+      (date '2026-12-07', date '2026-12-08', 'Mon -> Tue'),
+      (date '2026-12-08', date '2026-12-09', 'Tue -> Wed'),
+      (date '2026-12-09', date '2026-12-10', 'Wed -> Thu'),
+      (date '2026-12-10', date '2026-12-11', 'Thu -> Fri'),
+      (date '2026-12-11', date '2026-12-14', 'Fri -> Mon'),
+      (date '2026-12-12', date '2026-12-14', 'Sat -> Mon'),
+      (date '2026-12-13', date '2026-12-14', 'Sun -> Mon'),
+      (date '2026-10-30', date '2026-11-02', 'Fri -> Mon across a month end'),
+      (date '2026-12-31', date '2027-01-01', 'Thu -> Fri across a year end; a holiday is NOT skipped'),
+      (date '2027-01-01', date '2027-01-04', 'Fri -> Mon across a year start')) v(d, want, label) loop
+    if public.past_due_task_due_date(r.d) is distinct from r.want then
+      bad := bad || r.label || ' got ' || coalesce(public.past_due_task_due_date(r.d)::text, 'null') || '; ';
+    end if;
+  end loop;
+  perform pg_temp.say('due date = next work day (Fri -> Mon), month/year ends, holidays not skipped', bad = '', bad);
+  perform pg_temp.say('the due-date helper is not callable by anon, authenticated or PUBLIC',
+    not has_function_privilege('anon', 'public.past_due_task_due_date(date)', 'execute')
+    and not has_function_privilege('authenticated', 'public.past_due_task_due_date(date)', 'execute')
+    and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                     where p.oid = 'public.past_due_task_due_date(date)'::regprocedure and a.grantee = 0));
+  -- the tasks the generator wrote are due exactly where the helper says (today's key, so a task made today)
+  perform pg_temp.say('a task made today is due public.past_due_task_due_date(today), and never today itself',
+    not exists (select 1 from public.task t where t.task_type = 'past_due_timesheets' and t.status = 'pending'
+                  and (t.due_date is distinct from public.past_due_task_due_date(public.t_today()) or t.due_date <= public.t_today())));
 end $$;
 
 -- ── 10. the cron command's hour guard really skips the call ─────────────────

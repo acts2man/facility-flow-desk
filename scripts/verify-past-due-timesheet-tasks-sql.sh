@@ -68,8 +68,8 @@ if [ -n "${LIVE_PROOF_SELFTEST:-}" ]; then
   if [ -n "$OTHER" ]; then echo "LIVE PROOF REHEARSAL FAILED:" >&2; printf '%s\n' "$OTHER" >&2; exit 1; fi
   printf '%s\n' "$RAW" | grep -qE '^SUMMARY: [0-9]* pass, [01] fail' || { echo "no clean SUMMARY" >&2; exit 1; }
   # and it must have persisted nothing
-  LEFT="$(run -t -A -c "select (select count(*) from public.task where task_type='past_due_timesheets') || '/' || (to_regprocedure('public.generate_past_due_timesheet_tasks(boolean,date,timestamptz)') is not null)::text || '/' || exists(select 1 from pg_indexes where indexname='uq_task_past_due_timesheets_once')::text")"
-  [ "$LEFT" = "0/false/false" ] || { echo "the batch left something behind: $LEFT" >&2; exit 1; }
+  LEFT="$(run -t -A -c "select (select count(*) from public.task where task_type='past_due_timesheets') || '/' || (to_regprocedure('public.generate_past_due_timesheet_tasks(boolean,date,timestamptz)') is not null)::text || '/' || exists(select 1 from pg_indexes where indexname='uq_task_past_due_timesheets_once')::text || '/' || (to_regprocedure('public.past_due_task_due_date(date)') is not null)::text")"
+  [ "$LEFT" = "0/false/false/false" ] || { echo "the batch left something behind: $LEFT" >&2; exit 1; }
   echo "OK (rehearsal; nothing persisted: $LEFT)"
   exit 0
 fi
