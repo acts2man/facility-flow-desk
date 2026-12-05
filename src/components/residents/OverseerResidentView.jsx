@@ -26,6 +26,7 @@ import OverseerDocumentsTab from "@/components/overseer/resident/OverseerDocumen
 import OverseerContactsTab from "@/components/overseer/resident/OverseerContactsTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
+import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
   overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
@@ -179,6 +180,8 @@ export default function OverseerResidentView() {
       <button onClick={() => navigate(-1)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
+      {/* The same banner the staff page shows for an active hold (reason, how long, payer name). No onViewHistory: she has no hold history list. */}
+      <ActiveHoldBanner holdEvent={activeHoldEvent} />
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <Badge variant="outline" className="capitalize">{resident.status}</Badge>
         <div className="ml-auto flex gap-2">
