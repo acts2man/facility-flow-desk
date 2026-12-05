@@ -7,7 +7,7 @@ set -euo pipefail
 d="$(cd "$(dirname "$0")" && pwd)"
 m="${MIGRATION_FILE:-$d/../../migrations/20261204018000_birthday_heads_up_overseers.sql}"
 out="${1:-/tmp/birthday_heads_up_live_proof.sql}"
-{ cat "$d/10_live_before.sql"; echo; cat "$m"; echo; cat "$d/11_live_checks.sql"; } > "$out"
+{ echo "begin;"; cat "$d/10_live_before.sql"; echo; cat "$m"; echo; cat "$d/11_live_checks.sql"; } > "$out"
 echo "wrote $out"
 echo "migration sha256: $(sha256sum "$m" | cut -d' ' -f1)"
 echo "batch     sha256: $(sha256sum "$out" | cut -d' ' -f1)"
