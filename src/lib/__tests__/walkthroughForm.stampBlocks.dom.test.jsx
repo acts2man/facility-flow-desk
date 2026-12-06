@@ -17,6 +17,9 @@ import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
+window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 // The two Slice 1 stamp functions are reached through stampApi's own supabase.rpc (the seam), so they are stood in for here by api.stampArrival /
 // api.stampDeparture behind the mocked rpc. api.visitGet is what the guided form reads on resume.
@@ -47,6 +50,8 @@ import { STAMP_PHOTO_NOTE } from "@/lib/stampLogic";
 const FIXTURE = path.resolve(process.cwd(), "src/lib/__tests__/fixtures/walkthroughStampBaseline.json");
 
 let root, host;
+// Main's form shows "Saved on this phone <clock time>"; the time is masked so the byte comparison does not depend on when the test runs.
+const html = () => host.innerHTML.replace(/(Saved on this phone )[^<]*/g, "$1<TIME>");
 async function mount(props = {}) {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -91,21 +96,21 @@ async function walk(props = {}) {
   const out = {};
   await mount(props);
   await click("Start");
-  out.arrival_step = host.innerHTML;
+  out.arrival_step = html();
   await takePhoto();
-  out.arrival_photo_taken = host.innerHTML;
+  out.arrival_photo_taken = html();
   api.stampArrival.mockImplementationOnce(async () => ({ ok: false, error: "The arrival photo is missing or not valid." }));
   await click("Record arrival");
-  out.arrival_refused = host.innerHTML;
+  out.arrival_refused = html();
   await click("Record arrival");
-  out.arrival_recorded = host.innerHTML;
+  out.arrival_recorded = html();
   await click("Continue");
   await click("Continue to departure");
-  out.departure_step = host.innerHTML;
+  out.departure_step = html();
   await takePhoto();
-  out.departure_photo_taken = host.innerHTML;
+  out.departure_photo_taken = html();
   await click("Record departure");
-  out.departure_recorded = host.innerHTML;
+  out.departure_recorded = html();
   return out;
 }
 

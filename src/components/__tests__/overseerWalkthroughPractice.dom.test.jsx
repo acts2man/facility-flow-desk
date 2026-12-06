@@ -7,6 +7,9 @@ import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
+window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 const ITEMS = [{ id: "i-plain", code: "P01", section: "physical_plant", section_label: "Physical plant", sort: 1, label: "Plain item", per_resident: false, photo_requirement: "optional" }];
 vi.mock("@/lib/overseerPortalApi", () => ({
@@ -22,7 +25,8 @@ vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loadin
 vi.mock("@/components/overseer/PhotoCapture", () => ({ default: () => null }));
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
-import { draftKey } from "@/lib/overseerWalkthroughLogic";
+import { draftKey, walkthroughDraftId, weekStartOf } from "@/lib/overseerWalkthroughLogic";
+import { todayLA } from "@/lib/dateLA";
 
 let host; let root;
 const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
@@ -54,7 +58,9 @@ describe("Practice stores nothing on the phone", () => {
   });
   it("a real walkthrough (not Practice) still keeps its draft", async () => {
     await mountAndAnswer({ isPractice: false });
-    const saved = JSON.parse(window.localStorage.getItem(draftKey("ck-practice")));
+    // Main keeps one draft per person + home + week (not per request key), so that is where it is looked for.
+    const key = draftKey(walkthroughDraftId({ userId: "user-test-1", facilityId: "f1", isPractice: false, weekStart: weekStartOf(todayLA()) }));
+    const saved = JSON.parse(window.localStorage.getItem(key));
     expect(saved.answers["i-plain"].status).toBe("met");
   });
 });

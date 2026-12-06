@@ -10,6 +10,9 @@ import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
+window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 const ITEMS = [{ id: "i-plain", code: "P01", section: "physical_plant", section_label: "Physical plant", sort: 1, label: "Plain item", per_resident: false, photo_requirement: "optional" }];
 const api = vi.hoisted(() => ({ arrivalAt: "2026-12-07T16:00:00Z", departureAt: null, submit: null, save: null }));
@@ -37,7 +40,8 @@ vi.mock("@/components/overseer/StampPanel", () => ({
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
 import { PINNED_BAR_HEIGHT_PX } from "@/components/overseer/PinnedActionBar";
-import { draftKey } from "@/lib/overseerWalkthroughLogic";
+import { draftKey, walkthroughDraftId, weekStartOf } from "@/lib/overseerWalkthroughLogic";
+import { todayLA } from "@/lib/dateLA";
 
 let host; let root; let onDone;
 const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
@@ -154,38 +158,41 @@ describe("item photo button", () => {
   });
 });
 
-// A reopened draft: the screen shows the saved answers again, and they must also be queued to go to the server.
+// A reopened draft: the screen shows the saved answers again, and they must also be sent to the server.
+// After the rebase onto main the draft is main's record: one per person + home + week, carrying the request key and the walkthrough id, so
+// the screen reopens the walkthrough by itself and sends the restored answers straight away (main's rule), instead of waiting for the next save.
 describe("a restored draft is sent (WalkthroughForm)", () => {
-  const draft = () => window.localStorage.setItem(draftKey("ck-phone"), JSON.stringify({ answers: { "i-plain": { item_id: "i-plain", status: "needs_attention", note: "leak under sink", urgent: false, photo_paths: [] } } }));
+  const draftId = (isPractice = false) => walkthroughDraftId({ userId: "user-test-1", facilityId: "f1", isPractice, weekStart: weekStartOf(todayLA()) });
+  const draft = () => window.localStorage.setItem(draftKey(draftId()), JSON.stringify({
+    v: 1, clientKey: "ck-phone", wtId: "wt-1", date: todayLA(), facilityId: "f1", isPractice: false,
+    answers: { "i-plain": { item_id: "i-plain", status: "needs_attention", note: "leak under sink", urgent: false, photo_paths: [] } },
+  }));
   const sentItems = () => api.save.mock.calls.flatMap((c) => c[1]).map((a) => [a.item_id, a.status, a.note]);
 
-  it("a draft whose save never reached the server is sent when she stamps departure (the stamp asks the form to save first)", async () => {
+  it("a draft whose save never reached the server is sent when the walkthrough reopens, and shown again", async () => {
     draft();
-    await mount(); await click(button("Start"));
+    await mount(); // no Start press: the saved walkthrough reopens by itself
     expect(button("Needs attention", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("true"); // shown again
-    expect(api.save).not.toHaveBeenCalled(); // nothing changed yet, nothing sent yet
+    expect(sentItems()).toEqual([["i-plain", "needs_attention", "leak under sink"]]);
     await click(button("Continue to departure"));
-    await click(button("Record departure"));
+    await click(button("Record departure")); // the stamp asks the form to save first; nothing is left to send
     expect(sentItems()).toEqual([["i-plain", "needs_attention", "leak under sink"]]);
   });
 
-  it("a restored draft is sent at submit when nothing else flushed first (a walkthrough resumed after its departure stamp)", async () => {
+  it("a restored draft is sent before submit (a walkthrough resumed after its departure stamp)", async () => {
     draft();
     api.departureAt = "2026-12-07T18:00:00Z";
-    await mount(); await click(button("Start"));
-    await click(button("Continue to departure"));
-    await click(button("Review"));
-    expect(api.save).not.toHaveBeenCalled();
+    await mount();
     await click(button("Submit"));
     expect(sentItems()).toEqual([["i-plain", "needs_attention", "leak under sink"]]);
     expect(api.save.mock.invocationCallOrder[0]).toBeLessThan(api.submit.mock.invocationCallOrder[0]); // saved first, then submitted
   });
 
-  it("if that save fails at submit, the walkthrough is NOT submitted", async () => {
+  it("if the save keeps failing, the walkthrough is NOT submitted", async () => {
     draft();
     api.departureAt = "2026-12-07T18:00:00Z";
     api.save = vi.fn(async () => ({ ok: false }));
-    await mount(); await click(button("Start")); await click(button("Continue to departure")); await click(button("Review"));
+    await mount();
     await click(button("Submit"));
     expect(api.submit).not.toHaveBeenCalled();
     expect(text(document.body)).toContain("could not be saved yet");
@@ -193,12 +200,13 @@ describe("a restored draft is sent (WalkthroughForm)", () => {
 
   it("Practice: the draft is not restored and nothing is sent (the form also leaves the draft alone)", async () => {
     draft();
-    const before = window.localStorage.getItem(draftKey("ck-phone"));
+    const before = window.localStorage.getItem(draftKey(draftId()));
     await mount({ isPractice: true }); await click(button("Start"));
     expect(button("Needs attention", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("false");
     await click(button("Continue to departure"));
     await click(button("Record departure"));
     expect(api.save).not.toHaveBeenCalled();
-    expect(window.localStorage.getItem(draftKey("ck-phone"))).toBe(before);
+    expect(window.localStorage.getItem(draftKey(draftId()))).toBe(before);
+    expect(window.localStorage.getItem(draftKey(draftId(true)))).toBeNull(); // and Practice wrote none of its own
   });
 });
