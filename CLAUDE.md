@@ -524,6 +524,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **No policy text is inserted by the migration** (only the two allow-list ids). The owner loads policies by hand: `insert into security_policy (slug, title, body, effective_date, owner_name, visibility)`; say `visibility` explicitly. Added beyond the first column list: `security_policy.change_note` and `visibility` on both tables.
 > - **PDF:** `src/lib/securityPolicyPdf.js`, browser-side jsPDF (already a dependency, same approach as `schedulePdf.js` / `payoutStatementPdf.js`). The pay-period timesheet PDF itself is a Deno edge function (`render-timesheet-pdf`) the browser cannot import, and a new edge function would be deployed by hand outside the merge flow, so it was not reused directly. An old version's PDF prints the policy's CURRENT owner (the version table has no owner column).
 
+### Past-due time-report tasks for overseers
+
+> **Added 2026-12-04 (draft; pending owner approval; not live until merged).** Migration `20261204017000_past_due_timesheet_tasks.sql`, doc [`docs/PAST_DUE_TIMESHEET_TASKS.md`](docs/PAST_DUE_TIMESHEET_TASKS.md), proofs `bash scripts/verify-past-due-timesheet-tasks-sql.sh` and `supabase/tests/past_due_timesheet_tasks/04_live_rollback_test.sql` (live, always rolled back).
+>
+> A weekday 7:00 AM Pacific task per Administrator Overseer listing past-due time reports at her homes (name, home, shift date, shift end). It **reuses** `pay_period_outstanding_shifts()` and `overseer__my_homes()`; it defines no third copy of "past due". `generate_past_due_timesheet_tasks(p_dry_run default true)`, task_type `past_due_timesheets`, one per overseer per day (md5 key + partial unique index), **due the next work day (Friday -> Monday, `past_due_task_due_date()`; weekday holidays not skipped)**, each morning's task replaces yesterday's, nobody past due = no task and her earlier open one is closed. Names only in the task description; **no `system_alert` is written and no email is sent**. Recipients come from the `home_overseer` role, never a name; `exclude_from_task_assignment` keeps a test login out. Cron `past-due-timesheet-tasks-daily` is registered **INACTIVE**.
+> - **`task-reminder-sweep` has no task-type filter and would email this task. The repo copy is now the live v53 source (which carries the recurring-task rules `main` lacked) plus one skip; the function is hand-deployed: diff against live, deploy it, and only then activate the cron.**
+> - The screen's Past due tab and the database rule differ in a few edge cases; they are listed in the doc.
+
 ### Weekly Birthday Report
 
 > **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
