@@ -207,6 +207,31 @@ describe("WalkthroughForm with guided true (the new controls are there, and onSt
     expect(button("Continue to departure")).toBeTruthy();
   });
 
+  it("a departure skip answered no_visit (arrival stamped before the visit migration) shows the sentence on the form's single error line and the form stays on the departure step", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    restore(); // the real seam; api.rpc stands in for the database
+    const SENTENCE = "There is no visit yet. (stand-in sentence)";
+    await mount({ guided: true });
+    await click("Start");
+    await takePhoto();
+    await click("Record arrival");
+    await click("Continue");
+    await click("Continue to departure");
+    const orig = api.rpc;
+    api.rpc = vi.fn(async (name, args) => (
+      name === "visit_skip_departure" ? { data: { ok: false, code: "no_visit", error: SENTENCE }, error: null } : orig(name, args)
+    ));
+    await click("Skip the photo");
+    const el = host.querySelector("textarea");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, "Phone had no signal at the door");
+    await act(async () => { el.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click("Record departure without photo");
+    expect([...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent)).toEqual([SENTENCE]);
+    expect(api.rpc.mock.calls.filter((c) => c[0] === "visit_skip_departure")).toHaveLength(1);
+    expect(host.textContent).not.toContain("departed");
+    expect(button("Review")).toBeUndefined();
+  });
+
   it("the departure step is guided too, and a departure stamp error shows on the form's single error line, unchanged", async () => {
     if (process.env.STAMP_CAPTURE) return;
     await mount({ guided: true });
