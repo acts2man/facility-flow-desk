@@ -107,8 +107,8 @@ const SWEEP = read(SWEEP_PATH);
 const SKIP_LINE = 'if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }';
 
 describe('task-reminder-sweep source', () => {
-  it('skips exactly one type, before any reminder or escalation logic', () => {
-    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets"\]\);/);
+  it('skips exactly the two heads-up types, before any reminder or escalation logic', () => {
+    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"\]\);/);
     expect(SWEEP).toContain(SKIP_LINE);
     expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = dayDiff(today, t.due_date)'));
     expect(SWEEP).toMatch(/escalated_at, escalated_to, task_type, source_entity_id"\)/);
@@ -193,6 +193,20 @@ describe('task-reminder-sweep, run against a fake database', () => {
 
   it('WITH the skip: no email, no alert, no task update, no event, for that type', async () => {
     const { out, calls } = await runSweep(SWEEP, [mk('t1', 'past_due_timesheets'), mk('t2', 'past_due_timesheets', { due_date: '2020-01-01' })]);
+    expect(out.reminders).toBe(0);
+    expect(out.escalations).toBe(0);
+    expect(calls.emails).toEqual([]);
+    expect(calls.alerts).toEqual([]);
+    expect(calls.taskUpdates).toEqual([]);
+    expect(calls.events).toEqual([]);
+  });
+
+  it('birthday_heads_up: emailed without the skip, silent with it (due today and overdue)', async () => {
+    const tasks = [mk('h1', 'birthday_heads_up', { priority: 'low' }), mk('h2', 'birthday_heads_up', { priority: 'low', due_date: '2020-01-01' })];
+    const without = await runSweep(SWEEP.replace(SKIP_LINE, ''), tasks);
+    expect(without.out.reminders).toBeGreaterThan(0);
+    expect(without.calls.emails.length).toBeGreaterThan(0);
+    const { out, calls } = await runSweep(SWEEP, tasks);
     expect(out.reminders).toBe(0);
     expect(out.escalations).toBe(0);
     expect(calls.emails).toEqual([]);
