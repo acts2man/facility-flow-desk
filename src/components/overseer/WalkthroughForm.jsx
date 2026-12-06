@@ -45,8 +45,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // The REAL login, so "view as" never files a draft under someone else.
   const userId = auth?.actualUser?.id || auth?.user?.id || null;
   // One draft per person + home + week (that week's Monday). Looked up ONCE, when the screen opens.
-  // Practice stores nothing on the phone (phone rule, Troy 2026-12-03, added by #1387): no draft is looked up, written or deleted.
-  const [found] = useState(() => (isPractice ? null : findWalkthroughDraft(storage(), { userId, facilityId, isPractice, todayYmd: todayLA() })));
+  const [found] = useState(() => findWalkthroughDraft(storage(), { userId, facilityId, isPractice, todayYmd: todayLA() }));
   const restored = found?.draft || null;
   // The request key travels with the draft: re-sending it makes walkthrough_start return the SAME server row.
   const [clientKey, setClientKey] = useState(() => restored?.clientKey || newClientKey());
@@ -81,7 +80,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
   } = useWalkthroughAnswers({
-    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, persistDraft: !isPractice,
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers,
     initialAnswers: restored?.answers || {}, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
@@ -132,7 +131,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       setError("That walkthrough was cancelled. Press Start to begin a new one.");
       return;
     }
-    if (!draftIdRef.current && !isPractice) { // Practice never gets a draft key, so persist() writes nothing
+    if (!draftIdRef.current) {
       draftIdRef.current = walkthroughDraftId({ userId, facilityId, isPractice, weekStart: weekStartOf(date) });
     }
     wtIdRef.current = w.id;

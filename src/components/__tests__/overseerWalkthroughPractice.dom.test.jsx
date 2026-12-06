@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// Phone rule: Practice stores nothing on the phone (no draft written, none read, none deleted); a real walkthrough still keeps its draft.
+// Practice keeps a phone draft exactly like a real walkthrough (main's behaviour, kept when #1387 was rebased; #1387's "Practice stores nothing" rule
+// was dropped by the owner). The draft is per person + home + week, and Practice has its own key, so the two never mix.
 // Through the real WalkthroughForm; only the API, the access hook and the photo control are replaced.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
@@ -42,25 +43,32 @@ async function mountAndAnswer(props) {
 beforeEach(() => { window.localStorage.clear(); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => { root.unmount(); }); host.remove(); vi.useRealTimers(); });
 
-describe("Practice stores nothing on the phone", () => {
-  it("answering in Practice writes no draft", async () => {
+const keyFor = (isPractice) => draftKey(walkthroughDraftId({ userId: "user-test-1", facilityId: "f1", isPractice, weekStart: weekStartOf(todayLA()) }));
+
+describe("Practice keeps its draft on the phone, like a real walkthrough", () => {
+  it("answering in Practice writes a draft under Practice's own key, and nothing under the home's real key", async () => {
     await mountAndAnswer({ isPractice: true });
-    expect(window.localStorage.length).toBe(0);
+    expect(keyFor(true)).toContain(":practice:");
+    const saved = JSON.parse(window.localStorage.getItem(keyFor(true)));
+    expect(saved.answers["i-plain"].status).toBe("met");
+    expect(saved.isPractice).toBe(true);
+    expect(window.localStorage.getItem(keyFor(false))).toBeNull();
   });
-  it("Practice does not read a draft that is already there, and does not delete it", async () => {
-    const stale = JSON.stringify({ answers: { "i-plain": { status: "not_met" } } });
-    window.localStorage.setItem(draftKey("ck-practice"), stale);
-    await mountAndAnswer({ isPractice: true });
-    expect(window.localStorage.getItem(draftKey("ck-practice"))).toBe(stale);
-    expect(text(document.querySelector('[data-item-id="i-plain"]'))).not.toContain("Not met selected");
+  it("reopening Practice brings its draft back", async () => {
+    window.localStorage.setItem(keyFor(true), JSON.stringify({
+      v: 1, clientKey: "ck-practice", wtId: "wt-1", date: todayLA(), facilityId: null, isPractice: true,
+      answers: { "i-plain": { item_id: "i-plain", status: "not_met" } },
+    }));
+    await act(async () => { root.render(<WalkthroughForm facilityId="f1" isPractice />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const notMet = button("Not met", document.querySelector('[data-item-id="i-plain"]'));
-    expect(notMet.getAttribute("aria-pressed")).toBe("false"); // the stale "not_met" was not loaded
+    expect(notMet.getAttribute("aria-pressed")).toBe("true"); // restored, no Start press needed
   });
-  it("a real walkthrough (not Practice) still keeps its draft", async () => {
+  it("a Practice draft is not picked up by the real walkthrough for the same home, and the real one keeps its own draft", async () => {
+    window.localStorage.setItem(keyFor(true), JSON.stringify({ v: 1, clientKey: "ck-practice", answers: { "i-plain": { item_id: "i-plain", status: "not_met" } } }));
     await mountAndAnswer({ isPractice: false });
-    // Main keeps one draft per person + home + week (not per request key), so that is where it is looked for.
-    const key = draftKey(walkthroughDraftId({ userId: "user-test-1", facilityId: "f1", isPractice: false, weekStart: weekStartOf(todayLA()) }));
-    const saved = JSON.parse(window.localStorage.getItem(key));
+    expect(button("Not met", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("false");
+    const saved = JSON.parse(window.localStorage.getItem(keyFor(false)));
     expect(saved.answers["i-plain"].status).toBe("met");
   });
 });

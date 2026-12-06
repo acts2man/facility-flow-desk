@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// Phone rules on the form (mobile chat, 2026-12-03), through the real WalkthroughForm: the pinned action bar holds "Continue to departure"
-// (items step) and "Back to items" + "Submit" (review step) and is the LAST thing in the page content with its spacer right before it;
-// the Start, Continue, Review, Back to items and Back to Today buttons are 48px; the root has bottom padding; the item photo button is large.
+// Phone rules on the form (mobile chat, 2026-12-03), through the real WalkthroughForm: on a phone, main's OverseerActionBar (Save draft + Submit)
+// is pinned above the tab bar and is the LAST thing in the page content, its buttons are 48px, and the page has bottom padding while it shows;
+// the Start, Continue, Review, Back to items and Back to Today buttons are 48px; the item photo button is large.
+// (Rebased onto main: these tests first checked the PR's own PinnedActionBar, which was removed in favour of main's bar. Same checks, main's bar.)
 // jsdom has no layout, so sizes are checked as Tailwind class tokens (h-12 = 48px, h-11 = 44px); the pixel result is Tailwind's, not measured.
 // StampPanel is replaced by a stub so the test can reach the review step without taking photos (the Stamp chat's own tests cover StampPanel).
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -39,7 +40,7 @@ vi.mock("@/components/overseer/StampPanel", () => ({
 }));
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
-import { PINNED_BAR_HEIGHT_PX } from "@/components/overseer/PinnedActionBar";
+import { OVERSEER_ACTION_BAR_BOTTOM, OVERSEER_ACTION_BAR_PAGE_PADDING } from "@/components/overseer/OverseerActionBar";
 import { draftKey, walkthroughDraftId, weekStartOf } from "@/lib/overseerWalkthroughLogic";
 import { todayLA } from "@/lib/dateLA";
 
@@ -55,7 +56,13 @@ async function mount(props = {}) {
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 const formRoot = () => host.firstElementChild;
-const bar = () => document.querySelector('[data-testid="pinned-action-bar"]');
+const bar = () => document.querySelector('[data-testid="overseer-action-bar"]');
+const barButtons = () => Array.from(bar().querySelectorAll("button"));
+// useIsMobile reads window.innerWidth and matchMedia; a phone is under 768px.
+function setWidth(px) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: px });
+  window.matchMedia = (q) => ({ matches: px < 768, media: q, addEventListener() {}, removeEventListener() {} });
+}
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -66,25 +73,41 @@ beforeEach(() => {
   api.submit = vi.fn(async () => ({ ok: true, task_count: 0 }));
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => { root.unmount(); }); host.remove(); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => { root.unmount(); }); host.remove(); vi.useRealTimers(); setWidth(1024); });
 
-describe("items step: Continue to departure is in the pinned bar, last in the page", () => {
-  it("the only 'Continue to departure' button is inside the bar; the bar is the last element of the form; its spacer comes right before it", async () => {
+describe("items step on a phone: the action bar is pinned, last in the page, with 48px buttons", () => {
+  it("the bar holds Save draft and Submit, is the last element of the form, is fixed above the tab bar, and every button in it is 48px", async () => {
+    setWidth(375);
     await mount(); await click(button("Start"));
+    expect(bar()).not.toBeNull();
+    expect(formRoot().lastElementChild).toBe(bar());
+    expect(tokens(bar())).toEqual(expect.arrayContaining(["fixed", "inset-x-0", "z-40"]));
+    expect(OVERSEER_ACTION_BAR_BOTTOM).toBe("calc(64px + env(safe-area-inset-bottom))"); // jsdom drops env() from inline styles, so the constant is what is pinned
+    expect(button("Save draft", bar())).toBeTruthy();
+    expect(button("Submit", bar())).toBeTruthy();
+    for (const b of barButtons()) expect(tokens(b), text(b)).toContain("min-h-[48px]");
+    // The page's own Continue button is still there, once, outside the bar, and is not what is pinned.
     const all = Array.from(document.querySelectorAll("button")).filter((b) => text(b) === "Continue to departure");
     expect(all).toHaveLength(1);
-    expect(bar().contains(all[0])).toBe(true);
-    expect(formRoot().lastElementChild).toBe(bar());
-    const spacer = bar().previousElementSibling;
-    expect(spacer.getAttribute("data-testid")).toBe("pinned-action-bar-spacer");
-    expect(spacer.style.height).toBe(`${PINNED_BAR_HEIGHT_PX}px`);
+    expect(bar().contains(all[0])).toBe(false);
   });
-  it("the form has bottom padding, and the departure step (no bar) keeps it", async () => {
-    await mount(); await click(button("Start"));
-    expect(tokens(formRoot())).toContain("pb-4");
-    await click(button("Continue to departure"));
+  it("the form has bottom padding while the bar shows (items, departure, review) and none when it does not (before Start, on desktop)", async () => {
+    setWidth(375);
+    await mount();
     expect(bar()).toBeNull();
-    expect(tokens(formRoot())).toContain("pb-4");
+    expect(tokens(formRoot())).not.toContain(OVERSEER_ACTION_BAR_PAGE_PADDING); // before Start: no bar, no padding
+    await click(button("Start"));
+    expect(tokens(formRoot())).toContain(OVERSEER_ACTION_BAR_PAGE_PADDING);
+    await click(button("Continue to departure"));
+    expect(bar()).not.toBeNull();
+    expect(tokens(formRoot())).toContain(OVERSEER_ACTION_BAR_PAGE_PADDING);
+  });
+  it("on desktop there is no bar and no padding (the desktop flow is unchanged)", async () => {
+    setWidth(1280);
+    await mount(); await click(button("Start"));
+    expect(bar()).toBeNull();
+    expect(tokens(formRoot())).not.toContain(OVERSEER_ACTION_BAR_PAGE_PADDING);
+    expect(button("Continue to departure")).toBeTruthy();
   });
   it("the button still settles half-typed names and moves on", async () => {
     await mount(); await click(button("Start"));
@@ -93,21 +116,25 @@ describe("items step: Continue to departure is in the pinned bar, last in the pa
   });
 });
 
-describe("review step: Back to items and Submit are in the pinned bar", () => {
+describe("review step on a phone: Submit is in the pinned bar and the page's own Submit is hidden", () => {
   async function toReview() {
+    setWidth(375);
     await mount(); await click(button("Start")); await click(button("Continue to departure"));
     await click(button("Record departure")); await click(button("Review"));
   }
-  it("both buttons are inside the last element of the form; Submit sends and Back to items returns", async () => {
+  it("Submit is inside the last element of the form with a 48px button; Back to items is 48px; Submit sends and Back to items returns", async () => {
     await toReview();
     expect(formRoot().lastElementChild).toBe(bar());
-    expect(bar().contains(button("Submit"))).toBe(true);
-    expect(bar().contains(button("Back to items"))).toBe(true);
-    expect(bar().previousElementSibling.getAttribute("data-testid")).toBe("pinned-action-bar-spacer");
+    expect(button("Submit", bar())).toBeTruthy();
+    for (const b of barButtons()) expect(tokens(b), text(b)).toContain("min-h-[48px]");
+    expect(is48(button("Back to items"))).toBe(true);
+    // The page's own Submit is hidden on a phone (the bar's is the one to press), so there is only one tappable Submit.
+    const pageSubmit = Array.from(document.querySelectorAll("button")).find((b) => text(b) === "Submit" && !bar().contains(b));
+    expect(tokens(pageSubmit)).toContain("max-md:hidden");
     await click(button("Back to items"));
     expect(text(document.body)).toContain("Physical plant");
     await click(button("Continue to departure")); await click(button("Review"));
-    await click(button("Submit"));
+    await click(button("Submit", bar()));
     expect(api.submit).toHaveBeenCalledWith("wt-1");
   });
 });
@@ -198,15 +225,16 @@ describe("a restored draft is sent (WalkthroughForm)", () => {
     expect(text(document.body)).toContain("could not be saved yet");
   });
 
-  it("Practice: the draft is not restored and nothing is sent (the form also leaves the draft alone)", async () => {
-    draft();
+  it("Practice reopens its own draft and sends it, and leaves the real walkthrough's draft alone", async () => {
+    draft(); // a real-home draft is there too
+    window.localStorage.setItem(draftKey(draftId(true)), JSON.stringify({
+      v: 1, clientKey: "ck-phone", wtId: "wt-1", date: todayLA(), facilityId: null, isPractice: true,
+      answers: { "i-plain": { item_id: "i-plain", status: "met", note: "practice note", urgent: false, photo_paths: [] } },
+    }));
     const before = window.localStorage.getItem(draftKey(draftId()));
-    await mount({ isPractice: true }); await click(button("Start"));
-    expect(button("Needs attention", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("false");
-    await click(button("Continue to departure"));
-    await click(button("Record departure"));
-    expect(api.save).not.toHaveBeenCalled();
+    await mount({ isPractice: true });
+    expect(button("Met", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("true"); // the Practice draft, not the real one
+    expect(sentItems()).toEqual([["i-plain", "met", "practice note"]]);
     expect(window.localStorage.getItem(draftKey(draftId()))).toBe(before);
-    expect(window.localStorage.getItem(draftKey(draftId(true)))).toBeNull(); // and Practice wrote none of its own
   });
 });
