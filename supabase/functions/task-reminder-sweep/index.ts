@@ -24,9 +24,14 @@
 // weekday, and an "Overdue" email over a weekend would be noise. See
 // SKIP_SWEEP_TASK_TYPES below.
 //
-// The rest of this file is the version deployed to production (function
-// version 53, read 2026-12-04); the only change in this commit is the
-// SKIP_SWEEP_TASK_TYPES set and the check at the top of the loop.
+// BIRTHDAY HEADS-UP TASKS (task_type 'birthday_heads_up', created by
+// public.generate_birthday_heads_up_tasks) are NEVER reminded or escalated here
+// either: the heads-up is itself the notice and there is nothing to chase, and a
+// reminder would write a system_alert (readable by every signed-in login).
+//
+// Version 54 (not deployed until someone deploys it by hand): production function
+// version 53 (read 2026-12-04) plus the SKIP_SWEEP_TASK_TYPES set and the check
+// at the top of the loop.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
@@ -37,7 +42,7 @@ const FROM_EMAIL = "support@sacseniorcarecrm.com";
 // here on purpose: daily copies get no sweep reminders.
 const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);
 // Task types the sweep never reminds or escalates (no email, no alert, no update).
-const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets"]);
+const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up"]);
 const FROM_NAME = "Sacramento Senior Care — Tasks";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 const APP = "https://sacseniorcarecrm.com";
