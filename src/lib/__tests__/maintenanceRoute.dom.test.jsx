@@ -34,6 +34,8 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: false }),
   photoUrl: async () => ({ ok: false }),
+  visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),
+  visitSetOverReason: async () => ({ ok: true }),
 }));
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";

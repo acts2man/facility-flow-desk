@@ -43,6 +43,11 @@ export const listForHome = (facilityId, limit = 20) =>
   rpc("walkthrough_list_for_home", { p_facility_id: facilityId || null, p_limit: limit });
 export const overseerToday = (facilityId = null) => rpc("overseer_today", { p_facility_id: facilityId || null });
 export const photoUrl = (path) => rpc("walkthrough_photo_url", { p_path: path });
+// The guided visit (migration 20261203183000). visit_get answers { ok, visit } (or { ok, practice }); visit_set_over_reason stores the
+// over-time reason on the visit before the departure is stamped.
+export const visitGet = (walkthroughId) => rpc("visit_get", { p_walkthrough_id: walkthroughId });
+export const visitSetOverReason = (walkthroughId, reasonCode, reasonText) =>
+  rpc("visit_set_over_reason", { p_walkthrough_id: walkthroughId, p_reason_code: reasonCode, p_reason_text: reasonText ?? null });
 
 function newId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
