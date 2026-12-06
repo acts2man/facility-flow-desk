@@ -1,0 +1,146 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones,
+} from "@/lib/walkthroughAnswers";
+import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
+
+export const SAVE_DELAY_MS = 800;
+export const FAILED_SAVE_TEXT = "Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit.";
+export const FAILED_SAVE_TEXT_NO_DRAFT = "Not sent yet. It sends again when you change an answer, stamp departure or submit.";
+function storage() { try { return window.localStorage; } catch { return null; } }
+
+/**
+ * The walkthrough's answers, its on-phone draft and its save queue, with no screen attached (WalkthroughForm and GuidedVisit both use it).
+ *
+ * Args:
+ *   walkthroughId  the id the answers are saved under (null until the walkthrough has started; nothing is sent while it is null)
+ *   clientKey      the walkthrough's client key; the on-phone draft is stored under it
+ *   saveFn         async (walkthroughId, answersArray) => { ok } ; the caller passes the API call (this hook imports no API)
+ *   delayMs        quiet time before an automatic save (default 800)
+ *   persistDraft   default true. false = never read, write or delete the on-phone draft (for Practice); the failed-save text then does not claim a phone copy
+ *   initialAnswers optional. When given, the draft is owned by the CALLER (WalkthroughForm keeps one draft per person + home + week, with more in it
+ *                  than answers): the hook starts from these answers, queues them as unsent, and never reads or writes localStorage itself.
+ *   onPersist      optional (answers) => void, called wherever the hook would have written its own draft. Required to go with initialAnswers.
+ *   texts          optional { saving, saved, failed } to replace the three status lines (WalkthroughForm keeps main's wording).
+ *   Added when #1387 was rebased onto main, so main's draft model stays the only one; a caller that passes none of the three gets the old behaviour.
+ * Returns:
+ *   answers            the answers map (ordinary items keyed by item id; person rows keyed "<item id>#<row id>")
+ *   saveState          "", "Saving...", "Saved" or FAILED_SAVE_TEXT (FAILED_SAVE_TEXT_NO_DRAFT when persistDraft is false)
+ *   rowNote            a one-line notice when a typed name reused an existing row ("" otherwise)
+ *   flush(id)          save what is queued now; resolves true when nothing is left unsaved, false when the save failed. Call it before departure and submit.
+ *   change(itemId, patch)                 an ordinary item
+ *   addRow(itemId), changeName(key, text), commitRowName(key), changeRowAnswer(key, patch), removeRowAt(key)   person rows
+ *   commitPendingNames()                  settle names still being typed (call when leaving the items step)
+ *   discardDraft()                        delete the on-phone draft (after a successful submit)
+ *   reset()                               forget every answer and everything queued
+ */
+export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts }) {
+  const callerOwnsDraft = typeof onPersist === "function";
+  const [answers, setAnswers] = useState(() => initialAnswers || {});
+  const answersRef = useRef(initialAnswers || {}); // always the newest answers, so a handler never builds on a stale copy
+  const persistRef = useRef(onPersist);
+  persistRef.current = onPersist;
+  const textRef = useRef(texts);
+  textRef.current = texts;
+  const T = (k, fallback) => textRef.current?.[k] ?? fallback;
+  // Where the draft goes: the caller's own record when it owns the draft, else this hook's localStorage entry (the original behaviour).
+  const writeDraft = (next) => {
+    if (callerOwnsDraft) { if (persistRef.current) persistRef.current(next); return; }
+    if (draftOn.current) saveDraft(storage(), clientKey, { answers: next });
+  };
+  const [rowNote, setRowNote] = useState("");
+  const [saveState, setSaveState] = useState("");
+  const timer = useRef(null);
+  const dirty = useRef({});
+  const saveRef = useRef(saveFn);
+  saveRef.current = saveFn;
+  const draftOn = useRef(persistDraft);
+  draftOn.current = persistDraft;
+
+  useEffect(() => {
+    if (callerOwnsDraft) {
+      // The caller restored the draft itself. Every restored row is queued as unsent (see below).
+      if (initialAnswers) dirty.current = { ...initialAnswers, ...dirty.current };
+      return;
+    }
+    if (!draftOn.current) return;
+    const d = loadDraft(storage(), clientKey);
+    if (d?.answers) {
+      answersRef.current = d.answers;
+      setAnswers(d.answers);
+      // The draft does not say which rows reached the server (an autosave may have failed, or the tab closed inside the delay), so every
+      // restored row is queued as unsent: the next flush (a change, the departure stamp, submit) sends it. The server upserts by item and
+      // name, so re-sending a row it already has changes nothing. Rows with no status or a name still being typed are skipped by answersToArray.
+      dirty.current = { ...d.answers, ...dirty.current };
+    }
+  }, [clientKey]);
+
+  // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
+  const flush = useCallback(async (id) => {
+    const snapshot = dirty.current;
+    const patch = answersToArray(snapshot);
+    if (!id || !patch.length) return true;
+    setSaveState(T("saving", "Saving..."));
+    const r = await saveRef.current(id, patch);
+    if (!r?.ok) { setSaveState(T("failed", draftOn.current ? FAILED_SAVE_TEXT : FAILED_SAVE_TEXT_NO_DRAFT)); return false; }
+    dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
+    // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
+    const orphans = orphanTombstones(snapshot, answersRef.current);
+    const next = { ...markSaved(answersRef.current, snapshot), ...orphans };
+    answersRef.current = next;
+    setAnswers(next);
+    writeDraft(next);
+    if (Object.keys(orphans).length) { dirty.current = { ...dirty.current, ...orphans }; return flush(id); }
+    setSaveState(T("saved", "Saved"));
+    return true;
+  }, [clientKey]);
+
+  // One way in for every change: store the new answers, queue the rows that changed, drop the rows that are gone, save soon.
+  function apply(next, touch = [], drop = []) {
+    answersRef.current = next;
+    setAnswers(next);
+    writeDraft(next);
+    const d = { ...dirty.current };
+    for (const k of drop) delete d[k];
+    for (const k of touch) if (next[k]) d[k] = next[k];
+    dirty.current = d;
+    if (timer.current) clearTimeout(timer.current);
+    const id = walkthroughId;
+    timer.current = setTimeout(() => flush(id), delayMs);
+  }
+  // An ordinary item (one answer, keyed by the item id).
+  function change(itemId, patch) { apply(mergeAnswer(answersRef.current, itemId, patch), [itemId]); }
+  // A person item: one row per person.
+  function addRow(itemId) { setRowNote(""); apply(addBlankRow(answersRef.current, itemId).map); }
+  function changeName(key, text) { apply(changeRow(answersRef.current, key, { resident_label: text }), [key]); }
+  function commitRowName(key) {
+    const before = answersRef.current;
+    const r = commitName(before, key);
+    if (r.reused) setRowNote(`${r.map[r.key]?.resident_label || "That name"} is already on this list, so that row was reused.`);
+    if (r.map !== before) apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function commitPendingNames() {
+    const r = commitAllNames(answersRef.current);
+    if (r.map !== answersRef.current) apply(r.map, r.touch, r.drop);
+  }
+  function changeRowAnswer(key, patch) {
+    const r = answerRow(answersRef.current, key, patch);
+    apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function removeRowAt(key) {
+    setRowNote("");
+    const r = removeRow(answersRef.current, key);
+    apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
+  }
+  // Forget every answer and everything queued (WalkthroughForm uses it when the server says the walkthrough was cancelled).
+  function reset() {
+    if (timer.current) clearTimeout(timer.current);
+    dirty.current = {}; answersRef.current = {}; setAnswers({}); setRowNote(""); setSaveState("");
+  }
+  function discardDraft() { if (!callerOwnsDraft && draftOn.current) clearDraft(storage(), clientKey); }
+  useEffect(() => () => timer.current && clearTimeout(timer.current), []);
+
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft, reset };
+}
+
+export default useWalkthroughAnswers;
