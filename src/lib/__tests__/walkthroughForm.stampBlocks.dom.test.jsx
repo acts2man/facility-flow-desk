@@ -24,7 +24,7 @@ vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1
 // The two Slice 1 stamp functions are reached through stampApi's own supabase.rpc (the seam), so they are stood in for here by api.stampArrival /
 // api.stampDeparture behind the mocked rpc. api.visitGet is what the guided form reads on resume.
 const api = vi.hoisted(() => ({
-  stampArrival: null, stampDeparture: null, walkthroughStart: null, visitGet: null, rpc: null,
+  stampArrival: null, stampDeparture: null, walkthroughStart: null, visitGet: null, rpc: null, portalVisitGet: null, setReason: null, order: [],
 }));
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: (...a) => api.rpc(...a) } }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { ok: true, is_overseer: true } }) }));
@@ -35,6 +35,12 @@ vi.mock("@/lib/overseerPortalApi", () => {
   return {
     walkthroughItemsList: vi.fn(async () => ({ ok: true, items: [] })),
     walkthroughStart: (...a) => api.walkthroughStart(...a),
+    // stampApi now calls main's stampArrival / stampDeparture for the plain photo stamp; the same stand-ins as before.
+    stampArrival: (...a) => api.stampArrival(...a),
+    stampDeparture: (...a) => api.stampDeparture(...a),
+    // The departure step reads the visit (#1421's over-time check): not over time here, so no reason box.
+    visitGet: (...a) => api.portalVisitGet(...a),
+    visitSetOverReason: (...a) => api.setReason(...a),
     saveAnswers: vi.fn(async () => ({ ok: true })),
     submitWalkthrough: vi.fn(async () => ({ ok: true })),
     newClientKey: () => "client-key-1",
@@ -78,6 +84,9 @@ beforeEach(() => {
   api.stampArrival.mockClear(); api.stampDeparture.mockClear();
   api.stampArrival.mockImplementation(async () => ({ ok: true, arrival_at: "2026-12-07T17:05:00Z" }));
   api.stampDeparture.mockImplementation(async () => ({ ok: true, departure_at: "2026-12-07T19:40:00Z" }));
+  api.order = [];
+  api.portalVisitGet = vi.fn(async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }));
+  api.setReason = vi.fn(async () => { api.order.push("reason"); return { ok: true }; });
   api.visitGet = vi.fn(async () => ({ ok: false, code: "no_visit", error: "There is no visit yet." }));
   api.rpc = vi.fn(async (name, args) => {
     if (name === "walkthrough_stamp_arrival") return { data: await api.stampArrival(args.p_walkthrough_id, args.p_photo_path), error: null };
@@ -252,6 +261,32 @@ describe("WalkthroughForm with guided true (the new controls are there, and onSt
     await click("Record departure");
     const alerts = [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent);
     expect(alerts).toEqual(["Give the reason this visit ran over."]);
+  });
+});
+
+describe("#1421's over-time reason survives in the guided form", () => {
+  it("over time: the panel shows above Record departure, the button waits for a complete reason, and the reason is stored BEFORE the stamp", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    api.portalVisitGet.mockImplementation(async () => ({ ok: true, practice: false, visit: { enforce: true, over: true, closed: false, no_checkout: false, reason_code: null, reason_text: null } }));
+    api.stampDeparture.mockImplementation(async () => { api.order.push("stamp"); return { ok: true, departure_at: "2026-12-07T19:40:00Z" }; });
+    await mount({ guided: true });
+    await click("Start");
+    await takePhoto();
+    await click("Record arrival");
+    await click("Continue");
+    await click("Continue to departure");
+    await takePhoto();
+    expect(host.querySelector('[data-testid="over-reason-panel"]')).toBeTruthy();
+    expect(button("Record departure").disabled).toBe(true); // photo taken, reason not given
+    const radio = host.querySelector('input[type="radio"][value="staff_shortage"]');
+    await act(async () => { radio.click(); });
+    const ta = host.querySelector("#over-reason-text");
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), "value").set;
+    await act(async () => { setter.call(ta, "x".repeat(20)); ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(button("Record departure").disabled).toBe(false);
+    await click("Record departure");
+    expect(api.order).toEqual(["reason", "stamp"]);
+    expect(api.setReason).toHaveBeenCalledWith("wt-1", "staff_shortage", "x".repeat(20));
   });
 });
 

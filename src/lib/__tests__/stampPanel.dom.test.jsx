@@ -13,6 +13,9 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const portal = vi.hoisted(() => ({ stampArrival: null, stampDeparture: null, rpc: null }));
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: (...a) => portal.rpc(...a) } }));
 vi.mock("@/lib/overseerPortalApi", () => ({
+  // stampApi now calls main's stampArrival / stampDeparture for the plain photo stamp; they are the same stand-ins as before.
+  stampArrival: (...a) => portal.stampArrival(...a),
+  stampDeparture: (...a) => portal.stampDeparture(...a),
   photoUrl: vi.fn(async () => ({ ok: false })),
   uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "wt-1/photo-1.jpg" })),
 }));
