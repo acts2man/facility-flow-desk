@@ -1,8 +1,8 @@
--- Walkthrough pause / stop: the LIVE rolled-back proof. TEMPLATE: assemble_proof.sh fills the marker words (the #1422 migration text, this
+-- Walkthrough pause / stop: the LIVE rolled-back proof. TEMPLATE: assemble_proof.sh fills the marker words (this
 -- migration text, the rollback text, their md5 and byte counts) and writes the batch. ONE statement (a DO block) that ALWAYS ends in
 -- RAISE EXCEPTION, so nothing persists. Built to be run by a reviewer; it has NOT been run by the author.
 --
--- It applies PR #1422's migration (md5-gated; this PR can only merge after it), then this PR's migration (md5-gated), twice; runs every check
+-- PR #1422 is ALREADY DEPLOYED on live (A1 and A4 assert it; it is neither pasted nor re-applied here, so this batch no longer takes locks for it). It applies this PR's migration (md5-gated) twice; runs every check
 -- as real roles (SET LOCAL ROLE + jwt claims) against the real test login at home 5; runs the rollback file; re-applies; and takes a
 -- before / after count + hash of the money tables. One line per check comes back in the error message.
 -- Read-only until it raises: the only things it writes are inside this one transaction, and the final RAISE EXCEPTION undoes all of it.
@@ -12,10 +12,10 @@ declare
   nina uuid := '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0';
   troy uuid := '41e48971-5109-4b7f-b81c-02177f6cf06a';
   me uuid; me2 uuid; plain1 uuid; fac5 uuid; w uuid; w2 uuid; w3 uuid; tk uuid; ic uuid; a0 timestamptz := now() - interval '9 days';
-  v_mig1 text; v_mig2 text; v_rb text; f_pre text; f_a1 text; f_a2 text; f_rb text; f_re text; g_pre text; g_post text;
+  v_mig2 text; v_rb text; f_pre text; f_a1 text; f_a2 text; f_rb text; f_re text; g_pre text; g_post text;
   m_before text; m_after text; rule_before text; rule_after text; guide_before text;
   r text; r2 text; r3 text; n int; n2 int; rep text := ''; npass int; nfail int; ninfo int; x text; j jsonb; t record; e record; vv public.walkthrough_visit;
-  got uuid[]; ex uuid[]; i int := 0; wk int := 0; ts text; reason_ok text := 'The Director sent me to another home, urgent.';
+  got uuid[]; ex uuid[]; i int := 0; wk int := 0; ts text; ans text; reason_ok text := 'The Director sent me to another home, urgent.';
   money text[] := array['accounting_invoice','accounting_payment','billing_profile','payer_alias','invoice_line_item','collection_case','collection_effort',
                         'intercompany_transfer','contractor_payment','check_register','billing_audit_log','payment_plan','credit_memo','payment_allocation'];
 begin
@@ -137,23 +137,24 @@ begin
     end $f$;
   perform set_config('wi.money', money::text, true);
 
-  insert into _lit values ('m1', $m1$@@MIG1@@$m1$), ('mig', $mig$@@MIG@@$mig$), ('rb', $rb$@@RB@@$rb$);
+  insert into _lit values ('mig', $mig$@@MIG@@$mig$), ('rb', $rb$@@RB@@$rb$);
 
   ---------------------------------------------------------------------------------------------------------------------------------
   -- A. integrity + starting state
   ---------------------------------------------------------------------------------------------------------------------------------
-  select body into v_mig1 from _lit where k = 'm1'; select body into v_mig2 from _lit where k = 'mig'; select body into v_rb from _lit where k = 'rb';
-  perform pg_temp.rec('A1', 'PR #1422 migration text pasted here == the file on that PR head (md5 @@MIG1_MD5@@, @@MIG1_LEN@@ bytes)', md5(v_mig1) = '@@MIG1_MD5@@' and octet_length(v_mig1) = @@MIG1_LEN@@, md5(v_mig1) || ' ' || octet_length(v_mig1));
+  select body into v_mig2 from _lit where k = 'mig'; select body into v_rb from _lit where k = 'rb';
+  perform pg_temp.rec('A1', 'PR #1422 is DEPLOYED on this database: task_extension_request and task_extension_approvers(uuid) exist (this proof relies on them and does not paste or re-apply #1422)',
+    to_regclass('public.task_extension_request') is not null and to_regprocedure('public.task_extension_approvers(uuid)') is not null,
+    coalesce(to_regclass('public.task_extension_request')::text, 'no table') || ' / ' || coalesce(to_regprocedure('public.task_extension_approvers(uuid)')::text, 'no function'));
   perform pg_temp.rec('A2', 'this PR''s migration text pasted here == the file in the PR (md5 @@MIG_MD5@@, @@MIG_LEN@@ bytes)', md5(v_mig2) = '@@MIG_MD5@@' and octet_length(v_mig2) = @@MIG_LEN@@, md5(v_mig2) || ' ' || octet_length(v_mig2));
   perform pg_temp.rec('A3', 'rollback text pasted here == the file in the PR (md5 @@RB_MD5@@, @@RB_LEN@@ bytes)', md5(v_rb) = '@@RB_MD5@@' and octet_length(v_rb) = @@RB_LEN@@, md5(v_rb) || ' ' || octet_length(v_rb));
-  if md5(v_mig1) <> '@@MIG1_MD5@@' or md5(v_mig2) <> '@@MIG_MD5@@' or md5(v_rb) <> '@@RB_MD5@@' then
-    raise exception 'ABORT: pasted text differs from the PR files (m1 %, mig %, rb %). Nothing was run.', md5(v_mig1), md5(v_mig2), md5(v_rb);
+  if md5(v_mig2) <> '@@MIG_MD5@@' or md5(v_rb) <> '@@RB_MD5@@' then
+    raise exception 'ABORT: pasted text differs from the PR files (mig %, rb %). Nothing was run.', md5(v_mig2), md5(v_rb);
   end if;
-  v_mig1 := regexp_replace(v_mig1, '^\s*(begin|commit);[ \t]*$', '', 'gim');
   v_mig2 := regexp_replace(v_mig2, '^\s*(begin|commit);[ \t]*$', '', 'gim');
   v_rb := regexp_replace(v_rb, '^\s*(begin|commit);[ \t]*$', '', 'gim');
-  perform pg_temp.rec('A4', 'starting state is PRE-migration: no interruption table, no #1422 table, no wall_microseconds column',
-    to_regclass('public.walkthrough_visit_interruption') is null and to_regclass('public.task_extension_request') is null
+  perform pg_temp.rec('A4', 'starting state is PRE-THIS-migration: no interruption table and no wall_microseconds column (#1422 is deployed, A1)',
+    to_regclass('public.walkthrough_visit_interruption') is null
     and not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'walkthrough_visit' and column_name = 'wall_microseconds'), null);
   if to_regclass('supabase_migrations.schema_migrations') is not null then
     execute 'select max(version) from supabase_migrations.schema_migrations' into x;
@@ -178,10 +179,8 @@ begin
     (select count(*) from public.user_facility_access where lower(user_email) = 'acts238tn@aol.com') = 1 and exists (select 1 from public.user_facility_access where lower(user_email) = 'acts238tn@aol.com' and facility_id = fac5), null);
 
   ---------------------------------------------------------------------------------------------------------------------------------
-  -- C. apply (#1422 first, then this PR's, twice)
+  -- C. apply this PR's migration, twice (#1422 is already deployed, A1)
   ---------------------------------------------------------------------------------------------------------------------------------
-  begin execute v_mig1; perform pg_temp.rec('C1', 'PR #1422''s migration applies (this PR stacks on it)', true, 'ok');
-  exception when others then perform pg_temp.rec('C1', 'PR #1422''s migration applies', false, sqlstate || ' ' || sqlerrm); end;
   f_pre := pg_temp.fp_old(); g_pre := pg_temp.fp_new();
   perform pg_temp.rec('C2', 'before this migration: none of its objects exist', to_regclass('public.walkthrough_visit_interruption') is null and g_pre is not null, g_pre, 'INFO');
   begin execute v_mig2; perform pg_temp.rec('C3', 'this migration applies (run 1)', true, 'ok');
@@ -265,8 +264,15 @@ begin
   perform pg_temp.rec('E16', 'a second, different pause while one is open is refused', pg_temp.jv(r, 'ok') = 'false', r);
   r := pg_temp.qry(me, format('select public.visit_step_mark(%L, 1, ''start'')::text', w), false);
   perform pg_temp.rec('E17', 'while paused: a step cannot be marked (ok false, code interrupted, sentence "Your walkthrough is paused. Resume it first.")', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted' and pg_temp.jv(r, 'error') = 'Your walkthrough is paused. Resume it first.', r);
-  r := pg_temp.att(me, format('select public.walkthrough_save_answers(%L, %L::jsonb)', w, '[]'));
-  perform pg_temp.rec('E17b', 'while paused: saving answers is refused or saves nothing (no answer row written)', not exists (select 1 from public.walkthrough_answer where walkthrough_id = w), r, 'INFO');
+  -- a NON-empty answer. The proof makes its OWN checklist item (inside this batch, rolled back with everything else) so it does not depend on
+  -- whether live has any items seeded; an empty list would "save nothing" whether or not the guard exists.
+  insert into public.walkthrough_item (code, section, section_label, label, category)
+    values ('zz_proof_e17_' || substr(md5(random()::text || clock_timestamp()::text), 1, 10), 'physical_plant', 'Physical plant', 'Proof item (rolled back)', 'maintenance')
+    returning jsonb_build_array(jsonb_build_object('item_id', id, 'status', 'met'))::text into ans;
+  perform pg_temp.rec('E17a', 'setup: the answer payload is NOT empty (one proof-made active item answered met)', ans is not null and ans <> '[]' and ans like '%item_id%', ans);
+  r := pg_temp.att(me, format('select public.walkthrough_save_answers(%L, %L::jsonb)', w, ans));
+  perform pg_temp.rec('E17b', 'while paused: saving a NON-empty answer is refused by the guard (55000, hint visit_interrupted) and no answer row is written for this walkthrough',
+    r like 'err:55000:%|visit_interrupted' and not exists (select 1 from public.walkthrough_answer where walkthrough_id = w), r);
   begin
     perform set_config('request.jwt.claim.sub', me::text, true);
     update public.walkthrough set departure_at = now() where id = w;
@@ -280,6 +286,9 @@ begin
   perform pg_temp.rec('E19', 'resume ends the pause', pg_temp.jv(r, 'ok') = 'true' and (select count(*) from public.walkthrough_visit_interruption where walkthrough_id = w and ended_at is null) = 0, r);
   r2 := pg_temp.qry(me, format('select public.visit_resume(%L, null, %L)::text', w, 'I am back at the home now.'));
   perform pg_temp.rec('E20', 'resuming again with nothing open is refused / replayed without a second write', (select count(*) from public.walkthrough_visit_interruption where walkthrough_id = w) = 1, r2);
+  r := pg_temp.qry(me, format('select public.walkthrough_save_answers(%L, %L::jsonb)::text', w, ans), false);
+  perform pg_temp.rec('E20b', 'control: after resume the SAME non-empty answer saves (ok true, saved 1), so E17b was refused because of the pause and not because the payload was bad',
+    pg_temp.jv(r, 'ok') = 'true' and pg_temp.jv(r, 'saved') = '1', r);
 
   ---------------------------------------------------------------------------------------------------------------------------------
   -- F. THE TIME RULE on live data (one home: limit 365 active minutes). Exact-time rows; departures given explicitly.

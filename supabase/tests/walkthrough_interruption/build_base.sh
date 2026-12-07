@@ -59,6 +59,6 @@ wi_build_base() {
   # Slice 1 core already creates trg_task_walkthrough_item_guard for real, so that statement is left out here.
   sed -e '/^do \$\$/,$d' -e '/create trigger trg_task_walkthrough_item_guard/,/execute function/d' "$WI_X/02_triggers_and_seed.sql" \
     | wi_psql base -q -f - >/dev/null || wi_die "live triggers on task"
-  # WI_SKIP_1422=1 leaves PR #1422's migration OUT (the live-batch rehearsal applies it itself, as the live batch does)
+  # WI_SKIP_1422=1 leaves PR #1422's migration OUT (no current caller: #1422 is deployed on live, so the live-batch rehearsal keeps it IN)
   [ "${WI_SKIP_1422:-}" = 1 ] || wi_apply "$WI_M/20261207002800_overseer_task_extension_requests.sql"
 }

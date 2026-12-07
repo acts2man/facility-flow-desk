@@ -1,7 +1,7 @@
 # Walkthrough visit: pause and stop (database part)
 
-**Status: DRAFT, pending owner approval. Not live until merged and the migration is applied. Can only merge AFTER PR #1422** (it calls
-`public.task_extension_approvers()`, which #1422's migration `20261207002800` creates).
+**Status: DRAFT, pending owner approval. Not live until merged and the migration is applied. Depends on PR #1422, which is now merged and live** (it calls
+`public.task_extension_approvers()`, which #1422's migration `20261207002800` creates; the live proof batch asserts that function exists, check A1).
 
 Migration `supabase/migrations/20261207043500_walkthrough_pause_stop.sql`, rollback
 `supabase/rollbacks/20261207043500_rollback_walkthrough_pause_stop.sql` (outside `supabase/migrations` on purpose), proofs below.
@@ -95,12 +95,12 @@ hash of the money tables in the live batch).
 - `bash scripts/verify-walkthrough-interruption-mutations.sh`: 70 single-rule mutations of the migration; each must fail the proof (or be
   classified equivalent-by-design).
 - `supabase/tests/walkthrough_interruption/assemble_proof.sh`: builds the ONE rolled-back batch for live (it ends in RAISE EXCEPTION). **Built, not
-  run by the author.** `rehearse_live_batch.sh` runs that same batch on a throwaway cluster with a fixture shaped like the live cast.
+  run by the author.** `rehearse_live_batch.sh` runs that same batch on a throwaway cluster with a fixture shaped like the live cast. The batch does NOT paste or re-apply #1422 (it is deployed); A1 asserts it is present and A4 asserts this PR's objects are absent. E17b sends a NON-empty answer while paused and requires the guard's refusal (55000, `visit_interrupted`); E20b proves the same payload saves after resume.
 
 ## Merge order and ledger
 
-Stamp `20261207043500` is later than the live ledger max read on 2026-12-07 (`20261204018000`). It needs #1422 (`20261207002800`) first; re-read
-the ledger max right before merging (section 0A rule 3).
+Stamp `20261207043500` is later than the live ledger max read on 2026-12-07 (`20261204018000`). It needs #1422 (`20261207002800`), now live; re-read
+the ledger max right before merging (section 0A rule 3; live was `20261207034443` when last read, and #1422's own stamp is lower than that).
 
 ## Not built / open
 
