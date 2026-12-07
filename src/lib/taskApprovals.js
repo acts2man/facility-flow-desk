@@ -94,9 +94,18 @@ export const APPROVAL_CATEGORY_GROUPS = [
 /** Every category, flat and in display order — the list the constraint mirrors. */
 export const APPROVAL_CATEGORIES = APPROVAL_CATEGORY_GROUPS.flatMap((g) => g.items);
 
-const CATEGORY_LABELS = Object.fromEntries(
-  APPROVAL_CATEGORIES.map((c) => [c.value, c.label]),
-);
+/**
+ * The category of the approval task that an overseer's SECOND (or later) request for more time creates
+ * (task_extension_submit, migration 20261207002800). It is in the database CHECK but deliberately NOT in APPROVAL_CATEGORIES /
+ * APPROVAL_CATEGORY_GROUPS: nobody picks it on the "new approval request" form. Only the extension functions create it, and only
+ * task_extension_decide may approve or decline it (a trigger refuses every direct write to its status).
+ */
+export const TASK_EXTENSION_CATEGORY = "task_extension";
+
+const CATEGORY_LABELS = {
+  ...Object.fromEntries(APPROVAL_CATEGORIES.map((c) => [c.value, c.label])),
+  [TASK_EXTENSION_CATEGORY]: "Extension request",
+};
 
 /**
  * How often the approved cost repeats. Stored on task.approval_recurrence; null
@@ -164,6 +173,11 @@ export function approvalCategoryLabel(value) {
 /** True when this task row is an approval request. */
 export function isApprovalRequest(task) {
   return task?.task_type === TASK_TYPE_APPROVAL;
+}
+
+/** An approval task made by a request for more time. Decided through task_extension_decide, never by the generic approve / decline. */
+export function isExtensionApproval(task) {
+  return isApprovalRequest(task) && task?.approval_category === TASK_EXTENSION_CATEGORY;
 }
 
 /**
