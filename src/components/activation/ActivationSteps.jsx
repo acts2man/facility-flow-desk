@@ -1370,6 +1370,15 @@ export function PCPStep({ draft, onDraftChange, showErrors }) {
               className="mt-1"
             />
           </div>
+          <div>
+            <Label>Notes (optional)</Label>
+            <Textarea
+              placeholder="Prior PCP information or other notes"
+              value={draft?.pcp_notes || ""}
+              onChange={e => onDraftChange({ pcp_notes: e.target.value })}
+              className="mt-1 min-h-[72px]"
+            />
+          </div>
         </div>
       )}
 

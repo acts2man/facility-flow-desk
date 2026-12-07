@@ -5,6 +5,7 @@
 import { PCP_STATUS_MEDICARE, medicarePcpUpdates, resolveOverrideAlertsForMedicare } from "@/lib/pcpStatus";
 
 const hasAddress = (resident) => Object.prototype.hasOwnProperty.call(resident || {}, "pcp_address");
+const hasNotes = (resident) => Object.prototype.hasOwnProperty.call(resident || {}, "pcp_notes");
 
 // ─── Activation wizard ───────────────────────────────────────────────────────
 
@@ -35,7 +36,7 @@ export function wizardPcpResidentUpdates(draft, resident) {
     // Medicare: no PCP required. Optional chosen doctor only; no
     // appointment, bypass fields or alert. pcp_address is written only
     // once the column exists (select * returns the key).
-    Object.assign(residentUpdates, medicarePcpUpdates(draft, { hasAddressColumn: hasAddress(resident) }));
+    Object.assign(residentUpdates, medicarePcpUpdates(draft, { hasAddressColumn: hasAddress(resident), hasNotesColumn: hasNotes(resident) }));
   }
   return residentUpdates;
 }
@@ -142,7 +143,7 @@ export async function dialogPcpUpdates(client, resident, pcpForm) {
     updates.pcp_override_resolved_at = null;
   } else if (pcpForm.pcp_status === PCP_STATUS_MEDICARE) {
     // Chosen doctor is optional; no appointment, bypass or alert fields.
-    updates = medicarePcpUpdates(pcpForm, { hasAddressColumn });
+    updates = medicarePcpUpdates(pcpForm, { hasAddressColumn, hasNotesColumn: hasNotes(resident) });
   }
   return updates;
 }
