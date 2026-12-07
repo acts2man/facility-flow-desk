@@ -50,6 +50,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
       return state.uploadResults.shift() || { ok: false, error: "Network error" };
     },
     photoUrl: async () => ({ ok: false }),
+    visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),
+    visitSetOverReason: async () => ({ ok: true }),
   };
 });
 
