@@ -431,7 +431,8 @@
     "src/components/dashboard/OverseerDashboard.jsx",
     "src/lib/overseer*.js",
     "src/lib/photoShrink.js",
-    "src/hooks/useOverseerAccess.js"
+    "src/hooks/useOverseerAccess.js",
+    "src/hooks/useOverseerRules.js"
    ],
    "docs": [
     "docs/overseer-portal/CONTRACT.md"
