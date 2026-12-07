@@ -9,3 +9,12 @@ Earlier run: 32 PASS, 1 FAIL - the "source never names a MAR table" check matche
 matches the table names only (word-bounded); the migration was not changed.
 Limits: the proof borrows five real active logins inside the transaction and gives them roles/homes; it proves the rules with
 14 made-up homes. It does not prove the phone screen on a real device, and it was run once.
+
+Addendum 2026-12-07 (after merging origin/main, #1427 and #1431 applied on live):
+- The 33 PASS run above was made BEFORE #1427 (20261207043500) was applied, i.e. before the trigger
+  trg_walkthrough_answer_interruption_guard existed on walkthrough_answer. This proof inserts made-up answers, so it has NOT been run
+  against the current live schema. Re-run it (assemble.sh, with counts.sql before and after) before relying on it.
+- The exact bytes of the batch that gave 33 PASS were not kept as a file. The only batch files kept (scratch, not committed) are the
+  earlier run that gave 32 PASS, 1 FAIL; the committed proof differs from that one by exactly one check (the word-bounded MAR check).
+- sha256 of the batch assemble.sh builds from the committed files (migration + proof, header line included):
+  a5b33327953b2398a3be5ba2ae8464d0bfb6fa567afa0a237242ca1a2672c3ee  (26311 bytes)
