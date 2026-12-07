@@ -35,6 +35,9 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   submitWalkthrough: async (id) => { state.submitCalls.push(id); return { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
+  // Departure step reads the visit (not over time here, so no reason box); the reason call is never reached.
+  visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),
+  visitSetOverReason: async () => ({ ok: true }),
 }));
 vi.mock("@/lib/overseerMaintenanceApi", () => ({
   listRepairs: async () => ({

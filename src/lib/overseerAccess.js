@@ -28,6 +28,28 @@ export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
 export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
 
 /**
+ * Tabs behind a database page switch (overseer_rules_public, key page_open.<page>). Deliberately NOT in OVERSEER_TAB_IDS, so
+ * canSeeOverseerTabs() (which also admits leadership and the maintenance group) can never reveal them. Only the overseer sees one,
+ * and only while its switch is 'true'. One entry today (the weekly MAR check); a later page adds its own line here.
+ */
+export const OVERSEER_MAR_CHECK_TAB = "overseer-mar-check";
+export const OVERSEER_SWITCHED_TAB_PAGES = Object.freeze({ [OVERSEER_MAR_CHECK_TAB]: "mar_check" });
+export const OVERSEER_SWITCHED_TAB_IDS = Object.keys(OVERSEER_SWITCHED_TAB_PAGES);
+
+/**
+ * Is the page switch on? `rules` is the `rules` object of overseer_rules_public(). True only for the boolean true or the string
+ * "true" (the shipped value is "false"). A missing rules object, a missing key or any other value is closed. Both the flat key
+ * ("page_open.mar_check") and a nested object ({ page_open: { mar_check } }) are read.
+ */
+export function pageOpen(rules, page) {
+  if (!rules || typeof rules !== "object" || !page) return false;
+  const flat = rules[`page_open.${page}`];
+  const nested = rules.page_open && typeof rules.page_open === "object" ? rules.page_open[page] : undefined;
+  const v = flat !== undefined ? flat : nested;
+  return v === true || v === "true";
+}
+
+/**
  * Existing home-page tabs an Administrator Overseer may open, in ADDITION to the two new ones.
  * This is an ALLOW-LIST: a tab that is not listed here is hidden for her, including any tab added to the care-home page
  * later. Each id was traced for money, pay rates and edit/delete controls (see the notes in the build report; the
@@ -169,13 +191,16 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
  *
  * - Overseer, practice home: only the two overseer tabs.
  * - Overseer, real home: the fixed allow-list (the legacy walkthrough tab is hidden).
- * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access).
+ * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access). A switched tab never shows for them.
+ * - `rules` (optional, the overseer_rules_public() rules): a switched tab (MAR Check) appears for the overseer only while its page_open
+ *   switch is 'true'. Without `rules`, or with the switch not 'true', the list is exactly what it was before.
  */
-export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds }) {
+export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds, rules = null }) {
   const all = Array.isArray(allTabIds) ? allTabIds : [];
   if (isOverseerRole(role)) {
-    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id));
-    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS]);
+    const switched = OVERSEER_SWITCHED_TAB_IDS.filter((id) => pageOpen(rules, OVERSEER_SWITCHED_TAB_PAGES[id]));
+    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id) || switched.includes(id));
+    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS, ...switched]);
     if (!access || access.resident_pages_open !== true) {
       for (const id of OVERSEER_RESIDENT_DATA_TAB_IDS) allow.delete(id);
     }
@@ -184,7 +209,7 @@ export function visibleCareHomeTabIds({ role, access, practice = false, allTabId
   const showNew = canSeeOverseerTabs(access);
   // The office manager gets the Today tab too, but only to reach the Maintenance group (see isMaintenanceGroupOnly).
   const groupOnly = isMaintenanceGroupOnly(role, access);
-  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB));
+  return all.filter((id) => !OVERSEER_SWITCHED_TAB_IDS.includes(id) && (showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB)));
 }
 
 /**
