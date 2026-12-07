@@ -10,6 +10,10 @@
 export const EXTENSION_REASON_MIN = 20;
 export const EXTENSION_REASON_MAX = 500;
 
+/** The FIRST extension on a task applies at once but is limited to this many days after the current due date (the database CHECKs it). */
+export const EXTENSION_FIRST_MAX_DAYS = 7;
+
+export const EXTENSION_STATUS_APPLIED = "applied";
 export const EXTENSION_STATUS_PENDING = "pending";
 export const EXTENSION_STATUS_APPROVED = "approved";
 export const EXTENSION_STATUS_DECLINED = "declined";
@@ -32,11 +36,36 @@ export function reasonProblem(reason) {
   return "";
 }
 
+/** yyyy-mm-dd plus n calendar days, with no time zone in play (UTC arithmetic on a date-only value, formatted back by hand). */
+export function addDays(ymd, n) {
+  if (!ymd) return "";
+  const [y, m, d] = String(ymd).split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  const pad = (x) => String(x).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+/**
+ * Is the next request on this task the FIRST extension? The database counts it: task.original_due_date is stamped the first time the
+ * due date moves by any route (her own extension, or an executive editing the task), so "never moved" = original_due_date is empty.
+ */
+export function isFirstExtension(task) {
+  return !task?.original_due_date;
+}
+
+/** The latest date the first extension may pick. */
+export function firstExtensionMaxDate(currentDueDate) {
+  return addDays(currentDueDate, EXTENSION_FIRST_MAX_DAYS);
+}
+
 /** Calendar days are compared as plain yyyy-mm-dd strings (never a UTC slice of a timestamp). */
-export function dateProblem(newDate, currentDueDate, today) {
+export function dateProblem(newDate, currentDueDate, today, { first = false } = {}) {
   if (!newDate) return "Pick the new date.";
   if (today && newDate < today) return "The new date cannot be in the past.";
   if (currentDueDate && newDate <= currentDueDate) return "The new date has to be after the current due date.";
+  if (first && currentDueDate && newDate > firstExtensionMaxDate(currentDueDate)) {
+    return `Your first extension can be at most ${EXTENSION_FIRST_MAX_DAYS} days after the current due date. Ask again after it for more.`;
+  }
   return "";
 }
 
@@ -45,37 +74,56 @@ export function dateProblem(newDate, currentDueDate, today) {
  * Mirrors the first checks of task_extension_submit; the database re-checks every one of them.
  * @param {object} p
  * @param {object} p.task
- * @param {string} p.userId       the signed-in user's id
- * @param {boolean} p.isOverseer  the viewer holds the home_overseer role
- * @param {object|null} p.request the viewer's existing request for this task, if any (one per task, ever)
+ * @param {string} p.userId           the signed-in user's id
+ * @param {boolean} p.isOverseer      the viewer holds the home_overseer role
+ * @param {object|null} p.pendingRequest  a request of hers on this task that is still waiting for a decision (one at a time)
  */
-export function canAskForExtension({ task, userId, isOverseer, request }) {
+export function canAskForExtension({ task, userId, isOverseer, pendingRequest }) {
   if (!task || !userId || !isOverseer) return false;
   if (task.assigned_to !== userId) return false;
   if (!OPEN_STATUSES.includes(task.status)) return false;
   const type = task.task_type || "task";
   if (type !== "task" || EXTENSION_EXCLUDED_TASK_TYPES.includes(type)) return false;
   if (!task.due_date) return false;
-  if (request) return false;
+  if (pendingRequest) return false;
   return true;
 }
 
-/** Plain-words status line for a request. */
+/** The request that is waiting for a decision, if any. */
+export function pendingRequestOf(requests) {
+  return (Array.isArray(requests) ? requests : []).find((r) => r.status === EXTENSION_STATUS_PENDING) || null;
+}
+
+/** Plain-words line for one request. */
 export function requestStatusLine(request) {
   if (!request) return "";
-  if (request.status === EXTENSION_STATUS_PENDING) return `Waiting for approval: you asked for ${request.requested_due_date}.`;
+  if (request.status === EXTENSION_STATUS_PENDING) return `Waiting for approval: you asked for ${request.requested_due_date}. The due date stays ${request.previous_due_date} until an approver decides.`;
+  if (request.status === EXTENSION_STATUS_APPLIED) return `Your first extension was applied: the due date moved to ${request.requested_due_date}.`;
   if (request.status === EXTENSION_STATUS_APPROVED) return `Approved: the new due date is ${request.requested_due_date}.`;
   if (request.status === EXTENSION_STATUS_DECLINED) {
-    return `Declined${request.resolution_note ? `: ${request.resolution_note}` : "."} The due date stays ${request.previous_due_date}.`;
+    return `Declined${request.resolution_note ? `: ${request.resolution_note}` : "."} The due date stays ${request.previous_due_date}. You may ask again.`;
   }
   return "";
+}
+
+/** The one line to show above the form: the pending request, else the latest decision (newest first). */
+export function latestRequestLine(requests) {
+  const list = Array.isArray(requests) ? requests : [];
+  return requestStatusLine(pendingRequestOf(list) || list[0] || null);
+}
+
+/** The note under the form: says whether this request applies now or needs an approver. */
+export function extensionModeNote(task) {
+  return isFirstExtension(task)
+    ? `This is your first extension on this task: it takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later) and the Team Leads, Home Director and Operations are told. Any later one needs an approver.`
+    : "This task has already been extended. This request needs an approver's yes, and the date does not change until then.";
 }
 
 /** The sentence for a failed call: the database's own message when it wrote one for the person, else a plain fallback. */
 export function explainExtensionError(error) {
   const code = error?.code;
   const message = String(error?.message || "").trim();
-  if (code === "23505") return "A request for more time was already made on this task. Only one is allowed.";
+  if (code === "23505") return "This task already has a request for more time waiting for a decision.";
   if (code === "42501" || code === "22023" || code === "P0002") return message || "That could not be done.";
   return message || "Something went wrong. Nothing was changed.";
 }

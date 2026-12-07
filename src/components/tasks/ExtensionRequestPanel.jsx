@@ -6,23 +6,25 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
 import {
-  EXTENSION_REASON_MAX, reasonLength, reasonProblem, dateProblem, requestStatusLine, explainExtensionError,
+  EXTENSION_REASON_MAX, reasonLength, reasonProblem, dateProblem, explainExtensionError, isFirstExtension, firstExtensionMaxDate,
+  pendingRequestOf, latestRequestLine, extensionModeNote,
 } from "@/lib/taskExtensions";
-import { getMyExtensionRequest, submitExtensionRequest } from "@/lib/taskExtensionsApi";
+import { getMyExtensionRequests, submitExtensionRequest } from "@/lib/taskExtensionsApi";
 
 /**
  * "Ask for more time" for an Administrator Overseer, shown in the task detail's Request change slot.
- * One request per task, ever (the database refuses a second). She cannot move the date herself: the form only files a request, and an
- * approver (Team Lead, Home Director or the Operations seat) decides it. Nothing on the task changes until then.
- *
- * `open` is false when the slot is closed; the status line still shows once a request exists.
+ * She cannot move the date herself. The FIRST extension on a task (the due date has never moved) applies at once, at most 7 days later,
+ * and the approvers get a heads-up. A SECOND or later one creates an approval task and the date stays until an approver decides it;
+ * a declined request can be asked again. One request waits at a time. The database decides which of the two it is (the screen only
+ * words the form to match).
  */
-export function useMyExtensionRequest(taskId, enabled = true) {
+export function useMyExtensionRequests(taskId, enabled = true) {
   return useQuery({
     queryKey: ["task-extension-request", taskId],
     enabled: !!taskId && enabled,
-    queryFn: () => getMyExtensionRequest(taskId),
+    queryFn: () => getMyExtensionRequests(taskId),
     staleTime: 10000,
+    initialData: undefined,
     retry: false, // before the migration is applied the table does not exist: behave as "no request", do not hammer
   });
 }
@@ -33,15 +35,22 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
   const [newDate, setNewDate] = useState("");
   const [reason, setReason] = useState("");
 
-  const { data: request = null } = useMyExtensionRequest(task.id);
+  const { data: requests = [] } = useMyExtensionRequests(task.id);
+  const pending = pendingRequestOf(requests);
+  const first = isFirstExtension(task);
 
   const submit = useMutation({
     mutationFn: () => submitExtensionRequest({ taskId: task.id, newDueDate: newDate, reason: reason.trim() }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["task-extension-request", task.id] });
       qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
-      toast({ title: "Request sent", description: "An approver will decide it. The due date does not change until then." });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      if (res?.applied) {
+        toast({ title: "Due date moved", description: "This was your first extension on the task, so it took effect now. The approvers were told." });
+      } else {
+        toast({ title: "Request sent", description: "An approver will decide it. The due date does not change until then." });
+      }
       setNewDate("");
       setReason("");
       onDone?.();
@@ -50,20 +59,31 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
   });
 
   const today = todayLA();
-  const problem = dateProblem(newDate, task.due_date, today) || reasonProblem(reason);
-  const statusLine = requestStatusLine(request);
+  const problem = dateProblem(newDate, task.due_date, today, { first }) || reasonProblem(reason);
+  const statusLine = latestRequestLine(requests);
 
-  if (request) {
+  if (pending) {
     return (
       <p className="text-sm text-muted-foreground" data-testid="extension-status">
         <span className="font-medium text-foreground">More time:</span> {statusLine}
       </p>
     );
   }
-  if (!formOpen) return null;
+  if (!formOpen) {
+    return statusLine ? (
+      <p className="text-sm text-muted-foreground" data-testid="extension-status">
+        <span className="font-medium text-foreground">More time:</span> {statusLine}
+      </p>
+    ) : null;
+  }
 
   return (
     <div className="space-y-2" data-testid="extension-form">
+      {statusLine && (
+        <p className="text-sm text-muted-foreground" data-testid="extension-status">
+          <span className="font-medium text-foreground">More time:</span> {statusLine}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm" htmlFor={`ext-date-${task.id}`}>New due date</label>
         <Input
@@ -71,6 +91,7 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
           type="date"
           value={newDate}
           min={task.due_date || today}
+          max={first ? firstExtensionMaxDate(task.due_date) : undefined}
           onChange={(e) => setNewDate(e.target.value)}
           className="h-9 w-44 text-sm"
         />
@@ -88,12 +109,10 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
           {problem || "Ready to send."} <span className="tabular-nums">({reasonLength(reason)}/{EXTENSION_REASON_MAX})</span>
         </p>
         <Button size="sm" disabled={!!problem || submit.isPending} onClick={() => submit.mutate()}>
-          Send request
+          {first ? "Move the date" : "Send request"}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">
-        You can ask once for each task. The date does not change until an approver says yes.
-      </p>
+      <p className="text-xs text-muted-foreground" data-testid="extension-mode-note">{extensionModeNote(task)}</p>
     </div>
   );
 }

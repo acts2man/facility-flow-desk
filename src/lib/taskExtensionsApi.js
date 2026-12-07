@@ -12,20 +12,20 @@ function unwrap({ data, error }) {
   return data;
 }
 
-/** The viewer's own request on a task (row security shows the requester her own), or null. */
-export async function getMyExtensionRequest(taskId) {
-  if (!taskId) return null;
+/** The viewer's own requests on a task, newest first (row security shows the requester her own). */
+export async function getMyExtensionRequests(taskId) {
+  if (!taskId) return [];
   const rows = unwrap(
     await supabase
       .from("task_extension_request")
-      .select("id, task_id, requested_due_date, previous_due_date, reason, status, resolution_note, resolved_at, created_at")
+      .select("id, task_id, kind, requested_due_date, previous_due_date, reason, status, resolution_note, resolved_at, requested_at")
       .eq("task_id", taskId)
-      .limit(1),
+      .order("requested_at", { ascending: false }),
   );
-  return Array.isArray(rows) && rows[0] ? rows[0] : null;
+  return Array.isArray(rows) ? rows : [];
 }
 
-/** File the one request. The database writes the history event. */
+/** Ask for more time. The database decides whether it is the first extension (applied now) or needs approval, and writes the history. */
 export async function submitExtensionRequest({ taskId, newDueDate, reason }) {
   return unwrap(await supabase.rpc("task_extension_submit", { p_task_id: taskId, p_new_due_date: newDueDate, p_reason: reason }));
 }

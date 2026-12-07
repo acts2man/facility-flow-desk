@@ -104,15 +104,17 @@ import {
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
 import { supabase } from "@/lib/supabaseClient";
-import ExtensionRequestPanel, { useMyExtensionRequest } from "@/components/tasks/ExtensionRequestPanel";
+import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
-import { canAskForExtension } from "@/lib/taskExtensions";
+import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
+import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
   TASK_TYPE_APPROVAL,
   APPROVAL_CATEGORY_GROUPS,
   APPROVAL_RECURRENCES,
   DEFAULT_RECURRENCE,
   approvalCategoryLabel,
+  isExtensionApproval,
   recurrenceLabel,
   isApprovalRequest,
   parseApprovalAmount,
@@ -1460,6 +1462,15 @@ export default function Tasks() {
       if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
         throw new Error("You are not the approver on this request.");
       }
+      // An approval made by an overseer's SECOND request for more time is decided by the database function that also moves the date
+      // (task_extension_decide). The generic write below would only flip the status (and the database refuses it: a trigger allows
+      // no direct status change on this category), leaving her task on the old date.
+      if (isExtensionApproval(task)) {
+        const res = await decideExtensionRequest({ requestId: task.source_entity_id, decision: "approved", note: null });
+        qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
+        qc.invalidateQueries({ queryKey: ["task-extension-request"] });
+        return { claimed: res.claimed };
+      }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
         taskId: task.id,
@@ -1518,6 +1529,13 @@ export default function Tasks() {
       // Same per-request gate as approve — see the note there.
       if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
         throw new Error("You are not the approver on this request.");
+      }
+      // Same reroute as approve: a declined extension closes as cancelled with the reason, and she may ask again.
+      if (isExtensionApproval(task)) {
+        const res = await decideExtensionRequest({ requestId: task.source_entity_id, decision: "declined", note: reason });
+        qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
+        qc.invalidateQueries({ queryKey: ["task-extension-request"] });
+        return { claimed: res.claimed };
       }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
@@ -6816,7 +6834,7 @@ function TaskDetailDialog({
   // request per task (see src/lib/taskExtensions.js). Shown in the same slot as "Request change"; everyone else's screen is unchanged.
   const isOverseerViewer = functionalRole === "home_overseer";
   const mayAskExtensionBase = !legal && !!isAssignee && isOverseerViewer
-    && canAskForExtension({ task, userId: currentUser?.id, isOverseer: true, request: null });
+    && canAskForExtension({ task, userId: currentUser?.id, isOverseer: true, pendingRequest: null });
 
   // Who may snooze: anyone with a seat on live work — the assignee, the
   // reviewer, either of their backups, or the edit tier (creator / task admin).
@@ -7308,7 +7326,8 @@ function TaskComposer({
   // one exclusivity rule: opening any of them closes the other two, so the
   // composer never shows two competing inputs at once.
   const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change' | 'extension'
-  const { data: myExtension = null } = useMyExtensionRequest(extensionTask?.id, canAskExtension);
+  const { data: myExtensions = [] } = useMyExtensionRequests(extensionTask?.id, canAskExtension);
+  const myPendingExtension = pendingRequestOf(myExtensions);
   const [inlineText, setInlineText] = useState("");
   const toggleInline = (which) => {
     setInlineAction((cur) => (cur === which ? null : which));
@@ -7429,12 +7448,12 @@ function TaskComposer({
             <HelpCircle className="w-4 h-4" /> Request change
           </Button>
         )}
-        {canAskExtension && !myExtension && (
+        {canAskExtension && !myPendingExtension && (
           <Button
             size="sm" variant="outline" disabled={busy}
             onClick={() => toggleInline("extension")}
             className="gap-1.5"
-            title="You can't move the due date yourself — ask an approver for more time (once per task)"
+            title="You can't edit the due date yourself. Your first extension on a task applies now (up to 7 days); a later one needs an approver"
           >
             <CalendarClock className="w-4 h-4" /> Ask for more time
           </Button>

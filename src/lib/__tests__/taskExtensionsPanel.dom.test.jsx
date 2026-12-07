@@ -9,10 +9,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const state = vi.hoisted(() => ({ mine: null, inbox: [], submitted: [], decided: [] }));
+const state = vi.hoisted(() => ({ mine: [], inbox: [], submitted: [], decided: [] }));
 vi.mock("@/components/ui/use-toast", () => ({ useToast: () => ({ toast: () => {} }) }));
 vi.mock("@/lib/taskExtensionsApi", () => ({
-  getMyExtensionRequest: async () => state.mine,
+  getMyExtensionRequests: async () => state.mine,
   submitExtensionRequest: async (a) => { state.submitted.push(a); return { ok: true }; },
   listExtensionInbox: async () => state.inbox,
   decideExtensionRequest: async (a) => { state.decided.push(a); return { claimed: true, status: a.decision, dueDate: null }; },
@@ -42,43 +42,69 @@ beforeEach(() => {
   if (root) act(() => root.unmount());
   if (host) host.remove();
   root = host = null;
-  state.mine = null; state.inbox = []; state.submitted = []; state.decided = [];
+  state.mine = []; state.inbox = []; state.submitted = []; state.decided = [];
 });
 
+const secondTask = { ...task, original_due_date: "2099-12-03" };
+const sendBtn = () => [...host.querySelectorAll("button")].find((b) => /Move the date|Send request/.test(b.textContent));
+
 describe("ExtensionRequestPanel", () => {
-  it("send stays disabled until there is a later date and a 20+ character reason, then files exactly one request", async () => {
+  it("FIRST extension: the button says it moves the date, the picker stops at +7 days, send needs a date and a 20+ character reason, and one request is filed", async () => {
     await mount(<ExtensionRequestPanel task={task} formOpen />);
-    const send = [...host.querySelectorAll("button")].find((b) => b.textContent.includes("Send request"));
-    expect(send.disabled).toBe(true);
+    expect(sendBtn().textContent).toContain("Move the date");
+    expect(host.querySelector("[data-testid=extension-mode-note]").textContent).toMatch(/first extension.*takes effect now/);
+    expect(host.querySelector("input[type=date]").max).toBe("2099-12-17");
+    expect(sendBtn().disabled).toBe(true);
     await type(host.querySelector("input[type=date]"), "2099-12-14");
     await type(host.querySelector("textarea"), "too short");
-    expect(send.disabled).toBe(true);
+    expect(sendBtn().disabled).toBe(true);
     await type(host.querySelector("textarea"), "The part is on back order until the 13th.");
-    expect(send.disabled).toBe(false);
-    await act(async () => { send.click(); });
+    expect(sendBtn().disabled).toBe(false);
+    await act(async () => { sendBtn().click(); });
     expect(state.submitted).toEqual([{ taskId: "t1", newDueDate: "2099-12-14", reason: "The part is on back order until the 13th." }]);
   });
-  it("a date on or before the current due date keeps send disabled", async () => {
+  it("FIRST extension: 8 days is refused on screen (7 is the limit), and a date on or before the current one too", async () => {
     await mount(<ExtensionRequestPanel task={task} formOpen />);
-    await type(host.querySelector("input[type=date]"), "2099-12-10");
     await type(host.querySelector("textarea"), "The part is on back order until the 13th.");
-    expect([...host.querySelectorAll("button")].find((b) => b.textContent.includes("Send request")).disabled).toBe(true);
+    await type(host.querySelector("input[type=date]"), "2099-12-18");
+    expect(sendBtn().disabled).toBe(true);
+    expect(host.textContent).toMatch(/at most 7 days/);
+    await type(host.querySelector("input[type=date]"), "2099-12-17");
+    expect(sendBtn().disabled).toBe(false);
+    await type(host.querySelector("input[type=date]"), "2099-12-10");
+    expect(sendBtn().disabled).toBe(true);
   });
-  it("once a request exists the form is gone and the status shows (one request per task)", async () => {
-    state.mine = { id: "r1", status: "pending", requested_due_date: "2099-12-14", previous_due_date: "2099-12-10" };
-    await mount(<ExtensionRequestPanel task={task} formOpen />);
+  it("SECOND request (the due date already moved): no seven-day cap, the button says send request, and the note says an approver decides", async () => {
+    await mount(<ExtensionRequestPanel task={secondTask} formOpen />);
+    expect(sendBtn().textContent).toContain("Send request");
+    expect(host.querySelector("input[type=date]").max).toBe("");
+    expect(host.querySelector("[data-testid=extension-mode-note]").textContent).toMatch(/needs an approver/);
+    await type(host.querySelector("input[type=date]"), "2100-02-01");
+    await type(host.querySelector("textarea"), "The permit office is closed until February.");
+    expect(sendBtn().disabled).toBe(false);
+  });
+  it("while a request is waiting the form is gone and the status shows (one at a time)", async () => {
+    state.mine = [{ id: "r1", status: "pending", kind: "approval", requested_due_date: "2099-12-14", previous_due_date: "2099-12-10" }];
+    await mount(<ExtensionRequestPanel task={secondTask} formOpen />);
     expect(host.querySelector("textarea")).toBeNull();
     expect(host.querySelector("[data-testid=extension-status]").textContent).toContain("Waiting for approval");
   });
-  it("a declined request shows the reason and offers no second form", async () => {
-    state.mine = { id: "r1", status: "declined", resolution_note: "Finish by Friday.", requested_due_date: "2099-12-14", previous_due_date: "2099-12-10" };
-    await mount(<ExtensionRequestPanel task={task} formOpen />);
+  it("AFTER A DECLINE the reason shows and the form is still there, so she can ask again", async () => {
+    state.mine = [{ id: "r2", status: "declined", kind: "approval", resolution_note: "Finish by Friday.", requested_due_date: "2099-12-14", previous_due_date: "2099-12-10" },
+      { id: "r1", status: "applied", kind: "self_service", requested_due_date: "2099-12-10", previous_due_date: "2099-12-03" }];
+    await mount(<ExtensionRequestPanel task={secondTask} formOpen />);
     expect(host.textContent).toContain("Declined: Finish by Friday.");
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).toContain("You may ask again");
+    expect(host.querySelector("textarea")).not.toBeNull();
   });
-  it("closed slot and no request: renders nothing", async () => {
+  it("closed slot and no request: renders nothing; closed slot after a decision: just the status line", async () => {
     await mount(<ExtensionRequestPanel task={task} formOpen={false} />);
     expect(host.textContent).toBe("");
+    host.remove(); host = null;
+    state.mine = [{ id: "r1", status: "applied", kind: "self_service", requested_due_date: "2099-12-10", previous_due_date: "2099-12-03" }];
+    await mount(<ExtensionRequestPanel task={secondTask} formOpen={false} />);
+    expect(host.textContent).toContain("first extension was applied");
+    expect(host.querySelector("textarea")).toBeNull();
   });
 });
 

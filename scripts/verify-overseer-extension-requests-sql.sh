@@ -3,8 +3,7 @@
 #
 #   ./scripts/verify-overseer-extension-requests-sql.sh
 #
-# Order: fixture (live shapes) -> the REAL functions cut out of their migrations -> live-only helpers -> policies -> seed -> baseline (what
-# live does TODAY) -> migration (twice) -> checks (one transaction that ends in ROLLBACK) -> rollback file -> the migration again.
+# Order: fixture (live shapes) -> the REAL functions cut out of their migrations -> live-only helpers -> policies -> seed -> the assembled rolled-back proof batch (supabase/tests/overseer_extension_requests/05_live_rollback_proof.template.sql) -> the migration for real, twice.
 set -euo pipefail
 
 for d in /usr/lib/postgresql/*/bin; do
@@ -50,30 +49,21 @@ run -q -f "$T/01b_grants_and_policies.sql" >/dev/null
 echo "→ seed + the three live guards"
 run -q -f "$T/02_triggers_and_seed.sql" >/dev/null
 
-echo "→ baseline (what live does today, before the migration)"
-run -q -f "$T/03_baseline.sql" >/dev/null
-
-echo "→ migration"
-run -q -f "$MIG" >/dev/null 2>"$WORK/mig.err" || { cat "$WORK/mig.err" >&2; exit 1; }
-echo "→ the same migration applied a second time (must be a clean re-run)"
-run -q -f "$MIG" >/dev/null 2>"$WORK/mig2.err" || { cat "$WORK/mig2.err" >&2; echo "re-run failed" >&2; exit 1; }
-
-echo "→ checks (one transaction, always rolled back)"
-RAW="$(run -t -A -f "$T/04_checks.sql" 2>&1 || true)"
-OUT="$(printf '%s\n' "$RAW" | grep -E '^(PASS|FAIL|SUMMARY|ERROR|psql:)' || true)"
+echo "→ the rolled-back proof batch (migration twice, every check as real roles, rollback, re-apply) on the fixture cluster"
+BATCH="$WORK/batch.sql"
+bash "$T/assemble_proof.sh" "$BATCH" >/dev/null
+RAW="$(run -t -A -f "$BATCH" 2>&1 || true)"
+printf '%s\n' "$RAW" > "${PROOF_OUT:-$WORK/proof.out}"
+OUT="$(printf '%s\n' "$RAW" | grep -E '^(PASS|FAIL|INFO|PR1422 PROOF)' || true)"
 printf '%s\n' "$OUT"
-if printf '%s\n' "$OUT" | grep -qE '^(FAIL|ERROR|psql:)'; then echo "FAILED" >&2; exit 1; fi
-printf '%s\n' "$OUT" | grep -q '^SUMMARY: [0-9]* pass, 0 fail' || { echo "no clean SUMMARY; raw output:" >&2; printf '%s\n' "$RAW" >&2; exit 1; }
+printf '%s\n' "$OUT" | grep -q '^PR1422 PROOF: [0-9]* pass, 0 fail' || { echo "proof did not finish clean; raw output:" >&2; printf '%s\n' "$RAW" | head -80 >&2; exit 1; }
+if printf '%s\n' "$OUT" | grep -qE '^FAIL'; then echo "FAILED" >&2; exit 1; fi
 
-LEFT="$(run -t -A -c "select (select count(*) from public.task_extension_request) || '/' || (select count(*) from public.task_event where event like 'extension_%')")"
-[ "$LEFT" = "0/0" ] || { echo "the checks left rows behind: $LEFT" >&2; exit 1; }
+echo "→ the proof left nothing behind (it always rolls back)"
+LEFT="$(run -t -A -c "select coalesce(to_regclass('public.task_extension_request')::text, '-') || '/' || (select count(*) from information_schema.columns where table_name='task' and column_name='original_due_date')")"
+[ "$LEFT" = "-/0" ] || { echo "the proof persisted something: $LEFT" >&2; exit 1; }
 
-if [ -f "$ROLLBACK" ]; then
-  echo "→ rollback file, then the migration again"
-  run -q -f "$ROLLBACK" >/dev/null 2>"$WORK/rb.err" || { cat "$WORK/rb.err" >&2; echo "rollback failed" >&2; exit 1; }
-  GONE="$(run -t -A -c "select coalesce(to_regclass('public.task_extension_request')::text,'-') || '/' || (select count(*) from information_schema.columns where table_name='task' and column_name='original_due_date') || '/' || (select count(*) from pg_trigger where tgname in ('trg_task_due_date_guard','trg_task_event_append_only')) || '/' || (select count(*) from pg_policies where tablename='task_event' and policyname in ('task_event_update','task_event_delete'))")"
-  [ "$GONE" = "-/0/0/2" ] || { echo "rollback did not restore the old state: $GONE" >&2; exit 1; }
-  run -q -f "$MIG" >/dev/null 2>"$WORK/mig3.err" || { cat "$WORK/mig3.err" >&2; echo "re-apply after rollback failed" >&2; exit 1; }
-  echo "rollback restores the old state (no table, no column, no trigger, old task_event policies back) and the migration re-applies"
-fi
+echo "→ migration (for real, on the throwaway cluster), then again"
+run -q -f "$MIG" >/dev/null 2>"$WORK/mig.err" || { cat "$WORK/mig.err" >&2; exit 1; }
+run -q -f "$MIG" >/dev/null 2>"$WORK/mig2.err" || { cat "$WORK/mig2.err" >&2; echo "re-run failed" >&2; exit 1; }
 echo "OK"

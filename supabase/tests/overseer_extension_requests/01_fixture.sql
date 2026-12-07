@@ -87,7 +87,33 @@ create table public.task (
   snoozed_until         date,
   source_entity_type    text,
   source_entity_id      uuid,
-  error_corrected       boolean not null default false);
+  error_corrected       boolean not null default false,
+  -- Executive Approval columns (live): an approval_request task carries a category; the migration under test widens the CHECK.
+  approval_amount       numeric,
+  approval_category     text,
+  approval_recurrence   text,
+  approved_by           uuid references public.user_profile(id));
+
+alter table public.task add constraint task_approval_category_check
+  check (approval_category is null or approval_category in (
+    'payment_plan', 'write_off', 'fee_waiver', 'refund', 'ap_disbursement', 'rate_exception',
+    'subscription', 'software', 'equipment', 'supplies', 'vendor_contract', 'repair', 'marketing', 'travel',
+    'hiring', 'contractor_rate', 'bonus', 'policy_exception', 'other'));
+alter table public.task add constraint task_status_check check (status in ('pending', 'submitted', 'approved', 'rework', 'cancelled'));
+alter table public.task add constraint task_source_check check (source in ('manual', 'auto', 'timecard_reject', 'system_alert'));
+alter table public.task add constraint task_priority_check check (priority in ('low', 'normal', 'high'));
+
+-- Live system_alert (the task module's alerts; open context keys are unique).
+create table public.system_alert (
+  id uuid primary key default gen_random_uuid(),
+  alert_type text, alert_domain text, severity text default 'warning', assigned_role text, notify_roles text[],
+  assigned_to_user_id text, resident_id uuid, facility_id uuid, llc_id text, triggered_at timestamptz default now(),
+  triggered_by_action text, grace_period_minutes integer default 60, last_escalated_at timestamptz,
+  escalation_status text default 'none', context_key text, title text, description text, action_url text,
+  source_entity_type text, source_entity_id text, resolved_at timestamptz, resolved_by text, resolved_notes text,
+  created_at timestamptz default now(), updated_at timestamptz default now(), task_id uuid, notified_at timestamptz,
+  promotable boolean not null default true);
+create unique index system_alert_open_context_key_uidx on public.system_alert (context_key) where (resolved_at is null);
 
 create table public.task_event (
   id uuid primary key default gen_random_uuid(),

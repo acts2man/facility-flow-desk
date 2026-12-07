@@ -5,9 +5,11 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  EXTENSION_REASON_MIN, EXTENSION_REASON_MAX, reasonProblem, dateProblem, canAskForExtension, requestStatusLine,
-  explainExtensionError, parseDecision, EXTENSION_EXCLUDED_TASK_TYPES,
+  EXTENSION_REASON_MIN, EXTENSION_REASON_MAX, EXTENSION_FIRST_MAX_DAYS, reasonProblem, dateProblem, canAskForExtension, requestStatusLine,
+  explainExtensionError, parseDecision, EXTENSION_EXCLUDED_TASK_TYPES, addDays, isFirstExtension, firstExtensionMaxDate, pendingRequestOf,
+  latestRequestLine, extensionModeNote,
 } from "@/lib/taskExtensions";
+import { isExtensionApproval, isApprovalRequest, approvalCategoryLabel, APPROVAL_CATEGORIES } from "@/lib/taskApprovals";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const MIGS = path.join(ROOT, "supabase/migrations");
@@ -37,9 +39,38 @@ describe("reason and date rules", () => {
   });
 });
 
+describe("first extension (applies now, at most 7 days) and later ones (need approval)", () => {
+  it("the seven-day limit equals the migration's", () => {
+    expect(EXTENSION_FIRST_MAX_DAYS).toBe(7);
+    expect(CODE).toMatch(/requested_due_date <= previous_due_date \+ 7/);
+    expect(CODE).toMatch(/p_new_due_date > v_task\.due_date \+ 7/);
+  });
+  it("addDays works on plain dates across month and year ends, with no time zone", () => {
+    expect(addDays("2026-12-10", 7)).toBe("2026-12-17");
+    expect(addDays("2026-12-28", 7)).toBe("2027-01-04");
+    expect(addDays("2028-02-25", 7)).toBe("2028-03-03");
+    expect(firstExtensionMaxDate("2026-12-10")).toBe("2026-12-17");
+  });
+  it("first = the due date has never moved (original_due_date empty); the database stamps it, also for an executive's edit", () => {
+    expect(isFirstExtension({ original_due_date: null })).toBe(true);
+    expect(isFirstExtension({})).toBe(true);
+    expect(isFirstExtension({ original_due_date: "2026-12-03" })).toBe(false);
+    expect(CODE).toMatch(/if v_task\.original_due_date is null then/);
+  });
+  it("first extension: 7 days is the last allowed date, 8 is refused; later extensions have no cap", () => {
+    expect(dateProblem("2026-12-17", "2026-12-10", "2026-12-07", { first: true })).toBe("");
+    expect(dateProblem("2026-12-18", "2026-12-10", "2026-12-07", { first: true })).toMatch(/at most 7 days/);
+    expect(dateProblem("2027-03-01", "2026-12-10", "2026-12-07", { first: false })).toBe("");
+  });
+  it("the form tells her which of the two it is", () => {
+    expect(extensionModeNote({ original_due_date: null })).toMatch(/first extension.*takes effect now/);
+    expect(extensionModeNote({ original_due_date: "2026-12-03" })).toMatch(/needs an approver/);
+  });
+});
+
 describe("who is offered 'Ask for more time'", () => {
-  const base = { task, userId: "u1", isOverseer: true, request: null };
-  it("the overseer assignee on an open ordinary task with no request yet", () => {
+  const base = { task, userId: "u1", isOverseer: true, pendingRequest: null };
+  it("the overseer assignee on an open ordinary task with nothing waiting", () => {
     expect(canAskForExtension(base)).toBe(true);
     expect(canAskForExtension({ ...base, task: { ...task, status: "rework" } })).toBe(true);
   });
@@ -48,10 +79,16 @@ describe("who is offered 'Ask for more time'", () => {
     expect(canAskForExtension({ ...base, userId: "u2" })).toBe(false);
     expect(canAskForExtension({ ...base, userId: null })).toBe(false);
   });
-  it("not on a closed or submitted task, a task with no due date, or once a request exists (one per task)", () => {
+  it("not on a closed or submitted task, a task with no due date, or while a request is waiting (one at a time)", () => {
     for (const status of ["submitted", "approved", "cancelled"]) expect(canAskForExtension({ ...base, task: { ...task, status } })).toBe(false);
     expect(canAskForExtension({ ...base, task: { ...task, due_date: null } })).toBe(false);
-    expect(canAskForExtension({ ...base, request: { id: "r", status: "declined" } })).toBe(false);
+    expect(canAskForExtension({ ...base, pendingRequest: { id: "r", status: "pending" } })).toBe(false);
+  });
+  it("a declined or applied request does NOT block asking again", () => {
+    const requests = [{ id: "r2", status: "declined" }, { id: "r1", status: "applied" }];
+    expect(pendingRequestOf(requests)).toBeNull();
+    expect(canAskForExtension({ ...base, pendingRequest: pendingRequestOf(requests) })).toBe(true);
+    expect(pendingRequestOf([{ id: "r3", status: "pending" }, ...requests]).id).toBe("r3");
   });
   it("not on the task types that have their own fixed due dates", () => {
     expect(EXTENSION_EXCLUDED_TASK_TYPES).toEqual(["walkthrough_item", "mar_check_item", "recurring_task", "past_due_timesheets"]);
@@ -64,13 +101,16 @@ describe("who is offered 'Ask for more time'", () => {
 
 describe("words on the screen", () => {
   it("status lines", () => {
-    expect(requestStatusLine({ status: "pending", requested_due_date: "2026-12-14" })).toMatch(/Waiting for approval/);
+    expect(requestStatusLine({ status: "pending", requested_due_date: "2026-12-14", previous_due_date: "2026-12-10" })).toMatch(/Waiting for approval/);
+    expect(requestStatusLine({ status: "applied", requested_due_date: "2026-12-14" })).toMatch(/first extension was applied/);
     expect(requestStatusLine({ status: "approved", requested_due_date: "2026-12-14" })).toMatch(/Approved/);
-    expect(requestStatusLine({ status: "declined", resolution_note: "Not this week", previous_due_date: "2026-12-10" })).toMatch(/Declined: Not this week/);
+    expect(requestStatusLine({ status: "declined", resolution_note: "Not this week", previous_due_date: "2026-12-10" })).toMatch(/Declined: Not this week.*You may ask again/);
     expect(requestStatusLine(null)).toBe("");
+    expect(latestRequestLine([{ status: "declined", resolution_note: "x", previous_due_date: "d" }, { status: "applied", requested_due_date: "e" }])).toMatch(/Declined/);
+    expect(latestRequestLine([])).toBe("");
   });
-  it("errors: a second request, and the database's own sentence", () => {
-    expect(explainExtensionError({ code: "23505" })).toMatch(/Only one is allowed/);
+  it("errors: a request already waiting, and the database's own sentence", () => {
+    expect(explainExtensionError({ code: "23505" })).toMatch(/already has a request for more time waiting/);
     expect(explainExtensionError({ code: "22023", message: "Say why you are declining." })).toBe("Say why you are declining.");
     expect(explainExtensionError(null)).toMatch(/Nothing was changed/);
   });
@@ -105,11 +145,13 @@ describe("migration safety properties (text)", () => {
     expect(CODE).not.toMatch(/using \(true\)|with check \(true\)/i);
     for (const cmd of ["select", "insert", "update", "delete"]) expect(CODE).toMatch(new RegExp(`for ${cmd} to authenticated`, "i"));
   });
-  it("one request per task is a unique constraint, not only a check in the function", () => {
-    expect(CODE).toMatch(/unique\s*\(task_id\)/i);
+  it("one request waiting per task, and one self-service extension per task, are unique indexes (not only checks in the function)", () => {
+    expect(CODE).toMatch(/create unique index if not exists task_extension_request_one_pending_uidx\s+on public\.task_extension_request \(task_id\) where status = 'pending'/i);
+    expect(CODE).toMatch(/create unique index if not exists task_extension_request_one_self_service_uidx\s+on public\.task_extension_request \(task_id\) where kind = 'self_service'/i);
+    expect(CODE).not.toMatch(/unique\s*\(task_id\)\s*[,)]/i);
   });
   it("every new SECURITY DEFINER function pins search_path and revokes public and anon", () => {
-    for (const fn of ["task_assignee_is_overseer", "task_extension_approvers", "can_decide_task_extension", "task_extension_submit", "task_extension_decide", "task_extension_inbox"]) {
+    for (const fn of ["task_assignee_is_overseer", "task_extension_approvers", "task_extension_deciders", "can_decide_task_extension", "task_extension_alert", "task_extension_notify", "task_extension_submit", "task_extension_decide", "task_extension_inbox", "task_extension_approval_guard"]) {
       expect(CODE).toMatch(new RegExp(`revoke all on function public\\.${fn}\\(`, "i"));
     }
   });
@@ -127,5 +169,76 @@ describe("migration safety properties (text)", () => {
     expect(CODE).toMatch(/reminder_stage\s*=\s*null/);
     expect(CODE).toMatch(/last_reminder_at\s*=\s*null/);
     expect(CODE).toMatch(/insert into public\.task_event[\s\S]*'extension_approved'/);
+  });
+});
+
+describe("the generic Approve / Decline on the Approvals tab cannot decide an extension without moving the date", () => {
+  const page = read("src/pages/Tasks.jsx");
+  const approveBlock = page.slice(page.indexOf("const approveApprovalMutation"), page.indexOf("const declineApprovalMutation"));
+  const declineBlock = page.slice(page.indexOf("const declineApprovalMutation"), page.indexOf("const askApprovalQuestionMutation"));
+  it("an extension approval task is recognised by type + category, and has a label that is not offered on the new-request form", () => {
+    expect(isExtensionApproval({ task_type: "approval_request", approval_category: "task_extension" })).toBe(true);
+    expect(isExtensionApproval({ task_type: "approval_request", approval_category: "refund" })).toBe(false);
+    expect(isExtensionApproval({ task_type: "task", approval_category: "task_extension" })).toBe(false);
+    expect(isApprovalRequest({ task_type: "approval_request" })).toBe(true);
+    expect(approvalCategoryLabel("task_extension")).toBe("Extension request");
+    expect(APPROVAL_CATEGORIES.map((c) => c.value)).not.toContain("task_extension");
+  });
+  it("Approve is rerouted to task_extension_decide BEFORE the generic status write, using the request id the task carries", () => {
+    const reroute = approveBlock.indexOf("isExtensionApproval(task)");
+    expect(reroute).toBeGreaterThan(-1);
+    expect(reroute).toBeLessThan(approveBlock.indexOf("claimApprovalDecision(supabase"));
+    expect(approveBlock).toMatch(/decideExtensionRequest\(\{ requestId: task\.source_entity_id, decision: "approved", note: null \}\)/);
+  });
+  it("Decline is rerouted the same way and sends the typed reason as the note", () => {
+    const reroute = declineBlock.indexOf("isExtensionApproval(task)");
+    expect(reroute).toBeGreaterThan(-1);
+    expect(reroute).toBeLessThan(declineBlock.indexOf("claimApprovalDecision(supabase"));
+    expect(declineBlock).toMatch(/decideExtensionRequest\(\{ requestId: task\.source_entity_id, decision: "declined", note: reason \}\)/);
+  });
+  it("those two are the only generic status writes on approval tasks, so there is no third path that skips the reroute", () => {
+    expect([...page.matchAll(/claimApprovalDecision\(supabase/g)].length).toBe(2);
+  });
+  it("the database refuses the generic write anyway (a trigger on the extension approval task), so a missed reroute fails closed", () => {
+    expect(CODE).toMatch(/create trigger trg_task_extension_approval_guard\s+before insert or update on public\.task/i);
+    expect(CODE).toMatch(/An extension approval is decided by an approver on the request for more time, not edited directly\./);
+  });
+});
+
+describe("migration: the rule (text)", () => {
+  it("the door flag only counts for a database role that is not a signed-in one (a client that sets it still goes through the checks)", () => {
+    expect(CODE).toMatch(/= 'on' and current_user not in \('authenticated', 'anon'\)/);
+  });
+  it("an overseer cannot hand her own task to someone else (closes reassign-then-edit); assigned_to is a trigger column", () => {
+    expect(CODE).toMatch(/You cannot hand your own task to someone else here\. Ask Operations to reassign it\./);
+    expect(CODE).toMatch(/before update of due_date, original_due_date, assigned_to on public\.task/i);
+  });
+  it("the extension approval task: no insert, and no change to status / approver / category / type / assignee / dates, by anyone but the door", () => {
+    for (const col of ["status", "approved_by", "approval_category", "task_type", "assigned_to", "reviewer_id", "due_date", "closed_at", "review_note"]) {
+      expect(CODE).toMatch(new RegExp(`new\\.${col} is distinct from old\\.${col}`));
+    }
+    expect(CODE).toMatch(/An extension approval is created by a request for more time only\./);
+  });
+  it("an excluded or inactive login is skipped on every path, the requester is never her own approver, and there is no platform-owner fallback", () => {
+    const approvers = CODE.slice(CODE.indexOf("create or replace function public.task_extension_approvers"), CODE.indexOf("create or replace function public.can_decide_task_extension"));
+    expect((approvers.match(/exclude_from_task_assignment/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect((approvers.match(/coalesce\(up\.is_active, false\)/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect(approvers).toMatch(/up\.id is distinct from v_requester/);
+    expect(approvers).toMatch(/up\.id is distinct from \(select t\.assigned_to from public\.task t where t\.id = p_task_id\)/);
+    expect(CODE).not.toMatch(/platform_owner/i);
+  });
+  it("alerts: one per recipient with a deterministic key (a replay writes none), and no reason text in any alert", () => {
+    expect(CODE).toMatch(/v_key text := p_type \|\| '_' \|\| p_request_id::text \|\| '_' \|\| p_user::text/);
+    expect(CODE).toMatch(/if exists \(select 1 from public\.system_alert a where a\.context_key = v_key\) then\s+return false/);
+    const alertCalls = CODE.slice(CODE.indexOf("v_alerts := public.task_extension_notify("));
+    expect(alertCalls.slice(0, alertCalls.indexOf("return jsonb_build_object"))).not.toMatch(/v_reason/);
+  });
+  it("a decline closes the approval task as cancelled with the reason in review_note, and a second request after it is possible (only 'pending' blocks)", () => {
+    expect(CODE).toMatch(/set status = 'cancelled', review_note = v_note/);
+    expect(CODE).toMatch(/r\.status = 'pending'\) then\s+raise exception 'This task already has a request for more time waiting/);
+  });
+  it("a first extension is counted from the database, never from the client", () => {
+    expect(CODE).toMatch(/original_due_date is null/);
+    expect(read("src/lib/taskExtensionsApi.js")).not.toMatch(/original_due_date/);
   });
 });

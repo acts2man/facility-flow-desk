@@ -32,7 +32,8 @@ begin
     ('hd1',    gen_random_uuid(), 'Director','home_director',     '[]',               '', true,  false),
     ('ovs1',   gen_random_uuid(), 'OverseerOne','home_overseer',  '[]',               '', true,  false),
     ('ovs2',   gen_random_uuid(), 'OverseerTwo','home_overseer',  '[]',               '', true,  false),
-    ('cg',     gen_random_uuid(), 'Caregiver','caregiver',        '[]',               '', true,  false);
+    ('cg',     gen_random_uuid(), 'Caregiver','caregiver',        '[]',               '', true,  false),
+    ('cg2',    gen_random_uuid(), 'CaregiverTwo','caregiver',     '[]',               '', true,  false);
 
   insert into public.facility (id, name) values (v_f1, 'Test Home One');
   insert into proof.ids values ('f1', v_f1);
