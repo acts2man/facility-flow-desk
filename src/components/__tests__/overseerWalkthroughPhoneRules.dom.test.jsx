@@ -27,6 +27,9 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   saveAnswers: (...a) => api.save(...a),
   photoUrl: vi.fn(async () => ({ ok: false })),
   uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "x.jpg" })),
+  // The departure step reads the visit (#1421's over-time check): not over time here, so no reason box. Same answer main gave its other form tests.
+  visitGet: vi.fn(async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } })),
+  visitSetOverReason: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/components/overseer/StampPanel", () => ({
