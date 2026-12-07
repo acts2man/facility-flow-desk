@@ -9,12 +9,20 @@ export const PHONE_TAP_44 = "max-md:h-11 max-md:w-11 max-md:inline-flex max-md:i
 export const PHONE_PHOTO_BUTTON = "max-md:min-h-[48px]";
 
 /**
- * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled.
+ * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled, note?, size?.
  * Uploads happen here; the parent only keeps the returned paths.
  * A failed upload is NOT thrown away: the photo stays in memory (this screen only, not saved to the phone) with
  * "Upload failed", a Retry and a Remove button, and it is retried once by itself when the phone gets signal back.
+ * `size` is 'default' (today's look, and what every caller gets unless it asks) or 'large' (phone rules): the main button is 48px tall and
+ * Retake / Remove are 44px tap targets set beside the thumbnail instead of floating over its corner. Added by the Stamp chat.
+ * `note` is the line under the button. Its default is the text every photo has always had, so a caller that does not pass it (the item
+ * photos) renders exactly as before. Added by the Stamp chat for the guided arrival and departure photos.
  */
-export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false }) {
+// 44px is the smallest tap target the phone rules allow. Used only when size is 'large'.
+const LARGE_ICON_BUTTON = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border bg-white disabled:opacity-50";
+
+export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false, note = NO_RESIDENT_PHOTO_NOTE, size = "default" }) {
+  const large = size === "large";
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -80,7 +88,17 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        {paths.map((p, i) => (
+        {paths.map((p, i) => (large ? (
+          <div key={p} className="flex items-center gap-2">
+            {thumbs[p] ? (
+              <img src={thumbs[p]} alt="Photo taken" className="h-16 w-16 rounded object-cover border" />
+            ) : (
+              <div className="h-16 w-16 rounded border bg-muted text-[10px] flex items-center justify-center">Photo saved</div>
+            )}
+            <button type="button" aria-label="Retake photo" disabled={disabled || busy} onClick={() => pick(i)} className={LARGE_ICON_BUTTON}><RefreshCw className="h-4 w-4" /></button>
+            <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className={LARGE_ICON_BUTTON}><X className="h-4 w-4" /></button>
+          </div>
+        ) : (
           <div key={p} className="relative max-md:flex max-md:flex-col max-md:items-start">
             {thumbs[p] ? (
               <img src={thumbs[p]} alt="Photo taken" className="h-16 w-16 rounded object-cover border" />
@@ -93,9 +111,9 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
               <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className={`rounded-full bg-white border p-1 ${PHONE_TAP_44}`}><X className="h-3 w-3" /></button>
             </div>
           </div>
-        ))}
+        )))}
         {(multiple || paths.length === 0) && !failed && (
-          <Button type="button" variant="outline" size="sm" className={PHONE_PHOTO_BUTTON} disabled={disabled || busy} onClick={() => pick(null)}>
+          <Button type="button" variant="outline" size="sm" className={large ? "h-12 px-5 text-base" : PHONE_PHOTO_BUTTON} disabled={disabled || busy} onClick={() => pick(null)}>
             {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Camera className="h-4 w-4 mr-1" />}
             {busy ? "Uploading..." : label}
           </Button>
@@ -118,7 +136,7 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
           </div>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">{NO_RESIDENT_PHOTO_NOTE}</p>
+      <p className="text-xs text-muted-foreground">{note}</p>
       {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
     </div>
   );
