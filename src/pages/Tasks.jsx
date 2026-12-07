@@ -103,6 +103,8 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
+import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
@@ -174,6 +176,7 @@ import {
   reassignRecurringCopy,
 } from "@/lib/taskReassignment";
 import { isRecurringTask, RECURRING_DELETE_REFUSED } from "@/lib/recurringTasks";
+import { canOverseerDeleteTask } from "@/lib/overseerTaskDelete";
 import { taskCloseHint, reviewerLine } from "@/lib/taskCloseHint";
 import {
   VERIFICATION_OUTCOMES,
@@ -2533,6 +2536,12 @@ export default function Tasks() {
     () => (showSnoozed ? 0 : snoozedCount(myQueueAll) + snoozedCount(reviewInboxAll)),
     [myQueueAll, reviewInboxAll, showSnoozed],
   );
+  // The viewer's own approved / cancelled rows, for the queue's "Show finished" switch. Picked out of `tasks` (already
+  // permission-filtered); no second fetch. Rules: src/lib/taskQueueGrouping.js.
+  const finishedMine = useMemo(
+    () => finishedForQueue({ tasks, userId: user?.id, coveredIds }),
+    [tasks, user?.id, coveredIds],
+  );
 
   // ── Recently decided (approval outcomes for the requester) ─────────────────
   // The requester's own approval requests that were DECIDED in the last 14 days,
@@ -2857,10 +2866,15 @@ export default function Tasks() {
           {myQueue.length === 0 ? (
             <EmptyState text="Nothing in your queue. 🎉" />
           ) : (
-            <div className="space-y-3">
-              {myQueue.map((t) => (
+            <GroupedTaskQueue
+              tasks={myQueue}
+              finishedTasks={finishedMine}
+              userId={user?.id}
+              focusTaskId={focusTaskId}
+              isOverdue={isOverdue}
+              onOpen={setDetailTaskId}
+              renderCard={(t) => (
                 <QueueCard
-                  key={t.id}
                   task={t}
                   coveringFor={coveringName(t.assigned_to)}
                   focused={t.id === focusTaskId}
@@ -2884,8 +2898,8 @@ export default function Tasks() {
                     requestReassignMutation.isPending
                   }
                 />
-              ))}
-            </div>
+              )}
+            />
           )}
 
           <RecentlyDecidedSection
@@ -6807,7 +6821,13 @@ function TaskDetailDialog({
   const mayCancel = !legal && !terminal && canCancelTask(task, currentUser, functionalRole);
   // A recurring copy is never deleted (the database guard refuses it for
   // everyone); it is cancelled instead. Same as a lawsuit task: no Delete.
-  const mayDelete = !legal && !isRecurringTask(task) && canDeleteTask(functionalRole);
+  // An Administrator Overseer may delete only a plain task SHE created (assigned to her at any time, or to someone else while untouched):
+  // canOverseerDeleteTask mirrors the database rule public.overseer_can_delete_task(). The thread is passed only once it has loaded.
+  const mayDelete =
+    !legal &&
+    !isRecurringTask(task) &&
+    (canDeleteTask(functionalRole) ||
+      canOverseerDeleteTask(task, currentUser?.id, functionalRole, isLoading ? null : thread.comments));
 
   // Reopen is a SEPARATE gate from mayEdit (which is gated on !terminal — a
   // reopen is by definition an action ON a terminal task). Same narrow tier as

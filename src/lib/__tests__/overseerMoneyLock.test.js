@@ -12,10 +12,18 @@ const code = (t) => t.split("\n").filter((l) => !l.trim().startsWith("--")).join
 const LOCK = "not (select public.overseer_lock_applies())";
 
 describe("overseer money lock migration", () => {
-  it("is stamped after every other overseer file and its version is unique", () => {
-    const others = fs.readdirSync("supabase/migrations").filter((f) => f.startsWith("20261203") && f !== MIG.split("/").pop());
-    for (const f of others) expect(f.slice(0, 14) < "20261203172000").toBe(true);
-    expect(fs.readdirSync("supabase/migrations").filter((f) => f.startsWith("20261203172000"))).toHaveLength(1);
+  it("has a unique version and is stamped after the files that define the lock it calls", () => {
+    // Global uniqueness (a duplicate collides on schema_migrations_pkey). Stamp order is checked against the migrations this one
+    // depends on, not against "no later file exists": a newer migration landing on main must not break this test.
+    const name = MIG.split("/").pop();
+    const version = name.slice(0, 14);
+    const files = fs.readdirSync("supabase/migrations");
+    expect(version).toMatch(/^\d{14}$/);
+    expect(files.filter((f) => f.startsWith(version))).toHaveLength(1);
+    for (const dep of ["20261203155500_overseer_lock_fail_closed.sql", "20261203040000_overseer_portal_core.sql"]) {
+      expect(files).toContain(dep);
+      expect(dep.slice(0, 14) < version).toBe(true);
+    }
   });
 
   it("creates exactly three RESTRICTIVE policies and nothing else", () => {

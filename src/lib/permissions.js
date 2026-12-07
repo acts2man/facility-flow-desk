@@ -15,6 +15,7 @@
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
+import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -944,6 +945,35 @@ export const PLACEMENT_REPORTS_PATH = "/agent-metrics";
 /** Whether this seat may open Placement Reports (and so run its reports). */
 export function canViewPlacementReports(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
+}
+
+// Overseer accountability (a report inside Care Home Reports, /care-home-reports?report=overseer_accountability).
+// Executives only, by PRIMARY functional role (additional_roles, tab_access and platform 'admin' do not widen it).
+// The role list is the report's `roles` in the Care Home Reports list (src/lib/careHomeReports.js), the one place it is written.
+// Client twin of public.can_view_overseer_accountability(), which public.overseer_accountability_report() enforces
+// (42501 otherwise); overseerAccountability.test.js fails if this list and the migration's /* exec_roles */ array differ.
+// Widening it later (e.g. to home directors) is one change on each side, deliberately separate from lawsuit access.
+export const OVERSEER_ACCOUNTABILITY_ROLES = new Set(careHomeReportRoles("overseer_accountability"));
+
+/** Whether this seat may run the Overseer accountability report. */
+export function canViewOverseerAccountability(functionalRole) {
+  return OVERSEER_ACCOUNTABILITY_ROLES.has(functionalRole);
+}
+
+// Care Home Reports (/care-home-reports). Access is per REPORT, not per page: the page and its sidebar item are open to a
+// seat exactly when at least one report in the list (src/lib/careHomeReports.js) lists that seat's PRIMARY functional role.
+// Resolved totally in canAccess, so no tab_access token, additional role or blanket functional role (office_manager,
+// compliance_manager) widens it; each report then applies its own role list again on the page.
+export { CARE_HOME_REPORTS_PATH };
+
+/** True when `path` is the Care Home Reports route (case-insensitive, trailing slash ignored). */
+export function isCareHomeReportsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CARE_HOME_REPORTS_PATH;
+}
+
+/** Whether this seat may open Care Home Reports (it can open at least one report in it). */
+export function canViewCareHomeReports(functionalRole) {
+  return canOpenAnyCareHomeReport(functionalRole);
 }
 
 // Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
@@ -2027,6 +2057,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
   // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
+  // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
+  if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
