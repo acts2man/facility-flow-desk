@@ -532,6 +532,17 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **`task-reminder-sweep` has no task-type filter and would email this task. The repo copy is now the live v53 source (which carries the recurring-task rules `main` lacked) plus one skip; the function is hand-deployed: diff against live, deploy it, and only then activate the cron.**
 > - The screen's Past due tab and the database rule differ in a few edge cases; they are listed in the doc.
 
+
+### Administrator Overseer: extension requests instead of editing her own due date
+
+> **Added 2026-12-07 (draft PR; pending owner approval; not live until merged).** Migration `20261207002800_overseer_task_extension_requests.sql`, rollback `supabase/rollbacks/20261207002800_rollback_overseer_task_extension_requests.sql`, doc [`docs/OVERSEER_TASK_EXTENSIONS.md`](docs/OVERSEER_TASK_EXTENSIONS.md), proof `bash scripts/verify-overseer-extension-requests-sql.sh` (throwaway Postgres, rolled back) and `src/lib/__tests__/taskExtensions.test.js`.
+>
+> - **She cannot change the due date of her own task, by any route** (trigger `task_due_date_guard`, 42501). She files ONE request per task (`task_extension_submit`, new date + reason 20-500 characters, `unique (task_id)`); an approver decides it (`task_extension_decide`, first decision wins, compare-and-set like `claimReassignmentDecision`). Approval moves the date through the transaction-local flag `app.task_extension_rpc` (the `app.recurring_task_rpc` pattern), stamps `task.original_due_date`, clears `reminder_stage` / `last_reminder_at` and writes the `task_event` in the database.
+> - **Approvers by role, never by name** (`task_extension_approvers`, the `pcp_chase_recipients` tiers): `compliance_manager` (Team Lead; the home's own when one holds it, else all), `home_director`, the `operations` token holder; the executive tier may also decide; nobody holds any = the platform owner.
+> - **Same migration:** `v_task_metrics.days_late` reads `coalesce(original_due_date, due_date)`; a signed-in login can no longer change a `past_due_timesheets` due date; **`task_event` is append-only for signed-in users** (UPDATE / DELETE policies and privileges gone, trigger backstop); `walkthrough_item`, `mar_check_item` and `recurring_task` due dates are untouched (their guards answer exactly as before).
+> - `task_extension_request` is SELECT-only for signed-in users; every write is a SECURITY DEFINER function. Exec / creator / reviewer editing of an overseer's due date stays as it is today (the database stamps the original date on their first change).
+> - **Open:** a decline uses up the single request; overseers can still delete tasks they can see; `task_event` INSERT is still open to any signed-in login; no alert or e-mail is sent (approvers see the Tasks-page card); the deployed `task-reminder-sweep` interaction was not run.
+
 ### Weekly Birthday Report
 
 > **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.

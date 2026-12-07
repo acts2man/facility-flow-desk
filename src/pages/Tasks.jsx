@@ -9,7 +9,7 @@ import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
-  ArrowUpCircle, RotateCcw, HelpCircle,
+  ArrowUpCircle, RotateCcw, HelpCircle, CalendarClock,
   User, Home, Check, ChevronsUpDown,
   UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
   Eye, Shuffle, Building2, ClipboardCheck,
@@ -104,6 +104,9 @@ import {
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
 import { supabase } from "@/lib/supabaseClient";
+import ExtensionRequestPanel, { useMyExtensionRequest } from "@/components/tasks/ExtensionRequestPanel";
+import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
+import { canAskForExtension } from "@/lib/taskExtensions";
 import {
   TASK_TYPE_APPROVAL,
   APPROVAL_CATEGORY_GROUPS,
@@ -2764,6 +2767,8 @@ export default function Tasks() {
           )}
         </label>
       </div>
+
+      <ExtensionInboxCard />
 
       <Tabs value={tab} onValueChange={setTab} className="mt-2">
         <TabsList>
@@ -6807,6 +6812,12 @@ function TaskDetailDialog({
   // tiers (canEscalateTask / canDeleteTask), unchanged by coverage.
   const mayRequestChange = !legal && !terminal && !!(isAssignee || coveringAssignee);
 
+  // An Administrator Overseer cannot move the due date of her own task (the database refuses it). Her way to get more time is one
+  // request per task (see src/lib/taskExtensions.js). Shown in the same slot as "Request change"; everyone else's screen is unchanged.
+  const isOverseerViewer = functionalRole === "home_overseer";
+  const mayAskExtensionBase = !legal && !!isAssignee && isOverseerViewer
+    && canAskForExtension({ task, userId: currentUser?.id, isOverseer: true, request: null });
+
   // Who may snooze: anyone with a seat on live work — the assignee, the
   // reviewer, either of their backups, or the edit tier (creator / task admin).
   // It is deliberately wider than Edit: a snooze changes no task content, and
@@ -7135,6 +7146,8 @@ function TaskDetailDialog({
           canSubmit={canSubmit}
           canReview={canReview}
           canRequestChange={mayRequestChange}
+          canAskExtension={mayAskExtensionBase}
+          extensionTask={task}
           hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
@@ -7283,7 +7296,7 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
 // approve / send back). On submit, any staged comment text is posted first, so
 // "submit with a comment attached" works in one click.
 function TaskComposer({
-  taskId, canSubmit, canReview, canRequestChange, hasReviewer,
+  taskId, canSubmit, canReview, canRequestChange, canAskExtension = false, extensionTask = null, hasReviewer,
   onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
   onAttachToTask, uploadedBy, busy,
 }) {
@@ -7294,7 +7307,8 @@ function TaskComposer({
   // Three inline-input actions share one pattern (text required to submit) and
   // one exclusivity rule: opening any of them closes the other two, so the
   // composer never shows two competing inputs at once.
-  const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change'
+  const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change' | 'extension'
+  const { data: myExtension = null } = useMyExtensionRequest(extensionTask?.id, canAskExtension);
   const [inlineText, setInlineText] = useState("");
   const toggleInline = (which) => {
     setInlineAction((cur) => (cur === which ? null : which));
@@ -7415,6 +7429,16 @@ function TaskComposer({
             <HelpCircle className="w-4 h-4" /> Request change
           </Button>
         )}
+        {canAskExtension && !myExtension && (
+          <Button
+            size="sm" variant="outline" disabled={busy}
+            onClick={() => toggleInline("extension")}
+            className="gap-1.5"
+            title="You can't move the due date yourself — ask an approver for more time (once per task)"
+          >
+            <CalendarClock className="w-4 h-4" /> Ask for more time
+          </Button>
+        )}
         {canReview && (
           <>
             <Button size="sm" disabled={busy} onClick={onApprove} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
@@ -7499,6 +7523,14 @@ function TaskComposer({
             Nothing on the task changes until they act on it.
           </p>
         </div>
+      )}
+
+      {canAskExtension && extensionTask && (
+        <ExtensionRequestPanel
+          task={extensionTask}
+          formOpen={inlineAction === "extension"}
+          onDone={closeInline}
+        />
       )}
     </div>
   );
