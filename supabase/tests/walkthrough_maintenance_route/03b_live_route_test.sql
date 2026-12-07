@@ -2,10 +2,17 @@
 -- Run only after Troy types "watching". Three separate calls: (1) 03a_counts.sql, (2) this file, (3) 03a_counts.sql again.
 --
 -- What it does (acts as the pilot overseer through the real `authenticated` role; changes nothing outside this transaction):
---   preconditions (STOP, create nothing, if any fails)  ->  W2 = today-7: four maintenance answers A refer / B self / C no route / D refer+urgent
+--   preconditions (STOP, create nothing, if any fails)  ->  W2: four maintenance answers A refer / B self / C no route / D refer+urgent
 --   ->  first Submit must be REFUSED (abort the whole test unless refused with nothing created)  ->  C gets "refer", Submit again
---   ->  print routing per item  ->  W3 = today-14: one refer answer, Pio set inactive INSIDE the block (as the owner role), Submit, who gets it.
--- It never touches an existing walkthrough of hers (ids + md5 of every row are compared before and after) and never starts one this week.
+--   ->  print routing per item  ->  W3: one refer answer, Pio set inactive INSIDE the block (as the owner role), Submit, who gets it.
+-- WHICH DATES (no date is hard-coded, and today-7 is NOT used): at run time the block reads current_date and the Los Angeles date, lists
+--   every ISO week that walkthrough_start accepts (a date from today-14 through today), and keeps only the weeks in which she has NO
+--   non-cancelled walkthrough at home #5 (walkthrough_start would hand back that walkthrough instead of making a new one, and
+--   walkthrough_one_per_home_week allows one per home and week). It takes two DIFFERENT free weeks: the first for items A to D (W2), the
+--   second for the Pio-inactive case (W3), weeks before this one first, this week only if fewer than two earlier weeks are free. Inside a
+--   week it uses the latest allowed date. Fewer than two free weeks = ABORT before anything is created, with every date examined printed.
+-- It never touches an existing walkthrough of hers (ids + md5 of every row are compared before and after; her real draft a486b86d is
+--   shown and checked by name) and every row it makes is rolled back.
 -- The block calls no other function than the live ones the app calls (walkthrough_start / stamp / save_answers / submit). No pg_temp helper.
 -- Every result line is PASS / FAIL / INFO / ROW; the whole report comes back as the text of the final exception.
 
@@ -15,7 +22,8 @@ declare
   c_email constant text := 'acts238tn@aol.com';
   res text[] := '{}';
   orig_claims text := current_setting('request.jwt.claims', true);
-  names jsonb; v_today date; d2 date; d3 date; wk2 date; wk3 date; v_this_wk date;
+  names jsonb; v_today date; v_la date; d2 date; d3 date; wk2 date; wk3 date; v_this_wk date;
+  v_free jsonb := '[]'::jsonb; v_exam text := ''; n_free int; v_draft record;
   v_fac uuid; v_pio uuid; v_pio_active boolean; n int; v_txt text;
   i_a uuid; i_b uuid; i_c uuid; i_d uuid;
   mk_a text; mk_b text; mk_c text; mk_d text; mk_e text; tag text := substr(md5(random()::text || clock_timestamp()::text), 1, 8);
@@ -34,10 +42,11 @@ begin
                          current_user, session_user, coalesce(auth.uid()::text, 'NULL'), coalesce(orig_claims, 'NULL'));
     select jsonb_object_agg(id::text, btrim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) || ' [' || left(id::text, 8) || ']')
       into names from public.user_profile;
-    v_today := public.overseer__today(); d2 := v_today - 7; d3 := v_today - 14;
-    wk2 := public.overseer__week_start(d2); wk3 := public.overseer__week_start(d3); v_this_wk := public.overseer__week_start(v_today);
-    res := res || format('INFO|today(PT)=%s  W2 date=%s (week of %s)  W3 date=%s (week of %s)  this week starts %s', v_today, d2, wk2, d3, wk3, v_this_wk);
-    if wk2 >= v_this_wk or wk3 >= v_this_wk then raise exception 'ABORT precondition: a test week would be THIS week (%, %). Nothing created.', wk2, wk3; end if;
+    v_today := public.overseer__today(); v_la := (now() at time zone 'America/Los_Angeles')::date; v_this_wk := public.overseer__week_start(v_today);
+    res := res || format('INFO|dates read at run time: current_date=%s (session TimeZone %s) | Los Angeles date=%s | overseer__today()=%s (the date walkthrough_start uses) | walkthrough_start accepts %s (today-14) through %s (today) | this week starts %s',
+                         current_date, current_setting('TimeZone'), v_la, v_today, v_today - 14, v_today, v_this_wk);
+    if v_today is distinct from v_la then
+      raise exception 'ABORT precondition: overseer__today() (%) is not the Los Angeles date (%). Nothing created.', v_today, v_la; end if;
 
     -- ===== PRECONDITIONS (all read-only; nothing created yet) =====
     if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'walkthrough_answer' and column_name = 'maintenance_route') then
@@ -75,13 +84,40 @@ begin
       raise exception 'ABORT precondition 4: the portal is not open (portal_opens_on = %). Nothing created.', public.overseer__setting('portal_opens_on'); end if;
     res := res || format('PASS|precondition 4: portal is open (portal_opens_on=%s)', public.overseer__setting('portal_opens_on'));
 
-    select count(*) into n from public.walkthrough w where w.overseer_id = c_over and w.facility_id = v_fac and not w.is_practice and w.status <> 'cancelled' and w.week_start in (wk2, wk3);
-    if n > 0 then
-      raise exception 'ABORT precondition 5: she already has % non-cancelled walkthrough(s) at home 5 in a week this test needs (W2 week %, W3 week %): %. Nothing created, nothing touched.',
-        n, wk2, wk3, (select string_agg(format('%s dated %s week %s status %s', w.id, w.walkthrough_date, w.week_start, w.status), '; ') from public.walkthrough w
-                       where w.overseer_id = c_over and w.facility_id = v_fac and not w.is_practice and w.status <> 'cancelled' and w.week_start in (wk2, wk3));
-    end if;
-    res := res || format('PASS|precondition 5: she has no non-cancelled walkthrough at home 5 in the W2 week (%s) or the W3 week (%s)', wk2, wk3);
+    -- precondition 5: list the weeks walkthrough_start allows, keep the ones where she has no non-cancelled walkthrough at home 5 (read-only).
+    -- The "taken" test is the same predicate walkthrough_start and the unique index walkthrough_one_per_home_week use.
+    for x in
+      select k.wk, min(k.d) as first_ok, max(k.d) as last_ok,
+             (select count(*) from public.walkthrough t where t.overseer_id = c_over and t.facility_id = v_fac and t.week_start = k.wk and t.status <> 'cancelled') as taken,
+             (select string_agg(format('%s dated %s status %s', t.id, t.walkthrough_date, t.status), '; ' order by t.walkthrough_date)
+                from public.walkthrough t where t.overseer_id = c_over and t.facility_id = v_fac and t.week_start = k.wk and t.status <> 'cancelled') as what
+        from (select v_today - 14 + g as d, public.overseer__week_start(v_today - 14 + g) as wk from generate_series(0, 14) g) k
+       group by k.wk order by k.wk
+    loop
+      res := res || format('ROW|precondition 5 week examined|week of %s: walkthrough_start accepts %s to %s | her non-cancelled walkthroughs at home 5 that week: %s%s | %s',
+                           x.wk, x.first_ok, x.last_ok, x.taken, case when x.taken > 0 then ' (' || x.what || ')' else '' end,
+                           case when x.taken = 0 then 'FREE' else 'TAKEN' end);
+      v_exam := v_exam || format('[week of %s, dates %s to %s: %s] ', x.wk, x.first_ok, x.last_ok, case when x.taken = 0 then 'free' else 'TAKEN by ' || x.what end);
+      if x.taken = 0 then v_free := v_free || jsonb_build_array(jsonb_build_object('wk', x.wk, 'd', x.last_ok)); end if;
+    end loop;
+    n_free := jsonb_array_length(v_free);
+    if n_free < 2 then
+      raise exception 'ABORT precondition 5: only % week(s) are free for her at home 5; the test needs two different ones. Today (LA) = %, walkthrough_start accepts % to %. Dates examined: %. Nothing created, nothing touched.',
+        n_free, v_today, v_today - 14, v_today, v_exam; end if;
+    select (e->>'wk')::date, (e->>'d')::date into wk2, d2 from jsonb_array_elements(v_free) e order by ((e->>'wk')::date = v_this_wk), (e->>'wk')::date desc limit 1;
+    select (e->>'wk')::date, (e->>'d')::date into wk3, d3 from jsonb_array_elements(v_free) e order by ((e->>'wk')::date = v_this_wk), (e->>'wk')::date desc offset 1 limit 1;
+    if wk2 is null or wk3 is null or wk2 = wk3 or d2 is null or d3 is null
+       or d2 not between v_today - 14 and v_today or d3 not between v_today - 14 and v_today
+       or public.overseer__week_start(d2) <> wk2 or public.overseer__week_start(d3) <> wk3 then
+      raise exception 'ABORT precondition 5: could not pick two different usable weeks (W2 % / %, W3 % / %). Nothing created.', wk2, d2, wk3, d3; end if;
+    res := res || format('PASS|precondition 5: %s weeks are free for her at home 5; W2 (items A to D) = %s in the week of %s, W3 (Pio inactive) = %s in the week of %s; different weeks, both inside today-14..today; today-7 not used',
+                         n_free, d2, wk2, d3, wk3);
+    for v_draft in select w.id, w.walkthrough_date, w.week_start, w.status, w.facility_id from public.walkthrough w where w.overseer_id = c_over and w.id::text like 'a486b86d%' loop
+      res := res || format('%s|her real draft a486b86d (%s): dated %s, week of %s, status %s, %s; it is outside both test weeks and is not touched',
+                           case when (v_draft.facility_id is distinct from v_fac) or v_draft.week_start not in (wk2, wk3) then 'PASS' else 'FAIL' end,
+                           v_draft.id, v_draft.walkthrough_date, v_draft.week_start, v_draft.status, case when v_draft.facility_id = v_fac then 'at home 5' else 'NOT at home 5' end);
+    end loop;
+    if not found then res := res || 'INFO|no walkthrough of hers has an id starting a486b86d on this database (the check above had nothing to show)'::text; end if;
 
     select id into i_a from public.walkthrough_item where code = 'P34' and active and category = 'maintenance' and photo_requirement <> 'required' and not force_urgent;
     select id into i_b from public.walkthrough_item where code = 'P22' and active and category = 'maintenance' and photo_requirement <> 'required' and not force_urgent;
