@@ -1,8 +1,6 @@
-import { canViewOverseerAccountability } from "@/lib/permissions";
-
 // ─────────────────────────────────────────────────────────────────────────────
-// Overseer accountability — a report inside Placement Reports (the picker in
-// src/lib/placementReports.js). Same shape as Former Residents:
+// Overseer accountability — a report inside Care Home Reports (the list in
+// src/lib/careHomeReports.js, page src/pages/CareHomeReports.jsx). Same shape as Former Residents:
 //
 //   * ONE database function holds every rule: public.overseer_accountability_report(p_week_start)
 //     (read-only, executives only, the SQL twin of canViewOverseerAccountability()).
@@ -27,53 +25,10 @@ export const SECTIONS = [
   { id: "extensions",   label: "Extensions",                            dateLabel: "Requested", daysLabel: "Days moved" },
 ];
 
-/** The report's gate (same predicate as the database). */
-export const overseerAccountabilityGate = (auth) => canViewOverseerAccountability(auth?.functionalRole);
-
 // ── weeks ───────────────────────────────────────────────────────────────────
-function parseYmd(ymd) {
-  const [y, m, d] = String(ymd).split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
-}
-function fmtYmd(dt) {
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-export function addDays(ymd, n) {
-  const dt = parseYmd(ymd);
-  dt.setUTCDate(dt.getUTCDate() + n);
-  return fmtYmd(dt);
-}
-/** Monday of the week containing `ymd` (the same week rule as the database's overseer__week_start). */
-export function weekStart(ymd) {
-  const dt = parseYmd(ymd);
-  const isoDow = dt.getUTCDay() === 0 ? 7 : dt.getUTCDay();
-  return addDays(ymd, -(isoDow - 1));
-}
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function shortDate(ymd) {
-  if (!ymd) return "";
-  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
-  return `${MONTHS[m - 1]} ${d}, ${y}`;
-}
-/** "Dec 1 - Dec 7, 2026" for the week starting `monday`. */
-export function weekRangeLabel(monday) {
-  const end = addDays(monday, 6);
-  const [y1, m1, d1] = monday.split("-").map(Number);
-  const [y2, m2, d2] = end.split("-").map(Number);
-  const a = `${MONTHS[m1 - 1]} ${d1}${y1 !== y2 ? `, ${y1}` : ""}`;
-  return `${a} - ${MONTHS[m2 - 1]} ${d2}, ${y2}`;
-}
-/**
- * The weeks the picker offers: this week first, then back `count - 1` more. `today` is the Pacific day
- * (todayLA()), passed in so a test can fix it.
- */
-export function recentWeeks(today, count = 12) {
-  const cur = weekStart(today);
-  return Array.from({ length: count }, (_, i) => {
-    const value = addDays(cur, -7 * i);
-    return { value, label: `${i === 0 ? "This week: " : ""}${weekRangeLabel(value)}` };
-  });
-}
+// The week helpers are shared by the Care Home Reports page (its Week picker) and live in careHomeReportControls.js;
+// re-exported here so this report's own tests and screen keep importing them from one place.
+export { addDays, weekStart, shortDate, weekRangeLabel, recentWeeks } from "@/lib/careHomeReportControls";
 
 export const overseerAccountabilityRpcArgs = (week) => ({ p_week_start: week || null });
 export const overseerAccountabilityQueryKey = (week) => ["overseer-accountability-report", week || null];
@@ -100,6 +55,28 @@ export function groupByOverseer(rows) {
       const items = mine.filter((r) => r.state === "rows");
       if (!items.length) return { ...sec, state: "none", note: first.note || "", items: [] };
       return { ...sec, state: "rows", note: "", items };
+    }),
+  }));
+}
+
+/** The note a section shows when the Home picker narrowed all its items away (a derived, honest "none"). */
+export const NO_ITEMS_AT_HOME_NOTE = "No items at this home this week.";
+
+/**
+ * Narrow the grouped blocks to one home (the page's Home picker). Only NARROWS, in input order: a section's items
+ * are filtered by their home number; a section left with nothing becomes "none" with NO_ITEMS_AT_HOME_NOTE; a
+ * "not tracked" or already-"none" section is returned untouched, so a gap never turns into a count. `homeNumber`
+ * null/empty = All Homes = the input unchanged. The exports are built from what this returns, i.e. from what is on screen.
+ */
+export function filterGroupsByHome(groups, homeNumber) {
+  const n = homeNumber == null ? "" : String(homeNumber).trim();
+  if (!n) return groups || [];
+  return (groups || []).map((g) => ({
+    ...g,
+    sections: g.sections.map((s) => {
+      if (s.state !== "rows") return s;
+      const items = s.items.filter((r) => String(r.home_number ?? "").trim() === n);
+      return items.length ? { ...s, items } : { ...s, state: "none", note: NO_ITEMS_AT_HOME_NOTE, items: [] };
     }),
   }));
 }

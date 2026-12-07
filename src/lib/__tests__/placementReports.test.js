@@ -129,7 +129,7 @@ describe("the picker", () => {
   const rsc = { functionalRole: "resident_services_coordinator", platformRole: "user", additionalRoles: [], tabAccess: [] };
 
   it("Agent Performance first, Former Residents second, Agent Performance by default", () => {
-    expect(PLACEMENT_REPORT_TYPES.map(r => r.label)).toEqual(["Agent Performance", "Former Residents", "Overseer accountability"]);
+    expect(PLACEMENT_REPORT_TYPES.map(r => r.label)).toEqual(["Agent Performance", "Former Residents"]);
     expect(DEFAULT_PLACEMENT_REPORT).toBe("agent_performance");
     expect(resolvePlacementReport(null, exec)).toBe("agent_performance");
     expect(resolvePlacementReport("former_residents", exec)).toBe("former_residents");

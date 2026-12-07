@@ -1,6 +1,5 @@
 import { canViewPlacementReports } from "@/lib/permissions";
 import { todayLA } from "@/lib/dateLA";
-import { overseerAccountabilityGate, OVERSEER_ACCOUNTABILITY_REPORT_ID } from "@/lib/overseerAccountability";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Placement Reports (/agent-metrics) — the report list and the Former
@@ -24,9 +23,6 @@ const placementGate = (auth) =>
 export const PLACEMENT_REPORT_TYPES = [
   { id: "agent_performance", label: "Agent Performance", group: "Placement", canRun: placementGate },
   { id: "former_residents",  label: "Former Residents",  group: "Placement", canRun: placementGate },
-  // Executives only (primary role), on top of the tab gate; the database function enforces the same list.
-  { id: OVERSEER_ACCOUNTABILITY_REPORT_ID, label: "Overseer accountability", group: "Executive",
-    canRun: (auth) => placementGate(auth) && overseerAccountabilityGate(auth) },
 ];
 
 export const DEFAULT_PLACEMENT_REPORT = "agent_performance";

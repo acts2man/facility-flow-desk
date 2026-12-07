@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { canViewOverseerAccountability, OVERSEER_ACCOUNTABILITY_ROLES, ROLE_NAV_ACCESS } from "@/lib/permissions";
 import {
-  SECTIONS, NOT_TRACKED_LABEL, NOTHING_FOUND_LABEL, MISSING_SECTION_NOTE, OVERSEER_ACCOUNTABILITY_HEADERS,
+  SECTIONS, NOT_TRACKED_LABEL, NO_ITEMS_AT_HOME_NOTE, filterGroupsByHome, NOTHING_FOUND_LABEL, MISSING_SECTION_NOTE, OVERSEER_ACCOUNTABILITY_HEADERS,
   weekStart, addDays, recentWeeks, weekRangeLabel, overseerAccountabilityRpcArgs, groupByOverseer, sectionStatusText,
   daysText, homeText, safeCell, toOverseerAccountabilityExport,
 } from "@/lib/overseerAccountability";
-import { PLACEMENT_REPORT_TYPES, allowedPlacementReports, resolvePlacementReport } from "@/lib/placementReports";
+import { CARE_HOME_REPORT_TYPES, allowedCareHomeReports, resolveCareHomeReport, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { PLACEMENT_REPORT_TYPES, allowedPlacementReports } from "@/lib/placementReports";
+import { CARE_HOME_REPORT_EXCLUDED_HOME_NUMBERS } from "@/lib/careHomeReportControls";
 
 const root = path.resolve(__dirname, "../../..");
 const MIGRATION = "supabase/migrations/20261207034443_overseer_accountability_report.sql";
@@ -70,33 +72,84 @@ describe("can_view_overseer_accountability() matches the screen gate", () => {
   });
 });
 
-describe("the picker entry", () => {
+describe("the Care Home Reports list entry", () => {
   const exec = { functionalRole: "executive_director", platformRole: "admin", additionalRoles: [], tabAccess: [] };
   const mgr = { functionalRole: "app_manager", platformRole: "admin", additionalRoles: [], tabAccess: [] };
   const office = { functionalRole: "office_manager", platformRole: "user", additionalRoles: [], tabAccess: [] };
   const placement = { functionalRole: "placement_agent", platformRole: "user", additionalRoles: [], tabAccess: [] };
-  const tabGrant = { functionalRole: "home_director", platformRole: "user", additionalRoles: [], tabAccess: ["Reports"] };
+  const tabGrant = { functionalRole: "home_director", platformRole: "user", additionalRoles: ["executive_director"], tabAccess: ["Reports"] };
 
-  it("is the last entry, in its own Executive group, and Agent Performance is still the default", () => {
-    const e = PLACEMENT_REPORT_TYPES.at(-1);
+  it("is the first entry, in the Overseer Accountability group, with the SQL function's roles", () => {
+    const e = CARE_HOME_REPORT_TYPES[0];
     expect(e.id).toBe("overseer_accountability");
     expect(e.label).toBe("Overseer accountability");
-    expect(e.group).toBe("Executive");
-    expect(resolvePlacementReport(null, exec)).toBe("agent_performance");
-    expect(resolvePlacementReport("overseer_accountability", exec)).toBe("overseer_accountability");
+    expect(e.group).toBe("Overseer Accountability");
+    expect(e.roles).toEqual(SQL_ROLES);
+    expect(CARE_HOME_REPORT_TYPES).toHaveLength(1);   // no empty groups, no placeholder reports
+    expect(resolveCareHomeReport(null, exec)).toBe("overseer_accountability");
   });
-  it("only the executive seats are offered it, even when others can open Placement Reports", () => {
-    for (const a of [exec, mgr]) expect(allowedPlacementReports(a).map((r) => r.id)).toContain("overseer_accountability");
-    for (const a of [office, placement, tabGrant]) expect(allowedPlacementReports(a).map((r) => r.id)).not.toContain("overseer_accountability");
-    expect(resolvePlacementReport("overseer_accountability", placement)).toBe("agent_performance");   // a pasted ?report= link falls back
+  it("only the executive seats are offered it; additional roles, tab grants and platform admin do not widen it", () => {
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["overseer_accountability"]);
+    for (const a of [office, placement, tabGrant, { functionalRole: null, platformRole: "admin" }]) {
+      expect(allowedCareHomeReports(a)).toEqual([]);
+      expect(resolveCareHomeReport("overseer_accountability", a)).toBeNull();   // a pasted ?report= link shows nothing
+    }
   });
-  it("the page renders it from the same picker (no new route, no new sidebar item)", () => {
-    const page = fs.readFileSync(path.join(root, "src/pages/PlacementReports.jsx"), "utf8");
-    expect(page).toMatch(/active\?\.id === "overseer_accountability" && <OverseerAccountabilityReport \/>/);
-    const nav = fs.readFileSync(path.join(root, "src/lib/navConfig.js"), "utf8");
-    expect(nav).not.toMatch(/overseer[-_ ]accountability/i);
-    const routes = fs.readFileSync(path.join(root, "src/AuthenticatedRoutes.jsx"), "utf8");
-    expect(routes).not.toMatch(/overseer[-_ ]accountability/i);
+  it("the page and menu item open for exactly the seats that can open a report (same as the SQL gate, every role)", () => {
+    for (const role of ALL_ROLES) {
+      expect(canOpenAnyCareHomeReport(role), String(role)).toBe(SQL_ROLES.includes(role));
+      expect(canViewOverseerAccountability(role), String(role)).toBe(SQL_ROLES.includes(role));
+    }
+  });
+  it("is gone from Placement Reports", () => {
+    expect(PLACEMENT_REPORT_TYPES.map((r) => r.id)).toEqual(["agent_performance", "former_residents"]);
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(1);
+    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).not.toEqual(allowedPlacementReports(exec).map((r) => r.id));
+    for (const f of ["src/pages/PlacementReports.jsx", "src/lib/placementReports.js"]) {
+      expect(fs.readFileSync(path.join(root, f), "utf8")).not.toMatch(/overseer|Executive/i);
+    }
+  });
+  it("the excluded home number list is the migration's c_home", () => {
+    const m = sql.match(/c_home\s+constant\s+text\s*:=\s*'([^']*)'/);
+    expect(m, "c_home in the migration").toBeTruthy();
+    expect(CARE_HOME_REPORT_EXCLUDED_HOME_NUMBERS).toEqual([m[1]]);
+  });
+});
+
+describe("home picker narrowing", () => {
+  const R = (o) => ({ overseer_id: "o1", overseer_name: "Ana", section: "tasks", state: "rows", note: null, home_number: "12", home_name: "A",
+    item: "x", item_date: "2026-12-01", days: 2, bucket: "1-7", outcome: "Late", reason: null, detail: null, ref_id: "r" + Math.random(), ...o });
+  const groups = () => groupByOverseer([
+    R({ ref_id: "t1", home_number: "12" }), R({ ref_id: "t2", home_number: "7" }),
+    R({ section: "walkthroughs", state: "none", note: "Nothing unfinished." }),
+    R({ section: "visits", state: "not_tracked", note: "Not switched on." }),
+    R({ section: "extensions", state: "rows", ref_id: "e1", home_number: "7" }),
+  ]);
+  it("All Homes returns the input unchanged", () => {
+    const g = groups();
+    expect(filterGroupsByHome(g, null)).toBe(g);
+    expect(filterGroupsByHome(g, "")).toBe(g);
+  });
+  it("keeps only that home's items, in order, and never adds a row", () => {
+    const out = filterGroupsByHome(groups(), "12");
+    const tasks = out[0].sections.find((s) => s.id === "tasks");
+    expect(tasks.items.map((r) => r.ref_id)).toEqual(["t1"]);
+    expect(out[0].sections.reduce((n, s) => n + s.items.length, 0)).toBeLessThanOrEqual(groups()[0].sections.reduce((n, s) => n + s.items.length, 0));
+  });
+  it("a section narrowed to nothing says so; a not-tracked section stays not tracked, never a count", () => {
+    const out = filterGroupsByHome(groups(), "12");
+    const ext = out[0].sections.find((s) => s.id === "extensions");
+    expect(ext.state).toBe("none");
+    expect(ext.note).toBe(NO_ITEMS_AT_HOME_NOTE);
+    const visits = out[0].sections.find((s) => s.id === "visits");
+    expect(visits.state).toBe("not_tracked");
+    expect(sectionStatusText(visits)).toContain(NOT_TRACKED_LABEL);
+    expect(out[0].sections.find((s) => s.id === "walkthroughs").state).toBe("none");
+  });
+  it("the export is built from the narrowed rows", () => {
+    const rows = toOverseerAccountabilityExport(filterGroupsByHome(groups(), "12")).rows;
+    expect(rows.filter((r) => r[2] === "To review")).toHaveLength(1);
+    expect(rows.some((r) => String(r[3]).includes("#7"))).toBe(false);
   });
 });
 

@@ -2,9 +2,11 @@ import React from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 
 // Same look and shape as the Financial Reports picker
-// (src/components/finance/ReportTypeSelector.jsx). `reports` is already
-// filtered to what this seat may run (allowedPlacementReports).
-export default function PlacementReportTypeSelector({ value, onChange, reports }) {
+// (src/components/finance/ReportTypeSelector.jsx), driven by props so any report
+// list can use it: Placement Reports and Care Home Reports both render this one
+// component. `reports` is already filtered to what this seat may run
+// ({ id, label, group }[]); headings follow each report's `group`.
+export default function GroupedReportTypeSelector({ value, onChange, reports }) {
   const selected = reports.find(r => r.id === value);
   const groups = [...new Set(reports.map(r => r.group))];
 

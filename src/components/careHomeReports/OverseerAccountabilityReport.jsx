@@ -1,19 +1,18 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Download, Loader2 } from "lucide-react";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
-import { todayLA } from "@/lib/dateLA";
 import {
-  recentWeeks, overseerAccountabilityRpcArgs, overseerAccountabilityQueryKey, groupByOverseer, toOverseerAccountabilityExport,
+  overseerAccountabilityRpcArgs, filterGroupsByHome, overseerAccountabilityQueryKey, groupByOverseer, toOverseerAccountabilityExport,
   sectionStatusText, daysText, homeText, shortDate, weekRangeLabel, NOT_TRACKED_LABEL, SECTIONS,
 } from "@/lib/overseerAccountability";
 
 // Overseer accountability - read-only. Every rule lives in public.overseer_accountability_report(); this screen only
-// picks the week and prints what came back. Exports use the same grouped rows that are on screen.
+// prints what came back for the week the Care Home Reports page picked. The page's Home picker only NARROWS the rows
+// (filterGroupsByHome); the database function takes the week alone. Exports use the same grouped rows that are on screen.
 function SectionBlock({ section }) {
   const notTracked = section.state === "not_tracked";
   return (
@@ -66,10 +65,7 @@ function SectionBlock({ section }) {
   );
 }
 
-export default function OverseerAccountabilityReport() {
-  const weeks = useMemo(() => recentWeeks(todayLA()), []);
-  const [week, setWeek] = useState(weeks[0].value);
-
+export default function OverseerAccountabilityReport({ week, homeNumber = null, homeLabel = "" }) {
   const { data: rows = [], isLoading, error } = useQuery({
     queryKey: overseerAccountabilityQueryKey(week),
     queryFn: async () => {
@@ -79,12 +75,13 @@ export default function OverseerAccountabilityReport() {
     },
   });
 
-  const groups = useMemo(() => groupByOverseer(rows), [rows]);
+  const groups = useMemo(() => filterGroupsByHome(groupByOverseer(rows), homeNumber), [rows, homeNumber]);
   const rangeText = weekRangeLabel(week);
 
   const doExport = (fn) => {
     const { headers, rows: body } = toOverseerAccountabilityExport(groups);
-    fn({ filename: `overseer-accountability-${week}`, title: `Overseer accountability - week of ${rangeText}`, headers, rows: body });
+    fn({ filename: `overseer-accountability-${week}${homeNumber ? `-home-${homeNumber}` : ""}`,
+      title: `Overseer accountability - week of ${rangeText}${homeNumber ? ` - ${homeLabel || `home #${homeNumber}`}` : ""}`, headers, rows: body });
   };
 
   return (
@@ -97,15 +94,9 @@ export default function OverseerAccountabilityReport() {
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
-        <div className="space-y-1">
-          <label className="text-xs font-medium text-gray-500">Week</label>
-          <Select value={week} onValueChange={setWeek}>
-            <SelectTrigger className="w-72"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {weeks.map((w) => <SelectItem key={w.value} value={w.value}>{w.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        </div>
+        <p className="text-sm text-gray-600" data-testid="overseer-accountability-scope">
+          Week of {rangeText}{homeNumber ? ` · ${homeLabel || `Home #${homeNumber}`} only` : " · All Homes"}
+        </p>
         <div className="flex gap-2 ml-auto">
           <Button variant="outline" className="gap-2" disabled={!groups.length} onClick={() => doExport(exportCSV)}><Download className="w-4 h-4" /> CSV</Button>
           <Button variant="outline" className="gap-2" disabled={!groups.length} onClick={() => doExport(exportXLSX)}><Download className="w-4 h-4" /> Excel</Button>

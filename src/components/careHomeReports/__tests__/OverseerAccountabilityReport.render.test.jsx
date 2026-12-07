@@ -11,7 +11,7 @@ let renderToString, QueryClient, QueryClientProvider, Report, lib, dateLA;
 
 beforeAll(async () => {
   const win = {
-    location: { href: "http://localhost/agent-metrics", search: "", pathname: "/agent-metrics" },
+    location: { href: "http://localhost/care-home-reports", search: "", pathname: "/care-home-reports" },
     addEventListener() {}, removeEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
@@ -19,16 +19,16 @@ beforeAll(async () => {
   globalThis.window = win;
   ({ renderToString } = await import("react-dom/server"));
   ({ QueryClient, QueryClientProvider } = await import("@tanstack/react-query"));
-  ({ default: Report } = await import("@/components/placementReports/OverseerAccountabilityReport"));
+  ({ default: Report } = await import("@/components/careHomeReports/OverseerAccountabilityReport"));
   lib = await import("@/lib/overseerAccountability");
   dateLA = await import("@/lib/dateLA");
 });
 
-function renderWith(seed) {
+function renderWith(seed, props = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const week = lib.recentWeeks(dateLA.todayLA())[0].value;
   seed(client, lib.overseerAccountabilityQueryKey(week));
-  return renderToString(React.createElement(QueryClientProvider, { client }, React.createElement(Report))).replace(/<!-- -->/g, "");
+  return renderToString(React.createElement(QueryClientProvider, { client }, React.createElement(Report, { week, ...props }))).replace(/<!-- -->/g, "");
 }
 
 const R = (o) => ({ overseer_id: "o1", overseer_name: "Ana Alvarez", section: "walkthroughs", state: "none", note: "x", home_number: null, home_name: null,
@@ -101,5 +101,16 @@ describe("Overseer accountability screen states", () => {
     const html = renderWith((c, k) => c.setQueryData(k, ROWS));
     expect(html).not.toContain("Test Overseer");
     expect(html).not.toContain("9951dc70");
+  });
+  it("HOME picked: only that home's items, and the screen says which home and week", () => {
+    const html = renderWith((c, k) => c.setQueryData(k, ROWS), { homeNumber: "12", homeLabel: "#12 Twelve Oaks" });
+    expect(html).toContain("Twelve Oaks");
+    expect(html).not.toContain("Seven Pines");
+    expect(html).toContain("#12 Twelve Oaks only");
+    expect(html).toContain("No items at this home this week.");
+    expect(html).toContain("Not tracked yet - The guided visit is not switched on yet");   // a gap stays a gap
+  });
+  it("ALL HOMES: says so", () => {
+    expect(renderWith((c, k) => c.setQueryData(k, ROWS))).toContain("All Homes");
   });
 });
