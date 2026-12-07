@@ -15,6 +15,7 @@ import { PRACTICE_HOME_LABEL, PRACTICE_HOME_PATH } from "@/lib/myHomesNav";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
+import TodayRhythmSection from "@/components/overseer/TodayRhythmSection";
 import OverseerLinkCard from "./OverseerLinkCard";
 
 export const OVERSEER_TODAY_PHONE_KEY = ["overseer-today-phone"];
@@ -45,6 +46,7 @@ function PracticeLink({ access }) {
 /** Portal open: the Today list for all of her homes. */
 function OpenToday({ access }) {
   const [form, setForm] = useState(null); // { facilityId, home }
+  const [rhythmKey, setRhythmKey] = useState(0); // bumped when a walkthrough is submitted, so the Tuesday ranking is read again
   // React Query so the phone's pull-to-refresh (MobileHome invalidates every query) reloads this list.
   const q = useQuery({
     queryKey: OVERSEER_TODAY_PHONE_KEY,
@@ -61,7 +63,7 @@ function OpenToday({ access }) {
   if (form) {
     // Same as the desktop Today: the form is left by finishing it (onDone). No extra "back" button, because the
     // walkthrough's answers that have not reached the server are lost when the form closes.
-    return <WalkthroughForm facilityId={form.facilityId} isPractice={false} careHome={form.home} onDone={() => { setForm(null); load(); }} />;
+    return <WalkthroughForm facilityId={form.facilityId} isPractice={false} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
   }
   if (!data) return <Spinner />;
 
@@ -69,6 +71,8 @@ function OpenToday({ access }) {
   const tasks = data.tasks || [];
   return (
     <div className="space-y-4">
+      {/* Tuesday / Wednesday ranking. An ADDITION: draws nothing unless page_open.today_rhythm is "true" AND the ranking answered. The plain list below is always drawn. */}
+      <TodayRhythmSection refreshKey={rhythmKey} />
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
 

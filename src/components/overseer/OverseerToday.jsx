@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-react";
 import WalkthroughForm from "./WalkthroughForm";
 import PracticeBanner from "./PracticeBanner";
+import TodayRhythmSection from "./TodayRhythmSection";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, facilityArg, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
 
@@ -14,6 +15,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState(null); // { facilityId, home }
+  const [rhythmKey, setRhythmKey] = useState(0); // bumped when a walkthrough is submitted, so the Tuesday ranking is read again
 
   const load = useCallback(async () => {
     setData(null); setError("");
@@ -23,7 +25,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   useEffect(() => { load(); }, [load]);
 
   if (form) {
-    return <WalkthroughForm facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); load(); }} />;
+    return <WalkthroughForm facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
   }
   if (!data) return <div className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
 
@@ -31,6 +33,8 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   return (
     <div className="space-y-4 p-1">
       {isPractice && <PracticeBanner />}
+      {/* Tuesday / Wednesday ranking: all-homes view only (not a single home, not the practice home). Draws nothing unless the switch is on and the ranking answered; the plain list below is always drawn. */}
+      {facilityId == null && !isPractice && <TodayRhythmSection refreshKey={rhythmKey} />}
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
       {homes.map((h) => (
