@@ -547,6 +547,24 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Role alerts reach every holder of the role** (Team Lead: Julie and Pio Vunimatana; Home Director: Una Waqalala, read 2026-12-07), not one person per home.
 > - **Not tested:** concurrency (the advisory lock is a deliberate surviving mutation), real pg_cron firing at `late_alert_hour`, the rolled-back batch on live.
 
+### Overseer accountability report (draft)
+
+> **Added 2026-12-07 (draft; pending owner approval; not live until merged).** A report inside **Care Home Reports** (`/care-home-reports`, picker entry "Overseer accountability", group "Overseer Accountability", executives only: primary role `executive_director` / `app_manager`; see the Care Home Reports section below). It is not in Placement Reports. Migration `20261207034443_overseer_accountability_report.sql`, doc [`docs/OVERSEER_ACCOUNTABILITY_REPORT.md`](docs/OVERSEER_ACCOUNTABILITY_REPORT.md), proofs `bash scripts/verify-overseer-accountability-sql.sh` and `scripts/verify-overseer-accountability-mutations.sh`.
+>
+> - One read-only SQL function holds every rule (`overseer_accountability_report(week)`, gate `can_view_overseer_accountability()`, SQL twin of `canViewOverseerAccountability()`); the screen and CSV/Excel/PDF are built from its rows. Stores nothing, no email, no alert.
+> - Four sections per overseer per week: unfinished walkthrough drafts, visits over time / photo skipped (derived, no stored flag), tasks late (`v_task_metrics.days_late`, buckets 1-7 / 8-14 / 15+, counting stops at her first submit), extension requests (`task_extension_request` read dynamically, so it works before and after #1422).
+> - **A section with no data source yet is "Not tracked yet - <why>", never a 0.** Excluded everywhere: test login `9951dc70-...`, home 5, Practice.
+> - Ordering: stamp is later than #1422 (`20261207002800`) and #1424 (`20261207011500`); re-check the ledger max before merging.
+
+### Care Home Reports (`/care-home-reports`)
+
+> **Added 2026-12-07 (draft with the accountability report; pending owner approval; not live until merged).** A Reports-menu page, "Care Home Reports", built like Financial Reports (header, one controls card, **Report Type** dropdown with group headings) with a **Home** picker and a **Week** picker where Financial Reports has "All Entities". Doc and "how to add a report": [`docs/CARE_HOME_REPORTS.md`](docs/CARE_HOME_REPORTS.md). Page `src/pages/CareHomeReports.jsx`, list `src/lib/careHomeReports.js`, pickers `src/lib/careHomeReportControls.js`, shared dropdown `src/components/reports/GroupedReportTypeSelector.jsx` (also used by Placement Reports, markup unchanged: hash-pinned test).
+>
+> - **A new report is one entry** in `CARE_HOME_REPORT_TYPES` (`id`, `label`, `group`, `roles`, `load: () => import(...)`). The page, the dropdown, the route gate and the sidebar item all read that list; no page edit.
+> - **Access is per report, not per page.** `roles` = the PRIMARY functional roles that may open that report (additional roles, tab grants and platform admin never widen it). The route (`canAccess`, resolved totally before the blanket-role rules) and the sidebar item / search entry (`canViewCareHomeReports`) are open to a seat exactly when it can open at least one report. Today: `overseer_accountability` -> `executive_director` / `app_manager`. `careHomeReports.js` imports nothing (permissions.js imports it; the cycle lint).
+> - **Home picker** = active homes with a home number (the same `facilitiesInScope` list Financial Reports' Home dropdown uses), minus home 5. It only narrows the rows already returned; the database function takes the week alone. 18 of 47 active homes had no home number on 2026-12-07 and are not offered (report rows identify a home by its number).
+> - Placement Reports is back to Agent Performance + Former Residents; the "Executive" group no longer exists.
+
 ### Administrator Overseer: extension requests instead of editing her own due date
 
 > **Added 2026-12-07, rule changed the same day (draft PR #1422; pending owner approval; not live until merged).** Migration `20261207002800_overseer_task_extension_requests.sql`, rollback `supabase/rollbacks/20261207002800_rollback_overseer_task_extension_requests.sql`, doc [`docs/OVERSEER_TASK_EXTENSIONS.md`](docs/OVERSEER_TASK_EXTENSIONS.md), proof `bash scripts/verify-overseer-extension-requests-sql.sh` (throwaway Postgres) and `supabase/tests/overseer_extension_requests/assemble_proof.sh` (the one rolled-back batch for live), mutation check `bash scripts/verify-overseer-extension-mutations.sh` (19 single-guard removals or changes, each must fail the proof), tests `src/lib/__tests__/taskExtensions.test.js` and `taskExtensionsPanel.dom.test.jsx`.

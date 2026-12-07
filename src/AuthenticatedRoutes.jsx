@@ -141,6 +141,7 @@ import InvoiceAutomation from '@/pages/InvoiceAutomation';
 import RevenueLedger from '@/pages/RevenueLedger';
 import FinanceCollections from '@/pages/FinanceCollections';
 import FinanceReports from '@/pages/FinanceReports';
+import CareHomeReports from '@/pages/CareHomeReports';
 import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
@@ -528,6 +529,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
         <Route path="/agent-metrics" element={<PlacementReports />} />
+        <Route path="/care-home-reports" element={<CareHomeReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />

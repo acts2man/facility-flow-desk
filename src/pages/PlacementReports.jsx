@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import AgentMetrics from "@/pages/AgentMetrics";
 import FormerResidentsReport from "@/components/placementReports/FormerResidentsReport";
-import PlacementReportTypeSelector from "@/components/placementReports/PlacementReportTypeSelector";
+import GroupedReportTypeSelector from "@/components/reports/GroupedReportTypeSelector";
 import { allowedPlacementReports, resolvePlacementReport, DEFAULT_PLACEMENT_REPORT } from "@/lib/placementReports";
 
 // Placement Reports (/agent-metrics): a report picker. "Agent Performance" is
@@ -32,7 +32,7 @@ export default function PlacementReports() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 pb-4">
         <h1 className="text-lg font-semibold text-gray-700">Placement Reports</h1>
-        <PlacementReportTypeSelector value={active?.id} onChange={choose} reports={reports} />
+        <GroupedReportTypeSelector value={active?.id} onChange={choose} reports={reports} />
       </div>
 
       {!active && <p className="text-sm text-gray-500">You don't have access to any placement report.</p>}

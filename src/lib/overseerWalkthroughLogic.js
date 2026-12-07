@@ -11,107 +11,44 @@ export const CATEGORY_LABELS = {
   safety: "Safety", files: "Files", resident_care: "Resident care", training: "Training", rhythm: "Weekly routine",
 };
 export const NO_RESIDENT_PHOTO_NOTE = "Photos show the room or supplies, never a resident.";
-export const NO_FULL_NAMES_WARNING = "No full names. Use first name or room.";
 export const PRACTICE_NOTE = "Practice walkthrough: nothing is real and nothing is sent to anyone.";
 export const NOT_AVAILABLE = "Not available yet.";
 
-// The maintenance choice (walkthrough_answer.maintenance_route). Neither is preselected. The two values and the sentence
-// the database refuses with must match supabase/migrations/20261204012000_walkthrough_maintenance_route.sql.
-export const MAINTENANCE_ROUTES = ["self", "refer"];
-export const ROUTE_LABELS = { self: "I'll handle it", refer: "Forward to leadership" };
-export const ROUTE_PROMPT = "Who handles this repair?";
-export const ROUTE_MISSING_MESSAGE = "Choose \"I'll handle it\" or \"Forward to leadership\" before you move on.";
+// The maintenance-choice rules and showsHint live in walkthroughRoute.js (a leaf module, so walkthroughAnswers.js can read them without an import
+// cycle) and are re-exported here, unchanged, so every older import keeps working.
+export * from "./walkthroughRoute";
 
 export const statusLabel = (s) => STATUS_LABELS[s] || "Not answered";
 export const categoryLabel = (c) => CATEGORY_LABELS[c] || (c ? String(c).replace(/_/g, " ") : "Task");
-export const showsHint = (status) => status === "needs_attention" || status === "not_met";
-
-/** Is this a maintenance item answered Needs attention or Not met? Then the overseer must pick who handles it. */
-export const showsRouteChoice = (item, answer) => item?.category === "maintenance" && showsHint(answer?.status);
-
-/** The picked route, or null when nothing is picked (or the value is not one of the two). Never defaults to either box. */
-export const pickedRoute = (answer) => (MAINTENANCE_ROUTES.includes(answer?.maintenance_route) ? answer.maintenance_route : null);
-
-/**
- * The patch to merge when the status button `nextStatus` is pressed. Moving to any status that does not need a pick
- * clears a stale pick, so a draft never holds a choice for an answer that no longer needs one (the database does the same).
- */
-export function statusPatch(item, answer, nextStatus) {
-  const patch = { status: nextStatus };
-  if (!showsRouteChoice(item, { status: nextStatus }) && answer?.maintenance_route != null) patch.maintenance_route = null;
-  return patch;
-}
 
 /** Practice walkthroughs always send a NULL facility id. */
 export const facilityArg = (isPractice, facilityId) => (isPractice ? null : facilityId || null);
 
-/** Merge a partial answer into the map keyed by item id. */
-export function mergeAnswer(map, itemId, patch) {
-  const prev = map[itemId] || { item_id: itemId };
-  return { ...map, [itemId]: { ...prev, ...patch, item_id: itemId } };
-}
-/** Merge server answers (array) under local ones: local wins. */
-export function mergeAnswers(serverArr, localMap) {
-  const out = {};
-  for (const a of serverArr || []) if (a?.item_id) out[a.item_id] = { ...a, photo_paths: a.photo_paths || [] };
-  for (const [k, v] of Object.entries(localMap || {})) out[k] = { ...(out[k] || {}), ...v };
-  return out;
-}
-export const answersToArray = (map) => Object.values(map || {}).filter((a) => a && a.item_id && a.status);
-
-/** What stops someone moving on from this item, or null. */
-export function itemBlocker(item, answer) {
-  if (!answer || !answer.status) return null;
-  if (item.photo_requirement === "required" && !(answer.photo_paths && answer.photo_paths.length)) {
-    return "This item needs a photo before you can move on.";
-  }
-  if (showsRouteChoice(item, answer) && !pickedRoute(answer)) return ROUTE_MISSING_MESSAGE;
-  return null;
-}
-export function firstBlocker(items, map) {
-  for (const it of items || []) {
-    const b = itemBlocker(it, (map || {})[it.id]);
-    if (b) return { item: it, message: b };
-  }
-  return null;
-}
-/** Required-photo items that are not answered at all also block, since a photo is mandatory. */
-export function missingRequiredPhoto(items, map) {
-  return (items || []).filter((it) => it.photo_requirement === "required" && !((map || {})[it.id]?.photo_paths || []).length);
-}
-
-export function reviewCounts(items, map) {
-  const c = { met: 0, needs_attention: 0, not_met: 0, na: 0, unanswered: 0, urgent: 0 };
-  for (const it of items || []) {
-    const a = (map || {})[it.id];
-    if (!a || !a.status) c.unanswered += 1; else c[a.status] += 1;
-    if (a?.urgent) c.urgent += 1;
-  }
-  return c;
-}
-export function sectionProgress(items, map) {
-  const total = (items || []).length;
-  const done = (items || []).filter((it) => (map || {})[it.id]?.status).length;
-  return { done, total };
-}
-export function groupSections(items) {
-  const sorted = [...(items || [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
-  const out = [];
-  for (const it of sorted) {
-    let s = out.find((x) => x.section === it.section);
-    if (!s) { s = { section: it.section, label: it.section_label || it.section, items: [] }; out.push(s); }
-    s.items.push(it);
-  }
-  return out;
-}
+// The answers map, person rows, blockers, counts and the save-queue helpers live in walkthroughAnswers.js and are re-exported here.
+export * from "./walkthroughAnswers";
 
 /** Storage key for one draft. `id` is the string from walkthroughDraftId() (or any test string). */
 export const draftKey = (id) => `overseer-walkthrough-draft:${id}`;
 export function saveDraft(storage, id, state) {
   try { storage?.setItem(draftKey(id), JSON.stringify(state)); } catch { /* ignore */ }
 }
+/**
+ * True when a draft holds a per-person answer with no row_id. That is the shape drafts had BEFORE per-person rows (one name typed into one box
+ * per item, kept under the item id): showing it now would put an unlabeled row on screen, and nothing is converted, so such a draft is dropped.
+ * A person answer = one that carries a name (resident_label) or lives under a "<item>#<row>" key.
+ */
+export function hasUnlabeledPersonRows(draft) {
+  const answers = draft && typeof draft === "object" ? draft.answers : null;
+  if (!answers || typeof answers !== "object") return false;
+  return Object.entries(answers).some(([key, a]) => !!a && typeof a === "object" && a.row_id == null && (key.includes("#") || "resident_label" in a));
+}
 export function loadDraft(storage, id) {
-  try { const raw = storage?.getItem(draftKey(id)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  try {
+    const raw = storage?.getItem(draftKey(id));
+    const d = raw ? JSON.parse(raw) : null;
+    if (hasUnlabeledPersonRows(d)) { try { storage.removeItem(draftKey(id)); } catch { /* ignore */ } return null; } // old shape: dropped, not converted
+    return d;
+  } catch { return null; }
 }
 export function clearDraft(storage, id) {
   try { storage?.removeItem(draftKey(id)); } catch { /* ignore */ }
