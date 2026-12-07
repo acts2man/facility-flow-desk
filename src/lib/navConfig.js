@@ -32,6 +32,7 @@ import {
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
+  canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
@@ -252,6 +253,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Weekly Birthday Report", path: BIRTHDAY_REPORT_PATH,    icon: Cake },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
   { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
+  { group: "Reports", label: "Care Home Reports",     path: CARE_HOME_REPORTS_PATH,   icon: BarChart2 },
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
   { group: "Reports", label: "Custom Reports",        path: "/custom-reports",        icon: FileText },
   { group: "Reports", label: "Transfer Report",       path: "/transfers-report",      icon: TrendingUp },
@@ -498,6 +500,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // grant), so Team Lead's tab_access-only sidebar stays default-deny
     // (navGroupGating.test.js). Team Leads open the report from their task.
     if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+    // Care Home Reports — same hard, both-directions filter: shown only to a seat that can open
+    // at least one report in it (canViewCareHomeReports); no tab_access token or group rule moves it.
+    if (item.path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
     // Weekly Insurance Check — same hard, both-directions filter, decided by the
     // primary functional role alone (the launch switch is applied in Layout).
     if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);

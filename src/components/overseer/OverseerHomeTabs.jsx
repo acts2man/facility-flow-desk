@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import OverseerToday from "./OverseerToday";
 import WalkthroughForm from "./WalkthroughForm";
+import LeadershipWalkthroughs from "./LeadershipWalkthroughs";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { listForHome } from "@/lib/overseerPortalApi";
 import { facilityArg } from "@/lib/overseerWalkthroughLogic";
 
@@ -26,6 +28,17 @@ function PastWalkthroughs({ facilityId, isPractice }) {
 
 /** Props: { facilityId, isPractice, careHome, tab: "today" | "walkthrough" } */
 export default function OverseerHomeTabs({ facilityId = null, isPractice = false, careHome, tab = "today" }) {
+  // Same cached query the care-home page already ran (no extra request). Leadership reads a home's submitted walkthroughs;
+  // everyone else, the overseer included, gets exactly the form and list below.
+  const { access } = useOverseerAccess();
+  const leadershipView = !isPractice && access?.is_leadership === true;
+  if (tab === "walkthrough" && leadershipView) {
+    return (
+      <div className="space-y-4">
+        <LeadershipWalkthroughs facilityId={facilityId} />
+      </div>
+    );
+  }
   if (tab === "walkthrough") {
     return (
       <div className="space-y-4">

@@ -124,6 +124,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Weekly Birthday Report", path: "/reports/birthdays", section: "Reports", keywords: ["birthday", "birthdays", "weekly birthdays", "birthday list", "care homes", "turning"] },
   { label: "Executive Overview", path: "/executive-overview", section: "Reports", keywords: ["executive", "overview"] },
   { label: "Placement Reports", path: "/agent-metrics", section: "Reports", keywords: ["placement reports", "agent metrics"] },
+  { label: "Care Home Reports", path: "/care-home-reports", section: "Reports", keywords: ["care home reports", "overseer accountability", "overseer"] },
   { label: "Compliance Reports", path: "/compliance-reports", section: "Reports", keywords: ["compliance reports"] },
   { label: "Custom Reports", path: "/custom-reports", section: "Reports", keywords: ["custom reports"] },
   { label: "Transfer Report", path: "/transfers-report", section: "Reports", keywords: ["transfer report"] },
