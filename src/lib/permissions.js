@@ -946,6 +946,18 @@ export function canViewPlacementReports(functionalRole, platformRole, additional
   return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
 }
 
+// Overseer accountability (a report inside Placement Reports, /agent-metrics?report=overseer_accountability).
+// Executives only, by PRIMARY functional role (additional_roles, tab_access and platform 'admin' do not widen it).
+// Client twin of public.can_view_overseer_accountability(), which public.overseer_accountability_report() enforces
+// (42501 otherwise); overseerAccountability.test.js fails if this list and the migration's /* exec_roles */ array differ.
+// Widening it later (e.g. to home directors) is one change on each side, deliberately separate from lawsuit access.
+export const OVERSEER_ACCOUNTABILITY_ROLES = new Set(["executive_director", "app_manager"]);
+
+/** Whether this seat may run the Overseer accountability report. */
+export function canViewOverseerAccountability(functionalRole) {
+  return OVERSEER_ACCOUNTABILITY_ROLES.has(functionalRole);
+}
+
 // Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
 // role only (additional_roles, tab_access and platform 'admin' do not widen it).
 // Client twin of public.can_record_weekly_insurance_check(), which every RPC and

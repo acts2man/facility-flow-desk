@@ -532,6 +532,15 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **`task-reminder-sweep` has no task-type filter and would email this task. The repo copy is now the live v53 source (which carries the recurring-task rules `main` lacked) plus one skip; the function is hand-deployed: diff against live, deploy it, and only then activate the cron.**
 > - The screen's Past due tab and the database rule differ in a few edge cases; they are listed in the doc.
 
+### Overseer accountability report (draft)
+
+> **Added 2026-12-07 (draft; pending owner approval; not live until merged).** A report inside Placement Reports (`/agent-metrics`, picker entry "Overseer accountability", executives only: primary role `executive_director` / `app_manager`). Migration `20261207034443_overseer_accountability_report.sql`, doc [`docs/OVERSEER_ACCOUNTABILITY_REPORT.md`](docs/OVERSEER_ACCOUNTABILITY_REPORT.md), proofs `bash scripts/verify-overseer-accountability-sql.sh` and `scripts/verify-overseer-accountability-mutations.sh`.
+>
+> - One read-only SQL function holds every rule (`overseer_accountability_report(week)`, gate `can_view_overseer_accountability()`, SQL twin of `canViewOverseerAccountability()`); the screen and CSV/Excel/PDF are built from its rows. Stores nothing, no email, no alert, no new route.
+> - Four sections per overseer per week: unfinished walkthrough drafts, visits over time / photo skipped (derived, no stored flag), tasks late (`v_task_metrics.days_late`, buckets 1-7 / 8-14 / 15+, counting stops at her first submit), extension requests (`task_extension_request` read dynamically, so it works before and after #1422).
+> - **A section with no data source yet is "Not tracked yet - <why>", never a 0.** Excluded everywhere: test login `9951dc70-...`, home 5, Practice.
+> - Ordering: stamp is later than #1422 (`20261207002800`) and #1424 (`20261207011500`); re-check the ledger max before merging.
+
 ### Weekly Birthday Report
 
 > **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
