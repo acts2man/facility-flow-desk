@@ -100,3 +100,30 @@ export function sortRepairs(repairs) {
     return String(a.due_date || "9999").localeCompare(String(b.due_date || "9999"));
   });
 }
+
+/** Reassign picker: leadership only, and only to active members other than the current holder. */
+export function reassignCandidates(members, repair) {
+  return sortMembers((members || []).filter((m) => m && m.active !== false && m.user_id !== repair?.assigned_to));
+}
+
+/** Ask a question: the holder of the repair or leadership, while the repair is open. The database enforces the same rule. */
+export function canAskQuestion(repair, isLeadership) {
+  if (!repair) return false;
+  return !!(repair.mine || isLeadership);
+}
+
+/** Chip for the question state the repair list returns (none | waiting | answered); null when there is no question. */
+export function questionChip(repair) {
+  if (repair?.question_state === "waiting") return { tone: "warn", label: "Waiting for answer" };
+  if (repair?.question_state === "answered") return { tone: "ok", label: "Answered" };
+  return null;
+}
+
+/** Plain reason the Send button is disabled, or null. */
+export function askBlockedReason(question, busy) {
+  if (busy) return "Sending...";
+  const n = String(question ?? "").trim().length;
+  if (n < 3) return "Type your question.";
+  if (n > 1000) return "Keep the question under 1000 characters.";
+  return null;
+}

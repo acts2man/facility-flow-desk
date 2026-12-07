@@ -46,6 +46,12 @@ export const removeMember = (userId) => rpc("maintenance_member_remove", { p_use
 export const listRepairs = (status = "open") => rpc("maintenance_repair_list", { p_status: status });
 export const markOnIt = (taskId) => rpc("maintenance_mark_on_it", { p_task_id: taskId });
 export const takeOver = (taskId) => rpc("maintenance_take_over", { p_task_id: taskId });
+/** Leadership only: hand a walkthrough repair to an active Maintenance member. */
+export const reassignRepair = (taskId, userId) =>
+  rpc("walkthrough_task_reassign", { p_task_id: taskId, p_new_assignee: userId });
+/** The holder of a repair (or leadership) asks the person who submitted the finding a question. Changes nothing on the task. */
+export const askQuestion = (taskId, question) =>
+  rpc("walkthrough_task_ask", { p_task_id: taskId, p_question: question });
 export const closeRepair = (taskId, note, photoPath = null) =>
   rpc("maintenance_close", { p_task_id: taskId, p_note: note, p_photo_path: photoPath });
 

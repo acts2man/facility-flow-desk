@@ -1,0 +1,7 @@
+Rolled-back live proof, 2026-12-07 (project ntkmjjfjlipdqxkykrtw), migration 20261207222000 text + 01_live_rolled_back_proof.sql in ONE call:
+PROOF RESULT (rolled back): 52 pass, 0 fail.
+Live row counts before and after were identical (task 1238, task_comment 532, task_event 6341, system_alert 4833, maintenance_group_member 3,
+overseer_repair_state 2, new functions 0, maintenance_repair_list md5 1c955e563f1afb7c43c17664f9020341); ledger max 20261207055500 unchanged.
+Limits: seats are real active logins borrowed by role inside the transaction; accounting is made a non-leadership member and one inactive
+member row is added inside it. An inactive LOGIN (user_profile.is_active = false) target is covered by the SQL (coalesce(up.is_active,false))
+but was not exercised separately. Not exercised: a deployed UI against live, the Tasks page comment composer as the submitter.
