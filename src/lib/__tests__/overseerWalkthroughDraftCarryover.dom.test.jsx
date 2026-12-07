@@ -50,6 +50,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
       return state.uploadResults.shift() || { ok: false, error: "Network error" };
     },
     photoUrl: async () => ({ ok: false }),
+    visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),
+    visitSetOverReason: async () => ({ ok: true }),
   };
 });
 
@@ -126,6 +128,37 @@ describe("(1) a cancelled walkthrough's answers do not carry into the next walkt
     await mount(<WalkthroughForm facilityId={FA} />);
     expect(state.saveCalls).toHaveLength(1);
     expect(state.saveCalls[0]).toMatchObject({ id: "w1", patch: [{ item_id: "i1", status: "met" }] });
+    await unmount();
+  });
+});
+
+describe("(1b) the server returns a DIFFERENT walkthrough id (not cancelled): the draft is cleared, not relabelled", () => {
+  it("id differs, reopen, reopen again: nothing is sent and the old answer never comes back", async () => {
+    await mount(<WalkthroughForm facilityId={FA} />);
+    await click(byText("Start"));
+    await click(byText("Met")); // draft saved under w1, never sent
+    expect(JSON.parse(window.localStorage.getItem(keyFor(FA))).wtId).toBe("w1");
+    await unmount();
+    expect(state.saveCalls).toHaveLength(0);
+
+    // First reopen: the same request key now answers with another walkthrough (w2), still open.
+    state.wt = { id: "w2", status: "draft", facility_id: FA, arrival_at: "2026-12-03T17:00:00Z", departure_at: null };
+    await mount(<WalkthroughForm facilityId={FA} />);
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    await settle();
+    expect(state.saveCalls).toEqual([]);
+    expect(byText("Met").getAttribute("aria-pressed")).not.toBe("true");
+    // The stored draft no longer carries the old answer (cleared, not relabelled with w2).
+    const stored = window.localStorage.getItem(keyFor(FA));
+    expect(stored === null || !("i1" in (JSON.parse(stored).answers || {}))).toBe(true);
+    await unmount();
+
+    // Second reopen: this is where the old answer used to be sent, because the draft now said "w2".
+    await mount(<WalkthroughForm facilityId={FA} />);
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    await settle();
+    expect(state.saveCalls).toEqual([]);
+    expect(byText("Met").getAttribute("aria-pressed")).not.toBe("true");
     await unmount();
   });
 });

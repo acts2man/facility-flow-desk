@@ -65,6 +65,8 @@ export default function StampPanel(props) {
         </div>
       )}
 
+      {!s.recorded && props.beforeRecord}
+
       {s.recorded ? (
         <>
           <p className="text-sm text-green-700">{text.recorded}: {s.recordedAt}</p>

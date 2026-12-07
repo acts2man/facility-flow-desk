@@ -1,7 +1,7 @@
 // THE ONLY SEAM between the stamp panel and the server (Stamp chat, SLICE2 contract v1.5 addendum V1).
 //
 // Names, arguments and answer shapes follow Visit-DB's interface block WITH its "changes made after the block" list (that list wins):
-//   stampWithPhoto   walkthrough_stamp_arrival / walkthrough_stamp_departure   (Slice 1, already live in the base)
+//   stampWithPhoto   walkthrough_stamp_arrival / walkthrough_stamp_departure   (Slice 1, already live in the base; called through overseerPortalApi's stampArrival / stampDeparture)
 //   skipStamp        visit_skip_arrival / visit_skip_departure                 (p_walkthrough_id, p_reason)
 //   saveLocation     visit_set_location                                         (p_walkthrough_id, p_which, p_result, p_lat, p_lng, p_accuracy_m)
 //   loadStampState   visit_get                                                  (p_walkthrough_id)  -> how each stamp was made, on resume
@@ -14,6 +14,7 @@
 // the same rule as that file's, copied so an error reads the same on screen.
 import { supabase } from "@/lib/supabaseClient";
 import { stampSidesFromVisit } from "@/lib/stampLogic";
+import { stampArrival, stampDeparture } from "@/lib/overseerPortalApi";
 
 const NOT_AVAILABLE = "Not available yet.";
 const NO_ACCESS = "You do not have access to this.";
@@ -40,7 +41,8 @@ async function rpc(name, args) {
   }
 }
 
-const STAMP_FN = { arrival: "walkthrough_stamp_arrival", departure: "walkthrough_stamp_departure" };
+// The plain photo stamp is main's own call (overseerPortalApi), not a second copy of it: same function, same arguments.
+const STAMP_CALL = { arrival: stampArrival, departure: stampDeparture };
 const SKIP_FN = { arrival: "visit_skip_arrival", departure: "visit_skip_departure" };
 const TIME_FIELD = { arrival: "arrival_at", departure: "departure_at" };
 const LOCATION_RESULTS = ["saved", "location_off"]; // Visit-DB, after the block was written: NOT "recorded"
@@ -54,8 +56,8 @@ async function stampTimeFromWalkthrough(kind, walkthroughId) {
 }
 
 async function stampWithPhoto(kind, walkthroughId, photoPath) {
-  if (!STAMP_FN[kind]) return { ok: false, code: "invalid_value", error: NOT_AVAILABLE };
-  const r = await rpc(STAMP_FN[kind], { p_walkthrough_id: walkthroughId, p_photo_path: photoPath });
+  if (!STAMP_CALL[kind]) return { ok: false, code: "invalid_value", error: NOT_AVAILABLE };
+  const r = await STAMP_CALL[kind](walkthroughId, photoPath);
   if (!r?.ok) return refusal(r);
   return { ok: true, at: r[TIME_FIELD[kind]] ?? null };
 }

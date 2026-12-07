@@ -8,14 +8,19 @@ import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import PracticeBanner from "./PracticeBanner";
 import StampPanel from "./StampPanel";
+import OverReasonPanel from "./OverReasonPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
+  visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
 import { loadStampState } from "@/lib/stampApi";
+import {
+  reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
+} from "@/lib/overseerOverReason";
 import {
   submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, visibleRows,
   saveDraft, clearDraft, submitSummary, NOT_AVAILABLE,
@@ -60,6 +65,12 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [error, setError] = useState("");
   const [stamps, setStamps] = useState(emptyStamps);
   const [result, setResult] = useState(null);
+  // Over-time reason (departure step). visitInfo = visit_get's last answer; reasonForced = the database refused a check-out as over time.
+  const [visitInfo, setVisitInfo] = useState(null);
+  const [overReason, setOverReason] = useState({ code: "", text: "" });
+  const [reasonForced, setReasonForced] = useState(false);
+  // false until the first visit_get has answered (or timed out), so Record departure cannot be tapped before the panel decision is known.
+  const [visitChecked, setVisitChecked] = useState(false);
   const [savedLocallyAt, setSavedLocallyAt] = useState(null);
   const submitting = useRef(false);
   const draftIdRef = useRef(found?.id || null);
@@ -107,6 +118,23 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     return () => window.removeEventListener("online", onOnline);
   }, [flush]);
 
+  // Departure step: ask the database whether this visit is over its time (never on a practice walkthrough).
+  useEffect(() => {
+    if (step !== "departure" || !wt?.id || wt.departure_at || isPractice) return undefined;
+    let live = true;
+    // A visit_get that never answers (bad signal) must not trap her: after a while the button is released and the database's refusal covers the rest.
+    const giveUp = setTimeout(() => { if (live) setVisitChecked(true); }, VISIT_CHECK_TIMEOUT_MS);
+    (async () => {
+      const r = await visitGet(wt.id);
+      if (!live) return;
+      setVisitInfo(r);
+      setVisitChecked(true);
+      if (reasonNeeded(r, { isPractice })) setOverReason((cur) => (cur.code ? cur : initialReason(r)));
+    })();
+    return () => { live = false; clearTimeout(giveUp); };
+  }, [step, wt?.id, wt?.departure_at, isPractice]);
+  const needsReason = !isPractice && !wt?.departure_at && (reasonForced || reasonNeeded(visitInfo, { isPractice }));
+
 
   async function start() {
     setBusy(true); setError("");
@@ -123,14 +151,22 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       setResult({ ok: true, already_submitted: true }); setStep("done");
       return;
     }
-    if (w.status === "cancelled") {
+    // Forget the saved draft completely (storage, answers, stamps, over-time reason). Used when the draft cannot belong to this walkthrough.
+    const forgetDraft = () => {
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
       draftIdRef.current = null; draftRef.current = null;
       resetAnswers(); setStamps(emptyStamps()); setSavedLocallyAt(null);
+      setVisitInfo(null); setOverReason({ code: "", text: "" }); setReasonForced(false); setVisitChecked(false);
+    };
+    if (w.status === "cancelled") {
+      forgetDraft();
       setClientKey(newClientKey()); setHasSaved(false);
       setError("That walkthrough was cancelled. Press Start to begin a new one.");
       return;
     }
+    // The server returned a DIFFERENT walkthrough from the one this draft was saved under (and it was not cancelled): the draft's answers are
+    // not this walkthrough's. Clear it rather than relabel it with the new id, or its old answer would be sent when the screen is reopened.
+    if (restored?.wtId && restored.wtId !== w.id) forgetDraft();
     if (!draftIdRef.current) {
       draftIdRef.current = walkthroughDraftId({ userId, facilityId, isPractice, weekStart: weekStartOf(date) });
     }
@@ -163,8 +199,28 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     setStamps((prev) => ({ ...prev, [kind]: next[kind] }));
     if (next[kind]?.at) setWt((w) => (w ? { ...w, [`${kind}_at`]: next[kind].at } : w));
   }
-  // Answers are saved before the departure stamp, as they were before the panel existed.
-  const beforeDepart = async () => ((await flush(wt.id)) ? null : "Your answers could not be saved yet. Check your signal and try again.");
+  // Over-time reason: if the visit is over its time the reason is stored on the visit BEFORE the departure is stamped (the database refuses
+  // a check-out that is over with no reason). Runs inside StampPanel's beforeStamp, after the answers are saved.
+  const beforeDepart = async () => {
+    if (!(await flush(wt.id))) return "Your answers could not be saved yet. Check your signal and try again.";
+    if (needsReason) {
+      const s = await visitSetOverReason(wt.id, overReason.code, trimReason(overReason.text));
+      // already_checked_out = an earlier tap stamped the departure but its reply never arrived: go on to the (idempotent) stamp.
+      // Every other answer stops here.
+      if (!s?.ok && !isAlreadyCheckedOut(s)) return s?.error || NOT_AVAILABLE;
+    }
+    return null;
+  };
+  // A stamp error. If it is the database's over-time refusal, read the visit again and show the panel.
+  async function onStampError(message) {
+    setError(message || "");
+    if (isOverTimeRefusal(message)) {
+      setReasonForced(true);
+      const again = await visitGet(wt.id);
+      setVisitInfo(again);
+      setOverReason((cur) => (cur.code ? cur : initialReason(again)));
+    }
+  }
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
   useEffect(() => { if (onStateChangeRef.current) onStateChangeRef.current(stampValue); }, [stampValue]);
@@ -295,8 +351,11 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <h3 className="font-semibold">Departure photo</h3>
           <p className="text-sm">Take a photo as you leave.</p>
           <StampPanel kind="departure" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
-            onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={setError}
+            onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={onStampError}
+            blockRecord={!wt.departure_at && (needsReason ? !reasonComplete(overReason) : false) || (!isPractice && !wt.departure_at && !visitChecked)}
+            beforeRecord={!wt.departure_at && needsReason ? <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} /> : null}
             initialPaths={draftRef.current?.departurePhoto} onPathsChange={(p) => persist({ departurePhoto: p })} />
+          {!wt.departure_at && !isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
           {wt.departure_at && <Button onClick={() => setStep("review")} className="h-12 text-base">Review</Button>}
           <Button variant="ghost" onClick={() => setStep("items")} className="h-12 text-base">Back to items</Button>
         </div>

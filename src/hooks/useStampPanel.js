@@ -15,6 +15,8 @@
 //     onError         optional (message) => void. When given, errors go there and the panel draws none (the form keeps its single error line
 //                     at the top, as before). ADDED by the Stamp chat.
 //     initialPaths    optional string[]: the photo path(s) already uploaded but not yet recorded (read once, when the panel mounts).
+//     blockRecord     optional boolean. true = Record is disabled (the form uses it on departure while the over-time reason is incomplete or
+//                     the visit check has not answered). Added when #1421's over-time reason was merged in. Absent = no effect.
 //     onPathsChange   optional (paths) => void, called whenever the photo list changes. Both were added when #1388 was rebased onto main, so the
 //                     form can keep the photo in its per-person/home/week phone draft (main's overseerWalkthroughDrafts test pins that).
 //                     A caller that passes neither gets exactly the old behaviour.
@@ -36,7 +38,7 @@ import {
 const NOT_AVAILABLE = "Not available yet.";
 
 export default function useStampPanel({
-  kind, walkthroughId, isPractice = false, guided = false, value, onChange, beforeStamp, onError, geolocation, initialPaths, onPathsChange,
+  kind, walkthroughId, isPractice = false, guided = false, value, onChange, beforeStamp, onError, geolocation, initialPaths, onPathsChange, blockRecord = false,
 }) {
   const [paths, setPathsState] = useState(() => (Array.isArray(initialPaths) ? initialPaths : []));
   const onPathsChangeRef = useRef(onPathsChange);
@@ -77,7 +79,7 @@ export default function useStampPanel({
     const saved = readStoredSkipReason(storageKey);
     if (saved) { setReasonState((cur) => cur || saved); setSkipping(true); }
   }, [storageKey, recorded]);
-  const canRecord = !busy && !recorded && (skipMode ? reasonOk : paths.length > 0);
+  const canRecord = !busy && !recorded && !blockRecord && (skipMode ? reasonOk : paths.length > 0);
 
   const commit = useCallback((patch) => {
     const next = withSide(latest.current, kind, patch);
