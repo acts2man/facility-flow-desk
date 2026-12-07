@@ -81,7 +81,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers,
-    initialAnswers: restored?.answers || {}, onPersist: (a) => persist({ answers: a }),
+    initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
 

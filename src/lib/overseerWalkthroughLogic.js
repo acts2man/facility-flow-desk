@@ -32,8 +32,23 @@ export const draftKey = (id) => `overseer-walkthrough-draft:${id}`;
 export function saveDraft(storage, id, state) {
   try { storage?.setItem(draftKey(id), JSON.stringify(state)); } catch { /* ignore */ }
 }
+/**
+ * True when a draft holds a per-person answer with no row_id. That is the shape drafts had BEFORE per-person rows (one name typed into one box
+ * per item, kept under the item id): showing it now would put an unlabeled row on screen, and nothing is converted, so such a draft is dropped.
+ * A person answer = one that carries a name (resident_label) or lives under a "<item>#<row>" key.
+ */
+export function hasUnlabeledPersonRows(draft) {
+  const answers = draft && typeof draft === "object" ? draft.answers : null;
+  if (!answers || typeof answers !== "object") return false;
+  return Object.entries(answers).some(([key, a]) => !!a && typeof a === "object" && a.row_id == null && (key.includes("#") || "resident_label" in a));
+}
 export function loadDraft(storage, id) {
-  try { const raw = storage?.getItem(draftKey(id)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  try {
+    const raw = storage?.getItem(draftKey(id));
+    const d = raw ? JSON.parse(raw) : null;
+    if (hasUnlabeledPersonRows(d)) { try { storage.removeItem(draftKey(id)); } catch { /* ignore */ } return null; } // old shape: dropped, not converted
+    return d;
+  } catch { return null; }
 }
 export function clearDraft(storage, id) {
   try { storage?.removeItem(draftKey(id)); } catch { /* ignore */ }

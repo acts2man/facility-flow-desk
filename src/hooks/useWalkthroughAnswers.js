@@ -21,6 +21,9 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   initialAnswers optional. When given, the draft is owned by the CALLER (WalkthroughForm keeps one draft per person + home + week, with more in it
  *                  than answers): the hook starts from these answers, queues them as unsent, and never reads or writes localStorage itself.
  *   onPersist      optional (answers) => void, called wherever the hook would have written its own draft. Required to go with initialAnswers.
+ *   draftWalkthroughId optional. The walkthrough id the restored draft was saved under. The restored answers belong to THAT walkthrough only: they are
+ *                  queued once, when the screen opens, and are never sent to (or kept for) a walkthrough with a different id. This is main's rule: when
+ *                  the saved walkthrough was cancelled, the form starts again with a new request key and nothing from the old one comes along.
  *   texts          optional { saving, saved, failed } to replace the three status lines (WalkthroughForm keeps main's wording).
  *   Added when #1387 was rebased onto main, so main's draft model stays the only one; a caller that passes none of the three gets the old behaviour.
  * Returns:
@@ -34,8 +37,9 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   discardDraft()                        delete the on-phone draft (after a successful submit)
  *   reset()                               forget every answer and everything queued
  */
-export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts }) {
+export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts, draftWalkthroughId }) {
   const callerOwnsDraft = typeof onPersist === "function";
+  const firstKey = useRef(clientKey); // the request key the screen opened with = the key the restored draft was saved under
   const [answers, setAnswers] = useState(() => initialAnswers || {});
   const answersRef = useRef(initialAnswers || {}); // always the newest answers, so a handler never builds on a stale copy
   const persistRef = useRef(onPersist);
@@ -51,6 +55,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   const [rowNote, setRowNote] = useState("");
   const [saveState, setSaveState] = useState("");
   const timer = useRef(null);
+  const foreign = useRef(false);
   const dirty = useRef({});
   const saveRef = useRef(saveFn);
   saveRef.current = saveFn;
@@ -60,7 +65,9 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   useEffect(() => {
     if (callerOwnsDraft) {
       // The caller restored the draft itself. Every restored row is queued as unsent (see below).
-      if (initialAnswers) dirty.current = { ...initialAnswers, ...dirty.current };
+      // Only under the key the draft was saved with. A new key means a new walkthrough (the old one was cancelled): re-queueing the old
+      // answers here is what used to hand them to the next walkthrough.
+      if (initialAnswers && clientKey === firstKey.current) dirty.current = { ...initialAnswers, ...dirty.current };
       return;
     }
     if (!draftOn.current) return;
@@ -77,6 +84,13 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
 
   // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
   const flush = useCallback(async (id) => {
+    // A different walkthrough from the one the draft was saved under: whatever was restored is not its answers. Forget it, send nothing.
+    if (callerOwnsDraft && id && draftWalkthroughId && id !== draftWalkthroughId && !foreign.current && Object.keys(initialAnswers || {}).length) {
+      foreign.current = true;
+      if (timer.current) clearTimeout(timer.current);
+      dirty.current = {}; answersRef.current = {}; setAnswers({}); setRowNote("");
+      return true;
+    }
     const snapshot = dirty.current;
     const patch = answersToArray(snapshot);
     if (!id || !patch.length) return true;
