@@ -82,6 +82,7 @@ drop table if exists public.task_extension_request;   -- its policies call can_d
 drop function if exists public.task_extension_inbox();
 drop function if exists public.task_extension_decide(uuid, text, text);
 drop function if exists public.task_extension_submit(uuid, date, text);
+drop function if exists public.task_extension_free_available(uuid);
 drop function if exists public.can_decide_task_extension(uuid);
 drop function if exists public.task_extension_notify(text, uuid, uuid, text, text, text, boolean);
 drop function if exists public.task_extension_alert(text, uuid, uuid, text, text, text);

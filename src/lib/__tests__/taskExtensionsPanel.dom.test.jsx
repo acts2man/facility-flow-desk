@@ -9,10 +9,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const state = vi.hoisted(() => ({ mine: [], inbox: [], submitted: [], decided: [] }));
+const state = vi.hoisted(() => ({ mine: [], inbox: [], submitted: [], decided: [], free: true }));
 vi.mock("@/components/ui/use-toast", () => ({ useToast: () => ({ toast: () => {} }) }));
 vi.mock("@/lib/taskExtensionsApi", () => ({
   getMyExtensionRequests: async () => state.mine,
+  getFreeExtensionAvailable: async () => state.free,
   submitExtensionRequest: async (a) => { state.submitted.push(a); return { ok: true }; },
   listExtensionInbox: async () => state.inbox,
   decideExtensionRequest: async (a) => { state.decided.push(a); return { claimed: true, status: a.decision, dueDate: null }; },
@@ -42,11 +43,11 @@ beforeEach(() => {
   if (root) act(() => root.unmount());
   if (host) host.remove();
   root = host = null;
-  state.mine = []; state.inbox = []; state.submitted = []; state.decided = [];
+  state.mine = []; state.inbox = []; state.submitted = []; state.decided = []; state.free = true;
 });
 
-const secondTask = { ...task, original_due_date: "2099-12-03" };
-const sendBtn = () => [...host.querySelectorAll("button")].find((b) => /Move the date|Send request/.test(b.textContent));
+const secondTask = task; // the database says state.free = false for these tests; the task's own dates play no part
+const sendBtn = () => [...host.querySelectorAll("button")].find((b) => /^(Move the date|Send request|Send)$/.test(b.textContent.trim()));
 
 describe("ExtensionRequestPanel", () => {
   it("FIRST extension: the button says it moves the date, the picker stops at +7 days, send needs a date and a 20+ character reason, and one request is filed", async () => {
@@ -74,7 +75,29 @@ describe("ExtensionRequestPanel", () => {
     await type(host.querySelector("input[type=date]"), "2099-12-10");
     expect(sendBtn().disabled).toBe(true);
   });
-  it("SECOND request (the due date already moved): no seven-day cap, the button says send request, and the note says an approver decides", async () => {
+  it("an EXECUTIVE already moved the date (original_due_date is set) but she has not extended: still her free first extension", async () => {
+    state.free = true;
+    await mount(<ExtensionRequestPanel task={{ ...task, original_due_date: "2099-12-03" }} formOpen />);
+    expect(sendBtn().textContent).toContain("Move the date");
+    expect(host.querySelector("input[type=date]").max).toBe("2099-12-17");
+    expect(host.querySelector("[data-testid=extension-mode-note]").textContent).toMatch(/first extension.*takes effect now/);
+  });
+  it("she already extended once herself (then someone moved the date): the screen says approval, with no seven-day cap, whatever the task's dates look like", async () => {
+    state.free = false;
+    await mount(<ExtensionRequestPanel task={{ ...task, original_due_date: null }} formOpen />);
+    expect(sendBtn().textContent).toContain("Send request");
+    expect(host.querySelector("input[type=date]").max).toBe("");
+    expect(host.querySelector("[data-testid=extension-mode-note]").textContent).toMatch(/already used your one extension/);
+  });
+  it("when the database cannot say (not applied yet / call failed) the form words itself neutrally and enforces no cap on the screen", async () => {
+    state.free = null;
+    await mount(<ExtensionRequestPanel task={task} formOpen />);
+    expect(sendBtn().textContent).toBe("Send");
+    expect(host.querySelector("input[type=date]").max).toBe("");
+    expect(host.querySelector("[data-testid=extension-mode-note]").textContent).toMatch(/system decides/);
+  });
+  it("SECOND request (her free extension is used): no seven-day cap, the button says send request, and the note says an approver decides", async () => {
+    state.free = false;
     await mount(<ExtensionRequestPanel task={secondTask} formOpen />);
     expect(sendBtn().textContent).toContain("Send request");
     expect(host.querySelector("input[type=date]").max).toBe("");
@@ -84,6 +107,7 @@ describe("ExtensionRequestPanel", () => {
     expect(sendBtn().disabled).toBe(false);
   });
   it("while a request is waiting the form is gone and the status shows (one at a time)", async () => {
+    state.free = false;
     state.mine = [{ id: "r1", status: "pending", kind: "approval", requested_due_date: "2099-12-14", previous_due_date: "2099-12-10" }];
     await mount(<ExtensionRequestPanel task={secondTask} formOpen />);
     expect(host.querySelector("textarea")).toBeNull();

@@ -51,11 +51,13 @@ describe("first extension (applies now, at most 7 days) and later ones (need app
     expect(addDays("2028-02-25", 7)).toBe("2028-03-03");
     expect(firstExtensionMaxDate("2026-12-10")).toBe("2026-12-17");
   });
-  it("first = the due date has never moved (original_due_date empty); the database stamps it, also for an executive's edit", () => {
-    expect(isFirstExtension({ original_due_date: null })).toBe(true);
-    expect(isFirstExtension({})).toBe(true);
-    expect(isFirstExtension({ original_due_date: "2026-12-03" })).toBe(false);
-    expect(CODE).toMatch(/if v_task\.original_due_date is null then/);
+  it("first = the database says her free extension is still there; the task's own dates (original_due_date) are never consulted", () => {
+    expect(isFirstExtension(true)).toBe(true);
+    expect(isFirstExtension(false)).toBe(false);
+    expect(isFirstExtension(null)).toBe(false);
+    expect(isFirstExtension(undefined)).toBe(false);
+    expect(isFirstExtension({ original_due_date: "2026-12-03" })).toBe(false); // a task object is not an answer
+    expect(CODE).toMatch(/if public\.task_extension_free_available\(p_task_id\) then/);
   });
   it("first extension: 7 days is the last allowed date, 8 is refused; later extensions have no cap", () => {
     expect(dateProblem("2026-12-17", "2026-12-10", "2026-12-07", { first: true })).toBe("");
@@ -63,8 +65,9 @@ describe("first extension (applies now, at most 7 days) and later ones (need app
     expect(dateProblem("2027-03-01", "2026-12-10", "2026-12-07", { first: false })).toBe("");
   });
   it("the form tells her which of the two it is", () => {
-    expect(extensionModeNote({ original_due_date: null })).toMatch(/first extension.*takes effect now/);
-    expect(extensionModeNote({ original_due_date: "2026-12-03" })).toMatch(/needs an approver/);
+    expect(extensionModeNote(true)).toMatch(/first extension.*takes effect now/);
+    expect(extensionModeNote(false)).toMatch(/already used your one extension.*needs an approver/);
+    expect(extensionModeNote(null)).toMatch(/system decides/);
   });
 });
 
@@ -125,7 +128,7 @@ describe("the client only goes through the three functions and the inbox", () =>
   it("no direct write to the request table", () => {
     expect(api).not.toMatch(/\.(insert|update|delete|upsert)\(/);
     const rpcs = [...api.matchAll(/supabase\.rpc\("([a-z_]+)"/g)].map((m) => m[1]).sort();
-    expect(rpcs).toEqual(["task_extension_decide", "task_extension_inbox", "task_extension_submit"]);
+    expect(rpcs).toEqual(["task_extension_decide", "task_extension_free_available", "task_extension_inbox", "task_extension_submit"]);
   });
   it("Tasks.jsx never writes task.due_date for an overseer: the new pieces are the only extension code on the page", () => {
     const page = read("src/pages/Tasks.jsx");
@@ -151,7 +154,7 @@ describe("migration safety properties (text)", () => {
     expect(CODE).not.toMatch(/unique\s*\(task_id\)\s*[,)]/i);
   });
   it("every new SECURITY DEFINER function pins search_path and revokes public and anon", () => {
-    for (const fn of ["task_assignee_is_overseer", "task_extension_approvers", "task_extension_deciders", "can_decide_task_extension", "task_extension_alert", "task_extension_notify", "task_extension_submit", "task_extension_decide", "task_extension_inbox", "task_extension_approval_guard"]) {
+    for (const fn of ["task_assignee_is_overseer", "task_extension_approvers", "task_extension_deciders", "can_decide_task_extension", "task_extension_alert", "task_extension_notify", "task_extension_submit", "task_extension_decide", "task_extension_inbox", "task_extension_approval_guard", "task_extension_free_available"]) {
       expect(CODE).toMatch(new RegExp(`revoke all on function public\\.${fn}\\(`, "i"));
     }
   });
@@ -237,8 +240,24 @@ describe("migration: the rule (text)", () => {
     expect(CODE).toMatch(/set status = 'cancelled', review_note = v_note/);
     expect(CODE).toMatch(/r\.status = 'pending'\) then\s+raise exception 'This task already has a request for more time waiting/);
   });
-  it("a first extension is counted from the database, never from the client", () => {
-    expect(CODE).toMatch(/original_due_date is null/);
+  it("extensions are counted from the REQUEST RECORDS, never from original_due_date and never from any date change", () => {
+    const strip = (t) => t.replace(/--.*$/gm, "");
+    const submit = strip(CODE.slice(CODE.indexOf("create or replace function public.task_extension_submit"), CODE.indexOf("revoke all on function public.task_extension_submit")));
+    expect(submit).toMatch(/task_extension_free_available\(p_task_id\)/);
+    expect(submit).not.toMatch(/original_due_date/);
+    const free = strip(CODE.slice(CODE.indexOf("create or replace function public.task_extension_free_available"), CODE.indexOf("revoke all on function public.task_extension_free_available")));
+    expect(free).toMatch(/from public\.task_extension_request r where r\.task_id = p_task_id and r\.kind = 'self_service'/);
+    expect(free).not.toMatch(/original_due_date|due_date/);
     expect(read("src/lib/taskExtensionsApi.js")).not.toMatch(/original_due_date/);
+    expect(read("src/components/tasks/ExtensionRequestPanel.jsx")).not.toMatch(/original_due_date/);
+  });
+  it("original_due_date is only ever WRITTEN by the due-date guard, and it is documented as a record, not the counter", () => {
+    expect(SQL).toMatch(/IT IS NOT THE EXTENSION COUNTER/);
+    expect(SQL).toMatch(/NOT how extensions are counted/);
+  });
+  it("the free-extension answer is for the task's own assignee only, and anon cannot call it", () => {
+    expect(CODE).toMatch(/t\.assigned_to = \(select auth\.uid\(\)\)/);
+    expect(CODE).toMatch(/revoke all on function public\.task_extension_free_available\(uuid\) from public, anon;/);
+    expect(CODE).toMatch(/grant execute on function public\.task_extension_free_available\(uuid\) to authenticated;/);
   });
 });

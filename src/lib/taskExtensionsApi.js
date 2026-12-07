@@ -25,6 +25,22 @@ export async function getMyExtensionRequests(taskId) {
   return Array.isArray(rows) ? rows : [];
 }
 
+/**
+ * Does she still have her ONE free extension on this task? The database answers (task_extension_free_available): it counts the request
+ * records, so a date moved by an executive, the owner, Operations or a script never uses it up. true / false; null when the answer is
+ * not available (the migration is not applied yet, or the call failed): the screen then words the form neutrally and the database decides.
+ */
+export async function getFreeExtensionAvailable(taskId) {
+  if (!taskId) return null;
+  try {
+    const { data, error } = await supabase.rpc("task_extension_free_available", { p_task_id: taskId });
+    if (error) return null;
+    return data === true;
+  } catch {
+    return null;
+  }
+}
+
 /** Ask for more time. The database decides whether it is the first extension (applied now) or needs approval, and writes the history. */
 export async function submitExtensionRequest({ taskId, newDueDate, reason }) {
   return unwrap(await supabase.rpc("task_extension_submit", { p_task_id: taskId, p_new_due_date: newDueDate, p_reason: reason }));

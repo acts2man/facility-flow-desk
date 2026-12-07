@@ -9,11 +9,11 @@ import {
   EXTENSION_REASON_MAX, reasonLength, reasonProblem, dateProblem, explainExtensionError, isFirstExtension, firstExtensionMaxDate,
   pendingRequestOf, latestRequestLine, extensionModeNote,
 } from "@/lib/taskExtensions";
-import { getMyExtensionRequests, submitExtensionRequest } from "@/lib/taskExtensionsApi";
+import { getMyExtensionRequests, getFreeExtensionAvailable, submitExtensionRequest } from "@/lib/taskExtensionsApi";
 
 /**
  * "Ask for more time" for an Administrator Overseer, shown in the task detail's Request change slot.
- * She cannot move the date herself. The FIRST extension on a task (the due date has never moved) applies at once, at most 7 days later,
+ * She cannot move the date herself. Her FIRST extension on a task (counted from the request records, so a date an executive moved does not use it up) applies at once, at most 7 days later,
  * and the approvers get a heads-up. A SECOND or later one creates an approval task and the date stays until an approver decides it;
  * a declined request can be asked again. One request waits at a time. The database decides which of the two it is (the screen only
  * words the form to match).
@@ -29,6 +29,17 @@ export function useMyExtensionRequests(taskId, enabled = true) {
   });
 }
 
+/** Her free first extension: true / false from the database, null when it cannot say (never guessed from the task's dates). */
+export function useFreeExtension(taskId, enabled = true) {
+  return useQuery({
+    queryKey: ["task-extension-free", taskId],
+    enabled: !!taskId && enabled,
+    queryFn: () => getFreeExtensionAvailable(taskId),
+    staleTime: 10000,
+    retry: false,
+  });
+}
+
 export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -37,12 +48,14 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
 
   const { data: requests = [] } = useMyExtensionRequests(task.id);
   const pending = pendingRequestOf(requests);
-  const first = isFirstExtension(task);
+  const { data: free } = useFreeExtension(task.id);
+  const first = isFirstExtension(free);
 
   const submit = useMutation({
     mutationFn: () => submitExtensionRequest({ taskId: task.id, newDueDate: newDate, reason: reason.trim() }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["task-extension-request", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-extension-free", task.id] });
       qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
@@ -109,10 +122,10 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
           {problem || "Ready to send."} <span className="tabular-nums">({reasonLength(reason)}/{EXTENSION_REASON_MAX})</span>
         </p>
         <Button size="sm" disabled={!!problem || submit.isPending} onClick={() => submit.mutate()}>
-          {first ? "Move the date" : "Send request"}
+          {first ? "Move the date" : free === false ? "Send request" : "Send"}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground" data-testid="extension-mode-note">{extensionModeNote(task)}</p>
+      <p className="text-xs text-muted-foreground" data-testid="extension-mode-note">{extensionModeNote(free)}</p>
     </div>
   );
 }

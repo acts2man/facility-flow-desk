@@ -46,11 +46,13 @@ export function addDays(ymd, n) {
 }
 
 /**
- * Is the next request on this task the FIRST extension? The database counts it: task.original_due_date is stamped the first time the
- * due date moves by any route (her own extension, or an executive editing the task), so "never moved" = original_due_date is empty.
+ * Is the next request on this task her FREE first extension? The database decides (task_extension_free_available) and counts from the
+ * request records: only an extension she made herself through task_extension_submit() uses it up. The task's due date or its
+ * original_due_date say nothing about it, because an executive, the owner, Operations or a script may have moved the date.
+ * `free` is the database's answer: true / false, or null / undefined when it is not known yet (then the screen does not guess).
  */
-export function isFirstExtension(task) {
-  return !task?.original_due_date;
+export function isFirstExtension(free) {
+  return free === true;
 }
 
 /** The latest date the first extension may pick. */
@@ -113,10 +115,14 @@ export function latestRequestLine(requests) {
 }
 
 /** The note under the form: says whether this request applies now or needs an approver. */
-export function extensionModeNote(task) {
-  return isFirstExtension(task)
-    ? `This is your first extension on this task: it takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later) and the Team Leads, Home Director and Operations are told. Any later one needs an approver.`
-    : "This task has already been extended. This request needs an approver's yes, and the date does not change until then.";
+export function extensionModeNote(free) {
+  if (free === true) {
+    return `This is your first extension on this task: it takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later) and the Team Leads, Home Director and Operations are told. Any later one needs an approver.`;
+  }
+  if (free === false) {
+    return "You have already used your one extension on this task. This request needs an approver's yes, and the date does not change until then.";
+  }
+  return `Your first extension on a task takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later); any later one needs an approver's yes. The system decides which this is when you send it.`;
 }
 
 /** The sentence for a failed call: the database's own message when it wrote one for the person, else a plain fallback. */

@@ -19,9 +19,15 @@
 --
 -- What this adds, in order:
 --   1. task.original_due_date (nullable), written by the database only: stamped on the FIRST change of an overseer-assigned task's
---      due date, whoever made it (her self-service extension, an approved one, or an executive's edit). THE EXTENSION COUNTER IS
---      "original_due_date IS NOT NULL" (read at submit time, under a row lock): null = the date never moved = the next extension is the
---      first and is self-service; set = the next one needs approval. Nothing else writes it (searched repo and live 2026-12-07).
+--      due date, whoever made it (her self-service extension, an approved one, or an executive's edit). It is the FIRST ORIGINAL DATE, a
+--      record for v_task_metrics.days_late. IT IS NOT THE EXTENSION COUNTER: a date change by an executive, the owner login, the
+--      Operations holder, service_role or the table owner stamps it, and must NOT use up her free extension or make the task look
+--      "already extended". Nothing else writes it (searched repo and live 2026-12-07).
+--      HOW EXTENSIONS ARE COUNTED (owner rule 2026-12-07): from the task_extension_request rows, which only task_extension_submit()
+--      can write. Her FIRST (free) extension on a task = no row of kind 'self_service' exists for the task
+--      (task_extension_free_available(), read under the task's row lock; a unique index on (task_id) where kind = 'self_service' is
+--      the backstop). Once she has made one herself, every later request is kind 'approval'. A date moved by anyone else leaves the
+--      count where it was, in both directions: before her extension it leaves it free, after it the next one still needs approval.
 --   2. v_task_metrics.days_late reads coalesce(original_due_date, due_date). Nothing else in the view changes.
 --   3. task_due_date_guard (BEFORE UPDATE on task, columns due_date, original_due_date, assigned_to):
 --        - an overseer cannot change due_date on a task assigned to her, by any route (screen, direct API call);
@@ -39,7 +45,7 @@
 --   5. approvers BY ROLE (Team Lead, Home Director, operations token) and deciders (approvers plus executives), both skipping the
 --      requester, inactive logins and logins with exclude_from_task_assignment. No platform-owner fallback: the owner is an
 --      executive and is already a decider.
---   6. RPCs task_extension_submit / task_extension_decide / task_extension_inbox, and the alert writers. The approval_request task
+--   6. RPCs task_extension_submit / task_extension_decide / task_extension_inbox, the one-definition counter task_extension_free_available, and the alert writers. The approval_request task
 --      reuses the existing task type and the first-decision-wins compare-and-set of claimApprovalDecision, done in the database.
 --   7. task_event becomes append-only for signed-in users (UPDATE and DELETE policies and privileges removed; trigger backstop).
 --
@@ -51,7 +57,7 @@
 alter table public.task add column if not exists original_due_date date;
 
 comment on column public.task.original_due_date is
-  'The due date the task had BEFORE its first change, stamped by task_due_date_guard (only for a task assigned to an Administrator Overseer, or when an approved extension moves it). NULL = the due date never moved. Read by v_task_metrics.days_late.';
+  'The due date the task had BEFORE its first change, stamped by task_due_date_guard (only for a task assigned to an Administrator Overseer, or when an extension moves it). NULL = the due date never moved. A record for v_task_metrics.days_late ONLY: it is NOT how extensions are counted (that is task_extension_request, kind self_service).';
 
 -- ── 2. who is an overseer, by user id (the existing overseer_lock_applies() reads auth.uid(); the stamp needs "the assignee") ──
 create or replace function public.task_assignee_is_overseer(p_user uuid)
@@ -131,7 +137,8 @@ begin
   end if;
 
   -- Stamp the original date on the FIRST change (any route that got this far: an extension, or an executive's edit of an overseer's
-  -- task). One place, so there is one definition of "original".
+  -- task). One place, so there is one definition of "original". This is a RECORD of the first original date (days_late reads it); it
+  -- does not count extensions, so whoever moved the date, her free extension is unaffected (see task_extension_free_available).
   if new.due_date is distinct from old.due_date
      and new.original_due_date is null
      and old.original_due_date is null
@@ -507,7 +514,26 @@ create policy task_extension_request_no_client_delete on public.task_extension_r
   for delete to authenticated using (false);
 
 -- ── 8. the overseer asks for more time ───────────────────────────────────────────────────────────────────────────────────
--- The count comes from the database: task.original_due_date is null = the due date has never moved = this is the FIRST extension.
+-- The count comes from the REQUEST RECORDS, never from task.original_due_date and never from any date change: her free extension on
+-- this task is available while no 'self_service' row exists for it. Only task_extension_submit() writes such a row, so a date moved
+-- by an executive, the owner login, the Operations holder, service_role or the table owner cannot use it up, and it cannot make the
+-- task look already extended. This one function is the single definition: submit uses it, and the screen asks it (through the
+-- request table she can only partly see: a task handed to her after another overseer used the free extension shows no row to her).
+-- It answers true only for the signed-in assignee of the task, so it tells nobody anything about a task that is not theirs.
+create or replace function public.task_extension_free_available(p_task_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (select 1 from public.task t where t.id = p_task_id and t.assigned_to = (select auth.uid()))
+     and not exists (select 1 from public.task_extension_request r where r.task_id = p_task_id and r.kind = 'self_service');
+$$;
+
+revoke all on function public.task_extension_free_available(uuid) from public, anon;
+grant execute on function public.task_extension_free_available(uuid) to authenticated;
+
 -- First: self-service, at most 7 days, applied now, approvers told. Otherwise: an approval_request task for the deciders.
 create or replace function public.task_extension_submit(p_task_id uuid, p_new_due_date date, p_reason text)
 returns jsonb
@@ -560,8 +586,8 @@ begin
   v_old := to_char(v_task.due_date, 'FMMon FMDD, YYYY');
   v_new := to_char(p_new_due_date, 'FMMon FMDD, YYYY');
 
-  -- ── FIRST extension: she extends it herself ──
-  if v_task.original_due_date is null then
+  -- ── FIRST extension: she extends it herself (counted from the request records, not from original_due_date) ──
+  if public.task_extension_free_available(p_task_id) then
     if p_new_due_date > v_task.due_date + 7 then
       raise exception 'The first extension can be at most 7 days after the current due date. Ask again after it for more.'
         using errcode = '22023';

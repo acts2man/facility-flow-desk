@@ -389,14 +389,121 @@ begin
     r := pg_temp.sub(ovs1, 't_e', v_today + 2, repeat('e', 30));
     perform pg_temp.rec('F13', 'a first extension on a task that is already late moves it to a future date (due -5 -> +2, exactly +7) and it is no longer overdue',
       r like 'ok:%' and pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.tv('t_e', 'due_date') = (v_today + 2)::text and pg_temp.tv('t_e', 'original_due_date') = (v_today - 5)::text, left(r, 160));
-    -- the counter comes from the database, also when an EXECUTIVE moved the date first (t_ex was edited in D8)
-    r := pg_temp.sub(ovs1, 't_ex', v_today + 9, repeat('x', 30), false);
-    perform pg_temp.rec('F14', '(counter) after an EXECUTIVE already moved the date (original_due_date stamped), her first request is NOT self-service: it creates an approval and the date does not move',
-      r like 'ok:%' and pg_temp.jv(r, 'kind') = 'approval' and pg_temp.jv(r, 'applied') = 'false', left(r, 200));
+    -- the counter comes from the REQUEST RECORDS: an EXECUTIVE already moved the date of t_ex (D8, D8b: original_due_date stamped +6),
+    -- and that must NOT use up her free first extension
+    r := pg_temp.sub(ovs1, 't_ex', v_today + 9, repeat('x', 30), true);
+    perform pg_temp.rec('F14', '(counter) after an EXECUTIVE already moved the date (original_due_date stamped), her first request IS still self-service: applied now, date +9, original_due_date still the very first date (+6), one self_service row',
+      r like 'ok:%' and pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.jv(r, 'applied') = 'true' and pg_temp.tv('t_ex', 'due_date') = (v_today + 9)::text
+      and pg_temp.tv('t_ex', 'original_due_date') = (v_today + 6)::text and pg_temp.reqs('t_ex') = 1 and pg_temp.ev('t_ex', 'extension_applied') = 1, left(r, 200));
     perform pg_temp.rec('F14b', '(counter) only ONE function writes original_due_date: the due-date guard (every other function that mentions it only reads it)',
       (select string_agg(proname, ',' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~* 'original_due_date\s*(:=|=)\s*[a-z_.]' and prokind = 'f' and prosrc !~* 'where[^;]*original_due_date\s*=') = 'task_due_date_guard',
       (select string_agg(proname, ',' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~* 'original_due_date\s*(:=|=)\s*[a-z_.]'), 'INFO');
   exception when others then perform pg_temp.rec('F2-ERR', 'section F (continued) aborted', false, sqlstate || ' ' || sqlerrm); end;
+
+  ---------------------------------------------------------------------------------------------------------------------------------
+  -- CNT. COUNTING (owner rule 2026-12-07): only an extension SHE makes herself, through task_extension_submit(), is her free first one.
+  -- A date change by anyone else (executive, owner login, Operations holder, service role, table owner) neither uses it up nor makes the
+  -- task look already extended - before her extension or after it. Counted from the task_extension_request rows, not original_due_date.
+  --   scenario a: the mover moves the date (+4 -> +5), THEN she asks (+8): still free, applied now, original_due_date = the first date (+4)
+  --   scenario b: she extends once (+4 -> +6), THEN the mover moves the date (+7), THEN she asks again: needs approval, the date stays +7
+  ---------------------------------------------------------------------------------------------------------------------------------
+  create function pg_temp.scn(p_label text, p_scn text, p_ovs uuid, p_mover uuid, p_mrole text, p_creator uuid) returns text language plpgsql as $f$
+    declare v_today date := (now() at time zone 'America/Los_Angeles')::date; r text; res text; t uuid;
+    begin
+      perform set_config('app.recurring_task_rpc', 'on', true);
+      t := pg_temp.mk(p_label, 'task', p_ovs, 'pending', v_today + 4, null, p_creator);
+      perform set_config('app.recurring_task_rpc', 'off', true);
+      if p_scn = 'a' then
+        res := 'mv=' || pg_temp.att(p_mover, format('update public.task set due_date = due_date + 1 where id = %L', t), true, p_mrole);
+        r := pg_temp.sub(p_ovs, p_label, v_today + 8, repeat('c', 30));
+        res := res || ';kind=' || coalesce(pg_temp.jv(r, 'kind'), left(r, 80)) || ';applied=' || coalesce(pg_temp.jv(r, 'applied'), '-');
+      else
+        r := pg_temp.sub(p_ovs, p_label, v_today + 6, repeat('c', 30));
+        res := 'first=' || coalesce(pg_temp.jv(r, 'kind'), left(r, 80));
+        res := res || ';mv=' || pg_temp.att(p_mover, format('update public.task set due_date = due_date + 1 where id = %L', t), true, p_mrole);
+        r := pg_temp.sub(p_ovs, p_label, v_today + 20, repeat('d', 30));
+        res := res || ';kind=' || coalesce(pg_temp.jv(r, 'kind'), left(r, 80)) || ';applied=' || coalesce(pg_temp.jv(r, 'applied'), '-') || ';status=' || coalesce(pg_temp.jv(r, 'status'), '-');
+      end if;
+      return res || ';due=' || pg_temp.tv(p_label, 'due_date') || ';orig=' || coalesce(pg_temp.tv(p_label, 'original_due_date'), 'NULL')
+        || ';nself=' || (select count(*) from public.task_extension_request where task_id = t and kind = 'self_service')
+        || ';napp=' || (select count(*) from public.task_extension_request where task_id = t and kind = 'approval')
+        || ';evt=' || pg_temp.ev(p_label, 'extension_applied');
+    end $f$;
+  begin
+    declare
+      sa text; sb text; ea text; eb text; oa text; ob text; fa_ok text;
+      want_a text := format(';kind=self_service;applied=true;due=%s;orig=%s;nself=1;napp=0;evt=1', v_today + 8, v_today + 4);
+      want_b text := format(';kind=approval;applied=false;status=pending;due=%s;orig=%s;nself=1;napp=1;evt=1', v_today + 7, v_today + 4);
+    begin
+      -- executive (Nina), owner login (Troy), service_role, table owner
+      ea := pg_temp.scn('ca_exec', 'a', ovs1, nina, 'authenticated', nina);   eb := pg_temp.scn('cb_exec', 'b', ovs1, nina, 'authenticated', nina);
+      perform pg_temp.rec('CNTa1', '(a) an EXECUTIVE moves the date first, then she asks: still her free first extension (self_service, applied, +8, original = the first date +4)', ea = 'mv=ok:1' || want_a, ea);
+      perform pg_temp.rec('CNTb1', '(b) she extends once, an EXECUTIVE moves the date, her next request needs approval: pending, the date stays +7, one self_service row and one approval row', eb = 'first=self_service;mv=ok:1' || want_b, eb);
+      oa := pg_temp.scn('ca_owner', 'a', ovs1, troy, 'authenticated', troy);  ob := pg_temp.scn('cb_owner', 'b', ovs1, troy, 'authenticated', troy);
+      perform pg_temp.rec('CNTa2', '(a) the OWNER LOGIN moves the date first, then she asks: still free', oa = 'mv=ok:1' || want_a, oa);
+      perform pg_temp.rec('CNTb2', '(b) she extends once, the OWNER LOGIN moves the date, her next request needs approval', ob = 'first=self_service;mv=ok:1' || want_b, ob);
+      sa := pg_temp.scn('ca_svc', 'a', ovs1, null, 'service_role', nina);     sb := pg_temp.scn('cb_svc', 'b', ovs1, null, 'service_role', nina);
+      perform pg_temp.rec('CNTa3', '(a) SERVICE ROLE moves the date first, then she asks: still free', sa = 'mv=ok:1' || want_a, sa);
+      perform pg_temp.rec('CNTb3', '(b) she extends once, SERVICE ROLE moves the date, her next request needs approval', sb = 'first=self_service;mv=ok:1' || want_b, sb);
+      sa := pg_temp.scn('ca_tbl', 'a', ovs1, null, 'postgres', nina);         sb := pg_temp.scn('cb_tbl', 'b', ovs1, null, 'postgres', nina);
+      perform pg_temp.rec('CNTa4', '(a) the TABLE OWNER moves the date first, then she asks: still free', sa = 'mv=ok:1' || want_a, sa);
+      perform pg_temp.rec('CNTb4', '(b) she extends once, the TABLE OWNER moves the date, her next request needs approval', sb = 'first=self_service;mv=ok:1' || want_b, sb);
+      -- Operations holder (a plain login given the operations seat for this check only; undone below). She is the task's creator, which is
+      -- what lets a non-executive edit the task, so the edit really happens (mv=ok:1) and the check is not vacuous.
+      begin
+        update public.functional_assignment fa set assigned_role = 'operations', additional_roles = '[]'::jsonb from public.user_profile up where lower(fa.user_email) = lower(up.email) and up.id = plain2;
+        if not found then insert into public.functional_assignment (user_email, assigned_role, additional_roles) select up.email, 'operations', '[]'::jsonb from public.user_profile up where up.id = plain2; end if;
+        oa := pg_temp.scn('ca_ops', 'a', ovs1, plain2, 'authenticated', plain2); ob := pg_temp.scn('cb_ops', 'b', ovs1, plain2, 'authenticated', plain2);
+        raise exception '__undo__' using errcode = 'P0999';
+      exception when others then if sqlstate <> 'P0999' then oa := 'ERR ' || sqlerrm; ob := oa; end if; end;
+      perform pg_temp.rec('CNTa5', '(a) the OPERATIONS HOLDER moves the date first, then she asks: still free', oa = 'mv=ok:1' || want_a, oa);
+      perform pg_temp.rec('CNTb5', '(b) she extends once, the OPERATIONS HOLDER moves the date, her next request needs approval', ob = 'first=self_service;mv=ok:1' || want_b, ob);
+      -- the single definition the screen reads
+      perform pg_temp.rec('CNTc', 'task_extension_free_available: true only for the assignee while no self_service row exists (fresh task: yes; after an executive moved it: yes; after her own extension: no; another overseer / a plain login / signed out: no)',
+        pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_exec'))) = 'ok:false'
+        and pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('cb_exec'))) = 'ok:false'
+        and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_exec'))) = 'ok:false'
+        and pg_temp.qry(plain1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_exec'))) = 'ok:false'
+        and pg_temp.qry(null, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_exec')), false, 'anon') like 'err:42501%', null);
+      perform set_config('app.recurring_task_rpc', 'on', true);
+      perform pg_temp.mk('ca_fresh', 'task', ovs1, 'pending', v_today + 4);
+      perform set_config('app.recurring_task_rpc', 'off', true);
+      fa_ok := pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_fresh')));
+      perform pg_temp.att(nina, format('update public.task set due_date = due_date + 3 where id = %L', pg_temp.tid('ca_fresh')), true);
+      perform pg_temp.rec('CNTd', 'task_extension_free_available is true on a fresh task and STILL true after an executive moved its date (original_due_date is stamped by then)',
+        fa_ok = 'ok:true' and pg_temp.tv('ca_fresh', 'original_due_date') = (v_today + 4)::text
+        and pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('ca_fresh'))) = 'ok:true', fa_ok);
+      -- a task handed to another overseer after the first one used her free extension: the new assignee cannot SEE that row, and the screen
+      -- must still be told the truth (needs approval)
+      perform pg_temp.att(null, format('update public.task set assigned_to = %L where id = %L', ovs2, pg_temp.tid('cb_exec')), true, 'postgres');
+      perform pg_temp.rec('CNTe', 'a task handed to ANOTHER overseer after the first used her free extension: the new assignee sees no request row, yet the function says needs approval (per task, one free extension)',
+        pg_temp.qry(ovs2, format('select count(*)::text from public.task_extension_request where task_id = %L', pg_temp.tid('cb_exec'))) = 'ok:0'
+        and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('cb_exec'))) = 'ok:false', null);
+    end;
+  exception when others then perform pg_temp.rec('CNT-ERR', 'section CNT (counting) aborted', false, sqlstate || ' ' || sqlerrm); end;
+
+  -- REQ. the requester is never her own approver, even when she ALSO holds an approver seat (operations / team lead / home director through
+  -- additional roles, or an executive seat through a second role row; her overseer row stays, so she is still locked as an overseer)
+  begin
+    declare ra text; rb text; rc text; rd text; re text;
+    begin
+      begin
+        update public.functional_assignment fa set additional_roles = '["operations","compliance_manager","home_director"]'::jsonb
+          from public.user_profile up where lower(fa.user_email) = lower(up.email) and up.id = ovs1;
+        ra := pg_temp.qry(ovs1, format('select public.can_decide_task_extension(%L)::text', pg_temp.tid('ca_fresh')));
+        rb := pg_temp.qry(null, format('select count(*)::text from public.task_extension_approvers(%L) where user_id = %L', pg_temp.tid('ca_fresh'), ovs1), false, 'postgres');
+        insert into public.functional_assignment (user_email, assigned_role, additional_roles) select up.email, 'executive_director', '[]'::jsonb from public.user_profile up where up.id = ovs1;
+        rc := pg_temp.qry(ovs1, format('select public.can_decide_task_extension(%L)::text', pg_temp.tid('ca_fresh')));
+        rd := pg_temp.qry(null, format('select count(*)::text from public.task_extension_deciders(%L) where user_id = %L', pg_temp.tid('ca_fresh'), ovs1), false, 'postgres');
+        re := pg_temp.qry(nina, format('select count(*)::text from public.task_extension_deciders(%L) where user_id = %L', pg_temp.tid('ca_fresh'), nina), false, 'postgres');
+        raise exception '__undo__' using errcode = 'P0999';
+      exception when others then if sqlstate <> 'P0999' then ra := 'ERR ' || sqlerrm; end if; end;
+      perform pg_temp.rec('REQa', 'she holds operations + team lead + home director seats as well: she is NOT among the approvers of her own task, and cannot decide it',
+        ra = 'ok:false' and rb = 'ok:0', ra || ' / ' || rb);
+      perform pg_temp.rec('REQb', 'she ALSO holds an executive seat (second role row): she is NOT among the deciders of her own task, and cannot decide it; control: another executive IS a decider',
+        rc = 'ok:false' and rd = 'ok:0' and re = 'ok:1', rc || ' / ' || rd || ' / ' || re);
+    end;
+  exception when others then perform pg_temp.rec('REQ-ERR', 'requester-never-approver check aborted', false, sqlstate || ' ' || sqlerrm); end;
 
   ---------------------------------------------------------------------------------------------------------------------------------
   -- G. (b) SECOND request: an approval task, the date does not move
@@ -681,6 +788,7 @@ begin
     perform pg_temp.rec('K7', 'grants: anon has NO execute on the RPCs; authenticated has them; the helpers, notifier and guards are not callable by authenticated',
       not has_function_privilege('anon', 'public.task_extension_submit(uuid,date,text)', 'execute') and not has_function_privilege('anon', 'public.task_extension_decide(uuid,text,text)', 'execute')
       and not has_function_privilege('anon', 'public.task_extension_inbox()', 'execute') and not has_function_privilege('anon', 'public.can_decide_task_extension(uuid)', 'execute')
+      and not has_function_privilege('anon', 'public.task_extension_free_available(uuid)', 'execute') and has_function_privilege('authenticated', 'public.task_extension_free_available(uuid)', 'execute')
       and has_function_privilege('authenticated', 'public.task_extension_submit(uuid,date,text)', 'execute') and has_function_privilege('authenticated', 'public.task_extension_decide(uuid,text,text)', 'execute')
       and has_function_privilege('authenticated', 'public.task_extension_inbox()', 'execute') and has_function_privilege('authenticated', 'public.can_decide_task_extension(uuid)', 'execute')
       and not has_function_privilege('authenticated', 'public.task_extension_approvers(uuid)', 'execute') and not has_function_privilege('authenticated', 'public.task_extension_deciders(uuid)', 'execute')
