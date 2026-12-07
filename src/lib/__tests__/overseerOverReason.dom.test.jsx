@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
   visit: null,           // what visit_get answers (a function of the call number is not needed here)
   stampResults: [],      // queue of stampDeparture answers
   setReasonResults: [],  // queue of visitSetOverReason answers
+  serverStamped: false,  // the database has stamped the departure (so visit_set_over_reason now says already_checked_out)
+  lostReplies: 0,        // how many next stampDeparture calls reach the server and stamp, but the phone never gets the answer
 }));
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
@@ -33,18 +35,30 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   walkthroughItemsList: async () => ({ ok: true, items: [{ id: "i1", section: "s1", section_label: "Kitchen", label: "Floors clean", sort: 1, photo_requirement: "optional" }] }),
   walkthroughStart: async () => ({ ok: true, walkthrough: { id: "w1", status: "draft", facility_id: "11111111-1111-4111-8111-111111111111", arrival_at: "2026-12-03T17:00:00Z", departure_at: null } }),
   stampArrival: async () => ({ ok: true }),
-  stampDeparture: async (id, photo) => { state.calls.push(["stampDeparture", id, photo]); return state.stampResults.shift() || { ok: true, departure_at: "2026-12-03T23:30:00Z" }; },
+  stampDeparture: async (id, photo) => {
+    state.calls.push(["stampDeparture", id, photo]);
+    if (state.lostReplies > 0) { state.lostReplies -= 1; state.serverStamped = true; return { ok: false, error: "Failed to fetch" }; } // stamped, reply lost
+    const queued = state.stampResults.shift();
+    if (queued) return queued;
+    state.serverStamped = true; // idempotent on the server: a second call returns the same time
+    return { ok: true, departure_at: "2026-12-03T23:30:00Z" };
+  },
   saveAnswers: async () => ({ ok: true }),
   submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   visitGet: async (id) => { state.calls.push(["visitGet", id]); return typeof state.visit === "function" ? state.visit() : state.visit; },
-  visitSetOverReason: async (id, code, text) => { state.calls.push(["visitSetOverReason", id, code, text]); return state.setReasonResults.shift() || { ok: true }; },
+  visitSetOverReason: async (id, code, text) => {
+    state.calls.push(["visitSetOverReason", id, code, text]);
+    // the migration's answer once the departure is stamped (visit_set_over_reason, v.departure_at is not null)
+    if (state.serverStamped) return { ok: false, code: "already_checked_out", error: "You have already checked out." };
+    return state.setReasonResults.shift() || { ok: true };
+  },
 }));
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
 import {
-  reasonNeeded, reasonProblem, reasonComplete, isOverTimeRefusal, initialReason,
+  reasonNeeded, reasonProblem, reasonComplete, isOverTimeRefusal, isAlreadyCheckedOut, initialReason, VISIT_CHECK_TIMEOUT_MS,
   OVER_REASON_CODES, OVER_REASON_PROMPTS, OVER_REASON_MIN, OVER_REASON_MAX,
 } from "@/lib/overseerOverReason";
 
@@ -78,7 +92,7 @@ async function toDepartureStep({ practice = false } = {}) {
 const names = () => state.calls.map((c) => c[0]);
 const TEXT_OK = "x".repeat(OVER_REASON_MIN);
 
-beforeEach(() => { window.localStorage.clear(); state.calls = []; state.visit = overVisit(); state.stampResults = []; state.setReasonResults = []; });
+beforeEach(() => { window.localStorage.clear(); state.calls = []; state.visit = overVisit(); state.stampResults = []; state.setReasonResults = []; state.serverStamped = false; state.lostReplies = 0; });
 afterEach(() => { document.body.innerHTML = ""; });
 
 describe("the rules file", () => {
@@ -121,6 +135,21 @@ describe("the rules file", () => {
     expect(isOverTimeRefusal("Something else")).toBe(false);
     expect(initialReason(overVisit({ reason_code: "staff_shortage", reason_text: "two callouts" }))).toEqual({ code: "staff_shortage", text: "two callouts" });
     expect(initialReason(overVisit({ reason_code: "forgot_to_check_out" }))).toEqual({ code: "", text: "" });
+  });
+});
+
+describe("isAlreadyCheckedOut", () => {
+  it("is true only for the database's already_checked_out answer, matched on its code", () => {
+    expect(isAlreadyCheckedOut({ ok: false, code: "already_checked_out", error: "You have already checked out." })).toBe(true);
+    for (const r of [
+      { ok: false, code: "invalid_value", error: "Choose one of the reasons in the list." },
+      { ok: false, code: "reason_text_required", error: 'Add a few words for "other".' },
+      { ok: false, code: "no_visit", error: "This visit has not started. Record your arrival first." },
+      { ok: false, code: "no_arrival", error: "Record your arrival first." },
+      { ok: false, error: "You have already checked out." }, // the words alone, with no code, are not trusted
+      { ok: false, error: "Not available yet." },
+      { ok: true }, null, undefined,
+    ]) expect(isAlreadyCheckedOut(r)).toBe(false);
   });
 });
 
@@ -248,6 +277,121 @@ describe("WalkthroughForm departure step", () => {
     await click(byText("Record departure"));
     expect(panel()).toBeNull();
     expect(names()).toEqual(["visitGet", "stampDeparture"]);
+    await unmount();
+  });
+});
+
+describe("a lost reply after the departure was stamped", () => {
+  it("reason saved and departure stamped, the phone never got the reply, she taps Record departure again: no error, ends on Review", async () => {
+    state.lostReplies = 1;
+    await toDepartureStep();
+    await click(radio("staff_shortage"));
+    await type(textarea(), "Two call-outs on nights, I covered the 10pm shift.");
+
+    await click(byText("Record departure")); // tap 1: server stamps, the reply is lost
+    expect(container.querySelector('[role="alert"]').textContent).toBe("Failed to fetch");
+    expect(container.textContent).not.toContain("Departure recorded");
+
+    await click(byText("Record departure")); // tap 2: the database now says already_checked_out; the stamp is idempotent
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain("You have already checked out.");
+    expect(container.textContent).toContain("Departure recorded");
+    expect(state.calls.filter((c) => c[0] !== "visitGet").map((c) => c[0])).toEqual([
+      "visitSetOverReason", "stampDeparture", "visitSetOverReason", "stampDeparture", // tap 2 still went on to the stamp
+    ]);
+
+    await click(byText("Review"));
+    expect(container.textContent).toContain("Marked unsafe right now");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await unmount();
+  });
+
+  it("any OTHER reason-save error still stops the departure (nothing is swallowed)", async () => {
+    for (const bad of [
+      { ok: false, code: "invalid_value", error: "Choose one of the reasons in the list." },
+      { ok: false, code: "no_visit", error: "This visit has not started. Record your arrival first." },
+      { ok: false, code: "no_arrival", error: "Record your arrival first." },
+      { ok: false, error: "You have already checked out." }, // same words, no code
+      { ok: false, error: "Not available yet." },
+    ]) {
+      window.localStorage.clear(); state.calls = []; state.setReasonResults = [bad]; // a fresh phone each pass (no saved draft)
+      await toDepartureStep();
+      await click(radio("other"));
+      await type(textarea(), TEXT_OK);
+      await click(byText("Record departure"));
+      expect(names()).not.toContain("stampDeparture");
+      expect(container.querySelector('[role="alert"]').textContent).toBe(bad.error);
+      await unmount();
+    }
+  });
+});
+
+describe("Record departure waits for the first visit_get", () => {
+  const gated = (answer) => {
+    let release; const gate = new Promise((r) => { release = r; });
+    state.visit = () => gate.then(() => (typeof answer === "function" ? answer() : answer));
+    return release;
+  };
+
+  it("is disabled, and a tap does nothing, until visit_get has returned; then enabled when the visit is not over", async () => {
+    const release = gated(overVisit({ over: false }));
+    await toDepartureStep();
+    expect(byText("Record departure").disabled).toBe(true);
+    expect(panel()).toBeNull();
+    await click(byText("Record departure"));
+    expect(names()).toEqual(["visitGet"]); // no stamp was attempted
+    await act(async () => { release(); }); await settle();
+    expect(byText("Record departure").disabled).toBe(false);
+    expect(panel()).toBeNull();
+    await click(byText("Record departure"));
+    expect(names()).toEqual(["visitGet", "stampDeparture"]);
+    await unmount();
+  });
+
+  it("when visit_get says over time, the panel appears and the button stays disabled until the reason is complete", async () => {
+    const release = gated(overVisit());
+    await toDepartureStep();
+    expect(byText("Record departure").disabled).toBe(true);
+    await act(async () => { release(); }); await settle();
+    expect(panel()).not.toBeNull();
+    expect(byText("Record departure").disabled).toBe(true);
+    await click(radio("other"));
+    await type(textarea(), TEXT_OK);
+    expect(byText("Record departure").disabled).toBe(false);
+    await unmount();
+  });
+
+  it("a failed visit_get still releases the button (the database stays the authority)", async () => {
+    const release = gated({ ok: false, error: "Not available yet." });
+    await toDepartureStep();
+    expect(byText("Record departure").disabled).toBe(true);
+    await act(async () => { release(); }); await settle();
+    expect(byText("Record departure").disabled).toBe(false);
+    expect(panel()).toBeNull();
+    await unmount();
+  });
+
+  it("a visit_get that never answers cannot trap her: the button is released after the timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      state.visit = () => new Promise(() => {}); // never settles
+      await toDepartureStep();
+      expect(byText("Record departure").disabled).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(VISIT_CHECK_TIMEOUT_MS - 1); });
+      expect(byText("Record departure").disabled).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(2); });
+      await settle();
+      expect(byText("Record departure").disabled).toBe(false);
+      await click(byText("Record departure")); // the database refusal path still applies from here
+      expect(names()).toContain("stampDeparture");
+    } finally { vi.useRealTimers(); }
+    await unmount();
+  });
+
+  it("practice: never waits (visit_get is not called)", async () => {
+    await toDepartureStep({ practice: true });
+    expect(names()).not.toContain("visitGet");
+    expect(byText("Record departure").disabled).toBe(false);
     await unmount();
   });
 });

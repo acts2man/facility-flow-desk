@@ -34,6 +34,16 @@ export const OVER_REASON_HELP = "Choose a reason and explain it before you recor
 const REFUSAL = /over your allowed time/i;
 export const isOverTimeRefusal = (message) => REFUSAL.test(String(message || ""));
 
+/**
+ * visit_set_over_reason answers { ok:false, code:'already_checked_out' } once the departure is stamped. When the phone never got
+ * the reply to the stamp, her next tap meets that answer; it means "the earlier tap worked", so the form goes on to the stamp
+ * (which is idempotent and returns the stored time). Matched on the code only, never on words, and no other answer counts.
+ */
+export const isAlreadyCheckedOut = (r) => !!r && r.ok === false && r.code === "already_checked_out";
+
+/** How long Record departure waits for the first visit_get before it lets her go on (the database still refuses an over-time check-out). */
+export const VISIT_CHECK_TIMEOUT_MS = 8000;
+
 export const trimReason = (text) => String(text ?? "").trim();
 /** Length in characters as the database counts them (code points, not UTF-16 units). */
 export const reasonLength = (text) => Array.from(trimReason(text)).length;

@@ -16,7 +16,7 @@ import {
   visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
 import {
-  reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal,
+  reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
   submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
@@ -67,6 +67,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [visitInfo, setVisitInfo] = useState(null);
   const [overReason, setOverReason] = useState({ code: "", text: "" });
   const [reasonForced, setReasonForced] = useState(false);
+  // false until the first visit_get has answered (or timed out), so Record departure cannot be tapped before the panel decision is known.
+  const [visitChecked, setVisitChecked] = useState(false);
   const [savedLocallyAt, setSavedLocallyAt] = useState(null);
   const timer = useRef(null);
   const dirty = useRef({});
@@ -132,13 +134,16 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   useEffect(() => {
     if (step !== "departure" || !wt?.id || wt.departure_at || isPractice) return undefined;
     let live = true;
+    // A visit_get that never answers (bad signal) must not trap her: after a while the button is released and the database's refusal covers the rest.
+    const giveUp = setTimeout(() => { if (live) setVisitChecked(true); }, VISIT_CHECK_TIMEOUT_MS);
     (async () => {
       const r = await visitGet(wt.id);
       if (!live) return;
       setVisitInfo(r);
+      setVisitChecked(true);
       if (reasonNeeded(r, { isPractice })) setOverReason((cur) => (cur.code ? cur : initialReason(r)));
     })();
-    return () => { live = false; };
+    return () => { live = false; clearTimeout(giveUp); };
   }, [step, wt?.id, wt?.departure_at, isPractice]);
   const needsReason = !isPractice && !wt?.departure_at && (reasonForced || reasonNeeded(visitInfo, { isPractice }));
 
@@ -203,7 +208,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     if (!(await flush(wt.id)) ) { setBusy(false); setError("Your answers could not be saved yet. Check your signal and try again."); return; }
     if (needsReason) {
       const s = await visitSetOverReason(wt.id, overReason.code, trimReason(overReason.text));
-      if (!s?.ok) { setBusy(false); setError(s?.error || NOT_AVAILABLE); return; }
+      // already_checked_out = an earlier tap stamped the departure but its reply never arrived: go on to the (idempotent) stamp.
+      // Every other answer stops here.
+      if (!s?.ok && !isAlreadyCheckedOut(s)) { setBusy(false); setError(s?.error || NOT_AVAILABLE); return; }
     }
     const r = await stampDeparture(wt.id, departurePhoto[0]);
     if (!r?.ok) {
@@ -348,7 +355,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           ) : (
             <>
               {needsReason && <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} />}
-              <Button onClick={depart} disabled={busy || !departurePhoto.length || (needsReason && !reasonComplete(overReason))}>{busy ? "Saving..." : "Record departure"}</Button>
+              <Button onClick={depart} disabled={busy || !departurePhoto.length || (!isPractice && !visitChecked) || (needsReason && !reasonComplete(overReason))}>{busy ? "Saving..." : "Record departure"}</Button>
+              {!isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
             </>
           )}
           <Button variant="ghost" onClick={() => setStep("items")}>Back to items</Button>
