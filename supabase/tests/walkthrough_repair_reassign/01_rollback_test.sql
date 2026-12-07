@@ -164,13 +164,11 @@ begin
     v_ok := (r->>'ok') = 'true'
       and (v_after->>'assigned_to')::uuid = c.target
       and v_after->>'status' = v_before->>'status'                                   -- status unchanged
-      and (v_after->'acknowledged_at') = 'null'::jsonb                               -- read receipt restarted
-      and (v_after - 'assigned_to' - 'acknowledged_at' - 'acknowledged_by' - 'updated_at') = (v_before - 'assigned_to' - 'acknowledged_at' - 'acknowledged_by' - 'updated_at')  -- nothing else touched
+      and (v_after - 'assigned_to' - 'updated_at') = (v_before - 'assigned_to' - 'updated_at')  -- nothing else touched (read receipt included)
       and (select count(*) from public.task_event where task_id = t1 and event = 'reassigned') = n2 + 1
       and exists (select 1 from public.task_event where task_id = t1 and event = 'reassigned' and detail like '% -> % (reassigned by %)' and from_status = to_status)
-      and (select count(*) from public.system_alert where source_entity_id = t1::text and alert_type = 'task_reassigned') = n3 + 1
-      and exists (select 1 from public.system_alert where source_entity_id = t1::text and alert_type = 'task_reassigned' and assigned_to_user_id = c.target::text and resolved_at is null);
-    v_log := v_log || case when v_ok then 'PASS  ' else 'FAIL  ' end || 'reassign by ' || c.role || ': moved, status/other columns untouched, one event, one alert' || case when v_ok then '' else ' -> ' || r::text end || E'\n';
+      and (select count(*) from public.system_alert where source_entity_id = t1::text and alert_type = 'task_reassigned') = n3;   -- no alert is written
+    v_log := v_log || case when v_ok then 'PASS  ' else 'FAIL  ' end || 'reassign by ' || c.role || ': moved, status/read receipt/other columns untouched, one event, no alert' || case when v_ok then '' else ' -> ' || r::text end || E'\n';
     if v_ok then v_pass := v_pass + 1; else v_fail := v_fail + 1; end if;
   end loop;
 

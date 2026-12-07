@@ -24,7 +24,7 @@ create or replace function public.walkthrough_task_reassign(p_task_id uuid, p_ne
 language plpgsql security definer set search_path = public as $$
 declare
   t public.task;
-  v_old text; v_new text; v_by text; v_home text; v_label text; v_event uuid;
+  v_old text; v_new text; v_by text;
 begin
   if auth.uid() is null or not public.overseer__is_leadership() then
     raise exception 'You do not have access to this.' using errcode = '42501';
@@ -56,33 +56,12 @@ begin
   select coalesce(nullif(btrim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')), ''), 'leadership') into v_by
     from public.user_profile where id = auth.uid();
 
-  -- a new person has not seen it yet: the read receipt starts over (the Tasks page does the same on a reassignment)
-  update public.task
-     set assigned_to = p_new_assignee, acknowledged_at = null, acknowledged_by = null, updated_at = now()
-   where id = p_task_id;
+  -- only assigned_to (and updated_at) change: status, read receipt and every other column stay as they were
+  update public.task set assigned_to = p_new_assignee, updated_at = now() where id = p_task_id;
 
   insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
   values (p_task_id, 'reassigned', t.status, t.status, public.effective_actor_uuid(auth.uid()),
-          coalesce(v_old, 'nobody') || ' -> ' || coalesce(v_new, 'someone') || ' (reassigned by ' || coalesce(v_by, 'leadership') || ')')
-  returning id into v_event;
-
-  -- tell the new owner (one alert per reassignment; the event id keeps A -> B -> A -> B from being swallowed by a stale key)
-  select f.home_number, i.label into v_home, v_label
-    from public.overseer_repair_state s
-    join public.walkthrough_answer a on a.id = s.answer_id
-    join public.walkthrough_item i on i.id = a.item_id
-    left join public.facility f on f.id = t.facility_id
-   where s.task_id = p_task_id;
-  insert into public.system_alert
-    (alert_type, alert_domain, severity, assigned_to_user_id, facility_id, title, description, action_url, context_key,
-     source_entity_type, source_entity_id, triggered_by_action, escalation_status, promotable)
-  values
-    ('task_reassigned', 'task', 'info', p_new_assignee::text, t.facility_id,
-     'Repair reassigned to you: ' || coalesce(v_label, 'walkthrough repair'),
-     'Home #' || coalesce(v_home, '?') || '. Open Repairs on the home page, Today tab.',
-     '/tasks?task=' || p_task_id::text,
-     'walkthrough_reassigned_' || p_task_id::text || '_' || v_event::text, 'task', p_task_id::text, 'walkthrough_reassign', 'none', false)
-  on conflict do nothing;
+          coalesce(v_old, 'nobody') || ' -> ' || coalesce(v_new, 'someone') || ' (reassigned by ' || coalesce(v_by, 'leadership') || ')');
 
   return jsonb_build_object('ok', true, 'assigned_to', p_new_assignee);
 end $$;
