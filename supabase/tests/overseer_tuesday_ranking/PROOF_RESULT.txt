@@ -1,0 +1,11 @@
+Live rolled-back proof for 20261207055500_overseer_tuesday_ranking.sql
+Run on live 2026-12-07 with the owner watching and approving the Supabase confirmation prompt.
+Batch = lock/statement timeouts + the migration + 01_live_rolled_back_proof.sql, one transaction that ends in RAISE EXCEPTION.
+Result of the last run: 33 PASS, 0 FAIL (REPORTED by the batch's own final message; nothing persisted).
+Before and after the run (read-only selects): no proof_t schema, no overseer_tuesday_ranking function, no 91xx test homes,
+ledger max unchanged (20261207034443, 586 rows), identical row counts for every table in counts.sql.
+page_open.today_rhythm was and is "false".
+Earlier run: 32 PASS, 1 FAIL - the "source never names a MAR table" check matched the output key 'mar_checks'. The check now
+matches the table names only (word-bounded); the migration was not changed.
+Limits: the proof borrows five real active logins inside the transaction and gives them roles/homes; it proves the rules with
+14 made-up homes. It does not prove the phone screen on a real device, and it was run once.

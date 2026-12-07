@@ -188,7 +188,8 @@ begin
   perform proof_t.ok('function is stable (read-only) and security definer', (select provolatile = 's' and prosecdef from pg_proc where oid = 'public.overseer_tuesday_ranking()'::regprocedure));
   perform proof_t.ok('PUBLIC and anon cannot execute; authenticated can', not has_function_privilege('anon', 'public.overseer_tuesday_ranking()', 'execute') and has_function_privilege('authenticated', 'public.overseer_tuesday_ranking()', 'execute')
     and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x where p.oid = 'public.overseer_tuesday_ranking()'::regprocedure and x.grantee = 0));
-  perform proof_t.ok('source never names a MAR table', fn_src !~* 'mar_check');
+  -- word-bounded, so the output key 'mar_checks' (the Tuesday MAR line flag) is not mistaken for a table
+  perform proof_t.ok('source never names a MAR table', fn_src !~* '\mmar_check(_issue|_item|_notice|_resident)?\M');
   perform proof_t.ok('source never writes (no insert / update / delete / truncate)', fn_src !~* '\m(insert|update|delete|truncate)\M');
 
   perform proof_t.counts('after');
