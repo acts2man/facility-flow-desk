@@ -91,12 +91,23 @@ describe('migration: reuse, privacy, safety', () => {
     expect(CODE).not.toMatch(/set_config\([^)]*,\s*false\)/); // always transaction-local
   });
 
-  it('is stamped after every other migration and shares no version', () => {
+  it('has a unique version and is stamped after the migrations it builds on', () => {
+    // Version uniqueness is global (a duplicate collides on schema_migrations_pkey). Stamp order is checked against the files this
+    // migration depends on, NOT against "nothing newer exists": a later migration landing on main must not break this test.
     const files = fs.readdirSync(path.join(ROOT, 'supabase/migrations')).filter((f) => f.endsWith('.sql'));
     const mine = MIG_NAME.slice(0, 14);
+    expect(mine).toMatch(/^\d{14}$/);
     const others = files.filter((f) => f !== MIG_NAME).map((f) => f.slice(0, 14));
     expect(others.filter((v) => v === mine)).toEqual([]);
-    expect(others.filter((v) => /^\d{14}$/.test(v) && v > mine)).toEqual([]);
+    const deps = [
+      '20261203040000_overseer_portal_core.sql', // overseer__my_homes()
+      '20261021021900_hold_pay_period_lock_while_timesheets_outstanding.sql', // pay_period_outstanding_shifts()
+      '20261204016500_overseer_timecard_function_gate.sql', // owner-decided order: merges right after the time card work
+    ];
+    for (const d of deps) {
+      expect(files).toContain(d);
+      expect(d.slice(0, 14) < mine).toBe(true);
+    }
     expect(fs.existsSync(path.join(ROOT, 'supabase/rollbacks/20261204017000_rollback_past_due_timesheet_tasks.sql'))).toBe(true);
   });
 });

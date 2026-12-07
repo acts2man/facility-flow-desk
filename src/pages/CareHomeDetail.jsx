@@ -34,10 +34,13 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing } from "@/lib/permissions";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useOverseerRules } from "@/hooks/useOverseerRules";
+import MarCheckMount from "@/components/overseer/MarCheckMount";
+import ScorecardMount from "@/components/overseer/ScorecardMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
-  canEditMaintenanceGroup, isMaintenanceGroupOnly,
+  canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -48,6 +51,10 @@ const TABS = [
   // My Homes overseer portal: shown only where canSeeOverseerTabs(access) (see visibleCareHomeTabIds).
   { id: "overseer-today",       label: "Today" },
   { id: "overseer-walkthrough", label: "Walkthrough" },
+  // Shown only for the overseer, only while page_open.mar_check is 'true' (see visibleCareHomeTabIds).
+  { id: "overseer-mar-check",   label: "MAR Check" },
+  // Shown only for the overseer, only while page_open.scorecard is 'true' (see visibleCareHomeTabIds).
+  { id: "overseer-scorecard",   label: "Scorecard" },
   { id: "residents",   label: "Residents" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
@@ -81,6 +88,9 @@ export default function CareHomeDetail() {
   // Overseer portal access (the RPC answers for every login; it only changes the page for the overseer, leadership
   // and maintenance members).
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
+  // The page switches (overseer_rules_public). Asked only for the overseer; every other role makes no request.
+  // A failed or missing answer is null, and null keeps the MAR Check and Scorecard tabs closed.
+  const { rules: overseerRules } = useOverseerRules({ enabled: isOverseerRole(functionalRole) });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const backLink = careHomeBackLink(functionalRole);
   const params = new URLSearchParams(window.location.search);
@@ -281,7 +291,7 @@ export default function CareHomeDetail() {
   }
   const practiceMode = overseerDecision.restricted && overseerDecision.practice;
   const visibleTabIds = visibleCareHomeTabIds({
-    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id),
+    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
   const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
   const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
@@ -338,6 +348,22 @@ export default function CareHomeDetail() {
     );
   };
 
+  // The MAR check screen. The tab list above already hides the tab unless the switch is 'true' and she is the overseer; the gate is
+  // repeated here so the screen cannot mount from a stale tab id.
+  const marCheckScreen = (isPractice, homeFacilityId) => {
+    if (!visibleTabIds.includes(OVERSEER_MAR_CHECK_TAB)) return null;
+    if (portalClosedForOverseer) return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    return <MarCheckMount facilityId={isPractice ? null : homeFacilityId} isPractice={isPractice} />;
+  };
+
+  // The scorecard screen. Same gate as the MAR check: the tab list hides the tab unless page_open.scorecard is 'true' and she is the
+  // overseer; the gate is repeated here so the screen cannot mount from a stale tab id.
+  const scorecardScreen = (isPractice, homeFacilityId) => {
+    if (!visibleTabIds.includes(OVERSEER_SCORECARD_TAB)) return null;
+    if (portalClosedForOverseer) return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    return <ScorecardMount facilityId={isPractice ? null : homeFacilityId} isPractice={isPractice} />;
+  };
+
   if (practiceMode) {
     return (
       <div>
@@ -347,6 +373,8 @@ export default function CareHomeDetail() {
         <div>
           {currentTab === "overseer-today" && overseerTabContent("today", null, null, true)}
           {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", null, null, true)}
+          {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(true, null)}
+          {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(true, null)}
         </div>
       </div>
     );
@@ -410,6 +438,8 @@ export default function CareHomeDetail() {
       <div>
         {currentTab === "overseer-today"       && overseerTabContent("today", resolved, resolvedFacilityId, false)}
         {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
+        {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(false, resolvedFacilityId)}
+        {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(false, resolvedFacilityId)}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
