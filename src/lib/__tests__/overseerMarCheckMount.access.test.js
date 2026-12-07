@@ -45,7 +45,7 @@ describe("(1) switch false, or the rules call failing: the tab list is exactly t
   it("the MAR tab id is not in OVERSEER_TAB_IDS, so canSeeOverseerTabs (leadership, maintenance) can never reveal it", () => {
     expect(OVERSEER_TAB_IDS).not.toContain(OVERSEER_MAR_CHECK_TAB);
     expect(canSeeOverseerTabs(LEAD)).toBe(true);
-    expect(OVERSEER_SWITCHED_TAB_IDS).toEqual([OVERSEER_MAR_CHECK_TAB]);
+    expect(OVERSEER_SWITCHED_TAB_IDS).toEqual([OVERSEER_MAR_CHECK_TAB, "overseer-scorecard"]); // the scorecard tab is the second switched tab
   });
 });
 
@@ -114,9 +114,9 @@ describe("(4)/(5) nothing writes money; tasks and alerts come from the one exist
 });
 
 describe("no new route, and no other Slice 2 page is wired", () => {
-  it("CareHomeDetail names no scorecard, report, visit guide or Slice2Mounts", () => {
+  it("CareHomeDetail names no leadership report, visit guide or Slice2Mounts", () => {
     const src = read("src/pages/CareHomeDetail.jsx");
-    expect(src).not.toMatch(/Scorecard|LeadershipReport|GuidedVisit|Slice2Mounts|showLeadershipReport/);
+    expect(src).not.toMatch(/LeadershipReport|GuidedVisit|Slice2Mounts|showLeadershipReport/); // the Scorecard tab has its own mount test
   });
   it("neither the router nor the route allow-list mentions the MAR check", () => {
     for (const f of ["src/App.jsx", "src/pages.config.js"]) { if (fs.existsSync(path.resolve(__dirname, "../../..", f))) expect(read(f), f).not.toMatch(/mar-check|MarCheck/); }
