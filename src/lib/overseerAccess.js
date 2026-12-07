@@ -30,10 +30,11 @@ export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
 /**
  * Tabs behind a database page switch (overseer_rules_public, key page_open.<page>). Deliberately NOT in OVERSEER_TAB_IDS, so
  * canSeeOverseerTabs() (which also admits leadership and the maintenance group) can never reveal them. Only the overseer sees one,
- * and only while its switch is 'true'. One entry today (the weekly MAR check); a later page adds its own line here.
+ * and only while its switch is 'true'. Two today (the weekly MAR check and the scorecards); a later page adds its own line here.
  */
 export const OVERSEER_MAR_CHECK_TAB = "overseer-mar-check";
-export const OVERSEER_SWITCHED_TAB_PAGES = Object.freeze({ [OVERSEER_MAR_CHECK_TAB]: "mar_check" });
+export const OVERSEER_SCORECARD_TAB = "overseer-scorecard";
+export const OVERSEER_SWITCHED_TAB_PAGES = Object.freeze({ [OVERSEER_MAR_CHECK_TAB]: "mar_check", [OVERSEER_SCORECARD_TAB]: "scorecard" });
 export const OVERSEER_SWITCHED_TAB_IDS = Object.keys(OVERSEER_SWITCHED_TAB_PAGES);
 
 /**
@@ -192,7 +193,7 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
  * - Overseer, practice home: only the two overseer tabs.
  * - Overseer, real home: the fixed allow-list (the legacy walkthrough tab is hidden).
  * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access). A switched tab never shows for them.
- * - `rules` (optional, the overseer_rules_public() rules): a switched tab (MAR Check) appears for the overseer only while its page_open
+ * - `rules` (optional, the overseer_rules_public() rules): a switched tab (MAR Check, Scorecard) appears for the overseer only while its page_open
  *   switch is 'true'. Without `rules`, or with the switch not 'true', the list is exactly what it was before.
  */
 export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds, rules = null }) {
