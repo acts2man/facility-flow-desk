@@ -10,7 +10,7 @@
 export const EXTENSION_REASON_MIN = 20;
 export const EXTENSION_REASON_MAX = 500;
 
-/** The FIRST extension on a task applies at once but is limited to this many days after the current due date (the database CHECKs it). */
+/** Her FREE extension applies at once but only for a new date at most this many days after the current due date (the database CHECKs it). A date further out is sent to an approver instead. */
 export const EXTENSION_FIRST_MAX_DAYS = 7;
 
 export const EXTENSION_STATUS_APPLIED = "applied";
@@ -46,28 +46,42 @@ export function addDays(ymd, n) {
 }
 
 /**
- * Is the next request on this task her FREE first extension? The database decides (task_extension_free_available) and counts from the
- * request records: only an extension she made herself through task_extension_submit() uses it up. The task's due date or its
- * original_due_date say nothing about it, because an executive, the owner, Operations or a script may have moved the date.
+ * Is her FREE extension still unused on this task? The database decides (task_extension_free_available) and counts from the
+ * request records: only an extension she made herself through the free route of task_extension_submit() uses it up. The task's due date or its
+ * original_due_date say nothing about it, because an executive, the owner, Operations or a script may have moved the date, and a
+ * request that went to an approver (a date more than 7 days out) does not use it up either.
  * `free` is the database's answer: true / false, or null / undefined when it is not known yet (then the screen does not guess).
  */
 export function isFirstExtension(free) {
   return free === true;
 }
 
-/** The latest date the first extension may pick. */
+/** The latest date the free extension may pick. */
 export function firstExtensionMaxDate(currentDueDate) {
   return addDays(currentDueDate, EXTENSION_FIRST_MAX_DAYS);
 }
 
+/**
+ * Which route will THIS request take? The same rule as task_extension_submit:
+ *   "now"      her free extension is unused AND the new date is at most 7 days after the current due date: the date moves at once;
+ *   "approval" the free extension is used, or the new date is more than 7 days out: an approver decides, the date stays until then,
+ *              and the free extension is NOT used up;
+ *   "unknown"  the database has not said whether the free extension is there (null), or she has not picked a date yet while it is.
+ * A task that is already more than 7 days overdue has no date that is both in the future and within 7 days of its due date, so every
+ * date she can pick is "approval": there is no dead end.
+ */
+export function extensionRoute(free, newDate, currentDueDate) {
+  if (free === false) return "approval";
+  if (free !== true) return "unknown";
+  if (!newDate || !currentDueDate) return "unknown";
+  return newDate <= firstExtensionMaxDate(currentDueDate) ? "now" : "approval";
+}
+
 /** Calendar days are compared as plain yyyy-mm-dd strings (never a UTC slice of a timestamp). */
-export function dateProblem(newDate, currentDueDate, today, { first = false } = {}) {
+export function dateProblem(newDate, currentDueDate, today) {
   if (!newDate) return "Pick the new date.";
   if (today && newDate < today) return "The new date cannot be in the past.";
   if (currentDueDate && newDate <= currentDueDate) return "The new date has to be after the current due date.";
-  if (first && currentDueDate && newDate > firstExtensionMaxDate(currentDueDate)) {
-    return `Your first extension can be at most ${EXTENSION_FIRST_MAX_DAYS} days after the current due date. Ask again after it for more.`;
-  }
   return "";
 }
 
@@ -114,15 +128,22 @@ export function latestRequestLine(requests) {
   return requestStatusLine(pendingRequestOf(list) || list[0] || null);
 }
 
-/** The note under the form: says whether this request applies now or needs an approver. */
-export function extensionModeNote(free) {
-  if (free === true) {
-    return `This is your first extension on this task: it takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later) and the Team Leads, Home Director and Operations are told. Any later one needs an approver.`;
+/** The note under the form: says whether THIS request applies now or goes to an approver, and what happens to her free extension. */
+export function extensionModeNote(free, newDate, currentDueDate) {
+  const route = extensionRoute(free, newDate, currentDueDate);
+  if (route === "now") {
+    return `This uses your one extension on this task: it takes effect now (a new date up to ${EXTENSION_FIRST_MAX_DAYS} days after the current one) and the Team Leads, Home Director and Operations are told. Any later one needs an approver.`;
   }
-  if (free === false) {
+  if (route === "approval" && free === true) {
+    return `That is more than ${EXTENSION_FIRST_MAX_DAYS} days after the current due date, so it goes to an approver and the date does not change until they decide. It does NOT use up your one extension (a date up to ${EXTENSION_FIRST_MAX_DAYS} days later still takes effect at once).`;
+  }
+  if (route === "approval") {
     return "You have already used your one extension on this task. This request needs an approver's yes, and the date does not change until then.";
   }
-  return `Your first extension on a task takes effect now (up to ${EXTENSION_FIRST_MAX_DAYS} days later); any later one needs an approver's yes. The system decides which this is when you send it.`;
+  if (free === true) {
+    return `A new date up to ${EXTENSION_FIRST_MAX_DAYS} days after the current due date takes effect now and uses your one extension. A date further out goes to an approver, the date stays until they decide, and your extension is not used up.`;
+  }
+  return `A new date up to ${EXTENSION_FIRST_MAX_DAYS} days after the current due date takes effect now the first time; any other request needs an approver's yes. The system decides which this is when you send it.`;
 }
 
 /** The sentence for a failed call: the database's own message when it wrote one for the person, else a plain fallback. */

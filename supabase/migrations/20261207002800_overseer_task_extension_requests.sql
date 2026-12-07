@@ -1,5 +1,6 @@
--- Overseer task extension requests: an Administrator Overseer cannot move the due date of her own task. She gets ONE extension on her
--- own (up to 7 days, applied at once, approvers are told); every later extension on the same task needs an approver's decision.
+-- Overseer task extension requests: an Administrator Overseer cannot move the due date of her own task. She gets ONE free extension on
+-- her own (a new date up to 7 days after the current due date, applied at once, approvers are told); every other request on the same
+-- task (a date more than 7 days out, or any request once the free one is used) goes to an approver for a decision.
 --
 -- DRAFT, pending owner approval. Not live until merged. Applied by the Supabase "Deploy to production" step on merge
 -- (CLAUDE.md section 0A); never by MCP apply_migration.
@@ -8,13 +9,19 @@
 -- (one DO block that always ends in RAISE EXCEPTION, so nothing persists).
 --
 -- OWNER RULE (Troy, 2026-12-07):
---   * FIRST extension on a task: she extends it herself, no approval. New date at most 7 days after the current due date, a typed
+--   * FREE extension on a task (her one extension without approval): she extends it herself. New date at most 7 days after the current due date, a typed
 --     reason of 20 to 500 characters. It applies immediately (original_due_date stamped, reminder_stage and last_reminder_at cleared,
 --     one database-written extension_applied event) and sends a HEADS-UP alert (not an approval) to the approvers: Team Leads, the Home
 --     Director and the operations token holder. The alert carries NO reason text.
---   * SECOND and later extensions on the same task: need approval. Filing creates ONE approval_request task (category
---     'task_extension') and a task_extension_request row. Only task_extension_decide() can decide it; the date does not move until an
---     approver approves. Decline closes the approval task as cancelled with the reason in review_note, and she may ask again.
+--   * EVERY OTHER request on the task needs approval: a new date MORE than 7 days after the current due date (including any date for a
+--     task that is already more than 7 days overdue, where no allowed date is within 7 days of its due date), and any request after the
+--     free extension has been used. Filing creates ONE approval_request task (category 'task_extension') and a task_extension_request
+--     row. Only task_extension_decide() can decide it; the date does not move until an approver approves. Decline closes the approval
+--     task as cancelled with the reason in review_note, and she may ask again.
+--   * Owner rule 2026-12-07 (second ruling): her free extension is used up ONLY by a request that actually took the free route (a row of
+--     kind 'self_service'). A request that goes to approval because the date is more than 7 days out does NOT use it up, whether it is
+--     pending, approved or declined; a later request for a date within 7 days still takes the free route. There is no dead end: a
+--     task 10 days overdue can always be sent as an approval request.
 --   * One pending request per task at a time. Walkthrough and MAR due dates stay locked exactly as today.
 --
 -- What this adds, in order:
@@ -26,8 +33,9 @@
 --      HOW EXTENSIONS ARE COUNTED (owner rule 2026-12-07): from the task_extension_request rows, which only task_extension_submit()
 --      can write. Her FIRST (free) extension on a task = no row of kind 'self_service' exists for the task
 --      (task_extension_free_available(), read under the task's row lock; a unique index on (task_id) where kind = 'self_service' is
---      the backstop). Once she has made one herself, every later request is kind 'approval'. A date moved by anyone else leaves the
---      count where it was, in both directions: before her extension it leaves it free, after it the next one still needs approval.
+--      the backstop). Once she has made one herself, every later request is kind 'approval'. A request that needs approval only because
+--      its date is more than 7 days out is kind 'approval' too and leaves the free extension unused. A date moved by anyone else leaves
+--      the count where it was, in both directions: before her extension it leaves it free, after it the next one still needs approval.
 --   2. v_task_metrics.days_late reads coalesce(original_due_date, due_date). Nothing else in the view changes.
 --   3. task_due_date_guard (BEFORE UPDATE on task, columns due_date, original_due_date, assigned_to):
 --        - an overseer cannot change due_date on a task assigned to her, by any route (screen, direct API call);
@@ -282,8 +290,9 @@ as
    FROM task t;
 
 -- ── 5. the request table (task_reassignment_request shape, with a due-date pair instead of an assignee pair) ──────────────
--- kind 'self_service' = the FIRST extension on a task, applied at once (status 'applied', resolved by herself).
--- kind 'approval'     = the second and later ones: 'pending', then 'approved' or 'declined'. approval_task_id is its approval_request task.
+-- kind 'self_service' = her free extension on a task (a date at most 7 days out), applied at once (status 'applied', resolved by herself).
+-- kind 'approval'     = every request that needs a decision (a date more than 7 days out, or any request after the free one was used):
+--                       'pending', then 'approved' or 'declined'. approval_task_id is its approval_request task.
 create table if not exists public.task_extension_request (
   id                  uuid primary key default gen_random_uuid(),
   task_id             uuid not null references public.task(id) on delete cascade,
@@ -325,7 +334,7 @@ create unique index if not exists task_extension_request_one_self_service_uidx
   on public.task_extension_request (task_id) where kind = 'self_service';
 
 comment on table public.task_extension_request is
-  'Extension requests on overseer tasks. kind self_service = the first extension (applied at once, at most 7 days); kind approval = a second or later one (pending / approved / declined, with an approval_request task). Written ONLY by task_extension_submit() / task_extension_decide(); no client write grant.';
+  'Extension requests on overseer tasks. kind self_service = her free extension (applied at once, at most 7 days); kind approval = a request that needs a decision: a date more than 7 days out, or any request after the free one was used (pending / approved / declined, with an approval_request task). Written ONLY by task_extension_submit() / task_extension_decide(); no client write grant.';
 
 drop trigger if exists trg_task_extension_request_touch on public.task_extension_request;
 create trigger trg_task_extension_request_touch
@@ -336,7 +345,7 @@ create trigger trg_task_extension_request_touch
 --   Team Lead     = compliance_manager. A Team Lead whose care_home_id is the task's home wins; with none, every active Team Lead.
 --   Home Director = home_director.
 --   Operations    = the `operations` token (assigned or additional role), the seat that already routes task reassignments.
---   Approvers = those three. They get the heads-up on a first extension and may decide a second one.
+--   Approvers = those three. They get the heads-up on a free extension and may decide a request that needs approval.
 --   Deciders  = approvers plus the executive tier (executive_director / app_manager, the same predicate as can_manage_recurring_tasks()).
 -- Never a name. A holder who is inactive or has exclude_from_task_assignment is skipped on EVERY path; the requester is never her own
 -- approver. There is no platform-owner fallback: the owner is an app_manager, so he is already a decider.
@@ -534,7 +543,9 @@ $$;
 revoke all on function public.task_extension_free_available(uuid) from public, anon;
 grant execute on function public.task_extension_free_available(uuid) to authenticated;
 
--- First: self-service, at most 7 days, applied now, approvers told. Otherwise: an approval_request task for the deciders.
+-- Free route: self-service, a new date at most 7 days after the current due date, applied now, approvers told, while her free extension
+-- is unused. Otherwise (a date more than 7 days out, or the free one already used): an approval_request task for the deciders, and the
+-- free extension is NOT used up by that request.
 create or replace function public.task_extension_submit(p_task_id uuid, p_new_due_date date, p_reason text)
 returns jsonb
 language plpgsql
@@ -586,13 +597,11 @@ begin
   v_old := to_char(v_task.due_date, 'FMMon FMDD, YYYY');
   v_new := to_char(p_new_due_date, 'FMMon FMDD, YYYY');
 
-  -- ── FIRST extension: she extends it herself (counted from the request records, not from original_due_date) ──
-  if public.task_extension_free_available(p_task_id) then
-    if p_new_due_date > v_task.due_date + 7 then
-      raise exception 'The first extension can be at most 7 days after the current due date. Ask again after it for more.'
-        using errcode = '22023';
-    end if;
-
+  -- ── FREE extension: she extends it herself (counted from the request records, not from original_due_date) ──
+  -- Only a date within 7 days of the current due date takes this route. A date further out (and every date on a task that is already
+  -- more than 7 days overdue, since a new date cannot be in the past) falls through to the approval route below, and because no
+  -- 'self_service' row is written it leaves her free extension unused.
+  if p_new_due_date <= v_task.due_date + 7 and public.task_extension_free_available(p_task_id) then
     begin
       insert into public.task_extension_request
         (id, task_id, requested_by, requested_due_date, previous_due_date, reason, kind, status, resolved_by, resolved_at)
@@ -625,7 +634,7 @@ begin
                               'request_id', v_req_id, 'due_date', p_new_due_date, 'heads_up_sent', v_alerts);
   end if;
 
-  -- ── SECOND or later: an approver decides; the date does not move until then ──
+  -- ── Needs approval (a date more than 7 days out, or the free extension already used): an approver decides; the date does not move until then ──
   perform set_config('app.task_extension_rpc', 'on', true);
   insert into public.task
     (title, description, acceptance_criteria, assigned_to, assigned_by, priority, due_date, facility_id, status, source,

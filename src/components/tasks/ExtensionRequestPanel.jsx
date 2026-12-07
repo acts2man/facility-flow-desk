@@ -6,17 +6,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
 import {
-  EXTENSION_REASON_MAX, reasonLength, reasonProblem, dateProblem, explainExtensionError, isFirstExtension, firstExtensionMaxDate,
+  EXTENSION_REASON_MAX, reasonLength, reasonProblem, dateProblem, explainExtensionError, extensionRoute,
   pendingRequestOf, latestRequestLine, extensionModeNote,
 } from "@/lib/taskExtensions";
 import { getMyExtensionRequests, getFreeExtensionAvailable, submitExtensionRequest } from "@/lib/taskExtensionsApi";
 
 /**
  * "Ask for more time" for an Administrator Overseer, shown in the task detail's Request change slot.
- * She cannot move the date herself. Her FIRST extension on a task (counted from the request records, so a date an executive moved does not use it up) applies at once, at most 7 days later,
- * and the approvers get a heads-up. A SECOND or later one creates an approval task and the date stays until an approver decides it;
- * a declined request can be asked again. One request waits at a time. The database decides which of the two it is (the screen only
- * words the form to match).
+ * She cannot move the date herself. Her ONE free extension on a task (counted from the request records, so a date an executive moved does
+ * not use it up) applies at once when the new date is at most 7 days after the current due date, and the approvers get a heads-up.
+ * Any other request (a date more than 7 days out, a task already more than 7 days overdue, or a request after the free one was used)
+ * creates an approval task and the date stays until an approver decides it; that request does NOT use up the free extension. A declined
+ * request can be asked again. One request waits at a time. The database decides which route it is (the screen only words the form to
+ * match, from the same rule: extensionRoute).
  */
 export function useMyExtensionRequests(taskId, enabled = true) {
   return useQuery({
@@ -29,7 +31,7 @@ export function useMyExtensionRequests(taskId, enabled = true) {
   });
 }
 
-/** Her free first extension: true / false from the database, null when it cannot say (never guessed from the task's dates). */
+/** Her free extension: true / false from the database, null when it cannot say (never guessed from the task's dates). */
 export function useFreeExtension(taskId, enabled = true) {
   return useQuery({
     queryKey: ["task-extension-free", taskId],
@@ -49,7 +51,6 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
   const { data: requests = [] } = useMyExtensionRequests(task.id);
   const pending = pendingRequestOf(requests);
   const { data: free } = useFreeExtension(task.id);
-  const first = isFirstExtension(free);
 
   const submit = useMutation({
     mutationFn: () => submitExtensionRequest({ taskId: task.id, newDueDate: newDate, reason: reason.trim() }),
@@ -60,7 +61,7 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
       qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       if (res?.applied) {
-        toast({ title: "Due date moved", description: "This was your first extension on the task, so it took effect now. The approvers were told." });
+        toast({ title: "Due date moved", description: "That used your one extension on the task, so it took effect now. The approvers were told." });
       } else {
         toast({ title: "Request sent", description: "An approver will decide it. The due date does not change until then." });
       }
@@ -72,7 +73,8 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
   });
 
   const today = todayLA();
-  const problem = dateProblem(newDate, task.due_date, today, { first }) || reasonProblem(reason);
+  const route = extensionRoute(free, newDate, task.due_date);
+  const problem = dateProblem(newDate, task.due_date, today) || reasonProblem(reason);
   const statusLine = latestRequestLine(requests);
 
   if (pending) {
@@ -103,8 +105,7 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
           id={`ext-date-${task.id}`}
           type="date"
           value={newDate}
-          min={task.due_date || today}
-          max={first ? firstExtensionMaxDate(task.due_date) : undefined}
+          min={task.due_date && task.due_date > today ? task.due_date : today}
           onChange={(e) => setNewDate(e.target.value)}
           className="h-9 w-44 text-sm"
         />
@@ -122,10 +123,10 @@ export default function ExtensionRequestPanel({ task, formOpen, onDone }) {
           {problem || "Ready to send."} <span className="tabular-nums">({reasonLength(reason)}/{EXTENSION_REASON_MAX})</span>
         </p>
         <Button size="sm" disabled={!!problem || submit.isPending} onClick={() => submit.mutate()}>
-          {first ? "Move the date" : free === false ? "Send request" : "Send"}
+          {route === "now" ? "Move the date" : route === "approval" ? "Send request" : "Send"}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground" data-testid="extension-mode-note">{extensionModeNote(free)}</p>
+      <p className="text-xs text-muted-foreground" data-testid="extension-mode-note">{extensionModeNote(free, newDate, task.due_date)}</p>
     </div>
   );
 }

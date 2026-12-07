@@ -7,7 +7,7 @@ import path from "node:path";
 import {
   EXTENSION_REASON_MIN, EXTENSION_REASON_MAX, EXTENSION_FIRST_MAX_DAYS, reasonProblem, dateProblem, canAskForExtension, requestStatusLine,
   explainExtensionError, parseDecision, EXTENSION_EXCLUDED_TASK_TYPES, addDays, isFirstExtension, firstExtensionMaxDate, pendingRequestOf,
-  latestRequestLine, extensionModeNote,
+  latestRequestLine, extensionModeNote, extensionRoute,
 } from "@/lib/taskExtensions";
 import { isExtensionApproval, isApprovalRequest, approvalCategoryLabel, APPROVAL_CATEGORIES } from "@/lib/taskApprovals";
 
@@ -39,11 +39,15 @@ describe("reason and date rules", () => {
   });
 });
 
-describe("first extension (applies now, at most 7 days) and later ones (need approval)", () => {
-  it("the seven-day limit equals the migration's", () => {
+describe("free extension (a date within 7 days applies now) and every other request (needs approval)", () => {
+  it("the seven-day limit equals the migration's, in the table CHECK and in the route the function takes", () => {
     expect(EXTENSION_FIRST_MAX_DAYS).toBe(7);
     expect(CODE).toMatch(/requested_due_date <= previous_due_date \+ 7/);
-    expect(CODE).toMatch(/p_new_due_date > v_task\.due_date \+ 7/);
+    expect(CODE).toMatch(/if p_new_due_date <= v_task\.due_date \+ 7 and public\.task_extension_free_available\(p_task_id\) then/);
+  });
+  it("a date more than 7 days out is NOT refused any more: the old 'first extension can be at most 7 days' error is gone from the function", () => {
+    expect(CODE).not.toMatch(/p_new_due_date > v_task\.due_date \+ 7/);
+    expect(CODE).not.toMatch(/The first extension can be at most 7 days/);
   });
   it("addDays works on plain dates across month and year ends, with no time zone", () => {
     expect(addDays("2026-12-10", 7)).toBe("2026-12-17");
@@ -51,23 +55,48 @@ describe("first extension (applies now, at most 7 days) and later ones (need app
     expect(addDays("2028-02-25", 7)).toBe("2028-03-03");
     expect(firstExtensionMaxDate("2026-12-10")).toBe("2026-12-17");
   });
-  it("first = the database says her free extension is still there; the task's own dates (original_due_date) are never consulted", () => {
+  it("free = the database says her free extension is still there; the task's own dates (original_due_date) are never consulted", () => {
     expect(isFirstExtension(true)).toBe(true);
     expect(isFirstExtension(false)).toBe(false);
     expect(isFirstExtension(null)).toBe(false);
     expect(isFirstExtension(undefined)).toBe(false);
     expect(isFirstExtension({ original_due_date: "2026-12-03" })).toBe(false); // a task object is not an answer
-    expect(CODE).toMatch(/if public\.task_extension_free_available\(p_task_id\) then/);
   });
-  it("first extension: 7 days is the last allowed date, 8 is refused; later extensions have no cap", () => {
-    expect(dateProblem("2026-12-17", "2026-12-10", "2026-12-07", { first: true })).toBe("");
-    expect(dateProblem("2026-12-18", "2026-12-10", "2026-12-07", { first: true })).toMatch(/at most 7 days/);
-    expect(dateProblem("2027-03-01", "2026-12-10", "2026-12-07", { first: false })).toBe("");
+  it("the route: free + a date within 7 days = now; free + 8 days or more = approval; free used = approval whatever the date; unknown stays unknown", () => {
+    expect(dateProblem("2026-12-17", "2026-12-10", "2026-12-07")).toBe("");
+    expect(dateProblem("2027-03-01", "2026-12-10", "2026-12-07")).toBe(""); // no cap on the screen
+    expect(extensionRoute(true, "2026-12-11", "2026-12-10")).toBe("now");
+    expect(extensionRoute(true, "2026-12-17", "2026-12-10")).toBe("now"); // exactly 7
+    expect(extensionRoute(true, "2026-12-18", "2026-12-10")).toBe("approval"); // 8
+    expect(extensionRoute(true, "2027-03-01", "2026-12-10")).toBe("approval");
+    expect(extensionRoute(false, "2026-12-11", "2026-12-10")).toBe("approval");
+    expect(extensionRoute(true, "", "2026-12-10")).toBe("unknown");
+    expect(extensionRoute(null, "2026-12-11", "2026-12-10")).toBe("unknown");
+    expect(extensionRoute(undefined, "2026-12-11", "2026-12-10")).toBe("unknown");
   });
-  it("the form tells her which of the two it is", () => {
-    expect(extensionModeNote(true)).toMatch(/first extension.*takes effect now/);
-    expect(extensionModeNote(false)).toMatch(/already used your one extension.*needs an approver/);
+  it("a task more than 7 days overdue: the earliest date she may pick (today) is already more than 7 days out, so the only route is approval (no dead end)", () => {
+    const today = "2026-12-20";
+    expect(extensionRoute(true, today, "2026-12-10")).toBe("approval"); // 10 days overdue
+    expect(extensionRoute(true, today, "2026-12-12")).toBe("approval"); // 8 days overdue
+    expect(extensionRoute(true, today, "2026-12-13")).toBe("now"); // exactly 7 days overdue: today is due + 7
+    expect(extensionRoute(true, today, "2026-12-14")).toBe("now");
+    expect(dateProblem(today, "2026-12-10", today)).toBe(""); // and the date itself is acceptable on screen
+  });
+  it("the form tells her which of the routes THIS request takes, and whether her free extension is used up", () => {
+    expect(extensionModeNote(true, "2026-12-12", "2026-12-10")).toMatch(/uses your one extension on this task: it takes effect now/);
+    expect(extensionModeNote(true, "2026-12-18", "2026-12-10")).toMatch(/more than 7 days.*goes to an approver.*does NOT use up your one extension/);
+    expect(extensionModeNote(true, "", "2026-12-10")).toMatch(/up to 7 days.*takes effect now.*further out goes to an approver.*not used up/);
+    expect(extensionModeNote(false, "2026-12-12", "2026-12-10")).toMatch(/already used your one extension.*needs an approver/);
     expect(extensionModeNote(null)).toMatch(/system decides/);
+  });
+  it("the free extension is used up ONLY by the free route: the approval route writes no self_service row, and the free route is the only code that does", () => {
+    const strip = (x) => x.replace(/--.*$/gm, "");
+    const submit = strip(CODE.slice(CODE.indexOf("create or replace function public.task_extension_submit"), CODE.indexOf("revoke all on function public.task_extension_submit")));
+    const iApproval = submit.indexOf("'approval', 'pending'");
+    const iSelf = submit.indexOf("'self_service', 'applied'");
+    expect(iSelf).toBeGreaterThan(-1);
+    expect(iApproval).toBeGreaterThan(iSelf);
+    expect(submit.slice(iApproval)).not.toMatch(/self_service/);
   });
 });
 

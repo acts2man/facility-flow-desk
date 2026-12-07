@@ -1,4 +1,4 @@
--- PR #1422 proof (rule: first extension applies at once + heads-up, second and later need approval). TEMPLATE: assemble_proof.sh fills the
+-- PR #1422 proof (rule: a date within 7 days uses her one free extension, applies at once + heads-up; any other request needs approval and does not use it up). TEMPLATE: assemble_proof.sh fills the
 -- marker words (migration text, rollback text, their md5 and byte counts) and writes the batch. ONE statement (a DO block) that ALWAYS
 -- ends in RAISE EXCEPTION, so nothing persists. It applies the migration text (md5-gated), runs every check as real roles (SET LOCAL ROLE +
 -- jwt claims), applies the migration twice, runs the rollback file, re-applies, and reports one line per check in the error message.
@@ -314,17 +314,26 @@ begin
   -- F. (a) FIRST extension: applies at once, one heads-up per approver, replay writes none
   ---------------------------------------------------------------------------------------------------------------------------------
   begin
-    perform pg_temp.rec('F0', 'validation first (nothing written): reason 19 chars, padded 19, 501 chars, null reason, same date, null date, past date, > 7 days',
+    perform pg_temp.rec('F0', 'validation first (nothing written): reason 19 chars, padded 19, 501 chars, null reason, same date, null date, past date',
       pg_temp.sub(ovs1, 't_b', v_today + 5, repeat('a', 19)) like 'err:22023%' and pg_temp.sub(ovs1, 't_b', v_today + 5, '   ' || repeat('a', 19) || '   ') like 'err:22023%'
       and pg_temp.sub(ovs1, 't_b', v_today + 5, repeat('a', 501)) like 'err:22023%' and pg_temp.qry(ovs1, format('select public.task_extension_submit(%L, %L, null)::text', pg_temp.tid('t_b'), v_today + 5)) like 'err:22023%'
       and pg_temp.sub(ovs1, 't_b', v_today + 3, repeat('c', 40)) like 'err:22023%' and pg_temp.qry(ovs1, format('select public.task_extension_submit(%L, null, %L)::text', pg_temp.tid('t_b'), repeat('c', 40))) like 'err:22023%'
-      and pg_temp.sub(ovs1, 't_e', v_today - 1, repeat('c', 40)) like 'err:22023%' and pg_temp.sub(ovs1, 't_b', v_today + 11, repeat('c', 40)) like 'err:22023:The first extension can be at most 7 days%'
+      and pg_temp.sub(ovs1, 't_e', v_today - 1, repeat('c', 40)) like 'err:22023%'
       and pg_temp.reqs('t_b') = 0 and pg_temp.tv('t_b', 'original_due_date') is null, null);
-    -- boundary: exactly +7 is allowed, +8 is not (t_b)
+    -- boundary: exactly +7 takes the free route; +8 is NOT refused, it goes to an approver and leaves the free extension unused (t_b)
     r := pg_temp.sub(ovs1, 't_b', v_today + 3 + 8, repeat('b', 30));
-    perform pg_temp.rec('F1', 'a first extension of 8 days is refused 22023', r like 'err:22023:The first extension can be at most 7 days%' and pg_temp.reqs('t_b') = 0, r);
+    rid := (pg_temp.jv(r, 'request_id'))::uuid;
+    perform pg_temp.rec('F1', 'a date 8 days after the due date is accepted as an APPROVAL request (pending, applied false), the date holds, NO self_service row, no heads-up',
+      pg_temp.jv(r, 'kind') = 'approval' and pg_temp.jv(r, 'status') = 'pending' and pg_temp.jv(r, 'applied') = 'false' and pg_temp.tv('t_b', 'due_date') = (v_today + 3)::text
+      and pg_temp.reqs('t_b', 'pending') = 1 and (select count(*) from public.task_extension_request where task_id = pg_temp.tid('t_b') and kind = 'self_service') = 0
+      and cardinality(pg_temp.alerts_for(rid::text, 'task_extension_notice')) = 0 and pg_temp.ev('t_b', 'extension_applied') = 0, left(r, 200));
+    perform pg_temp.rec('F1b', 'while that request waits her free extension still reads as available (an approval request does not use it up)',
+      pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('t_b'))) = 'ok:true', null);
+    r2 := pg_temp.dec(tl_a, rid::text, 'declined', 'Please keep the date.');
+    perform pg_temp.rec('F1c', 'after a DECLINE of that +8 request the free extension is still available and the date is unchanged', pg_temp.jv(r2, 'status') = 'declined'
+      and pg_temp.qry(ovs1, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('t_b'))) = 'ok:true' and pg_temp.tv('t_b', 'due_date') = (v_today + 3)::text, left(r2, 120));
     r := pg_temp.sub(ovs1, 't_b', v_today + 3 + 7, repeat('b', 20));
-    perform pg_temp.rec('F2', 'a first extension of exactly 7 days (20-char reason) is accepted and applied', r like 'ok:%' and pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.tv('t_b', 'due_date') = (v_today + 10)::text, left(r, 200));
+    perform pg_temp.rec('F2', 'a date exactly 7 days out (20-char reason) still takes the free route and is applied now - after the declined +8 request', r like 'ok:%' and pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.tv('t_b', 'due_date') = (v_today + 10)::text, left(r, 200));
     -- the main case, t_a (carries reminder_stage / last_reminder_at)
     r := pg_temp.sub(ovs1, 't_a', v_today + 8, rs);
     rid := (pg_temp.jv(r, 'request_id'))::uuid;
@@ -809,6 +818,64 @@ begin
       (select count(*) from pg_trigger where tgrelid = 'public.task'::regclass and tgname in ('trg_task_due_date_guard', 'trg_task_extension_approval_guard') and not tgisinternal) = 2
       and (select count(*) from pg_trigger where tgrelid = 'public.task'::regclass and tgname in ('trg_task_mar_check_item_guard', 'trg_task_walkthrough_item_guard') and not tgisinternal) = 2, null);
   exception when others then perform pg_temp.rec('K-ERR', 'section K aborted', false, sqlstate || ' ' || sqlerrm); end;
+
+  ---------------------------------------------------------------------------------------------------------------------------------
+  -- O. (owner rule 2026-12-07, second ruling) no dead end: a task already more than 7 days overdue, the 7 / 8 day line, and the free
+  --    extension is used up ONLY by a request that took the free route (a pending / approved / declined approval request never does)
+  ---------------------------------------------------------------------------------------------------------------------------------
+  begin
+    perform pg_temp.mk('o_10', 'task', ovs2, 'pending', v_today - 10); perform pg_temp.mk('o_8', 'task', ovs2, 'pending', v_today - 8);
+    perform pg_temp.mk('o_7', 'task', ovs2, 'pending', v_today - 7);   perform pg_temp.mk('o_6', 'task', ovs2, 'pending', v_today - 6);
+    perform pg_temp.mk('o_ap', 'task', ovs2, 'pending', v_today + 3);
+    -- 10 days overdue: before this rule every date was refused ("at most 7 days" for a future date, "not in the past" for the rest)
+    r := pg_temp.sub(ovs2, 'o_10', v_today, rs);
+    rid := (pg_temp.jv(r, 'request_id'))::uuid;
+    perform pg_temp.rec('O1', 'a task 10 days overdue: asking for today is accepted as an APPROVAL request (pending), the date holds at -10, ONE approval task, NO self_service row, no heads-up notice',
+      pg_temp.jv(r, 'kind') = 'approval' and pg_temp.jv(r, 'status') = 'pending' and pg_temp.tv('o_10', 'due_date') = (v_today - 10)::text and pg_temp.reqs('o_10', 'pending') = 1
+      and (select count(*) from public.task where task_type = 'approval_request' and approval_category = 'task_extension' and source_entity_id = rid) = 1
+      and (select count(*) from public.task_extension_request where task_id = pg_temp.tid('o_10') and kind = 'self_service') = 0
+      and cardinality(pg_temp.alerts_for(rid::text, 'task_extension_notice')) = 0, left(r, 200));
+    perform pg_temp.rec('O1b', '... and the approvers + executives are asked (approval alerts == the independently computed decider set, not her)',
+      pg_temp.alerts_for(rid::text, 'task_approval_requested') = pg_temp.exp_appr(pg_temp.tid('o_10'), true), 'expected=' || cardinality(pg_temp.exp_appr(pg_temp.tid('o_10'), true)));
+    perform pg_temp.rec('O1c', '... her free extension is still available while that request waits',
+      pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_10'))) = 'ok:true', null);
+    r := pg_temp.sub(ovs2, 'o_10', v_today + 1, rs, false);
+    perform pg_temp.rec('O1d', '... and a second request while it waits is refused 23505 (one pending at a time)', r like 'err:23505%', r);
+    r := pg_temp.dec(nina, rid::text, 'approved', 'Understood.');
+    perform pg_temp.rec('O2', 'an executive approves it: the date moves -10 -> today, and her free extension is STILL available (an approved approval request does not use it up)',
+      pg_temp.jv(r, 'status') = 'approved' and pg_temp.tv('o_10', 'due_date') = v_today::text and pg_temp.tv('o_10', 'original_due_date') = (v_today - 10)::text
+      and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_10'))) = 'ok:true' and pg_temp.reqs('o_10', 'approved') = 1, left(r, 160));
+    r := pg_temp.sub(ovs2, 'o_10', v_today + 7, rs);
+    perform pg_temp.rec('O2b', 'her next request for a date exactly 7 days after the new due date takes the FREE route (self_service, applied now) ...',
+      pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.jv(r, 'applied') = 'true' and pg_temp.tv('o_10', 'due_date') = (v_today + 7)::text
+      and (select count(*) from public.task_extension_request where task_id = pg_temp.tid('o_10') and kind = 'self_service') = 1 and cardinality(pg_temp.alerts_for(pg_temp.jv(r, 'request_id'), 'task_extension_notice')) > 0, left(r, 200));
+    r := pg_temp.sub(ovs2, 'o_10', v_today + 9, rs, false);
+    perform pg_temp.rec('O2c', '... and NOW the free extension is used: the next request, even for 2 days, needs approval', pg_temp.jv(r, 'kind') = 'approval'
+      and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_10'))) = 'ok:false', left(r, 160));
+    -- exactly 8 days overdue: today is due + 8 -> approval; exactly 7: today is due + 7 -> free; 6: free
+    r := pg_temp.sub(ovs2, 'o_8', v_today, rs);
+    perform pg_temp.rec('O3', 'a task exactly 8 days overdue: today is 8 days after the due date -> approval request, free extension unused, the date holds',
+      pg_temp.jv(r, 'kind') = 'approval' and pg_temp.tv('o_8', 'due_date') = (v_today - 8)::text
+      and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_8'))) = 'ok:true' and (select count(*) from public.task_extension_request where task_id = pg_temp.tid('o_8') and kind = 'self_service') = 0, left(r, 160));
+    r := pg_temp.sub(ovs2, 'o_7', v_today, rs);
+    perform pg_temp.rec('O4', 'a task exactly 7 days overdue: today is exactly 7 days after the due date -> the FREE route, applied now, due date today',
+      pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.jv(r, 'applied') = 'true' and pg_temp.tv('o_7', 'due_date') = v_today::text and pg_temp.tv('o_7', 'original_due_date') = (v_today - 7)::text, left(r, 200));
+    r := pg_temp.sub(ovs2, 'o_6', v_today, rs);
+    perform pg_temp.rec('O5', 'a task 6 days overdue: the free route too', pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.tv('o_6', 'due_date') = v_today::text, left(r, 160));
+    r := pg_temp.sub(ovs2, 'o_7', v_today - 1, rs, false);
+    perform pg_temp.rec('O6', 'a date in the past is still refused on an overdue task (22023), whichever route', r like 'err:22023%' and pg_temp.sub(ovs2, 'o_10', v_today - 1, rs, false) like 'err:22023%', r);
+    -- a request that goes to approval because its date is far out never uses the free extension, in any of its three outcomes
+    r := pg_temp.sub(ovs2, 'o_ap', v_today + 3 + 20, rs); rid := (pg_temp.jv(r, 'request_id'))::uuid;
+    perform pg_temp.rec('O7', 'a +20 days request on a current task is an approval request and leaves the free extension available', pg_temp.jv(r, 'kind') = 'approval'
+      and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_ap'))) = 'ok:true', left(r, 120));
+    r := pg_temp.dec(tl_a, rid::text, 'declined', 'Too long.');
+    perform pg_temp.rec('O7b', 'declined: still available, date unchanged', pg_temp.jv(r, 'status') = 'declined' and pg_temp.tv('o_ap', 'due_date') = (v_today + 3)::text
+      and pg_temp.qry(ovs2, format('select public.task_extension_free_available(%L)::text', pg_temp.tid('o_ap'))) = 'ok:true', left(r, 120));
+    r := pg_temp.sub(ovs2, 'o_ap', v_today + 3 + 7, rs);
+    perform pg_temp.rec('O7c', 'then a +7 request takes the free route (after the declined far request)', pg_temp.jv(r, 'kind') = 'self_service' and pg_temp.tv('o_ap', 'due_date') = (v_today + 10)::text, left(r, 160));
+    perform pg_temp.rec('O8', 'one self_service row per task still holds across all of section O (never more than one on any task)',
+      (select max(c) from (select count(*) c from public.task_extension_request where kind = 'self_service' and task_id in (select id from _ids where label like 'o\_%') group by task_id) q) = 1, null);
+  exception when others then perform pg_temp.rec('O-ERR', 'section O aborted', false, sqlstate || ' ' || sqlerrm); end;
 
   ---------------------------------------------------------------------------------------------------------------------------------
   -- L. rollback, then re-apply

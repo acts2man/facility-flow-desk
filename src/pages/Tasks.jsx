@@ -7453,7 +7453,7 @@ function TaskComposer({
             size="sm" variant="outline" disabled={busy}
             onClick={() => toggleInline("extension")}
             className="gap-1.5"
-            title="You can't edit the due date yourself. Your first extension on a task applies now (up to 7 days); a later one needs an approver"
+            title="You can't edit the due date yourself. A new date up to 7 days later uses your one extension and applies now; any other request goes to an approver"
           >
             <CalendarClock className="w-4 h-4" /> Ask for more time
           </Button>
