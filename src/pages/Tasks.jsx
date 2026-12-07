@@ -176,6 +176,7 @@ import {
   reassignRecurringCopy,
 } from "@/lib/taskReassignment";
 import { isRecurringTask, RECURRING_DELETE_REFUSED } from "@/lib/recurringTasks";
+import { canOverseerDeleteTask } from "@/lib/overseerTaskDelete";
 import { taskCloseHint, reviewerLine } from "@/lib/taskCloseHint";
 import {
   VERIFICATION_OUTCOMES,
@@ -6820,7 +6821,13 @@ function TaskDetailDialog({
   const mayCancel = !legal && !terminal && canCancelTask(task, currentUser, functionalRole);
   // A recurring copy is never deleted (the database guard refuses it for
   // everyone); it is cancelled instead. Same as a lawsuit task: no Delete.
-  const mayDelete = !legal && !isRecurringTask(task) && canDeleteTask(functionalRole);
+  // An Administrator Overseer may delete only a plain task SHE created (assigned to her at any time, or to someone else while untouched):
+  // canOverseerDeleteTask mirrors the database rule public.overseer_can_delete_task(). The thread is passed only once it has loaded.
+  const mayDelete =
+    !legal &&
+    !isRecurringTask(task) &&
+    (canDeleteTask(functionalRole) ||
+      canOverseerDeleteTask(task, currentUser?.id, functionalRole, isLoading ? null : thread.comments));
 
   // Reopen is a SEPARATE gate from mayEdit (which is gated on !terminal — a
   // reopen is by definition an action ON a terminal task). Same narrow tier as
