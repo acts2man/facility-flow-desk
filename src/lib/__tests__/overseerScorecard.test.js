@@ -106,7 +106,8 @@ describe("source guards", () => {
     expect(prod.map(rel)).toContain("lib/overseerScorecardApi.js");
   });
   it("production code never imports the fixtures", () => {
-    const re = /__fixtures__/;
+    // An import or dynamic import of a fixtures path. A comment that merely names the folder (overseerMarCheckApi.js does) is not one.
+    const re = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`][^"'`]*__fixtures__/;
     expect(prod.filter((p) => re.test(fs.readFileSync(p, "utf8"))).map(rel)).toEqual([]);
   });
   it("owned files hold no 14-digit stamp, no money field, no resident name field", () => {
