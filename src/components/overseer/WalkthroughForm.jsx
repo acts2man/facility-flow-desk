@@ -5,26 +5,27 @@ import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
+import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import PracticeBanner from "./PracticeBanner";
-import PhotoCapture from "./PhotoCapture";
+import StampPanel from "./StampPanel";
 import OverReasonPanel from "./OverReasonPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
-  walkthroughItemsList, walkthroughStart, stampArrival, stampDeparture, saveAnswers, submitWalkthrough, newClientKey,
+  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
   visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
+import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
+import { loadStampState } from "@/lib/stampApi";
 import {
   reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
-  submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
+  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, visibleRows,
   saveDraft, clearDraft, submitSummary, NOT_AVAILABLE,
   weekStartOf, walkthroughDraftId, findWalkthroughDraft, resumeStep,
 } from "@/lib/overseerWalkthroughLogic";
-
-const SAVE_DELAY_MS = 800;
 
 function fmtTime(iso) {
   if (!iso) return "";
@@ -36,8 +37,12 @@ function fmtClock(ms) {
 function storage() { try { return window.localStorage; } catch { return null; } }
 const NOT_SENT_YET = "Not sent yet. Your answers are on this phone and will be sent when you have signal.";
 
-/** Props: facilityId (string|null), isPractice, careHome?, onDone?() */
-export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone }) {
+/**
+ * Props: facilityId (string|null), isPractice, careHome?, onDone?()
+ *   guided?        false or absent = the arrival and departure steps exactly as before. true adds the skip control and the location line (StampPanel).
+ *   onStateChange? ({ arrival, departure }) => void, each { at, photo, location } (the same value StampPanel takes). Fires when it changes.
+ */
+export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone, guided = false, onStateChange }) {
   const { loading: accessLoading, access } = useOverseerAccess();
   const gate = submitGate({ isPractice, access: accessLoading ? null : access });
   const auth = useAuth();
@@ -53,16 +58,13 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [loadError, setLoadError] = useState("");
   const [date, setDate] = useState(() => restored?.date || todayLA());
   const [wt, setWt] = useState(null);
-  const [answers, setAnswers] = useState(() => restored?.answers || {});
   const [hasSaved, setHasSaved] = useState(() => !!restored?.wtId);
   const [open, setOpen] = useState({});
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [arrivalPhoto, setArrivalPhoto] = useState(() => restored?.arrivalPhoto || []);
-  const [departurePhoto, setDeparturePhoto] = useState(() => restored?.departurePhoto || []);
+  const [stamps, setStamps] = useState(emptyStamps);
   const [result, setResult] = useState(null);
-  const [saveState, setSaveState] = useState("");
   // Over-time reason (departure step). visitInfo = visit_get's last answer; reasonForced = the database refused a check-out as over time.
   const [visitInfo, setVisitInfo] = useState(null);
   const [overReason, setOverReason] = useState({ code: "", text: "" });
@@ -70,10 +72,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // false until the first visit_get has answered (or timed out), so Record departure cannot be tapped before the panel decision is known.
   const [visitChecked, setVisitChecked] = useState(false);
   const [savedLocallyAt, setSavedLocallyAt] = useState(null);
-  const timer = useRef(null);
-  const dirty = useRef({});
   const submitting = useRef(false);
-  const answersRef = useRef(restored?.answers || {});
   const draftIdRef = useRef(found?.id || null);
   const draftRef = useRef(restored || null);
   const wtIdRef = useRef(null);
@@ -86,6 +85,16 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     saveDraft(storage(), draftIdRef.current, next);
     setSavedLocallyAt(next.savedAt);
   }, []);
+
+  // The answers and the save queue (the hook has no screen of its own). The draft stays THIS form's record (one per person + home + week, with
+  // the request key, the walkthrough id and the stamp photos in it), so the hook is given the restored answers and a callback instead of its own key.
+  const {
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
+  } = useWalkthroughAnswers({
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers,
+    initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
+    texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
+  });
 
   useEffect(() => {
     let live = true;
@@ -101,31 +110,10 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
 
-  const flush = useCallback(async (id) => {
-    const patch = answersToArray(dirty.current);
-    if (!id || !patch.length) return true;
-    setSaveState("Saving...");
-    const r = await saveAnswers(id, patch);
-    if (r?.ok) { dirty.current = {}; setSaveState("Sent"); return true; }
-    setSaveState(NOT_SENT_YET);
-    return false;
-  }, []);
-
-  function change(itemId, patch) {
-    const next = mergeAnswer(answersRef.current, itemId, patch);
-    answersRef.current = next;
-    setAnswers(next);
-    persist({ answers: next });
-    dirty.current = mergeAnswer(dirty.current, itemId, patch);
-    if (timer.current) clearTimeout(timer.current);
-    const id = wt?.id;
-    timer.current = setTimeout(() => flush(id), SAVE_DELAY_MS);
-  }
-  useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
   // Signal back: send whatever is still waiting.
   useEffect(() => {
-    const onOnline = () => { if (wtIdRef.current && Object.keys(dirty.current).length) flush(wtIdRef.current); };
+    const onOnline = () => { if (wtIdRef.current) flush(wtIdRef.current); }; // flush does nothing when nothing is waiting
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
   }, [flush]);
@@ -147,8 +135,6 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   }, [step, wt?.id, wt?.departure_at, isPractice]);
   const needsReason = !isPractice && !wt?.departure_at && (reasonForced || reasonNeeded(visitInfo, { isPractice }));
 
-  function setArrival(p) { setArrivalPhoto(p); persist({ arrivalPhoto: p }); }
-  function setDeparture(p) { setDeparturePhoto(p); persist({ departurePhoto: p }); }
 
   async function start() {
     setBusy(true); setError("");
@@ -165,14 +151,22 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       setResult({ ok: true, already_submitted: true }); setStep("done");
       return;
     }
-    if (w.status === "cancelled") {
+    // Forget the saved draft completely (storage, answers, stamps, over-time reason). Used when the draft cannot belong to this walkthrough.
+    const forgetDraft = () => {
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
       draftIdRef.current = null; draftRef.current = null;
-      answersRef.current = {}; setAnswers({}); setArrivalPhoto([]); setDeparturePhoto([]); setSavedLocallyAt(null);
+      resetAnswers(); setStamps(emptyStamps()); setSavedLocallyAt(null);
+      setVisitInfo(null); setOverReason({ code: "", text: "" }); setReasonForced(false); setVisitChecked(false);
+    };
+    if (w.status === "cancelled") {
+      forgetDraft();
       setClientKey(newClientKey()); setHasSaved(false);
       setError("That walkthrough was cancelled. Press Start to begin a new one.");
       return;
     }
+    // The server returned a DIFFERENT walkthrough from the one this draft was saved under (and it was not cancelled): the draft's answers are
+    // not this walkthrough's. Clear it rather than relabel it with the new id, or its old answer would be sent when the screen is reopened.
+    if (restored?.wtId && restored.wtId !== w.id) forgetDraft();
     if (!draftIdRef.current) {
       draftIdRef.current = walkthroughDraftId({ userId, facilityId, isPractice, weekStart: weekStartOf(date) });
     }
@@ -180,11 +174,12 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     persist({ date, clientKey, wtId: w.id, facilityId: isPractice ? null : facilityId, isPractice: !!isPractice });
     setWt(w);
     setStep(resumeStep(w));
-    // Answers that came back from this phone may never have reached the server: send them all again (the save is an upsert).
-    const restoredAnswers = answersToArray(answersRef.current);
-    if (restoredAnswers.length) {
-      dirty.current = { ...answersRef.current };
-      flush(w.id);
+    // Answers that came back from this phone may never have reached the server: the hook queued them all as unsent when the screen opened,
+    // so send them now (the save is an upsert). flush does nothing when nothing is waiting.
+    if (restored?.answers) flush(w.id);
+    // Resuming a stamped walkthrough (guided only): how each stamp was made, and where the phone was, come from the database, not from null.
+    if (guided && (w.arrival_at || w.departure_at)) {
+      loadStampState(w.id).then((st) => { if (st?.ok && st.sides) setStamps((prev) => fillStampSides(prev, st.sides)); }).catch(() => {});
     }
   }
 
@@ -195,40 +190,40 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     resumed.current = true;
     start();
   }, []);
-  async function arrive() {
-    setBusy(true); setError("");
-    const r = await stampArrival(wt.id, arrivalPhoto[0]);
-    setBusy(false);
-    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-    setWt((w) => ({ ...w, arrival_at: r.arrival_at }));
-    persist({ arrivalPhoto });
+  // Arrival and departure stamps live in StampPanel. `at` stays mirrored on `wt` because the header line and the step jumps read it from there.
+  const stampValue = useMemo(() => ({
+    arrival: { ...stamps.arrival, at: wt?.arrival_at ?? stamps.arrival.at },
+    departure: { ...stamps.departure, at: wt?.departure_at ?? stamps.departure.at },
+  }), [stamps, wt?.arrival_at, wt?.departure_at]);
+  function onStampChange(kind, next) {
+    setStamps((prev) => ({ ...prev, [kind]: next[kind] }));
+    if (next[kind]?.at) setWt((w) => (w ? { ...w, [`${kind}_at`]: next[kind].at } : w));
   }
-  async function depart() {
-    setBusy(true); setError("");
-    if (!(await flush(wt.id)) ) { setBusy(false); setError("Your answers could not be saved yet. Check your signal and try again."); return; }
+  // Over-time reason: if the visit is over its time the reason is stored on the visit BEFORE the departure is stamped (the database refuses
+  // a check-out that is over with no reason). Runs inside StampPanel's beforeStamp, after the answers are saved.
+  const beforeDepart = async () => {
+    if (!(await flush(wt.id))) return "Your answers could not be saved yet. Check your signal and try again.";
     if (needsReason) {
       const s = await visitSetOverReason(wt.id, overReason.code, trimReason(overReason.text));
       // already_checked_out = an earlier tap stamped the departure but its reply never arrived: go on to the (idempotent) stamp.
       // Every other answer stops here.
-      if (!s?.ok && !isAlreadyCheckedOut(s)) { setBusy(false); setError(s?.error || NOT_AVAILABLE); return; }
+      if (!s?.ok && !isAlreadyCheckedOut(s)) return s?.error || NOT_AVAILABLE;
     }
-    const r = await stampDeparture(wt.id, departurePhoto[0]);
-    if (!r?.ok) {
-      const message = r?.error || NOT_AVAILABLE;
-      if (isOverTimeRefusal(message)) {
-        // The database says this check-out is over time and has no reason: read it again and show the panel.
-        setReasonForced(true);
-        const again = await visitGet(wt.id);
-        setVisitInfo(again);
-        setOverReason((cur) => (cur.code ? cur : initialReason(again)));
-      }
-      setBusy(false); setError(message);
-      return;
+    return null;
+  };
+  // A stamp error. If it is the database's over-time refusal, read the visit again and show the panel.
+  async function onStampError(message) {
+    setError(message || "");
+    if (isOverTimeRefusal(message)) {
+      setReasonForced(true);
+      const again = await visitGet(wt.id);
+      setVisitInfo(again);
+      setOverReason((cur) => (cur.code ? cur : initialReason(again)));
     }
-    setBusy(false);
-    setWt((w) => ({ ...w, departure_at: r.departure_at }));
-    persist({ departurePhoto });
   }
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+  useEffect(() => { if (onStateChangeRef.current) onStateChangeRef.current(stampValue); }, [stampValue]);
   async function submit() {
     if (submitting.current || gate.locked) return;
     submitting.current = true;
@@ -244,13 +239,14 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
 
   /** Phone bar: keep the draft on this phone now and send any waiting answers. */
   function saveDraftNow() {
-    persist({ answers: answersRef.current });
+    persist({ answers });
     if (wt?.id) flush(wt.id);
   }
   /** Phone bar: Submit sends from Review; before that it takes the person to the next step Submit needs. */
   function submitFromBar() {
     if (!wt) return;
     if (step === "review") { submit(); return; }
+    commitPendingNames(); // settle names still being typed on the person rows
     setStep(wt.departure_at ? "review" : "departure");
   }
   const showBar = isMobile && !!wt && (step === "items" || step === "departure" || step === "review");
@@ -268,7 +264,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="flex items-center gap-2 text-green-700 font-semibold"><CheckCircle2 className="h-5 w-5" /> Walkthrough submitted</div>
         <p className="text-sm">{submitSummary(result)}</p>
         {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was sent to anyone.</p>}
-        {onDone && <Button onClick={onDone}>Back to Today</Button>}
+        {onDone && <Button onClick={onDone} className="h-12 text-base">Back to Today</Button>}
       </div>
     );
   }
@@ -285,7 +281,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       {step === "start" && hasSaved && (
         <div className="space-y-3">
           <p className="text-sm">{busy ? "Opening your saved walkthrough..." : "You have a walkthrough saved on this phone."}</p>
-          <Button onClick={start} disabled={busy}>{busy ? "Opening..." : "Continue saved walkthrough"}</Button>
+          <Button onClick={start} disabled={busy} className="h-12 text-base">{busy ? "Opening..." : "Continue saved walkthrough"}</Button>
         </div>
       )}
 
@@ -294,7 +290,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <label className="text-sm font-medium block">Walkthrough date</label>
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="max-w-[12rem]" />
           <p className="text-xs text-muted-foreground">Today is {todayLA()}. Times are recorded by the system, not by your phone.</p>
-          <Button onClick={start} disabled={busy || !date}>{busy ? "Starting..." : "Start"}</Button>
+          <Button onClick={start} disabled={busy || !date} className="h-12 text-base">{busy ? "Starting..." : "Start"}</Button>
         </div>
       )}
 
@@ -302,15 +298,10 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="space-y-3">
           <h3 className="font-semibold">Arrival photo</h3>
           <p className="text-sm">Take a photo at the front of the home when you arrive.</p>
-          <PhotoCapture walkthroughId={wt.id} paths={arrivalPhoto} onChange={setArrival} multiple={false} label="Take arrival photo" disabled={!!wt.arrival_at} />
-          {wt.arrival_at ? (
-            <>
-              <p className="text-sm text-green-700">Arrival recorded: {fmtTime(wt.arrival_at)}</p>
-              <Button onClick={() => setStep("items")}>Continue</Button>
-            </>
-          ) : (
-            <Button onClick={arrive} disabled={busy || !arrivalPhoto.length}>{busy ? "Saving..." : "Record arrival"}</Button>
-          )}
+          <StampPanel kind="arrival" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
+            onChange={(next) => onStampChange("arrival", next)} onError={setError}
+            initialPaths={draftRef.current?.arrivalPhoto} onPathsChange={(p) => persist({ arrivalPhoto: p })} />
+          {wt.arrival_at && <Button onClick={() => setStep("items")} className="h-12 text-base">Continue</Button>}
         </div>
       )}
 
@@ -327,7 +318,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
                 </button>
                 {isOpen && (
                   <div className="p-3 pt-0 space-y-3">
-                    {s.items.map((it) => (
+                    {s.items.map((it) => it.per_resident ? (
+                      <WalkthroughItemRow
+                        key={it.id}
+                        item={it}
+                        rows={visibleRows(answers, it.id)}
+                        walkthroughId={wt.id}
+                        onChangeRow={changeRowAnswer}
+                        onChangeName={changeName}
+                        onCommitName={commitRowName}
+                        onAddRow={() => addRow(it.id)}
+                        onRemoveRow={removeRowAt}
+                      />
+                    ) : (
                       <WalkthroughItemRow key={it.id} item={it} answer={answers[it.id]} walkthroughId={wt.id} onChange={(patch) => change(it.id, patch)} />
                     ))}
                   </div>
@@ -335,10 +338,11 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
               </div>
             );
           })}
+          {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
           <p className="text-xs text-muted-foreground">{saveState}</p>
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          <Button onClick={() => setStep("departure")} disabled={!!blocker}>Continue to departure</Button>
+          <Button onClick={() => { commitPendingNames(); setStep("departure"); }} disabled={!!blocker}>Continue to departure</Button>
         </div>
       )}
 
@@ -346,20 +350,14 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="space-y-3">
           <h3 className="font-semibold">Departure photo</h3>
           <p className="text-sm">Take a photo as you leave.</p>
-          <PhotoCapture walkthroughId={wt.id} paths={departurePhoto} onChange={setDeparture} multiple={false} label="Take departure photo" disabled={!!wt.departure_at} />
-          {wt.departure_at ? (
-            <>
-              <p className="text-sm text-green-700">Departure recorded: {fmtTime(wt.departure_at)}</p>
-              <Button onClick={() => setStep("review")}>Review</Button>
-            </>
-          ) : (
-            <>
-              {needsReason && <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} />}
-              <Button onClick={depart} disabled={busy || !departurePhoto.length || (!isPractice && !visitChecked) || (needsReason && !reasonComplete(overReason))}>{busy ? "Saving..." : "Record departure"}</Button>
-              {!isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
-            </>
-          )}
-          <Button variant="ghost" onClick={() => setStep("items")}>Back to items</Button>
+          <StampPanel kind="departure" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
+            onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={onStampError}
+            blockRecord={!wt.departure_at && (needsReason ? !reasonComplete(overReason) : false) || (!isPractice && !wt.departure_at && !visitChecked)}
+            beforeRecord={!wt.departure_at && needsReason ? <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} /> : null}
+            initialPaths={draftRef.current?.departurePhoto} onPathsChange={(p) => persist({ departurePhoto: p })} />
+          {!wt.departure_at && !isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
+          {wt.departure_at && <Button onClick={() => setStep("review")} className="h-12 text-base">Review</Button>}
+          <Button variant="ghost" onClick={() => setStep("items")} className="h-12 text-base">Back to items</Button>
         </div>
       )}
 
@@ -376,8 +374,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           </ul>
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
-            <Button className="max-md:hidden" onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
+            <Button variant="outline" onClick={() => setStep("items")} disabled={busy} className="h-12 text-base">Back to items</Button>
+            <Button className="max-md:hidden h-12 text-base" onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
           </div>
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
         </div>
