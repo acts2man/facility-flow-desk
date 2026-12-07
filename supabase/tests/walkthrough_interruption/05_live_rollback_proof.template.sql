@@ -264,7 +264,7 @@ begin
   r := pg_temp.qry(me, format('select public.visit_interrupt(%L, ''pause'', ''other'', %L, null, %L)::text', w, 'A different second pause while one is open.', 'no photo available'), false);
   perform pg_temp.rec('E16', 'a second, different pause while one is open is refused', pg_temp.jv(r, 'ok') = 'false', r);
   r := pg_temp.qry(me, format('select public.visit_step_mark(%L, 1, ''start'')::text', w), false);
-  perform pg_temp.rec('E17', 'while paused: a step cannot be marked (ok false, code interrupted)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted', r);
+  perform pg_temp.rec('E17', 'while paused: a step cannot be marked (ok false, code interrupted, sentence "Your walkthrough is paused. Resume it first.")', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted' and pg_temp.jv(r, 'error') = 'Your walkthrough is paused. Resume it first.', r);
   r := pg_temp.att(me, format('select public.walkthrough_save_answers(%L, %L::jsonb)', w, '[]'));
   perform pg_temp.rec('E17b', 'while paused: saving answers is refused or saves nothing (no answer row written)', not exists (select 1 from public.walkthrough_answer where walkthrough_id = w), r, 'INFO');
   begin
@@ -366,7 +366,7 @@ begin
   r := pg_temp.qry(me, format('select public.visit_interrupt(%L, ''stop'', ''other'', %L, null, %L)::text', w3, 'A second, different stop on the same walkthrough.', 'no photo available'), false);
   perform pg_temp.rec('G17', 'only ONE stop per walkthrough: a second, different stop is refused', pg_temp.jv(r, 'ok') = 'false', r);
   r := pg_temp.qry(me, format('select public.visit_step_mark(%L, 1, ''start'')::text', w3), false);
-  perform pg_temp.rec('G18', 'while stopped: a step cannot be marked (ok false, code interrupted)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted', r);
+  perform pg_temp.rec('G18', 'while stopped: a step cannot be marked (ok false, code interrupted, sentence "You stopped this visit. Finish it from your make-up task.", no word Resume)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted' and pg_temp.jv(r, 'error') = 'You stopped this visit. Finish it from your make-up task.' and pg_temp.jv(r, 'error') not ilike '%resume%', r);
   -- resume and close by submit (best effort on live data: a real walkthrough may need every item answered), then the cancel path
   r := pg_temp.qry(me, format('select public.visit_resume(%L, null, %L)::text', w3, 'I am back at the home now.'));
   perform pg_temp.rec('G19', 'resume after the stop works and leaves the make-up task pending', pg_temp.jv(r, 'ok') = 'true' and (select status from public.task where id = tk) = 'pending', r);

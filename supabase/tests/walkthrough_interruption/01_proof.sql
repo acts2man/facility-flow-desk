@@ -579,8 +579,12 @@ begin
     perform proof_t.ok('6 ' || k || ' (setup) interrupted', (r->>'ok')::boolean, r::text);
     r := proof_t.c(format('select public.visit_step_mark(%L, 1, ''end'')', w));
     perform proof_t.ok('6 ' || k || ': ending a step is refused (interrupted)', (r->>'ok')::boolean is false and r->>'code' = 'interrupted', r::text);
+    perform proof_t.ok('6 ' || k || ': the refusal sentence fits the kind (pause: "Resume it first"; stop: "You stopped this visit. Finish it from your make-up task.", never "Resume")',
+      case when k = 'stop' then r->>'error' = 'You stopped this visit. Finish it from your make-up task.' and r->>'error' not ilike '%resume%'
+           else r->>'error' = 'Your walkthrough is paused. Resume it first.' end, r::text);
     r := proof_t.c(format('select public.visit_step_mark(%L, 2, ''start'')', w));
     perform proof_t.ok('6 ' || k || ': starting a step is refused (interrupted)', (r->>'ok')::boolean is false and r->>'code' = 'interrupted', r::text);
+    perform proof_t.ok('6 ' || k || ': starting a step: same sentence rule', case when k = 'stop' then r->>'error' = 'You stopped this visit. Finish it from your make-up task.' else r->>'error' = 'Your walkthrough is paused. Resume it first.' end, r::text);
     perform proof_t.ok('6 ' || k || ': ...and no step row was written', (select count(*) from public.walkthrough_visit_step where visit_id = proof_t.vid(w)) = 1);
     perform proof_t.raises('6 ' || k || ': saving an answer is refused (55000, hint visit_interrupted)', format('select public.walkthrough_save_answers(%L, %L::jsonb)', w, jsonb_build_array(jsonb_build_object('item_id', s, 'status', 'met'))::text), '55000', 'visit_interrupted');
     perform proof_t.raises('6 ' || k || ': a direct answer write is refused too (trigger)', format('insert into public.walkthrough_answer (walkthrough_id, item_id, status) values (%L, %L, ''met'')', w, s), '55000', 'visit_interrupted', null, 'postgres');

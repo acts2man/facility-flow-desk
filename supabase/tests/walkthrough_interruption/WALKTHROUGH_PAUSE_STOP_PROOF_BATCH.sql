@@ -1314,7 +1314,11 @@ begin
     return jsonb_build_object('ok', false, 'code', 'no_visit', 'error', 'This visit has not started. Record your arrival first.');
   end if;
   if public.walkthrough_interruption__blocks(w.id) then
-    return jsonb_build_object('ok', false, 'code', 'interrupted', 'error', 'Your walkthrough is paused. Resume it first.');
+    -- one code for both (the screen branches on it); the sentence differs: a stop is finished from the make-up task, a pause is resumed
+    return jsonb_build_object('ok', false, 'code', 'interrupted', 'error',
+      case when exists (select 1 from public.walkthrough_visit_interruption i where i.walkthrough_id = w.id and i.ended_at is null and i.kind = 'stop')
+           then 'You stopped this visit. Finish it from your make-up task.'
+           else 'Your walkthrough is paused. Resume it first.' end);
   end if;
   if p_action = 'start' then
     insert into public.walkthrough_visit_step (visit_id, step_no, started_at, client_started_at, started_synced_late)
@@ -1782,9 +1786,9 @@ $rb$);
   ---------------------------------------------------------------------------------------------------------------------------------
   select body into v_mig1 from _lit where k = 'm1'; select body into v_mig2 from _lit where k = 'mig'; select body into v_rb from _lit where k = 'rb';
   perform pg_temp.rec('A1', 'PR #1422 migration text pasted here == the file on that PR head (md5 c6398450d8592cd5ae8fecc6706a9c93, 51998 bytes)', md5(v_mig1) = 'c6398450d8592cd5ae8fecc6706a9c93' and octet_length(v_mig1) = 51998, md5(v_mig1) || ' ' || octet_length(v_mig1));
-  perform pg_temp.rec('A2', 'this PR''s migration text pasted here == the file in the PR (md5 b45bdb1340b71fb674a65cdd31e6bc9f, 44839 bytes)', md5(v_mig2) = 'b45bdb1340b71fb674a65cdd31e6bc9f' and octet_length(v_mig2) = 44839, md5(v_mig2) || ' ' || octet_length(v_mig2));
+  perform pg_temp.rec('A2', 'this PR''s migration text pasted here == the file in the PR (md5 5dc253d9bc56df1ee133a486379b20b3, 45224 bytes)', md5(v_mig2) = '5dc253d9bc56df1ee133a486379b20b3' and octet_length(v_mig2) = 45224, md5(v_mig2) || ' ' || octet_length(v_mig2));
   perform pg_temp.rec('A3', 'rollback text pasted here == the file in the PR (md5 506d75d076ebd79452af0895116f5368, 10628 bytes)', md5(v_rb) = '506d75d076ebd79452af0895116f5368' and octet_length(v_rb) = 10628, md5(v_rb) || ' ' || octet_length(v_rb));
-  if md5(v_mig1) <> 'c6398450d8592cd5ae8fecc6706a9c93' or md5(v_mig2) <> 'b45bdb1340b71fb674a65cdd31e6bc9f' or md5(v_rb) <> '506d75d076ebd79452af0895116f5368' then
+  if md5(v_mig1) <> 'c6398450d8592cd5ae8fecc6706a9c93' or md5(v_mig2) <> '5dc253d9bc56df1ee133a486379b20b3' or md5(v_rb) <> '506d75d076ebd79452af0895116f5368' then
     raise exception 'ABORT: pasted text differs from the PR files (m1 %, mig %, rb %). Nothing was run.', md5(v_mig1), md5(v_mig2), md5(v_rb);
   end if;
   v_mig1 := regexp_replace(v_mig1, '^\s*(begin|commit);[ \t]*$', '', 'gim');
@@ -1902,7 +1906,7 @@ $rb$);
   r := pg_temp.qry(me, format('select public.visit_interrupt(%L, ''pause'', ''other'', %L, null, %L)::text', w, 'A different second pause while one is open.', 'no photo available'), false);
   perform pg_temp.rec('E16', 'a second, different pause while one is open is refused', pg_temp.jv(r, 'ok') = 'false', r);
   r := pg_temp.qry(me, format('select public.visit_step_mark(%L, 1, ''start'')::text', w), false);
-  perform pg_temp.rec('E17', 'while paused: a step cannot be marked (ok false, code interrupted)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted', r);
+  perform pg_temp.rec('E17', 'while paused: a step cannot be marked (ok false, code interrupted, sentence "Your walkthrough is paused. Resume it first.")', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted' and pg_temp.jv(r, 'error') = 'Your walkthrough is paused. Resume it first.', r);
   r := pg_temp.att(me, format('select public.walkthrough_save_answers(%L, %L::jsonb)', w, '[]'));
   perform pg_temp.rec('E17b', 'while paused: saving answers is refused or saves nothing (no answer row written)', not exists (select 1 from public.walkthrough_answer where walkthrough_id = w), r, 'INFO');
   begin
@@ -2004,7 +2008,7 @@ $rb$);
   r := pg_temp.qry(me, format('select public.visit_interrupt(%L, ''stop'', ''other'', %L, null, %L)::text', w3, 'A second, different stop on the same walkthrough.', 'no photo available'), false);
   perform pg_temp.rec('G17', 'only ONE stop per walkthrough: a second, different stop is refused', pg_temp.jv(r, 'ok') = 'false', r);
   r := pg_temp.qry(me, format('select public.visit_step_mark(%L, 1, ''start'')::text', w3), false);
-  perform pg_temp.rec('G18', 'while stopped: a step cannot be marked (ok false, code interrupted)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted', r);
+  perform pg_temp.rec('G18', 'while stopped: a step cannot be marked (ok false, code interrupted, sentence "You stopped this visit. Finish it from your make-up task.", no word Resume)', pg_temp.jv(r, 'ok') = 'false' and pg_temp.jv(r, 'code') = 'interrupted' and pg_temp.jv(r, 'error') = 'You stopped this visit. Finish it from your make-up task.' and pg_temp.jv(r, 'error') not ilike '%resume%', r);
   -- resume and close by submit (best effort on live data: a real walkthrough may need every item answered), then the cancel path
   r := pg_temp.qry(me, format('select public.visit_resume(%L, null, %L)::text', w3, 'I am back at the home now.'));
   perform pg_temp.rec('G19', 'resume after the stop works and leaves the make-up task pending', pg_temp.jv(r, 'ok') = 'true' and (select status from public.task where id = tk) = 'pending', r);

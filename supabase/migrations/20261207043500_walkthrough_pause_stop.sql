@@ -306,7 +306,11 @@ begin
     return jsonb_build_object('ok', false, 'code', 'no_visit', 'error', 'This visit has not started. Record your arrival first.');
   end if;
   if public.walkthrough_interruption__blocks(w.id) then
-    return jsonb_build_object('ok', false, 'code', 'interrupted', 'error', 'Your walkthrough is paused. Resume it first.');
+    -- one code for both (the screen branches on it); the sentence differs: a stop is finished from the make-up task, a pause is resumed
+    return jsonb_build_object('ok', false, 'code', 'interrupted', 'error',
+      case when exists (select 1 from public.walkthrough_visit_interruption i where i.walkthrough_id = w.id and i.ended_at is null and i.kind = 'stop')
+           then 'You stopped this visit. Finish it from your make-up task.'
+           else 'Your walkthrough is paused. Resume it first.' end);
   end if;
   if p_action = 'start' then
     insert into public.walkthrough_visit_step (visit_id, step_no, started_at, client_started_at, started_synced_late)

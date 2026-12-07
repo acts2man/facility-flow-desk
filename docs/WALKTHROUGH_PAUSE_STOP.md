@@ -55,7 +55,7 @@ the CURRENT sitting (the arrival, or the resume of the stop).
 |---|---|
 | `walkthrough_visit__json` | time comes from `walkthrough_visit__time`; adds `wall_microseconds`, `excused_pause_microseconds`, `stopped_microseconds`, `pause_allowance_left_microseconds`, `interruption`, `stop_used`; `no_checkout` is judged against the current sitting and is false while an interruption is open. |
 | `walkthrough_visit__on_departure` | refuses (55000, hint `visit_interrupted`) while a pause/stop is open; elapsed = active time; late check-out judged against the sitting start; the over-time reason goes through the shared helper (message now says "...You are over your allowed time."); stores the three new time columns. |
-| `visit_step_mark` | returns `{ok:false, code:'interrupted'}` while a pause/stop is open. |
+| `visit_step_mark` | returns `{ok:false, code:'interrupted'}` while a pause/stop is open. One code for both (the screen branches on it); the sentence differs: pause = "Your walkthrough is paused. Resume it first."; stop = "You stopped this visit. Finish it from your make-up task." |
 | `visit_set_over_reason` | uses the shared helper and trims the text. **Behaviour change when the switch is turned on: a reason TEXT is now required for every reason code (20 to 500 characters), not only for "other".** |
 
 Their grants are restated (revoke PUBLIC/anon, grant authenticated; `walkthrough_visit__json` has no client grant) so the definer-grant lint passes.
@@ -104,5 +104,5 @@ the ledger max right before merging (section 0A rule 3).
 
 ## Not built / open
 
-- Screens (separate PR). No e-mail is sent. The message for a step refused during a STOP says "paused" (one wording for both).
+- Screens (separate PR). No e-mail is sent. **Only the step refusal has a stop-specific sentence.** While a STOP is open, three other refusals still use pause wording and say "Resume": saving an answer (trigger, "Your walkthrough is paused. Resume it before you answer."), checking out ("Resume your walkthrough before you check out."), and a second interruption ("Your walkthrough is stopped. Resume it first."). Not changed; owner decision.
 - An overseer with `exclude_from_task_assignment` (the test login) still gets the make-up task: the flag only removes people from RECEIVING alerts.
