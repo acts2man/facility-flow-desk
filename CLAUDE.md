@@ -548,6 +548,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Reminder sweep:** no separate change ships here. The skip for this approval task type goes into the **v54 hand-deploy** of `task-reminder-sweep` (hand-deployed, not in `config.toml`). Order against #1424 (overseer task delete, `20261207011500`) and the column-by-column overlap are in the doc.
 > - **Open:** an overseer can still INSERT a task for herself with any date; after Operations moves a task she created to a colleague she can still edit its date; she can delete her own approval task until #1424 is live; `task_event` INSERT is still open; no e-mail is sent; the deployed `task-reminder-sweep` interaction was not run; `pastDueTimesheetTasks.test.js` and `overseerMoneyLock.test.js` pin "newest migration" and fail at the PR head.
 
+### Walkthrough visit: pause and stop (database part)
+
+> **Added 2026-12-07 (draft; pending owner approval; not live until merged; stacked on PR #1422, it can only merge after it).** Migration `20261207043500_walkthrough_pause_stop.sql`, rollback `supabase/rollbacks/20261207043500_rollback_walkthrough_pause_stop.sql`, doc [`docs/WALKTHROUGH_PAUSE_STOP.md`](docs/WALKTHROUGH_PAUSE_STOP.md), proofs `bash scripts/verify-walkthrough-interruption-sql.sh` (throwaway Postgres, real roles), `bash scripts/verify-walkthrough-interruption-mutations.sh` (70 mutations) and `supabase/tests/walkthrough_interruption/assemble_proof.sh` (the one rolled-back live batch; built, not run).
+>
+> - **`page_open.visit_guide` stays `"false"`.** `visit_interrupt` / `visit_resume` refuse while it is false and the migration never writes `overseer_rule`. No screens in this PR.
+> - Owner only (the walkthrough's own overseer, real `auth.uid()`); table `walkthrough_visit_interruption` is RLS-on with no policy and no grant. Excused pause is capped at **60 minutes per visit** (the rest counts as active time); a stop is taken out in full; one stop per walkthrough. The reason rule (code + 20-500 trimmed characters + junk check) is ONE helper, also used by `visit_set_over_reason` and the check-out trigger: **when the switch is turned on, a reason text is required for every code, not only "other".**
+> - A stop creates a `walkthrough_makeup` task (own guard, closes by itself on submit and on admin cancel) and alerts exactly the people `task_extension_approvers()` (PR #1422) returns: Team Lead(s), Home Director, operations holder. No reason text in any alert. Touches no billing table.
+
 ### Weekly Birthday Report
 
 > **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
