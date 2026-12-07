@@ -151,3 +151,54 @@ describe("Bank import never sweeps the whole queue", () => {
     expect(src).toMatch(/applyVendorRulesChunked\(importedIds\)/);
   });
 });
+
+describe("payee auto-match failures are reported by their real reason", () => {
+  // Shape measured on live 2026-10-31: Love and Serenity (LLC-0008), 188
+  // eligible rows, run_payee_auto_match(ids, false) inside a forced rollback —
+  // 41 confident, 0 committed, 41 partial_failures, all
+  // intercompany_vendor_blocked (38 name_fuzzy + 3 ach_tail).
+  const measured = [
+    ...Array.from({ length: 38 }, (_, i) => ({ stage: "name_fuzzy", transaction_id: `n${i}`, error: "intercompany_vendor_blocked" })),
+    ...Array.from({ length: 3 }, (_, i) => ({ stage: "ach_tail", transaction_id: `t${i}`, error: "intercompany_vendor_blocked" })),
+  ];
+
+  it("labels the 41 Love and Serenity rows as intercompany blocks, not 'already matched'", () => {
+    expect(lib.summarizePayeeFailures(measured)).toEqual([
+      { code: "intercompany_vendor_blocked", label: "blocked: intercompany vendor", count: 41 },
+    ]);
+    const line = lib.describePayeeFailures(measured);
+    expect(line).toBe("41 matches could not be applied: 41 blocked: intercompany vendor.");
+    expect(line).not.toMatch(/already matched/);
+  });
+
+  it("counts mixed reasons separately, largest first, and never hides an unknown code", () => {
+    const groups = lib.summarizePayeeFailures([
+      { error: "transaction_already_matched_or_missing" },
+      { error: "intercompany_vendor_blocked" },
+      { error: "intercompany_vendor_blocked" },
+      { error: "register_entry_raced" },
+      { error: "some_new_code" },
+      {},
+    ]);
+    expect(groups.map((g) => [g.label, g.count])).toEqual([
+      ["blocked: intercompany vendor", 2],
+      ["already matched elsewhere", 1],
+      ["check-register entry already matched", 1],
+      ["failed: no reason given", 1],
+      ["failed: some_new_code", 1],
+    ]);
+    expect(lib.payeeFailureLabel("disbursement_entry_raced")).toBe("caregiver payout already matched");
+  });
+
+  it("says nothing when there are no failures", () => {
+    expect(lib.summarizePayeeFailures([])).toEqual([]);
+    expect(lib.describePayeeFailures(undefined)).toBe("");
+  });
+
+  it("the re-run card reads the error code instead of a fixed 'already matched elsewhere'", () => {
+    const card = fs.readFileSync(path.resolve(__dirname, "../../components/finance/PayeeAutoMatchRerunCard.jsx"), "utf8");
+    expect(card).not.toMatch(/already matched elsewhere/);
+    expect(card).toMatch(/summarizePayeeFailures\(run\.partialFailures\)/);
+    expect(card).toMatch(/describePayeeFailures\(run\.partialFailures\)/);
+  });
+});

@@ -82,7 +82,7 @@ function EditDialog({ policy, onClose, onSaved }) {
               className="block w-full max-w-md rounded-md border border-input bg-background px-3 py-2 text-sm">
               {VISIBILITY_LEVELS.map((v) => <option key={v} value={v}>{VISIBILITY_LABELS[v]}</option>)}
             </select>
-            <p className="text-xs text-muted-foreground mt-1">Choose "Troy and Nina only" for anything about the code, GitHub, Supabase, Netlify, Plaid, access reviews or system incident response.</p>
+            <p className="text-xs text-muted-foreground mt-1">Choose "Restricted" for anything about the code, GitHub, Supabase, Netlify, Plaid, access reviews or system incident response.</p>
           </div>
           <div>
             <Label htmlFor="sp-body">Policy text</Label>

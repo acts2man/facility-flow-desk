@@ -10,6 +10,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { todayLA } from "@/lib/dateLA";
 import { FileText, Image, ExternalLink, Upload } from "lucide-react";
+import { OVERSEER_DOCUMENT_UPLOAD_ENABLED } from "@/lib/overseerDocumentPhase";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -169,7 +170,7 @@ export default function OverseerDocumentsTab({ resident }) {
 
   return (
     <>
-      <OverseerDocumentsView residentDocs={residentDocs} careHomeFiles={careHomeFiles} onUpload={() => setOpen(true)} />
+      <OverseerDocumentsView residentDocs={residentDocs} careHomeFiles={careHomeFiles} onUpload={OVERSEER_DOCUMENT_UPLOAD_ENABLED ? () => setOpen(true) : undefined} />
       <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setForm(EMPTY); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader><DialogTitle>Upload Document</DialogTitle></DialogHeader>

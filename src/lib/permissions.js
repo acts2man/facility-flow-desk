@@ -14,6 +14,7 @@
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
+import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -24,6 +25,9 @@ function flattenChildPaths(group) {
 
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
+  // Administrator Overseer: the same transportation permission the staff PCP & Transportation tab uses (Troy 2026-12-04).
+  // The database limits it to residents in her own homes (overseer_can_access_resident); nothing else is granted here.
+  home_overseer: ["manage_transportation"],
   caregiver: [
     "clock_in_out",
     "view_own_timesheet",
@@ -179,7 +183,9 @@ export const ROLE_NAV_ACCESS = {
   // enforces what she may really read or write.
   // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
   // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
-  home_overseer: ["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"],
+  // The list itself lives in overseerAccess.js (OVERSEER_ROUTE_ALLOW_LIST) so the phone tab bar and Today screen are checked
+  // against the same array. Copied, so nothing that holds ROLE_NAV_ACCESS can change the shared list.
+  home_overseer: [...OVERSEER_ROUTE_ALLOW_LIST],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -265,6 +271,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/daily-operations",
     "/reports",
@@ -553,6 +560,7 @@ const TAB_ACCESS_PATHS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
   ],
@@ -1701,7 +1709,8 @@ export function canEditPCP(functionalRole, platformRole) {
     functionalRole === "home_admin" ||
     functionalRole === "home_director" ||
     functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager"
+    functionalRole === "accounting_manager" ||
+    functionalRole === "home_overseer"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -2305,6 +2314,14 @@ export const ROLE_LABELS = {
   // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
   operations: "Operations",
 };
+
+/** The platform owner's login id (Troy). Same id as OWNER_USER_ID in the edge functions. */
+export const PLATFORM_OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+/** Whether a login id may be offered in a person picker to this viewer. The owner's name is not shown to Administrator Overseers. */
+export function canSeePersonInPicker(viewerRole, personId) {
+  return !(viewerRole === "home_overseer" && personId === PLATFORM_OWNER_USER_ID);
+}
 
 /** My Homes overseer portal: the Administrator Overseer seat. */
 export function canUseOverseerPortal(role) {

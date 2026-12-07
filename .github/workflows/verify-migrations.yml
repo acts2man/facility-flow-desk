@@ -175,6 +175,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-github-sql.sh
 
+      - name: the reporter is told there is a question (reporter-scoped on the real auth.uid(), no argument, anon revoked, question text only, a question merely written is never shown, an answered / resolved / archived ticket stops prompting) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-reporter-open-question-sql.sh
+
       - name: service commitment (record-only migration byte-identical to live, idempotent re-apply, existing rows untouched; gate refuses anon and non-payout roles, allows exec + payout tier, Pacific date) proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-service-commitment-sql.sh

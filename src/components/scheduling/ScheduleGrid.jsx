@@ -92,6 +92,8 @@ export const cellDomId = (facilityId, iso) => `sched-cell-${facilityId}-${iso}`;
 function staffLabel(row, staffById) {
   const s = row.staff_id ? staffById[row.staff_id] : null;
   if (s) return s.name;
+  // View-only overseer rows carry no source_name at all (schedule_assignment_overseer leaves it out): neutral label.
+  if (row.name_hidden) return "Unassigned name";
   if (row.source_name) return row.source_name;
   return "Unassigned";
 }

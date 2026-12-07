@@ -3,7 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { seesAllTasks, canSeeTask, isOwnTask } from "@/lib/taskVisibility";
+import { seesAllTasks, canSeeTask, isOwnTask, isCreatedByMe } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
@@ -48,7 +48,7 @@ import {
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
 import { makeLegalAuthorLabel } from "@/lib/legalCases";
-import { canViewPermitsProjects } from "@/lib/permissions";
+import { canViewPermitsProjects, canSeePersonInPicker } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
@@ -214,6 +214,7 @@ import {
   taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
+import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import {
   CORRECTION_NEEDED_LABEL,
@@ -579,8 +580,8 @@ export default function Tasks() {
   // roles + caregivers). (Pre-migration the exclude column is undefined, so that
   // clause is a no-op until the migration is applied.)
   const assignableUsers = useMemo(
-    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
-    [activeUsers, vis],
+    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u) && canSeePersonInPicker(functionalRole, u.id)),
+    [activeUsers, vis, functionalRole],
   );
   // Who may be NAMED as the approver on a request — the PICKER tier
   // (executive_director + home_director), off the UNFILTERED active list and the
@@ -720,6 +721,11 @@ export default function Tasks() {
       : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
     [tasks, canSeeAllTasks, user?.id, coveredIds],
   );
+  // "Created by me": tasks the effective user assigned (even to someone else).
+  const createdByMeTasks = useMemo(
+    () => tasks.filter((t) => isCreatedByMe(t, user?.id)),
+    [tasks, user?.id],
+  );
   // Per-person performance rollup: an exec sees everyone; a regular staffer sees
   // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
   // assignments so the rollup collapses to that single person.
@@ -777,13 +783,13 @@ export default function Tasks() {
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Possible correction only: screenshots / files picked on the form. They
+      // Any task (not approval requests): photos, video, files / files picked on the form. They
       // are uploaded BEFORE the insert (there is no task id yet, so they go in
       // a fresh folder of the same bucket) and land on the row in the same
       // write, in the same { name, url, uploaded_at, uploaded_by } shape the
       // card "Attach" button uses. A failed upload stops the save, so a report
       // is never filed silently missing a file its author attached.
-      const attachmentFiles = isError && Array.isArray(form.attachment_files) ? form.attachment_files : [];
+      const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
       const attachments = [];
       if (attachmentFiles.length > 0) {
         const folder = crypto.randomUUID();
@@ -2068,6 +2074,8 @@ export default function Tasks() {
 
   const attachMutation = useMutation({
     mutationFn: async ({ task, file }) => {
+      const problem = taskAttachmentProblem(file);
+      if (problem) throw new Error(problem);
       const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
         primary_entity_id: task.id,
       });
@@ -2798,6 +2806,9 @@ export default function Tasks() {
               )}
             </TabsTrigger>
           )}
+          <TabsTrigger value="created" className="gap-1.5">
+            <ListChecks className="w-4 h-4" /> Created by me
+          </TabsTrigger>
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
           </TabsTrigger>
@@ -2958,6 +2969,24 @@ export default function Tasks() {
             />
           </TabsContent>
         )}
+
+        {/* ── Created by me ────────────────────────────────────────────────── */}
+        <TabsContent value="created" className="mt-4">
+          <AllTasksTable
+            tasks={createdByMeTasks}
+            activeUsers={allTasksAssignees}
+            nameFor={nameFor}
+            residentNameFor={residentNameFor}
+            metrics={visibleMetrics}
+            focusTaskId={focusTaskId}
+            daysSinceActivityByTask={daysSinceActivityByTask}
+            reassignRequests={reassignRequests}
+            onOpen={(id) => setDetailTaskId(id)}
+            showSnoozed={showSnoozed}
+            onShowSnoozedChange={setShowSnoozed}
+            mayCloseErrors={mayCloseErrors}
+          />
+        </TabsContent>
 
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
@@ -3951,6 +3980,7 @@ function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy, children })
         <Paperclip className="w-3.5 h-3.5" /> Attach
         <input
           type="file"
+          accept={TASK_ATTACHMENT_ACCEPT}
           className="hidden"
           disabled={busy}
           onChange={(e) => {
@@ -6161,7 +6191,7 @@ function CreateTaskDialog({
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
-        onPaste={isError ? (e) => pickerRef.current?.handlePaste(e) : undefined}
+        onPaste={(e) => pickerRef.current?.handlePaste(e)}
       >
         <DialogHeader>
           <DialogTitle>
@@ -6191,11 +6221,11 @@ function CreateTaskDialog({
           showErrorType={showErrorType}
         />
 
-        {/* Possible correction only: screenshots and files. Drag and drop, the
+        {/* Photos, video and files (all task types except approvals). Drag and drop, the
             Attach button, or paste a screenshot anywhere in this dialog.
             Uploaded on submit (createMutation), same bucket and entry shape
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
-        {isError && (
+        {!isApproval && (
           <div>
             <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <AttachmentPicker
@@ -6203,6 +6233,8 @@ function CreateTaskDialog({
               ref={pickerRef}
               className="mt-1"
               disabled={submitting}
+              accept={TASK_ATTACHMENT_ACCEPT}
+              validate={taskAttachmentProblem}
               onReject={(message) => toast({ title: "File skipped", description: message, variant: "destructive" })}
             />
           </div>
@@ -6212,7 +6244,7 @@ function CreateTaskDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             disabled={!canSubmit}
-            onClick={() => onSubmit({ ...form, attachment_files: isError ? pickerRef.current?.getFiles() || [] : [] })}
+            onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
           >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"

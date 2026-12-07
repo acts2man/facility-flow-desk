@@ -1,0 +1,94 @@
+Rolled-back dry run of 20261204011000_overseer_schedule_read.sql on live, 2026-12-03 (assembled by assemble_proof.sh).
+Seats: test overseer 9951dc70... (home 16 only), accounting_manager, executive_director 7c46209b..., the one active home_admin.
+The block ended in RAISE EXCEPTION 'DRY RUN, ROLLED BACK ON PURPOSE', so nothing was kept. Output, verbatim:
+
+overseer homes: 1 (ebf47aef-5504-4508-885a-2b23a82b0018)  |  table rows as owner: her homes=500, all=19553
+BEFORE overseer   TABLE schedule_assignment       her_homes=0 other_homes=0
+BEFORE overseer   pay_period                      rows=0
+BEFORE overseer   pay_cycle_setting               rows=0
+BEFORE overseer   staff                           rows=0
+BEFORE overseer   staff_role_assignment           rows=0
+BEFORE overseer   staff_directory                 rows=177
+BEFORE overseer   get_pay_period start= end=
+BEFORE accountant TABLE schedule_assignment       her_homes=0 other_homes=0
+BEFORE accountant pay_period                      rows=0
+BEFORE accountant pay_cycle_setting               rows=0
+BEFORE accountant staff                           rows=0
+BEFORE accountant staff_role_assignment           rows=0
+BEFORE accountant staff_directory                 rows=177
+BEFORE accountant get_pay_period start= end=
+BEFORE executive  TABLE schedule_assignment       her_homes=500 other_homes=19053
+BEFORE executive  pay_period                      rows=62
+BEFORE executive  pay_cycle_setting               rows=1
+BEFORE executive  staff                           rows=177
+BEFORE executive  staff_role_assignment           rows=201
+BEFORE executive  staff_directory                 rows=177
+BEFORE executive  get_pay_period start=2026-11-28 end=2026-12-11
+BEFORE home_admin TABLE schedule_assignment       her_homes=0 other_homes=2945
+BEFORE home_admin pay_period                      rows=0
+BEFORE home_admin pay_cycle_setting               rows=0
+BEFORE home_admin staff                           rows=0
+BEFORE home_admin staff_role_assignment           rows=0
+BEFORE home_admin staff_directory                 rows=177
+BEFORE home_admin get_pay_period start= end=
+--- migration 20261204011000 applied inside this block ---
+view columns: id, facility_id, service_date, slot, staff_id, shift_start, shift_end, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end, status
+function EXECUTE: authenticated=true anon=false
+view privileges for authenticated: select=true insert=false update=false delete=false; anon select=false
+AFTER overseer   TABLE schedule_assignment       her_homes=0 other_homes=0
+AFTER overseer   VIEW  schedule_assignment_overseer her_homes=500 other_homes=0
+AFTER overseer   pay_period                      rows=62
+AFTER overseer   pay_cycle_setting               rows=1
+AFTER overseer   staff                           rows=0
+AFTER overseer   staff_role_assignment           rows=0
+AFTER overseer   staff_directory                 rows=177
+AFTER overseer   get_pay_period start=2026-11-28 end=2026-12-11
+AFTER accountant TABLE schedule_assignment       her_homes=0 other_homes=0
+AFTER accountant VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER accountant pay_period                      rows=0
+AFTER accountant pay_cycle_setting               rows=0
+AFTER accountant staff                           rows=0
+AFTER accountant staff_role_assignment           rows=0
+AFTER accountant staff_directory                 rows=177
+AFTER accountant get_pay_period start= end=
+AFTER executive  TABLE schedule_assignment       her_homes=500 other_homes=19053
+AFTER executive  VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER executive  pay_period                      rows=62
+AFTER executive  pay_cycle_setting               rows=1
+AFTER executive  staff                           rows=177
+AFTER executive  staff_role_assignment           rows=201
+AFTER executive  staff_directory                 rows=177
+AFTER executive  get_pay_period start=2026-11-28 end=2026-12-11
+AFTER home_admin TABLE schedule_assignment       her_homes=0 other_homes=2945
+AFTER home_admin VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER home_admin pay_period                      rows=0
+AFTER home_admin pay_cycle_setting               rows=0
+AFTER home_admin staff                           rows=0
+AFTER home_admin staff_role_assignment           rows=0
+AFTER home_admin staff_directory                 rows=177
+AFTER home_admin get_pay_period start= end=
+COLUMN view.source_name: 42703 (expected 42703)
+COLUMN view.note: 42703 (expected 42703)
+COLUMN view.lead_note: 42703 (expected 42703)
+COLUMN view.absence_reason: 42703 (expected 42703)
+COLUMN view.unavailability_override_reason: 42703 (expected 42703)
+COLUMN view.created_by: 42703 (expected 42703)
+WRITE view insert: 42501 (expected 42501)
+WRITE view update: 42501 (expected 42501)
+WRITE view delete: 42501 (expected 42501)
+WRITE table insert: 42501 (expected 42501)
+WRITE table update her homes: changed 0 (expected 0)
+WRITE table delete her homes: deleted 0 (expected 0)
+WRITE pay_period update: changed 0 (expected 0)
+WRITE pay_cycle_setting update: changed 0 (expected 0)
+PAY staff rows with pay_rate visible: 0 (expected 0)
+PAY staff_role_assignment rows with pay_rate visible: 0 (expected 0)
+PAY staff_directory.pay_rate: 42703 (expected 42703)
+FAILURES: 0
+
+Separate read-only select afterwards: view_on_live=null, function_on_live=0, policies_on_live=0, schedule_rows=19553,
+ledger_max=20261203172000 (unchanged by the run; #1392 had been applied by its merge).
+
+An earlier run of the same proof reported FAILURES: 2. Both were the proof's own check wrongly requiring a pay period for the
+accountant and home_admin, who get none before or after (unchanged). The check was narrowed to "overseer gains one; others
+unchanged" and the run above is the rerun.

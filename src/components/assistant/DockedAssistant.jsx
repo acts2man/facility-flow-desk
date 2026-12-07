@@ -1,9 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, ChevronRight } from "lucide-react";
+import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import { useAssistant } from "./AssistantContext";
+import { BUBBLE } from "@/lib/assistantPresence";
+import { useAuth } from "@/lib/AuthContext";
+import { useToast } from "@/components/ui/use-toast";
+import { useMyOpenQuestion } from "@/hooks/useMyOpenQuestion";
+import { answerOpenQuestion } from "@/lib/aiDeveloperQuestionApi";
+import { promptHeadline, questionThread, validateAnswer } from "@/lib/aiDeveloperQuestion";
 
 function TypingIndicator() {
   return (
@@ -65,8 +71,102 @@ function MessageRow({ message }) {
   );
 }
 
+
+// The AI Developer asked this person something and is waiting. Answering writes
+// an ordinary ticket reply, which is what resumes the engineering work
+// (trg_ai_dev_reporter_reply_resumes_work, migration 20261202100000) - there is
+// no second write path.
+function OpenQuestionCard({ question, otherCount, onAnswered }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [showProblem, setShowProblem] = useState(false);
+
+  const check = validateAnswer(text);
+
+  const send = async () => {
+    if (!check.ok) {
+      setShowProblem(true);
+      return;
+    }
+    setSending(true);
+    try {
+      await answerOpenQuestion({ ticketId: question.ticketId, user, text });
+      setText("");
+      setShowProblem(false);
+      toast({
+        title: "Answer sent",
+        description: "The AI developer picks this up and carries on from here.",
+      });
+      onAnswered?.();
+    } catch (err) {
+      toast({
+        title: "Couldn't send that",
+        description: err?.message || "Please try again, or reply on the ticket itself.",
+        variant: "destructive",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const [turn] = questionThread(question);
+
+  return (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5">
+      <div className="flex items-start gap-2">
+        <MessageCircleQuestion className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-amber-900">{promptHeadline(question)}</p>
+          <p className="text-xs text-amber-800">
+            It is waiting on your answer before it can carry on.
+            {otherCount > 0 && ` ${otherCount} more ${otherCount === 1 ? "ticket" : "tickets"} also waiting.`}
+          </p>
+        </div>
+      </div>
+
+      <div className="text-sm text-amber-950 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <MarkdownView>{turn.content}</MarkdownView>
+      </div>
+
+      <Textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+        placeholder="Answer in your own words…"
+        rows={3}
+        disabled={sending}
+        className="bg-background"
+      />
+      {showProblem && check.problem && <p className="text-xs text-destructive">{check.problem}</p>}
+
+      <div className="flex items-center justify-between gap-2">
+        <a
+          href={`/support/${question.ticketId}`}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs underline text-amber-900 hover:opacity-80"
+        >
+          Open the ticket instead
+        </a>
+        <Button size="sm" onClick={send} disabled={sending}>
+          {sending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}
+          Send answer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function DockedAssistant() {
-  const { messages, isOpen, isSending, close, open, sendMessage } = useAssistant();
+  const { messages, presence, isOpen, isSending, close, open, dismiss, sendMessage } = useAssistant();
+  const { question, otherCount, refetch } = useMyOpenQuestion();
   const [input, setInput] = useState("");
   const bottomRef = useRef(null);
 
@@ -88,7 +188,41 @@ export default function DockedAssistant() {
     }
   };
 
-  // Collapsed → thin vertical tab pinned to the right edge that reopens.
+  // First visit → a floating invitation at the bottom right. Its X sends the
+  // assistant to the edge tab for good; it never re-invites itself.
+  if (presence === BUBBLE) {
+    return (
+      <div className="fixed bottom-4 right-4 z-[60] flex items-center gap-1 rounded-full bg-background border border-border shadow-lg pl-1 pr-1 py-1">
+        <button
+          type="button"
+          onClick={open}
+          aria-label="Open help assistant"
+          className="flex items-center gap-2 rounded-full bg-primary text-primary-foreground pl-3 pr-4 py-2 hover:opacity-95"
+        >
+          {question ? (
+            <MessageCircleQuestion className="w-4 h-4 shrink-0" />
+          ) : (
+            <Sparkles className="w-4 h-4 shrink-0" />
+          )}
+          <span className="text-sm font-medium whitespace-nowrap">
+            {question ? "The AI developer has a question" : "Have a question?"}
+          </span>
+        </button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={dismiss}
+          title="Hide"
+          aria-label="Hide help assistant"
+          className="h-7 w-7 rounded-full shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </Button>
+      </div>
+    );
+  }
+
+  // Dismissed or closed → thin vertical tab pinned to the right edge.
   if (!isOpen) {
     return (
       <button
@@ -97,16 +231,25 @@ export default function DockedAssistant() {
         aria-label="Open help assistant"
         className="fixed right-0 top-1/2 -translate-y-1/2 z-[60] flex flex-col items-center gap-1.5 rounded-l-lg bg-primary text-primary-foreground px-2 py-3 shadow-lg hover:opacity-95"
       >
-        <Sparkles className="w-4 h-4" />
+        {question ? (
+          <span className="relative">
+            <MessageCircleQuestion className="w-4 h-4" />
+            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-primary" />
+          </span>
+        ) : (
+          <Sparkles className="w-4 h-4" />
+        )}
         <span className="text-[11px] font-medium [writing-mode:vertical-rl] rotate-180 tracking-wide">
-          Ask AI
+          {question ? "1 question" : "Ask AI"}
         </span>
       </button>
     );
   }
 
+  // Open → a hovering panel anchored bottom right, not a full-height drawer,
+  // so it covers as little of the screen as possible while you work.
   return (
-    <div className="fixed right-0 top-0 bottom-0 z-[60] w-full sm:w-[400px] max-w-full bg-background border-l border-border shadow-2xl flex flex-col">
+    <div className="fixed z-[60] inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[400px] sm:h-[min(600px,calc(100vh-2rem))] max-w-full bg-background border border-border sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border shrink-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -119,10 +262,13 @@ export default function DockedAssistant() {
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <Button variant="ghost" size="icon" onClick={close} title="Collapse" aria-label="Collapse assistant">
-            <ChevronRight className="w-4 h-4" />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={close} title="Close" aria-label="Close assistant">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={close}
+            title="Close (stays on the right edge)"
+            aria-label="Close assistant"
+          >
             <X className="w-4 h-4" />
           </Button>
         </div>
@@ -130,6 +276,9 @@ export default function DockedAssistant() {
 
       {/* Thread */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        {question && (
+          <OpenQuestionCard question={question} otherCount={otherCount} onAnswered={refetch} />
+        )}
         {messages.map((m, i) => (
           <MessageRow key={i} message={m} />
         ))}

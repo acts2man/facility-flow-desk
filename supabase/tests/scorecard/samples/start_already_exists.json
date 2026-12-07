@@ -1,0 +1,15 @@
+{
+    "ok": false,
+    "code": "already_exists",
+    "error": "There is already a scorecard for this home, kind and week.",
+    "scorecard": {
+        "id": "b057346a-d422-4f19-b598-03b33adfa870",
+        "kind": "resident",
+        "status": "draft",
+        "due_date": "2027-09-10",
+        "week_start": "2027-09-06",
+        "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+        "is_practice": false,
+        "late_work_days": 0
+    }
+}

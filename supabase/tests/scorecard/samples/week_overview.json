@@ -1,0 +1,34 @@
+{
+    "ok": true,
+    "homes": [
+        {
+            "name": "Test Home Six",
+            "kinds": {
+                "resident": {
+                    "id": "b057346a-d422-4f19-b598-03b33adfa870",
+                    "scores": {
+                        "gap": 0.20,
+                        "basis": "monday",
+                        "computed": 5.40,
+                        "gap_flag": false,
+                        "overseer": 5.60,
+                        "counted_items": 5
+                    },
+                    "status": "submitted",
+                    "due_date": "2027-09-10",
+                    "submitted_at": "2026-12-02T21:26:35.766365+00:00",
+                    "late_work_days": 0
+                }
+            },
+            "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+            "home_number": "6"
+        },
+        {
+            "name": "Test Home Seven",
+            "kinds": {
+            },
+            "facility_id": "2529ae44-0ab3-4c73-b732-25afae5ea66d",
+            "home_number": "7"
+        }
+    ]
+}

@@ -14,6 +14,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
+import { useSearchParams } from "react-router-dom";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { isOverseerRole, accessHomeIds } from "@/lib/overseerAccess";
 import { schedulingCaps } from "@/components/scheduling/permissions";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import ScheduleGrid, { cellDomId } from "@/components/scheduling/ScheduleGrid";
@@ -63,6 +66,7 @@ import {
   getPayPeriod,
   getSchedulingBootstrap,
   getPeriodAssignments,
+  getPeriodAssignmentsOverseer,
   getStaffWithPayRate,
   createAssignment,
   moveAssignment,
@@ -168,25 +172,39 @@ function buildDays(startISO, endISO) {
   });
 }
 
-export default function Scheduling() {
+// readOnly (Administrator Overseer, Troy 2026-12-03): the SAME board, view only. It reads the narrow view
+// schedule_assignment_overseer (her homes, no free text / source_name / who-when), shows her homes only and the current pay
+// period, skips every pay, timesheet-link, timecard, notice and override read, and offers no write, detail panel, download
+// or keyboard action. The database enforces it: she has no policy on schedule_assignment and no write anywhere.
+// Every other role gets readOnly=false and the board exactly as before.
+export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { user, functionalRole, additionalRoles } = useAuth();
-  const caps = useMemo(() => schedulingCaps({ functionalRole, user }), [functionalRole, user]);
+  const readOnly = readOnlyProp || isOverseerRole(functionalRole);
+  const { access: overseerAccess } = useOverseerAccess({ enabled: readOnly });
+  const [searchParams] = useSearchParams();
+  const caps = useMemo(
+    () => (readOnly ? { isAdmin: false, canManage: false, role: functionalRole || null } : schedulingCaps({ functionalRole, user })),
+    [readOnly, functionalRole, user],
+  );
   // Mirrors public.can_override_unavailability(). Used ONLY to decide whether to
   // offer the override at all — the database is what actually enforces it. Note
   // this is a DIFFERENT gate from caps.canManage: a Home Admin runs the board
   // day to day but may not override an approved notice.
   const canOverrideUnavail = useMemo(
-    () => canOverrideUnavailability({ functionalRole, additionalRoles, user }),
-    [functionalRole, additionalRoles, user],
+    () => !readOnly && canOverrideUnavailability({ functionalRole, additionalRoles, user }),
+    [readOnly, functionalRole, additionalRoles, user],
   );
 
   // View horizon (BUILD 8): 'day' (one date, every home — the single-day fix
   // view), 'period' (the 14-day pay period, default), or 'month'.
-  const [viewMode, setViewMode] = useState("period");
+  const [viewModeState, setViewMode] = useState("period");
+  // View only: always the current pay period.
+  const viewMode = readOnly ? "period" : viewModeState;
   // Anchor date inside the displayed period. null → current period (today).
-  const [anchor, setAnchor] = useState(null);
+  const [anchorState, setAnchor] = useState(null);
+  const anchor = readOnly ? null : anchorState;
   // Anchor date for the day / month views (independent of the pay period).
   const [viewDate, setViewDate] = useState(null); // null → today
 
@@ -199,7 +217,8 @@ export default function Scheduling() {
   const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }
   // Grid filters.
   const [llcFilter, setLlcFilter] = useState("all");
-  const [homeFilter, setHomeFilter] = useState("all");
+  // View only: /scheduling?home=<facility_id> (the care-home Schedule tab's link) opens on that home.
+  const [homeFilter, setHomeFilter] = useState(() => (readOnly && searchParams.get("home")) || "all");
   const [search, setSearch] = useState("");
   // Issue board filter: null | 'uncovered' | 'issues' | 'available' | <issueType>.
   const [boardFilter, setBoardFilter] = useState(null);
@@ -222,8 +241,7 @@ export default function Scheduling() {
 
   const todayISO = useMemo(() => pacificTodayISO(), []);
 
-  const bootstrapQ = useQuery({ queryKey: ["sched-bootstrap"], queryFn: getSchedulingBootstrap, staleTime: 5 * 60 * 1000 });
-  const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000 });
+  const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000, enabled: !readOnly });
 
   const periodQ = useQuery({
     queryKey: ["sched-payperiod", anchor],
@@ -247,10 +265,24 @@ export default function Scheduling() {
   }, [viewMode, effViewDate, period?.period_start, period?.period_end]);
 
   const assignmentsQ = useQuery({
-    queryKey: ["sched-assignments", rangeStart, rangeEnd],
-    queryFn: () => getPeriodAssignments(rangeStart, rangeEnd),
+    queryKey: readOnly ? ["sched-assignments-overseer", rangeStart, rangeEnd] : ["sched-assignments", rangeStart, rangeEnd],
+    queryFn: () => (readOnly ? getPeriodAssignmentsOverseer(rangeStart, rangeEnd) : getPeriodAssignments(rangeStart, rangeEnd)),
     enabled: !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
+  });
+
+  // Staff, homes and LLC labels. Everyone but the view-only seat reads the whole directory, as before. The view-only seat (the
+  // Administrator Overseer) reads the SAME directory narrowed to the caregivers on shifts at her homes (ids taken from the rows
+  // just loaded from schedule_assignment_overseer) and without phone or email, so it waits for those rows.
+  const overseerStaffIds = useMemo(
+    () => (readOnly ? [...new Set((assignmentsQ.data || []).map((a) => a.staff_id).filter(Boolean))].sort() : null),
+    [readOnly, assignmentsQ.data],
+  );
+  const bootstrapQ = useQuery({
+    queryKey: readOnly ? ["sched-bootstrap", "overseer", overseerStaffIds] : ["sched-bootstrap"],
+    queryFn: () => getSchedulingBootstrap(readOnly ? { staffIds: overseerStaffIds } : undefined),
+    enabled: !readOnly || !!assignmentsQ.data,
+    staleTime: 5 * 60 * 1000,
   });
 
   // Split-shift metadata (BUILD 1/2) — best-effort; empty until the additive
@@ -258,7 +290,7 @@ export default function Scheduling() {
   const splitMetaQ = useQuery({
     queryKey: ["sched-split", rangeStart, rangeEnd],
     queryFn: () => getPeriodSplitMeta(rangeStart, rangeEnd),
-    enabled: !!rangeStart && !!rangeEnd,
+    enabled: !readOnly && !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
 
@@ -266,7 +298,7 @@ export default function Scheduling() {
   const tsLinksQ = useQuery({
     queryKey: ["sched-tslinks", rangeStart, rangeEnd],
     queryFn: () => getPeriodTimesheetLinks(rangeStart, rangeEnd),
-    enabled: !!rangeStart && !!rangeEnd,
+    enabled: !readOnly && !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
 
@@ -279,7 +311,7 @@ export default function Scheduling() {
   const timecardsQ = useQuery({
     queryKey: ["sched-timecards", rangeStart, rangeEnd],
     queryFn: () => getPeriodTimecards(rangeStart, rangeEnd),
-    enabled: !!rangeStart && !!rangeEnd,
+    enabled: !readOnly && !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
   const timecardKeys = useMemo(
@@ -338,7 +370,7 @@ export default function Scheduling() {
   const overriderNamesQ = useQuery({
     queryKey: ["sched-overriders", overriderIds],
     queryFn: () => getUserDisplayNames(overriderIds),
-    enabled: overriderIds.length > 0,
+    enabled: !readOnly && overriderIds.length > 0,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -348,7 +380,7 @@ export default function Scheduling() {
   const unavailabilityQ = useQuery({
     queryKey: ["sched-acknowledged-unavailability", rangeStart, rangeEnd],
     queryFn: () => fetchAcknowledgedUnavailability(rangeStart, rangeEnd),
-    enabled: !!rangeStart && !!rangeEnd,
+    enabled: !readOnly && !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
 
@@ -646,7 +678,14 @@ export default function Scheduling() {
     return !!ok;
   };
 
-  const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
+  const { staffById = {}, homes: allHomes = [], facById = {}, llcOptions: allLlcOptions = [] } = bootstrapQ.data || {};
+  // View only: her homes only (overseer_portal_my_access), and only their LLCs in the filter. Until access loads, none.
+  const myHomeIds = useMemo(() => (readOnly ? new Set(accessHomeIds(overseerAccess)) : null), [readOnly, overseerAccess]);
+  const homes = useMemo(() => (myHomeIds ? allHomes.filter((h) => myHomeIds.has(h.id)) : allHomes), [allHomes, myHomeIds]);
+  const llcOptions = useMemo(
+    () => (myHomeIds ? allLlcOptions.filter((o) => homes.some((h) => h.llc_id === o.llc_id)) : allLlcOptions),
+    [allLlcOptions, homes, myHomeIds],
+  );
   // The LLC's own name for the caregiver document. Before the bootstrap resolves
   // there is nothing to resolve against, so it degrades to the same "Timesheet"
   // fallback the shared email renderer uses for a blank doc_noun.
@@ -729,8 +768,10 @@ export default function Scheduling() {
         // Opt-in exactly like the link map: null until the cards have actually
         // loaded, so a slow or failed read never invents (or silences) a flag.
         timecards: timecardsQ.data || null,
+        // The view-only board's staff read carries no email addresses, so NO EMAIL is not judged there.
+        emailsKnown: !readOnly,
       }),
-    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardKeys, timecardsQ.data],
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardKeys, timecardsQ.data, readOnly],
   );
   const cellIssues = detection.cellIssues;
 
@@ -874,6 +915,8 @@ export default function Scheduling() {
   );
 
   const onChipClick = (row) => {
+    // View only: no caregiver panel (it loads contact and tax-ID context).
+    if (readOnly) return;
     if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
     else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
   };
@@ -1405,6 +1448,8 @@ export default function Scheduling() {
     <div className="p-4 md:p-6 space-y-4">
       <PageHeader title="Scheduling" description="Coverage grid, issue detection, shift confirmation, and breaks." />
 
+      {!readOnly && (
+        <>
       {/* View switcher (BUILD 8) — Day (fix one date), the 14-day pay period, or Month. */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5">
@@ -1449,15 +1494,17 @@ export default function Scheduling() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {viewMode === "period" && (
         <PayPeriodHeader
           payPeriod={period}
           loading={periodQ.isFetching}
-          onPrev={goPrev}
-          onNext={goNext}
-          onCurrentPeriod={() => setAnchor(null)}
-          onLastPeriod={() => setAnchor(shiftISO(todayISO, -14))}
+          onPrev={readOnly ? undefined : goPrev}
+          onNext={readOnly ? undefined : goNext}
+          onCurrentPeriod={readOnly ? undefined : () => setAnchor(null)}
+          onLastPeriod={readOnly ? undefined : () => setAnchor(shiftISO(todayISO, -14))}
         />
       )}
 
@@ -1528,6 +1575,7 @@ export default function Scheduling() {
                 </Button>
               </>
             )}
+            {!readOnly && (
             <Button
               variant={manualOnly ? "secondary" : "outline"}
               size="sm"
@@ -1536,6 +1584,8 @@ export default function Scheduling() {
             >
               <Pin className="mr-2 h-4 w-4" /> Manual breaks{manualBreak.count ? ` (${manualBreak.count})` : ""}
             </Button>
+            )}
+            {!readOnly && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" disabled={!rangeStart}>
@@ -1547,6 +1597,7 @@ export default function Scheduling() {
                 <DropdownMenuItem onSelect={exportGridCsv}>Data CSV</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            )}
           </div>
         </div>
 
@@ -1560,7 +1611,9 @@ export default function Scheduling() {
               Filter: {boardFilter === "issues" ? "Issues" : boardFilter === "uncovered" ? "Uncovered" : boardFilter === "trainee" ? "Trainee" : ISSUE_TYPES[boardFilter]?.label || boardFilter} · clear ✕
             </button>
           )}
-          {caps.canManage ? (
+          {readOnly ? (
+            <span>View only: your homes, current pay period.</span>
+          ) : caps.canManage ? (
             <span>Click a name for details · click a cell to assign · drag to move · arrows navigate · Enter opens · Del removes · Ctrl/⌘+C/V copies a cell.</span>
           ) : (
             <span>Read-only view. Click a name for details.</span>
@@ -1594,7 +1647,7 @@ export default function Scheduling() {
             tabIndex={0}
             role="grid"
             aria-label="Schedule grid"
-            onKeyDown={onGridKeyDown}
+            onKeyDown={readOnly ? undefined : onGridKeyDown}
           >
             <ScheduleGrid
               days={days}
@@ -1618,9 +1671,9 @@ export default function Scheduling() {
               noTimesheetIds={noTimesheetIds}
               unavailStaffDates={unavailDayKeys}
               overriderNames={overriderNamesQ.data}
-              onCellClick={(home, day) => setSelectedCell({ home, day })}
-              onChipClick={onChipClick}
-              onOrphanClick={onOrphanClick}
+              onCellClick={readOnly ? undefined : (home, day) => setSelectedCell({ home, day })}
+              onChipClick={readOnly ? undefined : onChipClick}
+              onOrphanClick={readOnly ? undefined : onOrphanClick}
               onChipRemove={requestRemove}
               onCellDrop={onCellDrop}
               emptyMessage={

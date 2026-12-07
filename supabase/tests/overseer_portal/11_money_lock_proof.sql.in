@@ -1,0 +1,102 @@
+-- Proof for 20261203172000_overseer_money_lock.sql. ONE DO block, run on live; it always ends in RAISE EXCEPTION, so nothing is kept.
+-- Built by assemble_money_lock_proof.sh, which inlines the migration text below (marker line).
+-- Seats: the test overseer (home 16 only), one accounting_manager and one executive_director, each read from live by role.
+-- BEFORE counts -> apply the migration inside the block -> AFTER counts + write tests -> RAISE EXCEPTION (rolls it all back).
+do $proof$
+declare
+  ov  constant uuid := '9951dc70-566d-4dca-af54-24f110540de3';
+  h16 constant uuid := 'ebf47aef-5504-4508-885a-2b23a82b0018';
+  acct uuid; exec_id uuid;
+  h16_res text[];
+  r text := '';
+  fails int := 0;
+  phase text;
+  seat record;
+  t text; n16 bigint; nall bigint;
+  probe_res text; note_id uuid; v_rows int;
+begin
+  -- Pins (read as the session owner, before switching identity).
+  select up.id into acct from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+    where fa.assigned_role = 'accounting_manager' and up.is_active order by up.id limit 1;
+  select up.id into exec_id from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+    where fa.assigned_role = 'executive_director' and up.is_active and up.id::text like '7c46209b%' limit 1;
+  if acct is null or exec_id is null then raise exception 'SETUP: accountant or executive seat not found'; end if;
+  if not exists (select 1 from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+                 where up.id = ov and fa.assigned_role = 'home_overseer') then
+    raise exception 'SETUP: the test overseer has no home_overseer row'; end if;
+  select array_agg(distinct a.resident_id::text) into h16_res
+    from assignment a join bed b on b.id = a.bed_id join room ro on ro.id = b.room_id
+   where ro.facility_id = h16 and a.status = 'active';
+  select a.resident_id::text into probe_res from assignment a join bed b on b.id = a.bed_id join room ro on ro.id = b.room_id
+    join resident re on re.id = a.resident_id
+   where ro.facility_id = h16 and a.status = 'active' and re.status = 'active' and not coalesce(re.is_soft_deleted, false)
+   order by a.resident_id limit 1;
+  r := r || E'\nhome 16 residents (active assignment): ' || coalesce(array_length(h16_res, 1), 0) || ', probe resident ' || coalesce(probe_res, 'NONE');
+
+  foreach phase in array array['BEFORE', 'AFTER'] loop
+    if phase = 'AFTER' then
+      execute $mig$
+@@MIGRATION@@
+      $mig$;
+      r := r || E'\n--- migration 20261203172000 applied inside this block ---';
+    end if;
+    for seat in select * from (values ('overseer', ov), ('accountant', acct), ('executive', exec_id)) s(label, uid) loop
+      perform set_config('request.jwt.claims', json_build_object('sub', seat.uid, 'role', 'authenticated')::text, true);
+      execute 'set local role authenticated';
+      foreach t in array array['invoice_line_item', 'accounting_payment', 'billing_profile_operational', 'resident_billing_flag', 'resident_note'] loop
+        execute format('select count(*) filter (where resident_id::text = any($1)), count(*) from public.%I', t) into n16, nall using h16_res;
+        r := r || format(E'\n%s %-10s %-28s home16=%s other=%s all=%s', phase, seat.label, t, n16, nall - n16, nall);
+      end loop;
+      for t, n16, nall in
+        select coalesce(note_type, '(none)'), count(*) filter (where resident_id::text = any(h16_res)), count(*) from public.resident_note group by 1 order by 1
+      loop
+        r := r || format(E'\n%s %-10s   resident_note type %-22s home16=%s other=%s', phase, seat.label, t, n16, nall - n16);
+      end loop;
+      execute 'reset role';
+    end loop;
+  end loop;
+
+  -- AFTER write tests, as the overseer. Every row written here is rolled back with the rest.
+  perform set_config('request.jwt.claims', json_build_object('sub', ov, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  begin
+    insert into public.resident_note (resident_id, note_type, body) values (probe_res::uuid, 'care', 'DRY RUN care note') returning id into note_id;
+    r := r || E'\nWRITE overseer insert care note home16: allowed (expected allowed)';
+  exception when others then r := r || E'\nWRITE overseer insert care note home16: ' || sqlstate || ' ' || sqlerrm || ' (expected allowed) FAIL'; fails := fails + 1; end;
+  begin
+    insert into public.resident_note (resident_id, note_type, body) values (probe_res::uuid, 'billing_general', 'DRY RUN billing note');
+    r := r || E'\nWRITE overseer insert billing_general note home16: allowed (expected 42501) FAIL'; fails := fails + 1;
+  exception when others then r := r || E'\nWRITE overseer insert billing_general note home16: ' || sqlstate || ' (expected 42501)'; if sqlstate <> '42501' then fails := fails + 1; end if; end;
+  if note_id is not null then
+    begin
+      update public.resident_note set note_type = 'administrative' where id = note_id;
+      get diagnostics v_rows = row_count;
+      r := r || E'\nWRITE overseer change care note to administrative: changed ' || v_rows || ' row(s) (expected 42501) FAIL'; fails := fails + 1;
+    exception when others then r := r || E'\nWRITE overseer change care note to administrative: ' || sqlstate || ' (expected 42501)'; if sqlstate <> '42501' then fails := fails + 1; end if; end;
+    begin
+      update public.resident_note set body = 'DRY RUN edited' where id = note_id;
+      get diagnostics v_rows = row_count;
+      r := r || E'\nWRITE overseer edit own care note body: changed ' || v_rows || ' row(s) (expected 1)'; if v_rows <> 1 then fails := fails + 1; end if;
+    exception when others then r := r || E'\nWRITE overseer edit own care note body: ' || sqlstate || ' ' || sqlerrm || ' (expected 1 row) FAIL'; fails := fails + 1; end;
+  end if;
+  begin
+    update public.resident_note set body = body where note_type <> 'care' and resident_id::text = any(h16_res);
+    get diagnostics v_rows = row_count;
+    r := r || E'\nWRITE overseer update non-care notes home16: changed ' || v_rows || ' row(s) (expected 0)'; if v_rows <> 0 then fails := fails + 1; end if;
+  exception when others then r := r || E'\nWRITE overseer update non-care notes home16: ' || sqlstate || ' (expected 0 rows)'; end;
+  begin
+    update public.accounting_payment set notes = notes where resident_id::text = any(h16_res);
+    get diagnostics v_rows = row_count;
+    r := r || E'\nWRITE overseer update accounting_payment home16: changed ' || v_rows || ' row(s) (expected 0)'; if v_rows <> 0 then fails := fails + 1; end if;
+  exception when others then r := r || E'\nWRITE overseer update accounting_payment home16: ' || sqlstate || ' (expected 0 rows or refused)'; end;
+  begin
+    delete from public.invoice_line_item where resident_id::text = any(h16_res);
+    get diagnostics v_rows = row_count;
+    r := r || E'\nWRITE overseer delete invoice_line_item home16: deleted ' || v_rows || ' row(s) (expected 0)'; if v_rows <> 0 then fails := fails + 1; end if;
+  exception when others then r := r || E'\nWRITE overseer delete invoice_line_item home16: ' || sqlstate || ' (expected 0 rows or refused)'; end;
+  execute 'reset role';
+
+  r := r || E'\nWRITE-TEST FAILURES: ' || fails;
+  raise exception 'DRY RUN, ROLLED BACK ON PURPOSE%', r;
+end
+$proof$;

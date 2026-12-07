@@ -1,12 +1,18 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Camera, RefreshCw, X, Loader2 } from "lucide-react";
+import { Camera, RefreshCw, X, Loader2, AlertTriangle } from "lucide-react";
 import { uploadWalkthroughPhoto, photoUrl } from "@/lib/overseerPortalApi";
 import { NO_RESIDENT_PHOTO_NOTE } from "@/lib/overseerWalkthroughLogic";
+
+/** Phone-only (below 768px) tap sizes; `max-md:` leaves desktop exactly as it was. */
+export const PHONE_TAP_44 = "max-md:h-11 max-md:w-11 max-md:inline-flex max-md:items-center max-md:justify-center";
+export const PHONE_PHOTO_BUTTON = "max-md:min-h-[48px]";
 
 /**
  * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled.
  * Uploads happen here; the parent only keeps the returned paths.
+ * A failed upload is NOT thrown away: the photo stays in memory (this screen only, not saved to the phone) with
+ * "Upload failed", a Retry and a Remove button, and it is retried once by itself when the phone gets signal back.
  */
 export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false }) {
   const inputRef = useRef(null);
@@ -14,6 +20,10 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
   const [error, setError] = useState("");
   const [thumbs, setThumbs] = useState({});
   const replaceIndex = useRef(null);
+  // { file, replaceAt, autoRetried } for the one photo whose upload failed, or null.
+  const [failed, setFailed] = useState(null);
+  const failedRef = useRef(null);
+  useEffect(() => { failedRef.current = failed; }, [failed]);
 
   useEffect(() => {
     let live = true;
@@ -25,23 +35,45 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
       }
     })();
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paths.join("|")]);
+
+  async function upload(file, replaceAt, autoRetried = false) {
+    setBusy(true); setError("");
+    let r;
+    try { r = await uploadWalkthroughPhoto(walkthroughId, file); } catch (err) { r = { ok: false, error: err?.message }; }
+    setBusy(false);
+    if (!r?.ok) {
+      setFailed({ file, replaceAt, autoRetried, error: r?.error || "" });
+      return;
+    }
+    setFailed(null);
+    if (replaceAt != null) onChange(paths.map((p, i) => (i === replaceAt ? r.path : p)));
+    else onChange(multiple ? [...paths, r.path] : [r.path]);
+  }
 
   async function onFile(e) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     if (!walkthroughId) { setError("Start the walkthrough first."); return; }
-    setBusy(true); setError("");
-    const r = await uploadWalkthroughPhoto(walkthroughId, file);
-    setBusy(false);
-    if (!r.ok) { setError(r.error); return; }
     const idx = replaceIndex.current;
     replaceIndex.current = null;
-    if (idx != null) onChange(paths.map((p, i) => (i === idx ? r.path : p)));
-    else onChange(multiple ? [...paths, r.path] : [r.path]);
+    await upload(file, idx);
   }
+
+  function retry() { if (failed && !busy) upload(failed.file, failed.replaceAt, failed.autoRetried); }
+  function removeFailed() { setFailed(null); setError(""); }
+
+  // Signal back: try the failed photo again, once, without anyone pressing anything.
+  useEffect(() => {
+    function onOnline() {
+      const f = failedRef.current;
+      if (!f || f.autoRetried) return;
+      upload(f.file, f.replaceAt, true);
+    }
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [walkthroughId, paths.join("|"), multiple]);
 
   function pick(idx = null) { replaceIndex.current = idx; inputRef.current?.click(); }
 
@@ -49,26 +81,43 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         {paths.map((p, i) => (
-          <div key={p} className="relative">
+          <div key={p} className="relative max-md:flex max-md:flex-col max-md:items-start">
             {thumbs[p] ? (
               <img src={thumbs[p]} alt="Photo taken" className="h-16 w-16 rounded object-cover border" />
             ) : (
               <div className="h-16 w-16 rounded border bg-muted text-[10px] flex items-center justify-center">Photo saved</div>
             )}
-            <div className="absolute -top-2 -right-2 flex gap-1">
-              <button type="button" aria-label="Retake photo" disabled={disabled || busy} onClick={() => pick(i)} className="rounded-full bg-white border p-1"><RefreshCw className="h-3 w-3" /></button>
-              <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className="rounded-full bg-white border p-1"><X className="h-3 w-3" /></button>
+            {/* Phone: the two buttons sit under the photo, each a 44x44 tap target (the icon stays small). Desktop unchanged. */}
+            <div className="absolute -top-2 -right-2 flex gap-1 max-md:static max-md:mt-1">
+              <button type="button" aria-label="Retake photo" disabled={disabled || busy} onClick={() => pick(i)} className={`rounded-full bg-white border p-1 ${PHONE_TAP_44}`}><RefreshCw className="h-3 w-3" /></button>
+              <button type="button" aria-label="Remove photo" disabled={disabled || busy} onClick={() => onChange(paths.filter((_, j) => j !== i))} className={`rounded-full bg-white border p-1 ${PHONE_TAP_44}`}><X className="h-3 w-3" /></button>
             </div>
           </div>
         ))}
-        {(multiple || paths.length === 0) && (
-          <Button type="button" variant="outline" size="sm" disabled={disabled || busy} onClick={() => pick(null)}>
+        {(multiple || paths.length === 0) && !failed && (
+          <Button type="button" variant="outline" size="sm" className={PHONE_PHOTO_BUTTON} disabled={disabled || busy} onClick={() => pick(null)}>
             {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Camera className="h-4 w-4 mr-1" />}
             {busy ? "Uploading..." : label}
           </Button>
         )}
         <input ref={inputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} />
       </div>
+      {failed && (
+        <div data-testid="photo-upload-failed" className="rounded border border-red-300 bg-red-50 p-2 space-y-2">
+          <p role="alert" className="text-sm text-red-700 flex items-center gap-1">
+            <AlertTriangle className="h-4 w-4" /> Upload failed. The photo is kept on this screen until you retry or remove it.
+          </p>
+          <div className="flex gap-2">
+            <Button type="button" className="min-h-[44px]" disabled={busy} onClick={retry}>
+              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}
+              {busy ? "Uploading..." : "Retry"}
+            </Button>
+            <Button type="button" variant="outline" className="min-h-[44px]" disabled={busy} onClick={removeFailed}>
+              <X className="h-4 w-4 mr-1" /> Remove
+            </Button>
+          </div>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">{NO_RESIDENT_PHOTO_NOTE}</p>
       {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
     </div>
