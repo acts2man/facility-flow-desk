@@ -8,8 +8,9 @@ import {
 /**
  * Inline panel shown on the departure step when the visit is over its allowed time.
  * Controlled: value = { code, text }, onChange(next). It decides nothing about whether it is needed (the form does).
+ * `title`, `help` and `ariaLabel` are optional and default to the over-time wording; the guided visit passes its own for a pause or a stop.
  */
-export default function OverReasonPanel({ value, onChange, disabled = false }) {
+export default function OverReasonPanel({ value, onChange, disabled = false, title = OVER_REASON_TITLE, help = OVER_REASON_HELP, ariaLabel = "Reason for going over your allowed time" }) {
   const code = value?.code || "";
   const text = value?.text || "";
   const problem = reasonProblem({ code, text });
@@ -17,10 +18,10 @@ export default function OverReasonPanel({ value, onChange, disabled = false }) {
   return (
     <div data-testid="over-reason-panel" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
       <div>
-        <p className="font-semibold text-amber-900">{OVER_REASON_TITLE}</p>
-        <p className="text-sm text-amber-900">{OVER_REASON_HELP}</p>
+        <p className="font-semibold text-amber-900">{title}</p>
+        <p className="text-sm text-amber-900">{help}</p>
       </div>
-      <div role="radiogroup" aria-label="Reason for going over your allowed time" className="space-y-1">
+      <div role="radiogroup" aria-label={ariaLabel} className="space-y-1">
         {OVER_REASON_CODES.map((c) => (
           <label key={c} className="flex items-center gap-2 text-sm max-md:min-h-[44px]">
             <input

@@ -28,7 +28,8 @@ export async function fetchOverseerRules(transport = defaultRulesTransport) {
 
 /**
  * @param {{enabled?: boolean, transport?: Function}} [opts]  enabled:false makes no request (rules null)
- * @returns {{rules: object|null}}
+ * @returns {{rules: object|null, loading: boolean}}  loading is true only until the FIRST answer (or failure) has come back, so a caller can wait
+ *   for a real answer instead of treating "not loaded yet" as "closed". `rules` is null while loading, after a failure, and when enabled is false.
  */
 export function useOverseerRules({ enabled = true, transport } = {}) {
   const q = useQuery({
@@ -38,6 +39,6 @@ export function useOverseerRules({ enabled = true, transport } = {}) {
     staleTime: 60 * 1000,
     retry: false,
   });
-  return { rules: enabled ? (q.data ?? null) : null };
+  return { rules: enabled ? (q.data ?? null) : null, loading: enabled && q.isLoading };
 }
 export default useOverseerRules;
