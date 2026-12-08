@@ -1,5 +1,5 @@
 -- Overseer portal Slice 2 (S2): count and flag checks for the two seeds.
--- Run as ONE batch directly AFTER the text of the force_urgent migration, the walkthrough seed and the scorecard seed (same call).
+-- Run as ONE batch directly AFTER the text of the force_urgent migration, the walkthrough seed, the P21 hot water migration and the scorecard seed (same call).
 -- It always ends in RAISE EXCEPTION, so nothing persists. It writes only a throwaway walkthrough and its answers.
 do $proof$
 declare
@@ -25,8 +25,9 @@ begin
   -- 2 exact flag sets
   select coalesce(string_agg(code, ',' order by code), '') = 'F01,F02,R01,R02,R03,R04,R06' into ok from public.walkthrough_item where per_resident;
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|per_resident exactly F01,F02,R01,R02,R03,R04,R06');
-  select coalesce(string_agg(code, ',' order by code), '') = 'R06,R07' into ok from public.walkthrough_item where force_urgent;
-  res := res || (case when ok then 'PASS' else 'FAIL' end || '|force_urgent exactly R06,R07');
+  -- P21 (hot water) joins R06 and R07 through the P21 hot water migration (urgent above 120 or below 105); the seed itself leaves it false.
+  select coalesce(string_agg(code, ',' order by code), '') = 'P21,R06,R07' into ok from public.walkthrough_item where force_urgent;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|force_urgent exactly P21,R06,R07');
   select coalesce(string_agg(code, ',' order by code), '') = 'P20,P22,P30,P31,P37' into ok from public.walkthrough_item where find_it_first;
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|find_it_first exactly P20,P22,P30,P31,P37');
   select count(*) = 0 into ok from public.walkthrough_item where category = 'medications';
@@ -95,8 +96,17 @@ begin
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|R06 met -> not urgent');
   insert into public.walkthrough_answer (walkthrough_id, item_id, status)
     select v_w, id, 'not_met' from public.walkthrough_item where code = 'P21' returning id into v_a;
+  select urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|P21 (hot water, forced by the P21 migration) not_met -> urgent');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status)
+    select v_w, id, 'met' from public.walkthrough_item where code = 'P21' returning id into v_a;
   select not urgent into ok from public.walkthrough_answer where id = v_a;
-  res := res || (case when ok then 'PASS' else 'FAIL' end || '|P21 (ask_urgent, not forced) not_met -> not urgent');
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|P21 met -> not urgent');
+  -- control: an item that asks "urgent?" but is not forced still stays not urgent
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status)
+    select v_w, id, 'not_met' from public.walkthrough_item where code = 'P22' returning id into v_a;
+  select not urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|P22 (ask_urgent, not forced) not_met -> not urgent');
 
 
   -- 6 guards: no user trigger on the three item tables (live read-only found none; this repeats it inside the batch)
