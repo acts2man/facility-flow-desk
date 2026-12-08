@@ -117,7 +117,8 @@ export async function visitSetOverReason({ walkthroughId, reasonCode, reasonText
   if (state.arrivalMs == null || state.noVisit) return { ...noVisit };
   if (state.departureMs != null) return { ok: false, code: "already_checked_out", error: "You have already checked out." };
   const p = reasonProblemCode(reasonCode, reasonText);
-  if (p) return { ok: false, ...p };
+  // visit_set_over_reason folds "not in the list" and "over 500" into invalid_value (visit_interrupt keeps the longer codes)
+  if (p) return { ok: false, ...p, code: p.code === "reason_code_invalid" || p.code === "reason_too_long" ? "invalid_value" : p.code };
   state.reason = { code: reasonCode, text: String(reasonText).trim() };
   return { ok: true };
 }

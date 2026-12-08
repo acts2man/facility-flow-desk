@@ -37,6 +37,18 @@ describe("answers", () => {
     rpcSpy.answer = { data: { ok: false, code: "reason_junk", error: "raw sql text" }, error: null };
     expect(await api.visitSetOverReason({ walkthroughId: "w", reasonCode: "other", reasonText: "xxxx" })).toEqual({ ok: false, code: "reason_junk", error: api.CODE_MESSAGES.reason_junk });
   });
+  it("visit_set_over_reason's invalid_value keeps the database's own friendly sentence (bad code, or over 500 characters)", async () => {
+    for (const error of ["Choose one of the reasons in the list.", "Keep the explanation to 500 characters or fewer."]) {
+      rpcSpy.answer = { data: { ok: false, code: "invalid_value", error }, error: null };
+      expect(await api.visitSetOverReason({ walkthroughId: "w", reasonCode: "nope", reasonText: "x" })).toEqual({ ok: false, code: "invalid_value", error });
+    }
+    rpcSpy.answer = { data: { ok: false, code: "invalid_value" }, error: null }; // no sentence from the database: the generic one
+    expect((await api.visitSetOverReason({ walkthroughId: "w", reasonCode: "nope", reasonText: "x" })).error).toBe(api.CODE_MESSAGES.invalid_value);
+  });
+  it("visit_interrupt's own reason codes still map to their sentences", async () => {
+    rpcSpy.answer = { data: { ok: false, code: "reason_too_long", error: "raw" }, error: null };
+    expect((await api.visitInterrupt({ walkthroughId: "w", kind: "pause", reasonCode: "other", reasonText: "t" })).error).toBe(api.CODE_MESSAGES.reason_too_long);
+  });
   it("'interrupted' keeps the database's own sentence", async () => {
     rpcSpy.answer = { data: { ok: false, code: "interrupted", error: "Your walkthrough is paused. Resume it first." }, error: null };
     expect((await api.visitStepMark({ walkthroughId: "w", stepNo: 1, action: "end" })).error).toBe("Your walkthrough is paused. Resume it first.");

@@ -63,16 +63,21 @@ export function normalizeError(error) {
 }
 
 // Maps the database's own { ok:false, code, error } to the plain sentence for that code.
-function plain(r) {
-  if (r && r.ok === false) return failure(CODE_MESSAGES[r.code] || r.error || NOT_AVAILABLE, r.code);
+// `keepText`: codes for which this call's database sentence is already the friendly one and must NOT be replaced by the generic one. visit_set_over_reason
+// answers 'invalid_value' for BOTH "not one of the reasons" and "over 500 characters", each with its own plain sentence, so that call keeps it.
+function plain(r, keepText = []) {
+  if (r && r.ok === false) {
+    const kept = keepText.includes(r.code) && r.error ? r.error : null;
+    return failure(kept || CODE_MESSAGES[r.code] || r.error || NOT_AVAILABLE, r.code);
+  }
   return r;
 }
 
-async function rpc(name, args) {
+async function rpc(name, args, keepText = []) {
   try {
     const { data, error } = await supabase.rpc(name, args);
     if (error) return normalizeError(error);
-    if (data && typeof data === "object") return plain(data);
+    if (data && typeof data === "object") return plain(data, keepText);
     return failure(NOT_AVAILABLE, "unavailable");
   } catch (e) {
     return normalizeError(e);
@@ -111,10 +116,12 @@ export function visitStepMark({ walkthroughId, stepNo, action, clientTimeMs }) {
 /**
  * visit_set_over_reason(p_walkthrough_id, p_reason_code, p_reason_text). Four picker codes; the text is required for EVERY code (20 to 500 trimmed
  * characters, junk-checked). Call it BEFORE the departure is stamped. Answers { ok:true } (Practice { ok:true, practice:true }).
- * codes: reason_code_invalid, reason_text_required, reason_too_short, reason_too_long, reason_junk, no_arrival, no_visit, already_checked_out.
+ * codes: invalid_value (a code outside the list OR over 500 characters; the database sentence says which and is kept), reason_text_required,
+ * reason_too_short, reason_junk, no_arrival, no_visit, already_checked_out. (visit_interrupt answers the longer codes reason_code_invalid and
+ * reason_too_long instead; CODE_MESSAGES covers both.)
  */
 export function visitSetOverReason({ walkthroughId, reasonCode, reasonText = null }) {
-  return rpc("visit_set_over_reason", { p_walkthrough_id: walkthroughId, p_reason_code: reasonCode, p_reason_text: reasonText });
+  return rpc("visit_set_over_reason", { p_walkthrough_id: walkthroughId, p_reason_code: reasonCode, p_reason_text: reasonText }, ["invalid_value"]);
 }
 
 /**
