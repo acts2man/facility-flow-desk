@@ -16,7 +16,6 @@ import PhotosTab from "@/components/carehome/PhotosTab";
 import TimeCardsTab from "@/components/carehome/TimeCardsTab";
 import ChecklistTab from "@/components/carehome/ChecklistTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
-import WeeklyWalkthroughTab from "@/components/carehome/WeeklyWalkthroughTab";
 import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
 import MealsTab from "@/components/carehome/MealsTab";
@@ -41,6 +40,7 @@ import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
+  LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -67,7 +67,8 @@ const TABS = [
   { id: "todo",                label: "To-Do" },
   { id: "maintenance",         label: "Maintenance" },
   { id: "appointments",        label: "Appointments" },
-  { id: "walkthrough",         label: "Weekly Walkthrough" },
+  // The old "Weekly Walkthrough" tab (id "walkthrough", components/carehome/WeeklyWalkthroughTab.jsx) is hidden for every role.
+  // It read the retired compliance_task table. The component file is kept (the caregiver portal still imports it).
   { id: "licensing",           label: "Facility Licensing" },
   { id: "training",            label: "Training" },
   { id: "meals",               label: "Meals & Diet Menus" },
@@ -294,7 +295,9 @@ export default function CareHomeDetail() {
     role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
   const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
-  const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
+  // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
+  const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
+  const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
   const portalClosedForOverseer = isOverseerRole(functionalRole) && !practiceMode && !overseerAccess?.portal_open;
   // The overseer sees the Overview as read-only: no onUpdate means no editable fields and no Save button.
   const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
@@ -469,7 +472,6 @@ export default function CareHomeDetail() {
         {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
         {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
         {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
-        {currentTab === "walkthrough"         && <WeeklyWalkthroughTab careHome={resolved} />}
         {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}
