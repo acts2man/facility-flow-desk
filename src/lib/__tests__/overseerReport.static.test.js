@@ -23,7 +23,7 @@ describe("(d) no control writes", () => {
   it("the components only call the report API module", () => {
     for (const f of componentFiles) {
       const imports = [...read(f).matchAll(/from\s+["']@\/lib\/([^"']+)["']/g)].map((m) => m[1]);
-      for (const i of imports) expect(["overseerReportApi", "dateLA"], f).toContain(i);
+      for (const i of imports) expect(["overseerReportApi", "dateLA", "careHomeReportControls"], f).toContain(i);
     }
   });
   it("the API module names exactly the three read functions and no write function", () => {

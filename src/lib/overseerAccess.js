@@ -38,6 +38,16 @@ export const OVERSEER_SWITCHED_TAB_PAGES = Object.freeze({ [OVERSEER_MAR_CHECK_T
 export const OVERSEER_SWITCHED_TAB_IDS = Object.keys(OVERSEER_SWITCHED_TAB_PAGES);
 
 /**
+ * The read-only "Scorecards" tab for Team Leads, Home Directors and Executives (a DIFFERENT tab from the overseer's own Scorecard tab, which
+ * keeps its id and its gate). It shows one home's three scorecards week by week. Visible only when access.is_leadership is true (the
+ * database's overseer__is_leadership(): executive_director, app_manager, home_director, compliance_manager) AND page_open.report is 'true'.
+ * Never for the overseer, never for any other role, and deliberately NOT in OVERSEER_SWITCHED_TAB_PAGES, so the overseer's allow-list
+ * and her switched-tab rules cannot reach it.
+ */
+export const LEADERSHIP_SCORECARD_TAB = "leadership-scorecard";
+export const LEADERSHIP_SCORECARD_PAGE = "report";
+
+/**
  * Is the page switch on? `rules` is the `rules` object of overseer_rules_public(). True only for the boolean true or the string
  * "true" (the shipped value is "false"). A missing rules object, a missing key or any other value is closed. Both the flat key
  * ("page_open.mar_check") and a nested object ({ page_open: { mar_check } }) are read.
@@ -107,6 +117,16 @@ export function canSeeOverseerTabs(access) {
 
 export function isOverseerRole(role) {
   return role === OVERSEER_ROLE;
+}
+
+/** Does this person get the leadership Scorecards tab? `rules` is the `rules` object of overseer_rules_public(); null keeps it closed. */
+export function canSeeLeadershipScorecardTab({ role = null, access = null, rules = null } = {}) {
+  return !isOverseerRole(role) && !!access && access.is_leadership === true && pageOpen(rules, LEADERSHIP_SCORECARD_PAGE);
+}
+
+/** The care-home page asks for the page switches for the overseer (her own tabs) and for leadership (the Scorecards tab). Nobody else makes the request. */
+export function needsOverseerRules({ role = null, access = null } = {}) {
+  return isOverseerRole(role) || (!!access && access.is_leadership === true);
 }
 
 /**
@@ -195,6 +215,7 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
  * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access). A switched tab never shows for them.
  * - `rules` (optional, the overseer_rules_public() rules): a switched tab (MAR Check, Scorecard) appears for the overseer only while its page_open
  *   switch is 'true'. Without `rules`, or with the switch not 'true', the list is exactly what it was before.
+ * - The leadership "Scorecards" tab (LEADERSHIP_SCORECARD_TAB) appears only for access.is_leadership === true while page_open.report is 'true'.
  */
 export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds, rules = null }) {
   const all = Array.isArray(allTabIds) ? allTabIds : [];
@@ -208,9 +229,12 @@ export function visibleCareHomeTabIds({ role, access, practice = false, allTabId
     return all.filter((id) => allow.has(id));
   }
   const showNew = canSeeOverseerTabs(access);
+  const showLeadershipScorecards = canSeeLeadershipScorecardTab({ role, access, rules });
   // The office manager gets the Today tab too, but only to reach the Maintenance group (see isMaintenanceGroupOnly).
   const groupOnly = isMaintenanceGroupOnly(role, access);
-  return all.filter((id) => !OVERSEER_SWITCHED_TAB_IDS.includes(id) && (showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB)));
+  return all.filter((id) => !OVERSEER_SWITCHED_TAB_IDS.includes(id)
+    && (id !== LEADERSHIP_SCORECARD_TAB || showLeadershipScorecards)
+    && (showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB)));
 }
 
 /**

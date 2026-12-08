@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { getWeekOverview } from "@/lib/overseerReportApi";
 import HomeCard from "./HomeCard";
-import { addDays, currentWeekStart, fmtWeek, weekOptions } from "./reportLogic";
+import WeekPicker from "./WeekPicker";
+import { currentWeekStart, weekOptions } from "./reportLogic";
 
 function ReportBody() {
   const [options] = useState(() => weekOptions(12));
@@ -21,27 +22,12 @@ function ReportBody() {
     return () => { alive = false; };
   }, [week, attempt]);
 
-  const shown = options.includes(week) ? options : [week, ...options];
-  const newest = options[0];
 
   return (
     <div className="space-y-3" data-testid="leadership-report">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg font-semibold mr-2">Scorecards by week</h2>
-        <button
-          type="button" className="text-sm underline" data-testid="week-prev"
-          onClick={() => setWeek(addDays(week, -7))}
-        >Earlier week</button>
-        <select
-          aria-label="Week" className="border rounded-md px-2 py-1 text-sm bg-background"
-          value={week} onChange={(e) => setWeek(e.target.value)} data-testid="week-select"
-        >
-          {shown.map((w) => <option key={w} value={w}>{fmtWeek(w)}</option>)}
-        </select>
-        <button
-          type="button" className="text-sm underline disabled:opacity-40 disabled:no-underline" data-testid="week-next"
-          disabled={week >= newest} onClick={() => setWeek(addDays(week, 7))}
-        >Later week</button>
+        <WeekPicker week={week} options={options} onChange={setWeek} />
       </div>
 
       {state.loading && <p className="text-sm text-muted-foreground" data-testid="report-loading">Loading this week…</p>}
