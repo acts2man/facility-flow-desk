@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import OverseerToday from "./OverseerToday";
-import WalkthroughForm from "./WalkthroughForm";
+import WalkthroughEntry from "./WalkthroughEntry";
 import LeadershipWalkthroughs from "./LeadershipWalkthroughs";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { listForHome } from "@/lib/overseerPortalApi";
@@ -42,7 +42,7 @@ export default function OverseerHomeTabs({ facilityId = null, isPractice = false
   if (tab === "walkthrough") {
     return (
       <div className="space-y-4">
-        <WalkthroughForm facilityId={facilityId} isPractice={isPractice} careHome={careHome} />
+        <WalkthroughEntry facilityId={facilityId} isPractice={isPractice} careHome={careHome} />
         <PastWalkthroughs facilityId={facilityId} isPractice={isPractice} />
       </div>
     );
