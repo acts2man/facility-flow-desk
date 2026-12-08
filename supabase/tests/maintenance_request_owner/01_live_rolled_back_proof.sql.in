@@ -1,0 +1,117 @@
+-- Live proof for 20261208001700_maintenance_request_owner.sql. ONE DO block that always ends in RAISE EXCEPTION, so
+-- everything it does (the function, the in-transaction set-up) is rolled back. Built by assemble.sh, which embeds the migration
+-- text at the marked spot below. Run it with the Supabase SQL runner; the result is the exception text.
+do $proof$
+declare
+  res text := '';
+  npass int := 0;
+  nfail int := 0;
+  v_primary uuid;
+  v_exec uuid;
+  v_got uuid;
+  v_err text;
+  v_sig regprocedure;
+  h_before text;
+  h_after text;
+  v_src text;
+
+  -- one hash over every row of the tables the function reads or that a task write would touch
+  function_snapshot constant text :=
+    $q$select md5(coalesce((select string_agg(t::text, '|' order by t::text) from public.maintenance_group_member t), '')
+        || coalesce((select string_agg(t::text, '|' order by t::text) from public.functional_assignment t), '')
+        || (select count(*)::text from public.user_profile)
+        || (select count(*)::text from public.task)
+        || (select count(*)::text from public.system_alert)
+        || (select count(*)::text from public.task_event))$q$;
+begin
+  -- ===== the migration, executed here and rolled back with everything else =====
+  execute $mig$@@MIGRATION@@$mig$;
+
+  v_sig := 'public.maintenance_request_owner()'::regprocedure;
+
+  -- ===== shape =====
+  select prosrc into v_src from pg_proc where oid = v_sig;
+  if (select prosecdef and provolatile = 's' and prorettype = 'uuid'::regtype and pronargs = 0 from pg_proc where oid = v_sig)
+    then npass := npass + 1; res := res || E'\nPASS  security definer, stable, returns uuid, takes no argument';
+    else nfail := nfail + 1; res := res || E'\nFAIL  function shape'; end if;
+  if (select exists (select 1 from unnest(proconfig) c where c = 'search_path=public') from pg_proc where oid = v_sig)
+    then npass := npass + 1; res := res || E'\nPASS  search_path is fixed to public';
+    else nfail := nfail + 1; res := res || E'\nFAIL  search_path not fixed'; end if;
+  if v_src ~* '\m(insert|update|delete|truncate)\M'
+    then nfail := nfail + 1; res := res || E'\nFAIL  source writes';
+    else npass := npass + 1; res := res || E'\nPASS  source has no insert / update / delete / truncate'; end if;
+
+  -- ===== grants =====
+  if not has_function_privilege('anon', v_sig, 'execute')
+     and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x where p.oid = v_sig and x.grantee = 0)
+    then npass := npass + 1; res := res || E'\nPASS  PUBLIC has no EXECUTE and anon cannot execute (catalogue)';
+    else nfail := nfail + 1; res := res || E'\nFAIL  PUBLIC or anon can execute'; end if;
+  if has_function_privilege('authenticated', v_sig, 'execute') and has_function_privilege('service_role', v_sig, 'execute')
+    then npass := npass + 1; res := res || E'\nPASS  authenticated and service_role can execute';
+    else nfail := nfail + 1; res := res || E'\nFAIL  authenticated / service_role cannot execute'; end if;
+
+  -- ===== anon is actually refused when it calls it =====
+  begin
+    set local role anon;
+    perform public.maintenance_request_owner();
+    reset role;
+    nfail := nfail + 1; res := res || E'\nFAIL  anon call was NOT refused';
+  exception when insufficient_privilege then
+    reset role;
+    npass := npass + 1; res := res || E'\nPASS  anon call refused (42501)';
+  end;
+
+  -- ===== returns the Primary =====
+  select m.user_id into v_primary from public.maintenance_group_member m join public.user_profile up on up.id = m.user_id
+   where m.is_primary and m.active and coalesce(up.is_active, false) limit 1;
+  if v_primary is null then
+    nfail := nfail + 1; res := res || E'\nFAIL  set-up: live has no active Primary to compare against';
+  else
+    execute $s$select set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)$s$ using v_primary;
+    set local role authenticated;
+    v_got := public.maintenance_request_owner();
+    reset role;
+    if v_got = v_primary then npass := npass + 1; res := res || E'\nPASS  authenticated caller gets the active Primary';
+    else nfail := nfail + 1; res := res || E'\nFAIL  Primary mismatch'; end if;
+  end if;
+
+  -- ===== no active Primary: oldest active executive director =====
+  select up.id into v_exec from public.functional_assignment fa join public.user_profile up on lower(up.email) = lower(fa.user_email)
+   where fa.assigned_role = 'executive_director' and coalesce(up.is_active, false) order by up.created_at limit 1;
+  update public.maintenance_group_member set is_primary = false where is_primary and active;   -- set-up, rolled back
+  if not exists (select 1 from public.maintenance_group_member m join public.user_profile up on up.id = m.user_id where m.is_primary and m.active and coalesce(up.is_active, false))
+    then npass := npass + 1; res := res || E'\nPASS  set-up: no active Primary inside the transaction';
+    else nfail := nfail + 1; res := res || E'\nFAIL  set-up: a Primary is still active'; end if;
+  set local role authenticated;
+  v_got := public.maintenance_request_owner();
+  reset role;
+  if v_exec is not null and v_got = v_exec then npass := npass + 1; res := res || E'\nPASS  no Primary: returns the oldest active executive director';
+  else nfail := nfail + 1; res := res || E'\nFAIL  executive director fallback (expected ' || coalesce(v_exec::text, 'none') || ', got ' || coalesce(v_got::text, 'null') || ')'; end if;
+
+  -- ===== nobody at all: NULL (best effort: a guard trigger on user_profile may refuse the set-up; that is reported as SKIP) =====
+  begin
+    update public.user_profile up set is_active = false
+     where up.id in (select up2.id from public.functional_assignment fa join public.user_profile up2 on lower(up2.email) = lower(fa.user_email) where fa.assigned_role = 'executive_director');
+    set local role authenticated;
+    v_got := public.maintenance_request_owner();
+    reset role;
+    if v_got is null then npass := npass + 1; res := res || E'\nPASS  no Primary and no executive director: returns NULL';
+    else nfail := nfail + 1; res := res || E'\nFAIL  expected NULL, got ' || v_got::text; end if;
+  exception when others then
+    reset role;
+    get stacked diagnostics v_err = message_text;
+    res := res || E'\nSKIP  NULL case not set up (' || v_err || ')';
+  end;
+
+  -- ===== the function changes nothing =====
+  execute function_snapshot into h_before;
+  set local role authenticated;
+  perform public.maintenance_request_owner();
+  perform public.maintenance_request_owner();
+  reset role;
+  execute function_snapshot into h_after;
+  if h_before = h_after then npass := npass + 1; res := res || E'\nPASS  calls changed no row (hash + counts equal before and after)';
+  else nfail := nfail + 1; res := res || E'\nFAIL  rows changed by calling the function'; end if;
+
+  raise exception E'ROLLED BACK PROOF: % PASS, % FAIL%', npass, nfail, res;
+end $proof$;

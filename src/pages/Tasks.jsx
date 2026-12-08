@@ -106,6 +106,7 @@ import CoveragePanel from "@/components/tasks/CoveragePanel";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
+import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
@@ -136,6 +137,7 @@ import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions"
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
+  TASK_TYPE_MAINTENANCE,
   TASK_TYPE_OPTIONS,
   TASK_TYPE_FILTER_OPTIONS,
   isErrorFound,
@@ -772,13 +774,24 @@ export default function Tasks() {
     mutationFn: async (form) => {
       const isApproval = form.task_type === TASK_TYPE_APPROVAL;
       const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+      const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE;
+
+      // A MAINTENANCE task goes to the Maintenance Primary. The database names
+      // that person (maintenance_request_owner); the picker is hidden, and
+      // whatever is left in form.assigned_to is ignored. Asked BEFORE anything is
+      // uploaded or written, so when nobody is found nothing is created.
+      let maintenanceOwnerId = null;
+      if (isMaintenance) {
+        maintenanceOwnerId = await getMaintenanceRequestOwner();
+        if (!maintenanceOwnerId) throw new Error(MAINTENANCE_NO_OWNER_MESSAGE);
+      }
 
       // A DEPARTMENT task resolves to that department's default assignee HERE,
       // at creation — it is a normal assigned task from its first second, and
       // task.department records how it arrived. See src/lib/taskDepartments.js.
       // With no configured (active) default it goes to the platform owner and
       // the event log + toast + System Health all say so; it is never dropped.
-      const departmentKey = !isApproval && !isError ? parseDepartmentValue(form.assigned_to) : null;
+      const departmentKey = !isApproval && !isError && !isMaintenance ? parseDepartmentValue(form.assigned_to) : null;
       const departmentRoute = departmentKey ? departmentPreview(departmentKey) : null;
       if (departmentKey && !departmentRoute?.user) {
         throw new Error(
@@ -787,7 +800,9 @@ export default function Tasks() {
       }
       const assigneeId = isApproval || isError
         ? user?.id || null
-        : departmentKey
+        : isMaintenance
+          ? maintenanceOwnerId
+          : departmentKey
           ? departmentRoute.user.id
           : form.assigned_to;
 
@@ -857,7 +872,7 @@ export default function Tasks() {
                 ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
                 ...(attachments.length > 0 ? { attachments } : {}),
               }
-            : { task_type: TASK_TYPE_TASK }),
+            : { task_type: isMaintenance ? TASK_TYPE_MAINTENANCE : TASK_TYPE_TASK }),
       });
 
       if (isError) {
@@ -969,9 +984,11 @@ export default function Tasks() {
         actorId: user?.id,
         // The routing is part of the record: WHICH department, and WHO it
         // resolved to at the time — the seat may change hands later.
-        detail: departmentKey
-          ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
-          : null,
+        detail: isMaintenance
+          ? `maintenance request → ${nameFor(assigneeId)} (Maintenance Primary)`
+          : departmentKey
+            ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
+            : null,
       });
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
@@ -992,6 +1009,7 @@ export default function Tasks() {
       return {
         created,
         isApproval,
+        isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
         assigneeName: nameFor(assigneeId),
@@ -1019,6 +1037,11 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
+      } else if (res?.isMaintenance) {
+        toast({
+          title: "Maintenance task created",
+          description: `Assigned to ${res.assigneeName}, the Maintenance Primary.`,
+        });
       } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
@@ -5600,8 +5623,13 @@ const EMPTY_TASK_FORM = {
 // Sentinel for the Reviewer select's "No reviewer" choice (stored as "").
 const NO_REVIEWER = "__no_reviewer__";
 
-const taskFormValid = (form) => {
+//   • maintenance_request → nothing more: no assignee is asked for, because the
+//                         database names the Maintenance Primary at save time
+//                         (maintenance_request_owner). Only the CREATE dialog can
+//                         hold this type; an existing one is edited as a task.
+export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
+  if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!form.assigned_to;
@@ -5726,7 +5754,7 @@ function StaffCombobox({ users, value, onChange, nameFor = displayName, disabled
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
 // request (or stop being one) after it was created, because its routing and
 // alerts have already gone out to a different audience.
-function TaskFormFields({
+export function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
   routingWarning = null,
@@ -5747,6 +5775,9 @@ function TaskFormFields({
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
   const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+  // Create only: the edit dialog locks the type and always seeds an existing
+  // maintenance task as an ordinary task, so its assignee select stays.
+  const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE && !lockTaskType;
   const chosenDepartment = allowDepartments ? parseDepartmentValue(form.assigned_to) : null;
   const departmentRoute = chosenDepartment && departmentPreview ? departmentPreview(chosenDepartment) : null;
   // Two categories (policy exception, other) routinely have no dollar figure, so
@@ -5820,11 +5851,15 @@ function TaskFormFields({
         {isError && routingWarning && (
           <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
         )}
+        {isMaintenance && (
+          <p className="text-xs text-muted-foreground mt-1">Goes to the Maintenance Primary</p>
+        )}
       </div>
 
       {/* Assign to (required) — hidden for an approval request or an error
-          report, neither of which is handed to one person. */}
-      {!isApproval && !isError && (
+          report, neither of which is handed to one person, and for a
+          Maintenance task, which always goes to the Maintenance Primary. */}
+      {!isApproval && !isError && !isMaintenance && (
         <div>
           <Label>Assign to <span className="text-red-500">*</span></Label>
           <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)} disabled={assigneeLocked}>

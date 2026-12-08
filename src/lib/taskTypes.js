@@ -6,7 +6,7 @@
  * that is deliberate: the alert-to-task bridge (promote_alerts_to_tasks) and
  * the ACH rollup maintainer write each detector's alert_type into the same
  * column so the Tasks screen can name the detector on its "Auto" chip without a
- * second query. So the three values here are the MANUAL vocabulary, not an
+ * second query. So the values here are the MANUAL vocabulary, not an
  * exhaustive enum — a detector name reads as an ordinary task (taskTypeBucket).
  *
  * Rows created before 20260908120000_task_error_found_and_self_close were
@@ -22,6 +22,11 @@
 export const TASK_TYPE_TASK = "task";
 export const TASK_TYPE_APPROVAL = "approval_request";
 export const TASK_TYPE_ERROR_FOUND = "error_found";
+// A hand-made Maintenance request. Created from the New task dialog, assigned by
+// the database's answer to maintenance_request_owner() (the Maintenance Primary),
+// and otherwise an ordinary task. NOT 'walkthrough_item': that type is created
+// by the walkthrough only and has its own repair rows and guard.
+export const TASK_TYPE_MAINTENANCE = "maintenance_request";
 // Raised by the database (generate_insurance_verification_tasks), never from
 // the New Task dialog — so it is a FILTER bucket, not a creatable type. See
 // src/lib/insuranceVerification.js.
@@ -32,6 +37,7 @@ export const TASK_TYPE_OPTIONS = [
   { value: TASK_TYPE_TASK, label: "Task" },
   { value: TASK_TYPE_APPROVAL, label: "Approval request" },
   { value: TASK_TYPE_ERROR_FOUND, label: "Possible correction" },
+  { value: TASK_TYPE_MAINTENANCE, label: "Maintenance" },
 ];
 
 /**
@@ -59,13 +65,18 @@ export function isInsuranceVerification(task) {
 /**
  * Which bucket a row belongs to — the Type filter on the All Tasks tab and the
  * per-month reporting both read this, never the raw column. Approval requests,
- * Error Found reports and insurance verifications are their own buckets;
+ * Error Found reports, Maintenance requests and insurance verifications are their own buckets;
  * EVERYTHING else (the literal 'task', a detector's alert_type, null) is an
  * ordinary task.
  */
 export function taskTypeBucket(task) {
   const t = task?.task_type;
-  if (t === TASK_TYPE_APPROVAL || t === TASK_TYPE_ERROR_FOUND || t === TASK_TYPE_INSURANCE_VERIFICATION) {
+  if (
+    t === TASK_TYPE_APPROVAL ||
+    t === TASK_TYPE_ERROR_FOUND ||
+    t === TASK_TYPE_MAINTENANCE ||
+    t === TASK_TYPE_INSURANCE_VERIFICATION
+  ) {
     return t;
   }
   return TASK_TYPE_TASK;
