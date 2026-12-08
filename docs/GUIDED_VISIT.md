@@ -13,7 +13,14 @@
 | `"true"` (or boolean `true`) | The guided visit. |
 
 `WalkthroughEntry` makes the choice **once per mount**, so flipping the switch never swaps the screen under someone part-way through. It reads the
-switch through `overseer_rules_public()` (the way every other page switch is read) and fails closed.
+switch through `overseer_rules_public()` (the way every other page switch is read) and fails closed. If the two reads have not answered after
+4 seconds (`ENTRY_WAIT_MS`) she gets the plain checklist for the rest of the visit.
+
+**The guided screen's code is downloaded on demand**, so it can be slow or fail even after the switch says "guided". Every such case ends on the
+plain checklist, never a spinner or the app-wide error page: the code has not arrived after 8 seconds (`GUIDED_LOAD_MS`; twice the read wait, enough
+for a slow phone connection, short enough that she is not left waiting), the download fails, or the guided screen crashes after it showed. The plain
+checklist reads the same on-phone draft the guided screen writes, so answers and photos already entered are kept. A download that finishes after the
+8 seconds is ignored; once the guided screen is on screen the limit no longer applies.
 
 ## The guided visit
 

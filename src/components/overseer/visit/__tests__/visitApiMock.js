@@ -130,7 +130,7 @@ export async function visitInterrupt({ walkthroughId, kind, reasonCode, reasonTe
   if (!state.enforce) return { ok: false, code: "not_available", error: "Pause and stop are not available for this visit." };
   if (state.arrivalMs == null || state.noVisit) return { ...noVisit };
   if (state.departureMs != null) return { ok: false, code: "already_checked_out", error: "You have already checked out." };
-  if (!["pause", "stop"].includes(kind)) return { ok: false, code: "invalid_value", error: "That is not a valid choice." };
+  if (!["pause", "stop"].includes(kind)) return { ok: false, code: "invalid_value", error: "Choose pause or stop." };
   if (state.interruption) return { ok: false, code: "already_interrupted", error: "Your walkthrough is already paused or stopped." };
   if (kind === "stop" && state.stopUsed) return { ok: false, code: "stop_already_used", error: "This walkthrough has already been stopped once." };
   const p = reasonProblemCode(reasonCode, reasonText);

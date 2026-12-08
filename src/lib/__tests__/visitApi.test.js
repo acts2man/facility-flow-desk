@@ -49,6 +49,21 @@ describe("answers", () => {
     rpcSpy.answer = { data: { ok: false, code: "reason_too_long", error: "raw" }, error: null };
     expect((await api.visitInterrupt({ walkthroughId: "w", kind: "pause", reasonCode: "other", reasonText: "t" })).error).toBe(api.CODE_MESSAGES.reason_too_long);
   });
+  it("visit_interrupt's and visit_resume's invalid_value keep the database's own sentences (kind, photo)", async () => {
+    for (const error of ["Choose pause or stop.", "The photo is missing or not valid."]) {
+      rpcSpy.answer = { data: { ok: false, code: "invalid_value", error }, error: null };
+      expect(await api.visitInterrupt({ walkthroughId: "w", kind: "nap", reasonCode: "other", reasonText: "t" })).toEqual({ ok: false, code: "invalid_value", error });
+    }
+    rpcSpy.answer = { data: { ok: false, code: "invalid_value", error: "The photo is missing or not valid." }, error: null };
+    expect(await api.visitResume({ walkthroughId: "w", photoPath: "../x" })).toEqual({ ok: false, code: "invalid_value", error: "The photo is missing or not valid." });
+    rpcSpy.answer = { data: { ok: false, code: "invalid_value" }, error: null }; // no sentence from the database: the generic one
+    expect((await api.visitInterrupt({ walkthroughId: "w", kind: "nap", reasonCode: "other", reasonText: "t" })).error).toBe(api.CODE_MESSAGES.invalid_value);
+    expect((await api.visitResume({ walkthroughId: "w" })).error).toBe(api.CODE_MESSAGES.invalid_value);
+  });
+  it("visit_step_mark's invalid_value still uses the generic sentence (only the three calls above keep the database's)", async () => {
+    rpcSpy.answer = { data: { ok: false, code: "invalid_value", error: "That step is not valid." }, error: null };
+    expect((await api.visitStepMark({ walkthroughId: "w", stepNo: 9, action: "end" })).error).toBe(api.CODE_MESSAGES.invalid_value);
+  });
   it("'interrupted' keeps the database's own sentence", async () => {
     rpcSpy.answer = { data: { ok: false, code: "interrupted", error: "Your walkthrough is paused. Resume it first." }, error: null };
     expect((await api.visitStepMark({ walkthroughId: "w", stepNo: 1, action: "end" })).error).toBe("Your walkthrough is paused. Resume it first.");

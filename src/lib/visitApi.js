@@ -128,19 +128,21 @@ export function visitSetOverReason({ walkthroughId, reasonCode, reasonText = nul
  * visit_interrupt(p_walkthrough_id, p_kind 'pause'|'stop', reason code + text, then a photo path OR a typed "why no photo", never both).
  * Answers { ok, replayed, interruption:{ id, kind, started_at }, makeup_task_id, pause_allowance_left_microseconds }; Practice { ok, practice:true }.
  * codes: not_available (the guide switch was off at arrival), no_arrival, no_visit, already_checked_out, already_interrupted, stop_already_used,
- * photo_or_reason, invalid_value, and the reason codes above.
+ * photo_or_reason, invalid_value (the database's own sentence is kept: "Choose pause or stop." or "The photo is missing or not valid."), and the
+ * reason codes above.
  */
 export function visitInterrupt({ walkthroughId, kind, reasonCode, reasonText, photoPath = null, skipReason = null }) {
   return rpc("visit_interrupt", {
     p_walkthrough_id: walkthroughId, p_kind: kind, p_reason_code: reasonCode, p_reason_text: reasonText,
     p_photo_path: photoPath, p_skip_reason: skipReason,
-  });
+  }, ["invalid_value"]);
 }
 
 /**
  * visit_resume(p_walkthrough_id, photo path OR typed "why no photo"). Answers { ok, replayed, interruption:{ ..., ended_at },
- * pause_allowance_left_microseconds }; Practice { ok, practice:true }. codes: not_interrupted, photo_or_reason, invalid_value, not_available, no_visit.
+ * pause_allowance_left_microseconds }; Practice { ok, practice:true }. codes: not_interrupted, photo_or_reason, invalid_value (the database sentence,
+ * "The photo is missing or not valid.", is kept), not_available, no_visit.
  */
 export function visitResume({ walkthroughId, photoPath = null, skipReason = null }) {
-  return rpc("visit_resume", { p_walkthrough_id: walkthroughId, p_photo_path: photoPath, p_skip_reason: skipReason });
+  return rpc("visit_resume", { p_walkthrough_id: walkthroughId, p_photo_path: photoPath, p_skip_reason: skipReason }, ["invalid_value"]);
 }
