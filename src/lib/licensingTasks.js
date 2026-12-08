@@ -5,10 +5,13 @@
  *
  * A licensing item owns ONE task: task_type 'licensing_item',
  * source_entity_type 'licensing_item', source_entity_id = the item id, and NO
- * parties (a database CHECK pins them to NULL). It shows in the My Queue of
- * every seat that may see Licensing (canViewLicensing — executive_director,
- * app_manager, home_director), and any one of them logging an update moves its
- * due date for all of them.
+ * reviewer / approver / escalation parties (a database CHECK pins them to NULL).
+ * Until a CRM person is made responsible it also has no assignee: it shows in the
+ * My Queue of every seat that may see Licensing (canViewLicensing —
+ * executive_director, app_manager, home_director, compliance_manager), and any one
+ * of them logging an update moves its due date for all of them. With a responsible
+ * person it is assigned to them (assigned_to) and sits in their queue instead; the
+ * item's deadline / target date each also get a one-off task for that person.
  *
  * The database (task RLS keyed on is_licensing_access()) already withholds
  * these rows from everyone else; these helpers re-apply that rule against the
@@ -28,9 +31,14 @@ export function withLicensingTaskVisibility(tasks, canSeeLicensing) {
   return (tasks || []).filter((t) => !isLicensingTask(t));
 }
 
-/** True when an open licensing task belongs in the (shared) My Queue. */
+/**
+ * True when an open licensing task belongs in the SHARED My Queue: one with no
+ * assignee. A task assigned to a responsible person (the review task, or a
+ * deadline / target-date task) is not shared: it sits in that person's own
+ * queue through the ordinary assigned_to rule.
+ */
 export function inSharedLicensingQueue(task, canSeeLicensing = true) {
-  return Boolean(canSeeLicensing) && isLicensingTask(task) && ["pending", "rework"].includes(task?.status);
+  return Boolean(canSeeLicensing) && isLicensingTask(task) && !task?.assigned_to && ["pending", "rework"].includes(task?.status);
 }
 
 /** The item a licensing task belongs to (optionally opening Log update). */

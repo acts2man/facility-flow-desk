@@ -16,8 +16,8 @@ const whenLA = (ts) => {
 };
 
 /**
- * The Tasks-page view of a licensing review task. It is a SHARED executive task
- * with no parties, worked from the Licensing page — so this dialog is
+ * The Tasks-page view of a licensing review task. It is a licensing task
+ * (shared, or assigned to the item's responsible person), worked from the Licensing page — so this dialog is
  * read-only (no submit / edit / reassign / snooze / delete; the database
  * refuses those anyway) and every author renders through the Licensing label
  * rule ("CRM Admin" for a system-role account).
@@ -54,11 +54,13 @@ export default function LicensingTaskDialog({ task, open, onOpenChange }) {
       <DialogContent className="max-w-lg w-[calc(100vw-2rem)] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 flex-wrap">
-            {task.title} <Badge variant="secondary">Shared · executive team</Badge>
+            {task.title} <Badge variant="secondary">{task.assigned_to ? "Assigned" : "Shared · licensing team"}</Badge>
           </DialogTitle>
           <DialogDescription>
             Licensing review. {isOpen
-              ? `Next review ${task.due_date || "—"} · any one update moves it for everyone.`
+              ? (task.assigned_to
+                  ? `Due ${task.due_date || "—"} · assigned to the item's responsible person.`
+                  : `Next review ${task.due_date || "—"} · any one update moves it for everyone.`)
               : `Closed (${task.status === "cancelled" ? "item removed" : "item resolved"}).`}
           </DialogDescription>
         </DialogHeader>
