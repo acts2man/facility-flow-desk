@@ -42,6 +42,8 @@ export const submitWalkthrough = (walkthroughId) => rpc("walkthrough_submit", { 
 export const listForHome = (facilityId, limit = 20) =>
   rpc("walkthrough_list_for_home", { p_facility_id: facilityId || null, p_limit: limit });
 export const overseerToday = (facilityId = null) => rpc("overseer_today", { p_facility_id: facilityId || null });
+// The Tuesday priority-home ranking (migration 20261207055500). Read-only; { ok:false, error } on any failure, which hides the section.
+export const overseerTuesdayRanking = () => rpc("overseer_tuesday_ranking");
 export const photoUrl = (path) => rpc("walkthrough_photo_url", { p_path: path });
 // The guided visit (migration 20261203183000). visit_get answers { ok, visit } (or { ok, practice }); visit_set_over_reason stores the
 // over-time reason on the visit before the departure is stamped.

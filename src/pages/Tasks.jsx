@@ -4093,7 +4093,9 @@ function LegalQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4125,7 +4127,9 @@ function PermitQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4149,7 +4153,7 @@ function LicensingQueueCard({ task, focused, onOpen }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
-              <Badge variant="secondary">Licensing · shared</Badge>
+              <Badge variant="secondary">{task.assigned_to ? "Licensing · assigned" : "Licensing · shared"}</Badge>
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -4157,7 +4161,9 @@ function LicensingQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">

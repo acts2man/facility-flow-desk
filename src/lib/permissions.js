@@ -885,7 +885,7 @@ export function isPermitsProjectsPath(path) {
 // app_manager, enforced in the database.
 export const LICENSING_PATH = "/licensing";
 const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
-const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director", "compliance_manager"]);
 const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
 
 /**
