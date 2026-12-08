@@ -1,12 +1,12 @@
 // Over-time reason rules for the overseer check-out (walkthrough departure step). Pure functions, no network.
 //
-// WHAT THE DATABASE ALREADY DECIDES (walkthrough_visit, migration 20261203183000): whether a visit is over its time
-// (visit_get returns `over`, `enforce`, `no_checkout`) and whether a check-out is refused ("...You are over your allowed
-// time."). This file only decides what the SCREEN asks the person to fill in before it lets her press Record departure.
-//
-// THE TYPED-TEXT RULE IS A SCREEN RULE. visit_set_over_reason only requires text for `other` (and caps it at 500). The
-// "type an explanation for every reason, 20 to 500 characters" rule lives here and in the panel and is not repeated in SQL
-// (no migration, by decision). A caller that talks to the RPC directly can still store a code with no text.
+// WHAT THE DATABASE DECIDES (walkthrough_visit, migrations 20261203183000 and 20261207043500): whether a visit is over its time
+// (visit_get returns `over`, `enforce`, `no_checkout`), whether a check-out is refused ("...You are over your allowed time."), and
+// whether a reason is acceptable: walkthrough_visit__reason_problem = a code from the list below AND an explanation of 20 to 500
+// trimmed characters that is not junk (fewer than 4 distinct characters once spaces are left out, case ignored). visit_set_over_reason
+// and the check-out trigger both use it, and the same rule guards a pause or stop (visit_interrupt).
+// This file mirrors that rule so the screen can say what is missing before it asks; the database stays the authority (it answers
+// reason_too_short / reason_junk and the screen shows its sentence). The same rule is used for a pause or a stop (see visitLogic.js).
 
 export const OVER_REASON_CODES = ["licensing_visit", "resident_emergency_awol", "staff_shortage", "other"];
 
@@ -44,6 +44,11 @@ export const isAlreadyCheckedOut = (r) => !!r && r.ok === false && r.code === "a
 /** How long Record departure waits for the first visit_get before it lets her go on (the database still refuses an over-time check-out). */
 export const VISIT_CHECK_TIMEOUT_MS = 8000;
 
+/** Junk, as the database counts it: fewer than 4 distinct characters once whitespace (U+00A0 included) is left out, case ignored. */
+export function isJunkReason(text) {
+  const distinct = new Set(Array.from(trimReason(text).toLowerCase()).filter((c) => !/[\s\u00a0]/.test(c)));
+  return distinct.size < 4;
+}
 export const trimReason = (text) => String(text ?? "").trim();
 /** Length in characters as the database counts them (code points, not UTF-16 units). */
 export const reasonLength = (text) => Array.from(trimReason(text)).length;
@@ -69,6 +74,7 @@ export function reasonProblem({ code, text } = {}) {
   if (n === 0) return "Type an explanation.";
   if (n < OVER_REASON_MIN) return `Add a little more: at least ${OVER_REASON_MIN} characters (you have ${n}).`;
   if (n > OVER_REASON_MAX) return `Keep it to ${OVER_REASON_MAX} characters or fewer (you have ${n}).`;
+  if (isJunkReason(text)) return "Write a real explanation in your own words, not repeated characters.";
   return null;
 }
 export const reasonComplete = (pick) => reasonProblem(pick) === null;

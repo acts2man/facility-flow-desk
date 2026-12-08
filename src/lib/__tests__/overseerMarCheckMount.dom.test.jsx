@@ -99,14 +99,18 @@ describe("(1) switch 'false', or the rules call failing: the portal is as on mai
     state.rules = null; r = await mount(`?facility_id=${FA}`); const none = labels(r.host); r.unmount();
     expect(off).toEqual(none);
   });
-  it("the rules request is made for the overseer only; a caregiver, home admin and leadership make none", async () => {
-    for (const [role, access] of [["caregiver", { ok: true }], ["home_admin", { ok: true }], ["executive_director", LEAD]]) {
+  it("the rules request is made for the overseer only; a caregiver and home admin make none; leadership asks only for its own Scorecards tab", async () => {
+    for (const [role, access] of [["caregiver", { ok: true }], ["home_admin", { ok: true }]]) {
       state.role = role; state.access = access; state.rules = ON; state.rulesEnabledArg = [];
       const { host, unmount } = await mount(`?facility_id=${FA}`);
       expect(state.rulesEnabledArg.every((v) => v === false), role).toBe(true);
       expect(button(host, "MAR Check"), role).toBeUndefined();
       unmount();
     }
+    state.role = "executive_director"; state.access = LEAD; state.rules = ON; state.rulesEnabledArg = [];
+    const lead = await mount(`?facility_id=${FA}`);
+    expect(button(lead.host, "MAR Check")).toBeUndefined();
+    lead.unmount();
     state.role = "home_overseer"; state.access = OVERSEER; state.rulesEnabledArg = [];
     const r = await mount(`?facility_id=${FA}`);
     expect(state.rulesEnabledArg.some((v) => v === true)).toBe(true);

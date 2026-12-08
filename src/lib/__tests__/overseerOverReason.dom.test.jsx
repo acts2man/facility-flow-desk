@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Over-time reason box on the overseer check-out (departure step). The database decides whether a visit is over its time
 // (visit_get) and refuses a check-out that is over with no reason; this screen asks for the reason first. The typed-text rule
-// (every reason needs 20 to 500 characters of explanation) is a SCREEN rule only: the database requires text for "other" alone.
+// (every reason needs 20 to 500 characters of explanation, and not repeated characters) is ALSO the database's rule since migration
+// 20261207043500 (walkthrough_visit__reason_problem), so the screen and visit_set_over_reason agree.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -90,7 +91,9 @@ async function toDepartureStep({ practice = false } = {}) {
   await click(byText("Take departure photo"));
 }
 const names = () => state.calls.map((c) => c[0]);
-const TEXT_OK = "x".repeat(OVER_REASON_MIN);
+// A real-looking text of exactly n characters (four different letters, no spaces), so it is never "repeated characters".
+const real = (n) => "abcd".repeat(Math.ceil(n / 4)).slice(0, n);
+const TEXT_OK = real(OVER_REASON_MIN);
 
 beforeEach(() => { window.localStorage.clear(); state.calls = []; state.visit = overVisit(); state.stampResults = []; state.setReasonResults = []; state.serverStamped = false; state.lostReplies = 0; });
 afterEach(() => { document.body.innerHTML = ""; });
@@ -121,11 +124,15 @@ describe("the rules file", () => {
     for (const code of OVER_REASON_CODES) {
       expect(reasonProblem({ code, text: "" })).toBe("Type an explanation.");
       expect(reasonProblem({ code, text: " ".repeat(40) })).toBe("Type an explanation.");
-      expect(reasonComplete({ code, text: "y".repeat(19) })).toBe(false);
-      expect(reasonComplete({ code, text: `  ${"y".repeat(19)}  ` })).toBe(false); // spaces do not count
-      expect(reasonComplete({ code, text: "y".repeat(20) })).toBe(true);
-      expect(reasonComplete({ code, text: "y".repeat(500) })).toBe(true);
-      expect(reasonComplete({ code, text: "y".repeat(501) })).toBe(false);
+      expect(reasonComplete({ code, text: real(19) })).toBe(false);
+      expect(reasonComplete({ code, text: `  ${real(19)}  ` })).toBe(false); // spaces do not count
+      expect(reasonComplete({ code, text: real(20) })).toBe(true);
+      expect(reasonComplete({ code, text: real(500) })).toBe(true);
+      expect(reasonComplete({ code, text: real(501) })).toBe(false);
+      // Repeated characters are refused (fewer than 4 different non-space characters), whatever the length.
+      expect(reasonProblem({ code, text: "x".repeat(30) })).toBe("Write a real explanation in your own words, not repeated characters.");
+      expect(reasonComplete({ code, text: "ab ab ab ab ab ab ab ab ab" })).toBe(false);
+      expect(reasonComplete({ code, text: "Aa Bb Aa Bb Aa Bb Aa Bb Aa" })).toBe(false); // case does not add characters
     }
     expect(reasonProblem({ code: "", text: TEXT_OK })).toBe("Choose a reason.");
     expect(reasonProblem({ code: "forgot_to_check_out", text: TEXT_OK })).toBe("Choose a reason."); // not a picker code

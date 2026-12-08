@@ -36,11 +36,13 @@ import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useOverseerRules } from "@/hooks/useOverseerRules";
 import MarCheckMount from "@/components/overseer/MarCheckMount";
 import ScorecardMount from "@/components/overseer/ScorecardMount";
+import LeadershipScorecardMount from "@/components/overseer/LeadershipScorecardMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
   LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
+  LEADERSHIP_SCORECARD_TAB, needsOverseerRules,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -55,6 +57,7 @@ const TABS = [
   { id: "overseer-mar-check",   label: "MAR Check" },
   // Shown only for the overseer, only while page_open.scorecard is 'true' (see visibleCareHomeTabIds).
   { id: "overseer-scorecard",   label: "Scorecard" },
+  { id: LEADERSHIP_SCORECARD_TAB, label: "Scorecards" },
   { id: "residents",   label: "Residents" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
@@ -91,7 +94,7 @@ export default function CareHomeDetail() {
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
   // The page switches (overseer_rules_public). Asked only for the overseer; every other role makes no request.
   // A failed or missing answer is null, and null keeps the MAR Check and Scorecard tabs closed.
-  const { rules: overseerRules } = useOverseerRules({ enabled: isOverseerRole(functionalRole) });
+  const { rules: overseerRules } = useOverseerRules({ enabled: needsOverseerRules({ role: functionalRole, access: overseerAccess }) });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const backLink = careHomeBackLink(functionalRole);
   const params = new URLSearchParams(window.location.search);
@@ -443,6 +446,9 @@ export default function CareHomeDetail() {
         {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
         {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(false, resolvedFacilityId)}
         {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(false, resolvedFacilityId)}
+        {currentTab === LEADERSHIP_SCORECARD_TAB && visibleTabIds.includes(LEADERSHIP_SCORECARD_TAB) && (
+          <LeadershipScorecardMount facilityId={resolvedFacilityId} homeNumber={facility?.home_number ?? null} />
+        )}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}

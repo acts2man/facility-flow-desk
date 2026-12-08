@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: state.access }) }));
+// The walkthrough opens through WalkthroughEntry, which reads the guided-visit switch for an overseer. Off here, so these tests see today's form.
+vi.mock("@/hooks/useOverseerRules", () => ({ useOverseerRules: () => ({ rules: { "page_open.visit_guide": "false" }, loading: false }) }));
 vi.mock("@/components/overseer/WalkthroughForm", () => ({ default: () => <div data-testid="wt-form">overseer form</div> }));
 vi.mock("@/components/overseer/OverseerToday", () => ({ default: () => <div data-testid="today">today</div> }));
 vi.mock("@/lib/overseerPortalApi", () => ({
