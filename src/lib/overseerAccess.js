@@ -7,10 +7,48 @@
 
 export const OVERSEER_ROLE = "home_overseer";
 
+/**
+ * The routes an Administrator Overseer may open. permissions.js uses THIS array as ROLE_NAV_ACCESS.home_overseer, so the router
+ * guard, the phone tab bar, the phone Today screen and the drawer are all checked against one list (see src/lib/overseerRoutes.js).
+ */
+// "/scheduling" (Troy 2026-12-03): the existing scheduling board, view only for her (Scheduling.jsx readOnly; it reads the narrow
+// view schedule_assignment_overseer, migration 20261204011000).
+export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling"]);
+
+/**
+ * Pages canAccess() opens to EVERY signed-in role before any role list is read (permissions.js: /team-hub, /support, /tasks,
+ * /links). Listed here only so the overseer's phone tabs, Today screen and drawer are all checked through the same helper;
+ * a path here grants nothing the router does not already grant (overseerCanOpen also asks canAccess).
+ */
+export const OVERSEER_ALWAYS_OPEN_PATHS = Object.freeze(["/tasks", "/team-hub", "/support", "/links"]);
+
 /** Tab ids the walkthrough builder's components are mounted under. */
 export const OVERSEER_TODAY_TAB = "overseer-today";
 export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
 export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
+
+/**
+ * Tabs behind a database page switch (overseer_rules_public, key page_open.<page>). Deliberately NOT in OVERSEER_TAB_IDS, so
+ * canSeeOverseerTabs() (which also admits leadership and the maintenance group) can never reveal them. Only the overseer sees one,
+ * and only while its switch is 'true'. Two today (the weekly MAR check and the scorecards); a later page adds its own line here.
+ */
+export const OVERSEER_MAR_CHECK_TAB = "overseer-mar-check";
+export const OVERSEER_SCORECARD_TAB = "overseer-scorecard";
+export const OVERSEER_SWITCHED_TAB_PAGES = Object.freeze({ [OVERSEER_MAR_CHECK_TAB]: "mar_check", [OVERSEER_SCORECARD_TAB]: "scorecard" });
+export const OVERSEER_SWITCHED_TAB_IDS = Object.keys(OVERSEER_SWITCHED_TAB_PAGES);
+
+/**
+ * Is the page switch on? `rules` is the `rules` object of overseer_rules_public(). True only for the boolean true or the string
+ * "true" (the shipped value is "false"). A missing rules object, a missing key or any other value is closed. Both the flat key
+ * ("page_open.mar_check") and a nested object ({ page_open: { mar_check } }) are read.
+ */
+export function pageOpen(rules, page) {
+  if (!rules || typeof rules !== "object" || !page) return false;
+  const flat = rules[`page_open.${page}`];
+  const nested = rules.page_open && typeof rules.page_open === "object" ? rules.page_open[page] : undefined;
+  const v = flat !== undefined ? flat : nested;
+  return v === true || v === "true";
+}
 
 /**
  * Existing home-page tabs an Administrator Overseer may open, in ADDITION to the two new ones.
@@ -20,16 +58,17 @@ export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
  *
  * Owner names -> tab ids: Overview=overview, Residents=residents, Schedule=schedule, Daily Operations=daily-ops,
  * Photos & Activities=photos, To-Do=todo, Training=training, Checklist=checklist, Appointments=appointments,
- * Meals=meals, Blank Forms=blank-forms, Reports=reports.
+ * Meals=meals, Blank Forms=blank-forms, Reports=reports, Staff=staff (added 2026-12-04: view only, name / role / status / phone / email of the
+ * people at her homes; StaffTab draws the read-only list for her and the database returns nothing else, migration 20261204014000).
  */
 export const OVERSEER_EXISTING_TAB_IDS = [
-  "overview", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
+  "overview", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
   "appointments", "meals", "blank-forms", "reports",
 ];
 
 /** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
 export const OVERSEER_HIDDEN_TAB_IDS = [
-  "staff", "timecards", "operations", "facility-info", "licensing", "staff-association", "documents",
+  "timecards", "operations", "facility-info", "licensing", "staff-association", "documents",
   "settings", "incidents", "maintenance", "walkthrough",
 ];
 
@@ -68,6 +107,22 @@ export function canSeeOverseerTabs(access) {
 
 export function isOverseerRole(role) {
   return role === OVERSEER_ROLE;
+}
+
+/**
+ * The care-home page's back button. The Administrator Overseer may not open /facilities (it is not on her route list),
+ * so hers goes to /care-home ("My Homes"). Every other role keeps exactly what it had.
+ * @returns {{to:string, label:string}}
+ */
+export function careHomeBackLink(role) {
+  return isOverseerRole(role)
+    ? { to: "/care-home", label: "Back to My Homes" }
+    : { to: "/facilities", label: "Back to Facilities" };
+}
+
+/** Link from her care-home Schedule tab into the existing scheduling board, opened on that home (view only). */
+export function overseerScheduleHref(facilityId) {
+  return facilityId ? `/scheduling?home=${encodeURIComponent(facilityId)}` : "/scheduling";
 }
 
 /** Ids of the homes the access object lists. */
@@ -137,20 +192,48 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
  *
  * - Overseer, practice home: only the two overseer tabs.
  * - Overseer, real home: the fixed allow-list (the legacy walkthrough tab is hidden).
- * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access).
+ * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access). A switched tab never shows for them.
+ * - `rules` (optional, the overseer_rules_public() rules): a switched tab (MAR Check, Scorecard) appears for the overseer only while its page_open
+ *   switch is 'true'. Without `rules`, or with the switch not 'true', the list is exactly what it was before.
  */
-export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds }) {
+export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds, rules = null }) {
   const all = Array.isArray(allTabIds) ? allTabIds : [];
   if (isOverseerRole(role)) {
-    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id));
-    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS]);
+    const switched = OVERSEER_SWITCHED_TAB_IDS.filter((id) => pageOpen(rules, OVERSEER_SWITCHED_TAB_PAGES[id]));
+    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id) || switched.includes(id));
+    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS, ...switched]);
     if (!access || access.resident_pages_open !== true) {
       for (const id of OVERSEER_RESIDENT_DATA_TAB_IDS) allow.delete(id);
     }
     return all.filter((id) => allow.has(id));
   }
   const showNew = canSeeOverseerTabs(access);
-  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id));
+  // The office manager gets the Today tab too, but only to reach the Maintenance group (see isMaintenanceGroupOnly).
+  const groupOnly = isMaintenanceGroupOnly(role, access);
+  return all.filter((id) => !OVERSEER_SWITCHED_TAB_IDS.includes(id) && (showNew || !OVERSEER_TAB_IDS.includes(id) || (groupOnly && id === OVERSEER_TODAY_TAB)));
+}
+
+/**
+ * Who may CHANGE the Maintenance group (add a member, make a member the Primary, remove a member).
+ * Database twin: maintenance_member_add / _set_primary / _remove allow public.is_role_admin() (a platform admin, or an
+ * app_manager) or overseer__role() in ('executive_director', 'office_manager'). overseerMaintenanceGroup.test.js fails if the
+ * two lists drift. The screen only decides what to show; the database decides what is allowed.
+ */
+export const MAINTENANCE_GROUP_EDIT_ROLES = Object.freeze(["executive_director", "office_manager"]);
+
+export function canEditMaintenanceGroup({ platformRole = null, functionalRole = null } = {}) {
+  return platformRole === "admin" || functionalRole === "app_manager" || MAINTENANCE_GROUP_EDIT_ROLES.includes(functionalRole);
+}
+
+/**
+ * The office manager is not in the portal's "leadership" group (that group also opens the walkthrough lists and every home),
+ * so for her the Today tab holds ONLY the Maintenance group section. Anyone who already sees the overseer tabs keeps the
+ * full Today tab, office manager or not.
+ */
+export const MAINTENANCE_GROUP_ONLY_ROLES = Object.freeze(["office_manager"]);
+
+export function isMaintenanceGroupOnly(role, access) {
+  return MAINTENANCE_GROUP_ONLY_ROLES.includes(role) && !canSeeOverseerTabs(access);
 }
 
 /** Maintenance panels (CONTRACT section 8). */
@@ -160,6 +243,7 @@ export function canActOnRepairs(access) {
 export function canSeeRepairQueue(access) {
   return !!(access && (access.is_maintenance_member || access.is_leadership));
 }
-export function canSeeMaintenanceSettings(access) {
-  return !!(access && access.is_leadership);
+// Leadership sees the Maintenance group list; so does the office manager (second argument, her role). One argument = unchanged.
+export function canSeeMaintenanceSettings(access, role = null) {
+  return !!(access && (access.is_leadership || MAINTENANCE_GROUP_ONLY_ROLES.includes(role)));
 }

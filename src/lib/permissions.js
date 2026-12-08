@@ -14,6 +14,8 @@
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
+import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
+import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -24,6 +26,9 @@ function flattenChildPaths(group) {
 
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
+  // Administrator Overseer: the same transportation permission the staff PCP & Transportation tab uses (Troy 2026-12-04).
+  // The database limits it to residents in her own homes (overseer_can_access_resident); nothing else is granted here.
+  home_overseer: ["manage_transportation"],
   caregiver: [
     "clock_in_out",
     "view_own_timesheet",
@@ -179,7 +184,9 @@ export const ROLE_NAV_ACCESS = {
   // enforces what she may really read or write.
   // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
   // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
-  home_overseer: ["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"],
+  // The list itself lives in overseerAccess.js (OVERSEER_ROUTE_ALLOW_LIST) so the phone tab bar and Today screen are checked
+  // against the same array. Copied, so nothing that holds ROLE_NAV_ACCESS can change the shared list.
+  home_overseer: [...OVERSEER_ROUTE_ALLOW_LIST],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -265,6 +272,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/daily-operations",
     "/reports",
@@ -553,6 +561,7 @@ const TAB_ACCESS_PATHS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
   ],
@@ -876,7 +885,7 @@ export function isPermitsProjectsPath(path) {
 // app_manager, enforced in the database.
 export const LICENSING_PATH = "/licensing";
 const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
-const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director", "compliance_manager"]);
 const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
 
 /**
@@ -936,6 +945,35 @@ export const PLACEMENT_REPORTS_PATH = "/agent-metrics";
 /** Whether this seat may open Placement Reports (and so run its reports). */
 export function canViewPlacementReports(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
+}
+
+// Overseer accountability (a report inside Care Home Reports, /care-home-reports?report=overseer_accountability).
+// Executives only, by PRIMARY functional role (additional_roles, tab_access and platform 'admin' do not widen it).
+// The role list is the report's `roles` in the Care Home Reports list (src/lib/careHomeReports.js), the one place it is written.
+// Client twin of public.can_view_overseer_accountability(), which public.overseer_accountability_report() enforces
+// (42501 otherwise); overseerAccountability.test.js fails if this list and the migration's /* exec_roles */ array differ.
+// Widening it later (e.g. to home directors) is one change on each side, deliberately separate from lawsuit access.
+export const OVERSEER_ACCOUNTABILITY_ROLES = new Set(careHomeReportRoles("overseer_accountability"));
+
+/** Whether this seat may run the Overseer accountability report. */
+export function canViewOverseerAccountability(functionalRole) {
+  return OVERSEER_ACCOUNTABILITY_ROLES.has(functionalRole);
+}
+
+// Care Home Reports (/care-home-reports). Access is per REPORT, not per page: the page and its sidebar item are open to a
+// seat exactly when at least one report in the list (src/lib/careHomeReports.js) lists that seat's PRIMARY functional role.
+// Resolved totally in canAccess, so no tab_access token, additional role or blanket functional role (office_manager,
+// compliance_manager) widens it; each report then applies its own role list again on the page.
+export { CARE_HOME_REPORTS_PATH };
+
+/** True when `path` is the Care Home Reports route (case-insensitive, trailing slash ignored). */
+export function isCareHomeReportsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CARE_HOME_REPORTS_PATH;
+}
+
+/** Whether this seat may open Care Home Reports (it can open at least one report in it). */
+export function canViewCareHomeReports(functionalRole) {
+  return canOpenAnyCareHomeReport(functionalRole);
 }
 
 // Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
@@ -1701,7 +1739,8 @@ export function canEditPCP(functionalRole, platformRole) {
     functionalRole === "home_admin" ||
     functionalRole === "home_director" ||
     functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager"
+    functionalRole === "accounting_manager" ||
+    functionalRole === "home_overseer"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -2018,6 +2057,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
   // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
+  // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
+  if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
@@ -2305,6 +2346,14 @@ export const ROLE_LABELS = {
   // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
   operations: "Operations",
 };
+
+/** The platform owner's login id (Troy). Same id as OWNER_USER_ID in the edge functions. */
+export const PLATFORM_OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+/** Whether a login id may be offered in a person picker to this viewer. The owner's name is not shown to Administrator Overseers. */
+export function canSeePersonInPicker(viewerRole, personId) {
+  return !(viewerRole === "home_overseer" && personId === PLATFORM_OWNER_USER_ID);
+}
 
 /** My Homes overseer portal: the Administrator Overseer seat. */
 export function canUseOverseerPortal(role) {

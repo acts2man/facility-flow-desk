@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { todayLA } from "@/lib/dateLA";
 import {
-  KINDS, stagesFor, stageLabel, kindLabel, filterItems, isReviewOverdue, isDeadlinePassed, facilityLabel,
+  KINDS, stagesFor, allStageOptions, stageLabel, kindLabel, filterItems, isReviewOverdue, isDeadlinePassed, facilityLabel,
   DUE_PARAM, DUE_PARAM_VALUE,
 } from "@/lib/licensingItems";
 import { listItemSummaries, listLlcs, listFacilities, getItem } from "@/lib/licensingItemsData";
@@ -51,7 +51,7 @@ export default function Licensing() {
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities", "licensing"], queryFn: listFacilities, staleTime: 10 * 60 * 1000 });
   const facilityById = useMemo(() => Object.fromEntries(facilities.map((f) => [f.id, f])), [facilities]);
   // Stage options follow the chosen kind (stage values are unique across kinds).
-  const stageOptions = kind === "all" ? [...stagesFor("application"), ...stagesFor("enforcement")] : stagesFor(kind);
+  const stageOptions = kind === "all" ? allStageOptions() : stagesFor(kind);
 
   const visible = useMemo(
     () => filterItems(rows, { kind, stage, dueOnly, includeResolved, today })

@@ -13,9 +13,18 @@ What the batch does, in order (nothing here talks to a database; this only write
      those migration files, computed locally, is compared with md5(prosrc) of the function that actually exists in the database at that point.
   4. The final report is the RAISE of the last file; the runner prints the md5 table above it.
 
-usage:  guard_build.py OUT.sql NAME=path [NAME=path ...] [--emit DIR]
+usage:  guard_build.py OUT.sql NAME=path [NAME=path ...] [--emit DIR] [--ascii] [--rollback REPORT_NAME] [--timeout 240s]
         NAME=@functions:a.sql,b.sql   adds the function-body check as a segment (place it after the migrations it covers)
         --emit DIR   also writes every embedded text (including generated ones) to DIR/<seq>_<NAME>.sql, so each can be checked with md5sum
+        --ascii      (opt-in) the batch text carries no non-ASCII byte: every run of one non-ASCII character in an embedded file is written as
+                     the token @@U<hex code point>x<count>@@ and decoded INSIDE the database before the whole-file md5/length check, so the
+                     check still proves the decoded text is the real file, byte for byte.
+        --rollback REPORT_NAME   (opt-in) the batch starts with BEGIN (repeatable read) and ends with ROLLBACK followed by
+                     EXECUTE REPORT_NAME. The last file must PREPARE a statement named REPORT_NAME instead of raising; prepared statements are
+                     session-level, so the report is printed AFTER the rollback, and it can read the database's state after the rollback.
+                     If any file fails, the run still stops with the INTEGRITY GUARD error, and nothing commits (the commit guard stays).
+        --timeout T  statement_timeout for the run (default 50s).
+        Without these three flags the output is byte-for-byte what it was before they existed.
 prints one line per segment: seq, name, bytes, md5.
 """
 import hashlib, re, sys, os
@@ -57,7 +66,27 @@ begin
 end $fi$;
 """
 
-def build(pairs, emit=None):
+def ascii_encode(text, where):
+    """Replace each run of one non-ASCII character by @@U<HEX>x<N>@@ (decoded in the database by the block after the src insert)."""
+    if "@@U" in text:
+        sys.exit(f"{where}: already contains @@U; --ascii cannot encode it unambiguously")
+    return re.sub(r"([^\x00-\x7f])\1*", lambda m: "@@U%Xx%d@@" % (ord(m.group(1)), len(m.group(0))), text)
+
+ASCII_DECODE = """do $dec$
+declare r record; b text; m text[];
+begin
+  for r in select seq, body from src order by seq loop
+    b := r.body;
+    while b ~ '@@U[0-9A-F]+x[0-9]+@@' loop
+      m := regexp_match(b, '@@U([0-9A-F]+)x([0-9]+)@@');
+      b := replace(b, '@@U' || m[1] || 'x' || m[2] || '@@', repeat(chr(('x' || lpad(m[1], 8, '0'))::bit(32)::int), m[2]::int));
+    end loop;
+    update src set body = b where seq = r.seq;
+  end loop;
+end $dec$;
+"""
+
+def build(pairs, emit=None, ascii_only=False, rollback_report=None, timeout="50s"):
     segs = []
     for i, (name, path) in enumerate(pairs, 1):
         if path.startswith("@functions:"):
@@ -72,11 +101,15 @@ def build(pairs, emit=None):
             text = raw.decode("utf-8")
         tag = f"$G{i}x$"
         assert tag not in text, f"tag clash in {path}"
+        if ascii_only:
+            text = ascii_encode(text, path)
         segs.append((i, name, shown, text, hashlib.md5(raw).hexdigest(), len(raw), tag))
         if emit:
             os.makedirs(emit, exist_ok=True)
             open(os.path.join(emit, f"{i:02d}_{name}.sql"), "wb").write(raw)
     out = []
+    if rollback_report:
+        out.append("begin isolation level repeatable read;\n")
     out.append("""create temp table commit_guard (x int);
 create function pg_temp.no_commit() returns trigger language plpgsql as $$
 begin raise exception 'COMMIT BLOCKED: the planned final error never ran, so nothing was allowed to commit'; end $$;
@@ -84,11 +117,13 @@ create constraint trigger no_commit after insert on commit_guard deferrable init
 insert into commit_guard values (1);
 set local lock_timeout = '3s';
 set local statement_timeout = '50s';
-""")
+""".replace("'50s'", "'" + timeout + "'"))
     out.append("create temp table src (seq int primary key, name text not null, body text not null, expected_md5 text not null, expected_bytes int not null);\n")
     out.append("create temp table guardlog (ord serial, v text);\n")
     out.append("insert into src values\n")
     out.append(",\n".join(f"({i}, '{name}', {tag}{text}{tag}, '{md5}', {n})" for i, name, shown, text, md5, n, tag in segs) + ";\n")
+    if ascii_only:
+        out.append(ASCII_DECODE)
     out.append("""do $chk$
 declare r record; bad text := ''; lg text := '';
 begin
@@ -123,6 +158,13 @@ begin
   raise exception E'INTEGRITY GUARD: ALL FILES MATCHED. No file raised a final report.\\n%', (select string_agg(v, E'\\n' order by ord) from guardlog);
 end $run$;
 """)
+    if rollback_report:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*", rollback_report):
+            sys.exit("--rollback needs a plain lower-case statement name")
+        final_raise = "  raise exception E'INTEGRITY GUARD: ALL FILES MATCHED. No file raised a final report.\\n%', (select string_agg(v, E'\\n' order by ord) from guardlog);\n"
+        assert out[-1].count(final_raise) == 1
+        out[-1] = out[-1].replace(final_raise, "  insert into guardlog (v) values ('ALL FILES RAN; the last file prepared the report " + rollback_report + "');\n")
+        out.append(f"rollback;\nexecute {rollback_report};\n")
     return "".join(out), segs
 
 if __name__ == "__main__":
@@ -130,9 +172,22 @@ if __name__ == "__main__":
     emit = None
     if "--emit" in args:
         k = args.index("--emit"); emit = args[k + 1]; del args[k:k + 2]
+    ascii_only = "--ascii" in args
+    if ascii_only:
+        args.remove("--ascii")
+    rollback_report = None
+    if "--rollback" in args:
+        k = args.index("--rollback"); rollback_report = args[k + 1]; del args[k:k + 2]
+    timeout = "50s"
+    if "--timeout" in args:
+        k = args.index("--timeout"); timeout = args[k + 1]; del args[k:k + 2]
+        if not re.fullmatch(r"[0-9]+(ms|s|min)", timeout):
+            sys.exit("--timeout must look like 240s")
     out_path = args[0]
     pairs = [a.split("=", 1) for a in args[1:]]
-    sql, segs = build(pairs, emit)
+    sql, segs = build(pairs, emit, ascii_only, rollback_report, timeout)
+    if ascii_only and any(b > 127 for b in sql.encode("utf-8")):
+        sys.exit("--ascii: the batch still contains a non-ASCII byte")
     open(out_path, "w", encoding="utf-8", newline="").write(sql)
     for i, name, shown, text, md5, n, tag in segs:
         print(f"{i:2d}  {name:24s} bytes={n:7d} md5={md5}  {shown}")

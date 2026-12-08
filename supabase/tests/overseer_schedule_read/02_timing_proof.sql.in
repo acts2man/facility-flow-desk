@@ -1,0 +1,70 @@
+-- Timing proof for 20261204011000_overseer_schedule_read.sql (second draft). ONE DO block, run on live; it always ends in RAISE EXCEPTION, so
+-- nothing is kept. Built by assemble_proof.sh timing, which puts the migration text where the marker below is, WITHOUT its two
+-- CREATE POLICY / DROP POLICY statements (so this run takes no lock on pay_period or pay_cycle_setting; those two policies are proved in
+-- 01_proof.sql.in). It compares, as each seat, the first draft's view (the gate called once PER ROW: overseer_can_read_schedule(facility_id))
+-- with the migration's view (the gate asked ONCE per query: facility_id = any((select overseer_schedule_homes()))), on the whole view with
+-- no date filter and with the board's 14-day filter. Same rows must come back from both; the new whole-view read must take under 1000 ms.
+do $proof$
+declare
+  ov  constant uuid := '9951dc70-566d-4dca-af54-24f110540de3';
+  acct uuid; exec_id uuid; hadm uuid;
+  seat record; w record; r text := ''; fails int := 0;
+  t0 timestamptz; ms_old numeric; ms_new numeric; best_old numeric; best_new numeric; n_old bigint; n_new bigint; i int;
+  d0 date := (now() at time zone 'America/Los_Angeles')::date - 6;
+  d1 date := (now() at time zone 'America/Los_Angeles')::date + 7;
+  q_old text; q_new text; plan text; line text;
+begin
+  select up.id into acct from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+    where fa.assigned_role = 'accounting_manager' and up.is_active order by up.id limit 1;
+  select up.id into exec_id from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+    where fa.assigned_role = 'executive_director' and up.is_active and up.id::text like '7c46209b%' limit 1;
+  select up.id into hadm from functional_assignment fa join user_profile up on lower(up.email) = lower(fa.user_email)
+    where public.normalize_role(fa.assigned_role) = 'home_admin' and up.is_active order by up.id limit 1;
+  if acct is null or exec_id is null or hadm is null then raise exception 'SETUP: a seat was not found'; end if;
+
+  execute $mig$
+@@MIGRATION@@
+  $mig$;
+  -- The first draft's view, kept under another name only inside this rolled-back block.
+  execute $v$create view public.schedule_assignment_overseer_first_draft with (security_barrier = true) as
+    select sa.id, sa.facility_id, sa.service_date, sa.slot, sa.staff_id, sa.shift_start, sa.shift_end, sa.break_1_start, sa.break_1_end,
+           sa.break_2_start, sa.break_2_end, sa.break_3_start, sa.break_3_end, sa.status
+      from public.schedule_assignment sa where public.overseer_can_read_schedule(sa.facility_id)$v$;
+  execute 'grant select on public.schedule_assignment_overseer_first_draft to authenticated';
+  r := r || format(E'\nschedule_assignment rows (owner): %s;  14-day window used: %s .. %s', (select count(*) from public.schedule_assignment), d0, d1);
+
+  for seat in select * from (values ('overseer', ov), ('accountant', acct), ('executive', exec_id), ('home_admin', hadm)) s(label, uid) loop
+    perform set_config('request.jwt.claims', json_build_object('sub', seat.uid, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    for w in select * from (values ('whole view, no date filter', ''), ('board 14-day filter', format(' where service_date between %L and %L', d0, d1))) x(label, clause) loop
+      q_old := 'select count(*) from public.schedule_assignment_overseer_first_draft' || w.clause;
+      q_new := 'select count(*) from public.schedule_assignment_overseer' || w.clause;
+      best_old := null; best_new := null;
+      -- first draft: once for the whole view (it is slow), three times for the filtered read; new view: three times each (best of 3, the first call warms the cache)
+      for i in 1 .. (case when w.clause = '' then 1 else 3 end) loop
+        t0 := clock_timestamp(); execute q_old into n_old; ms_old := extract(epoch from clock_timestamp() - t0) * 1000;
+        best_old := least(coalesce(best_old, ms_old), ms_old);
+      end loop;
+      for i in 1 .. 3 loop
+        t0 := clock_timestamp(); execute q_new into n_new; ms_new := extract(epoch from clock_timestamp() - t0) * 1000;
+        best_new := least(coalesce(best_new, ms_new), ms_new);
+      end loop;
+      r := r || format(E'\n%-10s %-27s rows old=%s new=%s | time old=%s ms  new=%s ms', seat.label, w.label, n_old, n_new, round(best_old), round(best_new));
+      if n_old <> n_new then fails := fails + 1; r := r || ' FAIL(different rows)'; end if;
+      if w.clause = '' and best_new >= 1000 then fails := fails + 1; r := r || ' FAIL(whole-view read not under 1 s)'; end if;
+    end loop;
+    if seat.label = 'overseer' then
+      plan := '';
+      for line in execute 'explain (costs off) select count(*) from public.schedule_assignment_overseer where service_date between ' || quote_literal(d0) || ' and ' || quote_literal(d1) loop
+        plan := plan || E'\n    ' || line;
+      end loop;
+      r := r || E'\noverseer plan for the board read (the role check is an InitPlan, run once):' || plan;
+      if plan !~ 'InitPlan' then fails := fails + 1; r := r || E'\n    FAIL(no InitPlan in the plan)'; end if;
+    end if;
+    execute 'reset role';
+  end loop;
+
+  r := r || E'\nFAILURES: ' || fails;
+  raise exception 'DRY RUN, ROLLED BACK ON PURPOSE%', r;
+end
+$proof$;

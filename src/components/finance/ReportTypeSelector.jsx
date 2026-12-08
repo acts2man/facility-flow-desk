@@ -14,6 +14,7 @@ export const REPORT_TYPES = [
   { id: "residents_by_payer_type", label: "Residents by Payer Type", group: "AR / Billing" },
   { id: "revenue_at_risk",      label: "Lost Income / Revenue at Risk", group: "AR / Billing" },
   // Collections
+  { id: "collections_review",            label: "Collections Review (Meeting)",   group: "Collections" },
   { id: "collections_activity",          label: "Collections Activity",           group: "Collections" },
   { id: "followup_required",             label: "Follow-Up Required",             group: "Collections" },
   { id: "promise_to_pay",                label: "Promise to Pay Tracking",        group: "Collections" },

@@ -6,12 +6,22 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
+import { useIsMobile } from "@/hooks/use-mobile";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
 import {
   listRepairs, markOnIt, takeOver, closeRepair, getClosePhotoSetting, uploadClosingPhoto,
+  listMembers, reassignRepair, askQuestion,
 } from "@/lib/overseerMaintenanceApi";
 import {
   closeBlockedReason, normalisePhotoSetting, onItChip, photoLabel, sortRepairs,
+  reassignCandidates, canAskQuestion, questionChip, askBlockedReason,
 } from "@/lib/overseerMaintenanceLogic";
+
+/** Phone-only (below 768px) minimum button height; `max-md:` leaves desktop exactly as it was. */
+export const PHONE_BUTTON_44 = "max-md:min-h-[44px]";
 
 function fmtTime(iso) {
   try {
@@ -35,6 +45,7 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const isMobile = useIsMobile();
   const required = normalisePhotoSetting(setting) === "required";
   const blocked = closeBlockedReason({ setting, hasPhoto: !!file, note, busy });
 
@@ -53,15 +64,9 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
     onDone();
   }
 
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Close this repair</DialogTitle>
-          <DialogDescription>
-            #{repair.home_number} {repair.home_name}: {repair.item_label}
-          </DialogDescription>
-        </DialogHeader>
+  const onOpenChange = (o) => { if (!o && !busy) onClose(); };
+  const subtitle = `#${repair.home_number} ${repair.home_name}: ${repair.item_label}`;
+  const body = (
         <div className="space-y-3">
           <div>
             <Label htmlFor="repair-note">What was done</Label>
@@ -81,16 +86,142 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
           {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
           {blocked && !busy && <p className="text-xs text-muted-foreground">{blocked}</p>}
         </div>
+  );
+  const cancelButton = <Button variant="outline" className={PHONE_BUTTON_44} onClick={onClose} disabled={busy}>Cancel</Button>;
+  const closeButton = <Button className={PHONE_BUTTON_44} onClick={submit} disabled={!!blocked}>{busy ? "Saving..." : "Close repair"}</Button>;
+
+  // Phone: a bottom sheet (thumb reach, keyboard-friendly). Desktop: the same dialog as before.
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open
+        onOpenChange={onOpenChange}
+        title="Close this repair"
+        subtitle={subtitle}
+        footer={<div className="flex w-full gap-3 [&>*]:flex-1">{cancelButton}{closeButton}</div>}
+      >
+        {body}
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Close this repair</DialogTitle>
+          <DialogDescription>
+            #{repair.home_number} {repair.home_name}: {repair.item_label}
+          </DialogDescription>
+        </DialogHeader>
+        {body}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} disabled={!!blocked}>{busy ? "Saving..." : "Close repair"}</Button>
+          {cancelButton}
+          {closeButton}
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-export default function RepairQueue({ canAct = false }) {
+/** One small dialog (desktop) / bottom sheet (phone) shell shared by Reassign and Ask. */
+function ActionDialog({ title, subtitle, onClose, busy, body, submitLabel, onSubmit, blocked }) {
+  const isMobile = useIsMobile();
+  const onOpenChange = (o) => { if (!o && !busy) onClose(); };
+  const cancelButton = <Button variant="outline" className={PHONE_BUTTON_44} onClick={onClose} disabled={busy}>Cancel</Button>;
+  const submitButton = <Button className={PHONE_BUTTON_44} onClick={onSubmit} disabled={!!blocked}>{busy ? "Saving..." : submitLabel}</Button>;
+  if (isMobile) {
+    return (
+      <MobileBottomSheet open onOpenChange={onOpenChange} title={title} subtitle={subtitle}
+        footer={<div className="flex w-full gap-3 [&>*]:flex-1">{cancelButton}{submitButton}</div>}>
+        {body}
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{subtitle}</DialogDescription>
+        </DialogHeader>
+        {body}
+        <DialogFooter>{cancelButton}{submitButton}</DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReassignDialog({ repair, members, onClose, onDone }) {
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const candidates = reassignCandidates(members, repair);
+
+  async function submit() {
+    setBusy(true);
+    setError("");
+    const res = await reassignRepair(repair.task_id, target);
+    setBusy(false);
+    if (!res.ok) { setError(res.error); return; }
+    onDone();
+  }
+
+  const body = (
+    <div className="space-y-3">
+      <div>
+        <Label htmlFor="reassign-target">Give this repair to</Label>
+        <Select value={target} onValueChange={setTarget}>
+          <SelectTrigger id="reassign-target"><SelectValue placeholder="Choose a Maintenance member" /></SelectTrigger>
+          <SelectContent>
+            {candidates.map((m) => (
+              <SelectItem key={m.user_id} value={m.user_id}>{m.name || m.email}{m.is_primary ? " (Primary)" : ""}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {candidates.length === 0 && <p className="text-xs text-muted-foreground mt-1">There is no other active member to give it to.</p>}
+      </div>
+      {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
+    </div>
+  );
+  return (
+    <ActionDialog title="Reassign this repair" subtitle={`#${repair.home_number} ${repair.home_name}: ${repair.item_label}`}
+      onClose={onClose} busy={busy} body={body} submitLabel="Reassign" onSubmit={submit} blocked={busy || !target} />
+  );
+}
+
+function AskDialog({ repair, onClose, onDone }) {
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const blocked = askBlockedReason(question, busy);
+
+  async function submit() {
+    setBusy(true);
+    setError("");
+    const res = await askQuestion(repair.task_id, question.trim());
+    setBusy(false);
+    if (!res.ok) { setError(res.error); return; }
+    onDone();
+  }
+
+  const body = (
+    <div className="space-y-3">
+      <div>
+        <Label htmlFor="repair-question">Your question for the person who reported this</Label>
+        <Textarea id="repair-question" value={question} onChange={(e) => setQuestion(e.target.value)} rows={3} maxLength={1000} />
+        <p className="text-xs text-muted-foreground mt-1">They get an alert and answer in the task comments. The repair stays open and stays with you.</p>
+      </div>
+      {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
+      {blocked && !busy && <p className="text-xs text-muted-foreground">{blocked}</p>}
+    </div>
+  );
+  return (
+    <ActionDialog title="Ask a question" subtitle={`#${repair.home_number} ${repair.home_name}: ${repair.item_label}`}
+      onClose={onClose} busy={busy} body={body} submitLabel="Send question" onSubmit={submit} blocked={blocked} />
+  );
+}
+
+export default function RepairQueue({ canAct = false, isLeadership = false }) {
   const [status, setStatus] = useState("open");
   const [repairs, setRepairs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +230,9 @@ export default function RepairQueue({ canAct = false }) {
   const [closing, setClosing] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [actionError, setActionError] = useState("");
+  const [members, setMembers] = useState([]);
+  const [reassigning, setReassigning] = useState(null);
+  const [asking, setAsking] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,6 +251,13 @@ export default function RepairQueue({ canAct = false }) {
     return () => { alive = false; };
   }, [canAct]);
 
+  useEffect(() => {
+    if (!isLeadership) return;
+    let alive = true;
+    listMembers().then((r) => { if (alive && r.ok) setMembers(r.members || []); });
+    return () => { alive = false; };
+  }, [isLeadership]);
+
   async function act(fn, id) {
     setBusyId(id);
     setActionError("");
@@ -132,7 +273,7 @@ export default function RepairQueue({ canAct = false }) {
         <h3 className="text-base font-semibold">Repairs</h3>
         <div className="flex gap-1">
           {["open", "closed"].map((s) => (
-            <Button key={s} size="sm" variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)}>
+            <Button key={s} size="sm" className={PHONE_BUTTON_44} variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)}>
               {s === "open" ? "Open" : "Closed"}
             </Button>
           ))}
@@ -154,6 +295,9 @@ export default function RepairQueue({ canAct = false }) {
       <ul className="space-y-2">
         {repairs.map((r) => {
           const chip = onItChip(r, fmtTime);
+          const qChip = questionChip(r);
+          const showAsk = status === "open" && canAskQuestion(r, isLeadership);
+          const showReassign = status === "open" && isLeadership && r.status !== "submitted";
           return (
             <li key={r.task_id} className="rounded-lg border p-3 space-y-2">
               <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -163,6 +307,11 @@ export default function RepairQueue({ canAct = false }) {
                 </div>
                 <div className="flex gap-1 flex-wrap">
                   {r.urgent && <Badge variant="destructive">Urgent</Badge>}
+                  {status === "open" && qChip && (
+                    <Badge variant="outline" className={qChip.tone === "warn" ? "border-amber-400 bg-amber-50 text-amber-800" : "border-green-400 bg-green-50 text-green-800"}>
+                      {qChip.label}
+                    </Badge>
+                  )}
                   {status === "open" && (
                     <Badge variant="outline" className={chip.tone === "warn" ? "border-amber-400 bg-amber-50 text-amber-800" : "border-green-400 bg-green-50 text-green-800"}>
                       {chip.label}
@@ -176,19 +325,34 @@ export default function RepairQueue({ canAct = false }) {
                 <span>Assigned to {r.assigned_name || "nobody yet"}</span>
                 <span>{r.photo_count || 0} photo{r.photo_count === 1 ? "" : "s"}</span>
               </div>
+              {(showAsk || showReassign) && !(canAct && status === "open") && (
+                <div className="flex gap-2 flex-wrap">
+                  {showAsk && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} onClick={() => setAsking(r)}>Ask a question</Button>}
+                  {showReassign && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} onClick={() => setReassigning(r)}>Reassign</Button>}
+                </div>
+              )}
               {canAct && status === "open" && (
                 <div className="flex gap-2 flex-wrap">
-                  <Button size="sm" variant="outline" disabled={busyId === r.task_id || !!r.on_it_at}
+                  <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id || !!r.on_it_at}
                     onClick={() => act(markOnIt, r.task_id)}>I'm on it</Button>
-                  <Button size="sm" variant="outline" disabled={busyId === r.task_id}
+                  <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
                     onClick={() => act(takeOver, r.task_id)}>Take over</Button>
-                  <Button size="sm" disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
+                  {showAsk && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setAsking(r)}>Ask a question</Button>}
+                  {showReassign && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setReassigning(r)}>Reassign</Button>}
+                  <Button size="sm" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
                 </div>
               )}
             </li>
           );
         })}
       </ul>
+      {reassigning && (
+        <ReassignDialog repair={reassigning} members={members} onClose={() => setReassigning(null)}
+          onDone={() => { setReassigning(null); load(); }} />
+      )}
+      {asking && (
+        <AskDialog repair={asking} onClose={() => setAsking(null)} onDone={() => { setAsking(null); load(); }} />
+      )}
       {closing && (
         <CloseDialog
           repair={closing} setting={setting}

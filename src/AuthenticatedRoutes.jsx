@@ -124,6 +124,7 @@ import CodedTransactions from '@/pages/CodedTransactions';
 import DepositMatching from '@/pages/DepositMatching';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
+import OverseerCareHomeRoute from '@/components/mobile/overseer/OverseerCareHomeRoute';
 import BedLease from '@/pages/BedLease';
 import BedLeaseDetail from '@/pages/BedLeaseDetail';
 import BedLeasePayoutDashboard from '@/pages/BedLeasePayoutDashboard';
@@ -140,6 +141,7 @@ import InvoiceAutomation from '@/pages/InvoiceAutomation';
 import RevenueLedger from '@/pages/RevenueLedger';
 import FinanceCollections from '@/pages/FinanceCollections';
 import FinanceReports from '@/pages/FinanceReports';
+import CareHomeReports from '@/pages/CareHomeReports';
 import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
@@ -162,6 +164,7 @@ import BillingHierarchyAudit from '@/pages/BillingHierarchyAudit';
 import BankAccounts from '@/pages/BankAccounts';
 import BankConnections from '@/pages/BankConnections';
 import CardholdersManagement from '@/pages/CardholdersManagement';
+import CardCheckout from '@/pages/CardCheckout';
 import ReceiptSubmission from '@/pages/ReceiptSubmission';
 import ProfitabilityReport from '@/pages/ProfitabilityReport';
 import FinanceAlerts from '@/pages/FinanceAlerts';
@@ -350,7 +353,9 @@ export default function AuthenticatedRoutes() {
           path="/facilities/:id"
           element={<ResponsiveContainer mobileView={<MobileFacilityDetail />} desktopView={<FacilityDetail />} />}
         />
-        <Route path="/care-home" element={<CareHomeDetail />} />
+        {/* Administrator Overseer only: on a phone, /care-home with no home chosen (her "My Homes" tab) lists her homes.
+            Everyone else, and every /care-home address that names a home, gets the care-home page as before. */}
+        <Route path="/care-home" element={actualFunctionalRole === 'home_overseer' ? <OverseerCareHomeRoute /> : <CareHomeDetail />} />
         <Route path="/bed-lease" element={<BedLease />} />
         <Route path="/bed-lease/payouts" element={<BedLeasePayoutDashboard />} />
         <Route path="/bed-lease-detail" element={<BedLeaseDetail />} />
@@ -524,6 +529,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
         <Route path="/agent-metrics" element={<PlacementReports />} />
+        <Route path="/care-home-reports" element={<CareHomeReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />
@@ -538,6 +544,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-accounts" element={<BankAccounts />} />
         <Route path="/bank-connections" element={<BankConnections />} />
         <Route path="/cardholders" element={<CardholdersManagement />} />
+        <Route path="/card-checkout" element={<CardCheckout />} />
         <Route path="/submit-receipt/:token" element={<ReceiptSubmission />} />
         <Route path="/profitability" element={<ProfitabilityReport />} />
         <Route path="/finance-alerts" element={<FinanceAlerts />} />

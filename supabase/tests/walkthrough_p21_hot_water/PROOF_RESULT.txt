@@ -1,0 +1,40 @@
+P21 hot water urgency: rolled-back live proof, run 2026-12-07 ~14:30 UTC against the CRM project (Sacramento Sc2) with the owner's session.
+Batch = assemble_live.sh output: ONE DO statement (migration and rollback files pasted byte for byte), ends in RAISE EXCEPTION.
+  migration md5  0d2a64253fc6ea4cedf9e5677804c65e  20261207143000_walkthrough_p21_hot_water_urgent.sql
+  rollback  md5  96501471ac7087ccb1716163552b5fa2  20261207143000_rollback_walkthrough_p21_hot_water_urgent.sql
+  batch    sha256 cb5f54e2240ff8f32341879250f544d46a2f653fee2b3c487472e7133c921d78 (15034 bytes)
+Result: 22 PASS, 0 FAIL.
+
+INFO|before: 64 items, force_urgent on [R06,R07], P21 force_urgent=false
+PASS|before: P21 is exactly the seed state (old hint text, force_urgent false)
+PASS|(1) P21 then_text is now the new hint text
+PASS|(1) P21 force_urgent false -> true
+PASS|(1) new text says urgent on both sides, says Met for 105 to 120, no "not urgent"
+PASS|(1) ask_urgent is still true (the checkbox still shows)
+PASS|(4) every other P21 column unchanged (label, section, sort, category, bucket, check_text, ...)
+PASS|(4) the other 63 walkthrough_item rows are byte-identical (md5 of every column of every row)
+PASS|(4) item count unchanged: 64
+PASS|(4) rows written by the migration: exactly 1 (P21)
+PASS|(4) force_urgent codes: [R06,R07] -> [P21,R06,R07] (only P21 added)
+PASS|(2) P21 Not met -> urgent = true
+PASS|(2) P21 Needs attention -> urgent = true
+PASS|(2) P21 Not met with the client explicitly sending urgent = false -> still urgent = true
+PASS|(3) P21 Met -> urgent = false
+PASS|(3) P21 N/A -> urgent = false
+PASS|(2) update path: P21 N/A -> Not met turns urgent on
+PASS|control: P22 (ask_urgent, not forced) Not met -> still not urgent
+PASS|control: R06 (already forced) Not met -> still urgent
+PASS|re-running the migration leaves the whole table identical
+PASS|rollback file: every column of every walkthrough_item row is back to the before fingerprint
+PASS|rollback file: P21 has the old hint text and force_urgent = false
+PASS|rollback file: P21 Not met -> not urgent again (original behaviour)
+
+Read back on live right after the run (read-only select): P21 still the old text with force_urgent = false; force_urgent on R06,R07 only;
+64 items, md5 of every row f6018ace73e0e9b01011f9430a971a68 (same as before); no walkthrough created in the last 30 minutes;
+ledger max still 20261207034443. So the run persisted nothing.
+
+An earlier send of the same batch failed on a typo in the proof itself (an array || unknown literal in the "only P21 added" check) and aborted
+before any check ran; the same read-back showed live untouched. The template was fixed (array_append(..., 'P21'::text)) and the batch re-sent.
+
+What this proof does NOT cover: walkthrough_submit (task priority, alerts, outbox) and the browser. Those read walkthrough_answer.urgent, which this proof
+shows is set; they were not run end to end.

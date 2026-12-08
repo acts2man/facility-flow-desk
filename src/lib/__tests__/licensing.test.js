@@ -10,8 +10,8 @@ import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import { AVAILABLE_TABS } from "@/lib/tabAccessConfig";
 import { REVIEW_SOURCES } from "@/lib/reviewDueSources";
 import {
-  KINDS, STAGES_BY_KIND, stagesFor, firstStage, stageLabel, kindLabel, shouldOfferResolve, nextReviewDate,
-  dueReason, filterItems, effectiveLlcId, makeLicensingAuthorLabel, isDeadlinePassed, LICENSING_DUE_URL,
+  KINDS, STAGES_BY_KIND, allStageOptions, stagesFor, firstStage, stageLabel, kindLabel, shouldOfferResolve, nextReviewDate,
+  dueReason, filterItems, licensingResponsibleCandidates, effectiveLlcId, makeLicensingAuthorLabel, isDeadlinePassed, LICENSING_DUE_URL,
 } from "@/lib/licensingItems";
 import {
   isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref,
@@ -24,7 +24,7 @@ const ALL_ROLES = [
   "it_department", "accounting_manager", "resident_services_coordinator",
   "placement_agent", "home_admin", "caregiver", null,
 ];
-const ALLOWED = new Set(["executive_director", "app_manager", "home_director"]);
+const ALLOWED = new Set(["executive_director", "app_manager", "home_director", "compliance_manager"]);
 const ADMINS = new Set(["executive_director", "app_manager"]);
 const EVERY_TOKEN = [...AVAILABLE_TABS, "Executive", "Licensing", "Lawsuits", "Permits & Projects"];
 const PATHS = [LICENSING_PATH, "/licensing/:id", "/licensing/3f1e2d4c-0000-4000-8000-000000000000", "/Licensing/", "/LICENSING/abc"];
@@ -33,10 +33,11 @@ const navPaths = (role, platform, extra = [], tabs = []) =>
 const root = path.resolve(__dirname, "../../..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const MIGRATION = "supabase/migrations/20261009042645_licensing.sql";
+const MIGRATION2 = "supabase/migrations/20261207210500_licensing_team_leads_kinds_responsible.sql";
 const PERMITS_MIGRATION = "supabase/migrations/20261009040006_permits_projects.sql";
 
 describe("access", () => {
-  it("Licensing: executive_director, app_manager, home_director — by role", () => {
+  it("Licensing: executive_director, app_manager, home_director, compliance_manager (Team Lead) — by role", () => {
     for (const role of ALL_ROLES) expect(canViewLicensing(role), String(role)).toBe(ALLOWED.has(role));
   });
   it("Remove: executive_director and app_manager only", () => {
@@ -49,7 +50,7 @@ describe("access", () => {
       expect(canAccess("home_director", "user", p, [], EVERY_TOKEN), p).toBe(false);
     }
   });
-  it("route gate: exactly the three roles, every platform role, every route form", () => {
+  it("route gate: exactly the four roles, every platform role, every route form", () => {
     for (const p of PATHS) expect(isLicensingPath(p), p).toBe(true);
     expect(isLicensingPath("/licensing/a/b")).toBe(false);
     for (const role of ALL_ROLES) for (const platform of ["user", "admin"]) for (const p of PATHS) {
@@ -69,7 +70,7 @@ describe("sidebar, search and dashboard tile", () => {
     expect(item.group).toBe(null);
     expect(item.label).toBe("Licensing");
   });
-  it("is shown only to the three roles, whatever tab_access or platform role", () => {
+  it("is shown only to the four roles, whatever tab_access or platform role", () => {
     for (const role of ALL_ROLES) for (const platform of ["user", "admin"]) {
       const shown = navPaths(role, platform, [], EVERY_TOKEN).filter((p) => p === LICENSING_PATH).length;
       expect(shown, `${role}/${platform}`).toBe(ALLOWED.has(role) ? 1 : 0);
@@ -96,6 +97,7 @@ describe("sidebar, search and dashboard tile", () => {
     expect(lic.itemHref({ item_id: "x" })).toBe("/licensing/x");
     const shownTo = (role) => REVIEW_SOURCES.filter((s) => s.canView({ functionalRole: role })).map((s) => s.key);
     expect(shownTo("home_director")).toEqual(["licensing"]);
+    expect(shownTo("compliance_manager")).toEqual(["licensing"]);
     expect(shownTo("executive_director")).toEqual(["lawsuit", "permit", "licensing"]);
     expect(shownTo("app_manager")).toEqual(["lawsuit", "permit", "licensing"]);
     for (const role of ALL_ROLES.filter((r) => !ALLOWED.has(r))) expect(shownTo(role), String(role)).toEqual([]);
@@ -108,8 +110,29 @@ describe("sidebar, search and dashboard tile", () => {
 });
 
 describe("kinds and stages", () => {
-  it("three kinds, one stage list each, stage values unique across kinds", () => {
-    expect(KINDS.map((k) => k.value)).toEqual(["application", "license_change", "enforcement"]);
+  it("five kinds, one stage list each; a stage value shared by two kinds has one label", () => {
+    expect(KINDS.map((k) => k.value)).toEqual(["application", "license_change", "enforcement", "appeal", "annual_visit"]);
+    expect(KINDS.find((k) => k.value === "appeal").label).toBe("Appeals");
+    expect(KINDS.find((k) => k.value === "annual_visit").label).toBe("Annual Visits");
+    expect(stagesFor("appeal").map((s) => [s.value, s.label])).toEqual([
+      ["preparing", "Preparing"], ["filed", "Filed"], ["hearing_scheduled", "Hearing scheduled"],
+      ["decision_pending", "Decision pending"], ["decided", "Decided"],
+    ]);
+    expect(stagesFor("annual_visit").map((s) => [s.value, s.label])).toEqual([
+      ["scheduled", "Scheduled"], ["visit_completed", "Visit completed"], ["report_received", "Report received"],
+      ["corrections_due", "Corrections due"], ["closed", "Closed"],
+    ]);
+    expect(firstStage("appeal")).toBe("preparing");
+    expect(firstStage("annual_visit")).toBe("scheduled");
+    expect(kindLabel("appeal")).toBe("Appeals");
+    expect(shouldOfferResolve("appeal", "decided")).toBe(true);
+    expect(shouldOfferResolve("annual_visit", "closed")).toBe(true);
+    const labelOf = {};
+    for (const kind of Object.keys(STAGES_BY_KIND)) for (const st of STAGES_BY_KIND[kind]) {
+      expect(labelOf[st.value] ?? st.label, st.value).toBe(st.label);
+      labelOf[st.value] = st.label;
+    }
+    expect(allStageOptions().map((o) => o.value)).toEqual([...new Set(Object.values(STAGES_BY_KIND).flat().map((o) => o.value))]);
     expect(stagesFor("application").map((s) => s.value)).toEqual(["preparing", "submitted", "under_review", "corrections_requested", "inspection", "approved"]);
     expect(stagesFor("license_change")).toEqual(stagesFor("application"));
     expect(stagesFor("enforcement").map((s) => s.value)).toEqual(["notice_received", "response_due", "response_submitted", "monitoring", "probation", "closed"]);
@@ -118,7 +141,7 @@ describe("kinds and stages", () => {
     expect(kindLabel("license_change")).toBe("License change");
   });
   it("the client lists match public.licensing_stages() in the migration exactly", () => {
-    const sql = read(MIGRATION);
+    const sql = read(MIGRATION2);
     const fn = /function public\.licensing_stages\(p_kind text\)[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql)[1];
     for (const kind of Object.keys(STAGES_BY_KIND)) {
       const m = new RegExp(`when '${kind}'\\s+then array\\[([^\\]]*)\\]`).exec(fn);
@@ -247,8 +270,30 @@ describe("Tasks page routing (shipped expressions)", () => {
     expect(s.opens("permit")).toEqual([]);
     expect(s.opens("lic")).toEqual(["LicensingTaskDialog"]);
   });
+  it("a licensing task with an assignee leaves the shared queue and sits in the assignee's own", () => {
+    const assigned = [
+      { id: "lic-shared", task_type: "licensing_item", status: "pending" },
+      { id: "lic-mine", task_type: "licensing_item", status: "pending", assigned_to: "me" },
+      { id: "lic-theirs", task_type: "licensing_item", status: "pending", assigned_to: "someone-else" },
+    ];
+    for (const role of ["executive_director", "home_director", "compliance_manager"]) {
+      const s = simulate(role, assigned);
+      expect(s.visible, role).toEqual(["lic-shared", "lic-mine", "lic-theirs"]);
+      expect(s.queue, role).toEqual(["lic-shared", "lic-mine"]);
+      expect(s.opens("lic-mine")).toEqual(["LicensingTaskDialog"]);
+    }
+    expect(inSharedLicensingQueue({ task_type: "licensing_item", status: "pending", assigned_to: "x" })).toBe(false);
+    expect(inSharedLicensingQueue({ task_type: "licensing_item", status: "pending" })).toBe(true);
+  });
+  it("compliance_manager (Team Lead) sees licensing tasks only, never a lawsuit or permit task", () => {
+    const s = simulate("compliance_manager", rows);
+    expect(s.visible).toEqual(["lic", "lic-closed", "mine"]);
+    expect(s.queue).toEqual(["lic", "mine"]);
+    expect(s.opens("legal")).toEqual([]);
+    expect(s.opens("permit")).toEqual([]);
+  });
   it("other seats: no shared task at all", () => {
-    for (const role of ["office_manager", "compliance_manager", "accounting_manager", "caregiver"]) {
+    for (const role of ["office_manager", "accounting_manager", "caregiver"]) {
       const s = simulate(role, rows);
       expect(s.visible, role).toEqual(["mine"]);
       expect(s.queue, role).toEqual(["mine"]);
@@ -332,5 +377,115 @@ describe("migration", () => {
     expect(code).not.toMatch(/on storage\.objects\s+for (update|delete|all)/);
     expect(code.replace(/\$\$[\s\S]*?\$\$/g, "")).not.toMatch(/insert into public\.licensing_/);
     expect(sql).toMatch(/The kind of a licensing item cannot change/);
+  });
+});
+
+
+describe("migration 20261207210500: Team Leads, Appeals / Annual Visits, responsible person", () => {
+  const sql = read(MIGRATION2);
+  const code = sql.replace(/^\s*--.*$/gm, "");
+  const fnBody = (name) => new RegExp(`function public\\.${name}\\([^)]*\\)[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`).exec(code)?.[1] || "";
+
+  it("is_licensing_access adds compliance_manager; is_licensing_admin and the care-home gate are not touched", () => {
+    expect(/function public\.is_licensing_access\(\)[\s\S]*?in \('executive_director', 'app_manager', 'home_director', 'compliance_manager'\)/.test(code)).toBe(true);
+    expect(code).not.toMatch(/function public\.is_licensing_admin/);
+    expect(code).not.toMatch(/is_facility_licensing_access/);
+    expect(code).not.toMatch(/\bcreate or replace function public\.licensing_item_remove[\s\S]*?is_licensing_access\(\)/);
+    expect(fnBody("licensing_item_remove")).toMatch(/if not public\.is_licensing_admin\(\) then/);
+  });
+  it("the kind CHECK, stage list and stage labels carry the two new kinds", () => {
+    expect(code).toMatch(/check \(kind in \('application', 'license_change', 'enforcement', 'appeal', 'annual_visit'\)\)/);
+    const labels = fnBody("licensing_stage_label");
+    for (const kind of Object.keys(STAGES_BY_KIND)) for (const st of STAGES_BY_KIND[kind]) {
+      expect(labels, st.value).toContain(`when '${st.value}'`);
+      expect(new RegExp(`when '${st.value}'\\s+then '${st.label}'`).test(labels), `${st.value} label`).toBe(true);
+    }
+  });
+  it("the task CHECK relaxes ONLY assigned_to / assigned_by; reviewer, approver and escalation stay NULL", () => {
+    const chk = /add constraint task_licensing_item_no_parties_check check \(([\s\S]*?)\n\);/.exec(code)[1];
+    expect(chk).toMatch(/reviewer_id is null and requested_approver_id is null and escalated_to is null/);
+    expect(chk).not.toMatch(/assigned_to|assigned_by/);
+    // the guard trigger (no delete, no re-type / re-link) is not replaced here
+    expect(code).not.toMatch(/function public\.task_licensing_item_guard/);
+    expect(code).not.toMatch(/alter policy task_/);
+  });
+  it("every task a licensing RPC makes is made inside it, with the flag on", () => {
+    for (const name of ["licensing_item_create", "licensing_item_update"]) {
+      expect(fnBody(name), name).toMatch(/set_config\('app\.licensing_item_rpc', 'on', true\)/);
+    }
+    // sync is only ever called from those RPCs; browsers cannot insert a licensing task (guard) or write the new columns directly
+    expect(code).toMatch(/new\.responsible_user_id is distinct from old\.responsible_user_id/);
+    expect(code).toMatch(/new\.next_deadline_date is distinct from old\.next_deadline_date/);
+    expect(read("src/lib/licensingItemsData.js")).not.toMatch(/from\("task"\)|from\("licensing_item"\)\.(insert|update)/);
+  });
+  it("the responsible person is validated in the database and never an app_manager / it_department login", () => {
+    const f = fnBody("licensing_assignable_user");
+    expect(f).toMatch(/assigned_role in \('executive_director', 'home_director', 'compliance_manager'\)/);
+    expect(f).toMatch(/assigned_role in \('app_manager', 'it_department'\)/);
+    expect(f).toMatch(/exclude_from_task_assignment/);
+    expect(fnBody("licensing_item_create")).toMatch(/licensing_assignable_user\(v_user\)/);
+    expect(fnBody("licensing_item_update")).toMatch(/licensing_assignable_user\(v_new\.responsible_user_id\)/);
+  });
+  it("dates come from Pacific time, and assigned_by uses the attribution mapping", () => {
+    expect(fnBody("licensing_item_create")).toMatch(/at time zone 'America\/Los_Angeles'/);
+    expect(code).not.toMatch(/current_date|now\(\)::date|CURRENT_TIMESTAMP::date/i);
+    expect(fnBody("licensing_sync_item_tasks")).toMatch(/effective_actor_uuid\(auth\.uid\(\)\)/);
+  });
+  it("every definer / new function revokes public and anon; the migration ends by reloading the schema", () => {
+    for (const fn of ["is_licensing_access()", "licensing_assignable_user(uuid)", "licensing_sync_item_tasks(uuid)",
+      "licensing_item_update(uuid, jsonb)", "licensing_item_create(jsonb)"]) {
+      expect(code, fn).toContain(`revoke all on function public.${fn} from public, anon;`);
+    }
+    expect(code.trim().endsWith("notify pgrst, 'reload schema';")).toBe(true);
+  });
+  it("no destructive statement beyond swapping the two CHECK constraints", () => {
+    expect(code).not.toMatch(/\b(drop table|drop column|truncate|delete from|alter column [a-z_]+ type)\b/i);
+    const drops = code.match(/\bdrop constraint [a-z_]+/gi) || [];
+    expect(drops.sort()).toEqual(["drop constraint licensing_item_kind_check", "drop constraint task_licensing_item_no_parties_check"]);
+  });
+});
+
+describe("responsible person picker", () => {
+  const assignments = [
+    { user_email: "ed@x.test", assigned_role: "executive_director" },
+    { user_email: "hd@x.test", assigned_role: "home_director" },
+    { user_email: "tl@x.test", assigned_role: "compliance_manager" },
+    { user_email: "app@x.test", assigned_role: "app_manager" },
+    { user_email: "it@x.test", assigned_role: "it_department" },
+    { user_email: "cg@x.test", assigned_role: "caregiver" },
+    { user_email: "pa@x.test", assigned_role: "placement_agent" },
+  ];
+  const users = [
+    { id: "ed", email: "ED@x.test", first_name: "Ellen", last_name: "Director", is_active: true },
+    { id: "hd", email: "hd@x.test", first_name: "Hal", last_name: "Home", is_active: true },
+    { id: "tl", email: "tl@x.test", display_name: "Tina Lead", is_active: true },
+    { id: "app", email: "app@x.test", first_name: "Troy", last_name: "Johnson", is_active: true },
+    { id: "it", email: "it@x.test", first_name: "Ida", last_name: "Tech", is_active: true },
+    { id: "cg", email: "cg@x.test", first_name: "Cara", last_name: "Giver", is_active: true },
+    { id: "pa", email: "pa@x.test", first_name: "Pat", last_name: "Agent", is_active: true },
+    { id: "gone", email: "tl2@x.test", first_name: "Gone", last_name: "Person", is_active: false },
+    { id: "optout", email: "ed@x.test", first_name: "Opt", last_name: "Out", is_active: true, exclude_from_task_assignment: true },
+    { id: "norole", email: "nobody@x.test", first_name: "No", last_name: "Role", is_active: true },
+  ];
+  it("offers executive_director, home_director and compliance_manager only; never app_manager or it_department", () => {
+    const got = licensingResponsibleCandidates(users, assignments);
+    expect(got.map((p) => p.id).sort()).toEqual(["ed", "hd", "tl"]);
+    expect(got.map((p) => p.name).join(" ")).not.toMatch(/Troy|Johnson/);
+    expect(got.find((p) => p.id === "tl").name).toBe("Tina Lead");
+  });
+  it("is sorted by name and tolerates empty inputs", () => {
+    const names = licensingResponsibleCandidates(users, assignments).map((p) => p.name);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
+    expect(licensingResponsibleCandidates(null, null)).toEqual([]);
+  });
+  it("both forms use the field; the Overview Save goes through the RPC", () => {
+    expect(read("src/components/licensing/ItemDialogs.jsx")).toMatch(/<ResponsiblePersonField/);
+    expect(read("src/components/licensing/ResponsiblePersonField.jsx")).toMatch(/Other…/);
+    expect(read("src/lib/licensingItemsData.js")).toMatch(/rpc\("licensing_item_update"/);
+  });
+  it("the Add item dropdown and the All kinds filter list the new kinds", () => {
+    expect(read("src/components/licensing/ItemDialogs.jsx")).toMatch(/KINDS\.map/);
+    expect(read("src/pages/Licensing.jsx")).toMatch(/KINDS\.map/);
+    expect(read("src/pages/Licensing.jsx")).toMatch(/allStageOptions\(\)/);
   });
 });

@@ -9,6 +9,7 @@ import OverviewTab from "@/components/carehome/OverviewTab";
 import ResidentsTab from "@/components/carehome/ResidentsTab";
 import StaffTab from "@/components/carehome/StaffTab";
 import ScheduleTab from "@/components/carehome/ScheduleTab";
+import OverseerScheduleLink from "@/components/overseer/OverseerScheduleLink";
 import DailyOpsTab from "@/components/carehome/DailyOpsTab";
 import IncidentsTab from "@/components/carehome/IncidentsTab";
 import PhotosTab from "@/components/carehome/PhotosTab";
@@ -33,9 +34,13 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing } from "@/lib/permissions";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useOverseerRules } from "@/hooks/useOverseerRules";
+import MarCheckMount from "@/components/overseer/MarCheckMount";
+import ScorecardMount from "@/components/overseer/ScorecardMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -46,6 +51,10 @@ const TABS = [
   // My Homes overseer portal: shown only where canSeeOverseerTabs(access) (see visibleCareHomeTabIds).
   { id: "overseer-today",       label: "Today" },
   { id: "overseer-walkthrough", label: "Walkthrough" },
+  // Shown only for the overseer, only while page_open.mar_check is 'true' (see visibleCareHomeTabIds).
+  { id: "overseer-mar-check",   label: "MAR Check" },
+  // Shown only for the overseer, only while page_open.scorecard is 'true' (see visibleCareHomeTabIds).
+  { id: "overseer-scorecard",   label: "Scorecard" },
   { id: "residents",   label: "Residents" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
@@ -79,7 +88,11 @@ export default function CareHomeDetail() {
   // Overseer portal access (the RPC answers for every login; it only changes the page for the overseer, leadership
   // and maintenance members).
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
+  // The page switches (overseer_rules_public). Asked only for the overseer; every other role makes no request.
+  // A failed or missing answer is null, and null keeps the MAR Check and Scorecard tabs closed.
+  const { rules: overseerRules } = useOverseerRules({ enabled: isOverseerRole(functionalRole) });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
+  const backLink = careHomeBackLink(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
@@ -278,7 +291,7 @@ export default function CareHomeDetail() {
   }
   const practiceMode = overseerDecision.restricted && overseerDecision.practice;
   const visibleTabIds = visibleCareHomeTabIds({
-    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id),
+    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
   const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
   const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
@@ -309,25 +322,46 @@ export default function CareHomeDetail() {
     if (portalClosedForOverseer && tab !== "walkthrough") {
       return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
     }
+    // The office manager's Today tab holds only the Maintenance group: the walkthrough widgets are for the overseer and leadership.
+    const groupOnly = isMaintenanceGroupOnly(functionalRole, overseerAccess);
+    const canEditGroup = canEditMaintenanceGroup({ platformRole: authUser?.role, functionalRole });
     return (
       <>
-        <OverseerHomeTabs
-          facilityId={isPractice ? null : homeFacilityId}
-          isPractice={isPractice}
-          careHome={isPractice ? undefined : careHome}
-          tab={tab}
-        />
+        {!groupOnly && (
+          <OverseerHomeTabs
+            facilityId={isPractice ? null : homeFacilityId}
+            isPractice={isPractice}
+            careHome={isPractice ? undefined : careHome}
+            tab={tab}
+          />
+        )}
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
-          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} /></div>
+          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} /></div>
         )}
-        {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess) && (
+        {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess, functionalRole) && (
           <div className="mt-6">
-            <MaintenanceGroupSettings canEdit={authUser?.role === "admin" || functionalRole === "app_manager"} />
+            <MaintenanceGroupSettings canEdit={canEditGroup} />
           </div>
         )}
       </>
     );
+  };
+
+  // The MAR check screen. The tab list above already hides the tab unless the switch is 'true' and she is the overseer; the gate is
+  // repeated here so the screen cannot mount from a stale tab id.
+  const marCheckScreen = (isPractice, homeFacilityId) => {
+    if (!visibleTabIds.includes(OVERSEER_MAR_CHECK_TAB)) return null;
+    if (portalClosedForOverseer) return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    return <MarCheckMount facilityId={isPractice ? null : homeFacilityId} isPractice={isPractice} />;
+  };
+
+  // The scorecard screen. Same gate as the MAR check: the tab list hides the tab unless page_open.scorecard is 'true' and she is the
+  // overseer; the gate is repeated here so the screen cannot mount from a stale tab id.
+  const scorecardScreen = (isPractice, homeFacilityId) => {
+    if (!visibleTabIds.includes(OVERSEER_SCORECARD_TAB)) return null;
+    if (portalClosedForOverseer) return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    return <ScorecardMount facilityId={isPractice ? null : homeFacilityId} isPractice={isPractice} />;
   };
 
   if (practiceMode) {
@@ -339,6 +373,8 @@ export default function CareHomeDetail() {
         <div>
           {currentTab === "overseer-today" && overseerTabContent("today", null, null, true)}
           {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", null, null, true)}
+          {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(true, null)}
+          {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(true, null)}
         </div>
       </div>
     );
@@ -349,8 +385,8 @@ export default function CareHomeDetail() {
       <div className="text-center py-24">
         <Building2 className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
         <p className="text-muted-foreground">Care home not found.</p>
-        <Button size="sm" variant="outline" className="mt-4" onClick={() => navigate("/facilities")}>
-          <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to Facilities
+        <Button size="sm" variant="outline" className="mt-4" onClick={() => navigate(backLink.to)}>
+          <ArrowLeft className="w-3.5 h-3.5 mr-1" /> {backLink.label}
         </Button>
       </div>
     );
@@ -363,8 +399,8 @@ export default function CareHomeDetail() {
     <div>
       {/* Header */}
       <div className="mb-6">
-        <button onClick={() => navigate("/facilities")} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors">
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Facilities
+        <button onClick={() => navigate(backLink.to)} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors">
+          <ArrowLeft className="w-3.5 h-3.5" /> {backLink.label}
         </button>
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
@@ -402,10 +438,15 @@ export default function CareHomeDetail() {
       <div>
         {currentTab === "overseer-today"       && overseerTabContent("today", resolved, resolvedFacilityId, false)}
         {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
+        {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(false, resolvedFacilityId)}
+        {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(false, resolvedFacilityId)}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
-        {currentTab === "schedule"   && <ScheduleTab careHome={resolved} />}
+        {currentTab === "schedule"   && (isOverseerRole(functionalRole)
+          // Overseer: the existing scheduling board for this home (view only), not the old placeholder.
+          ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
+          : <ScheduleTab careHome={resolved} />)}
         {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
         {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}

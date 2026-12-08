@@ -509,6 +509,9 @@ export function detectIssues({
   timesheetLinks = null,
   timecardKeys = null,
   timecards = null,
+  // false = the staff read did not carry email addresses (the view-only board), so NO EMAIL cannot be judged and is skipped
+  // rather than flagging every scheduled caregiver. Default true: every other caller is unchanged.
+  emailsKnown = true,
   nowMs = Date.now(),
 } = {}) {
   const dayISOs = days.map((d) => d.iso);
@@ -718,7 +721,7 @@ export function detectIssues({
   // Per DISTINCT scheduled staff; flags ALL of that person's cells.
   for (const [staffId, cells] of cellsByStaff) {
     const st = staffById[staffId];
-    if (!emailReachable(st)) {
+    if (emailsKnown && !emailReachable(st)) {
       // ONE flag, TWO causes — deliberately not split into a second issue type.
       // For a Home Director the consequence is identical (this caregiver cannot
       // be sent a link, so chase them another way), and a second payroll-tier

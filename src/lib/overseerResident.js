@@ -4,6 +4,7 @@
 // Everything here is a pure rule so it can be tested without a browser. These are SCREEN rules: the database still decides
 // what a login can really read or write (see the header of src/lib/limitedResidentView.js for the same caveat).
 import { limitedResidentAccess, LIMITED_DENIED_TEXT } from "@/lib/limitedResidentView";
+import { isInactiveResident } from "@/lib/residentStatus";
 
 export const OVERSEER_RESIDENT_ROLE = "home_overseer";
 
@@ -85,4 +86,18 @@ export function overseerInsuranceRows(policies = []) {
     for (const f of OVERSEER_INSURANCE_FIELDS) row[f] = p[f] ?? null;
     return row;
   });
+}
+
+/**
+ * Which hold control the overseer's resident page shows: "place" (Place on Hold), "return" (Mark Returned) or null (none).
+ * It reuses the staff page's rule word for word (ResidentDetail: an active hold shows the return control, otherwise Place on
+ * Hold unless the resident is inactive) and adds the two overseer gates: the primary role is home_overseer and the resident is
+ * in one of her homes (`access` is overseerResidentAccess's answer). Update Hold is never offered here. The database decides
+ * what is really written: resident_hold_event_overseer_home_lock refuses a hold for a resident outside her homes.
+ */
+export function overseerHoldAction({ functionalRole, access, resident, activeHoldEvent }) {
+  if (!isOverseerResidentViewer(functionalRole) || !access?.ok || !resident) return null;
+  if (activeHoldEvent) return "return";
+  if (isInactiveResident(resident.status)) return null;
+  return "place";
 }

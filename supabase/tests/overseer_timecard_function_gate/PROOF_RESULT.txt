@@ -1,0 +1,38 @@
+LIVE PROOF RESULT - 20261204016500_overseer_timecard_function_gate.sql
+Run: 2026-12-05 ~06:10 UTC, once, on the live project, with the owner watching, as ONE batch that ends in RAISE EXCEPTION (nothing kept).
+Text that ran: sha256 84366c99dacbd0a21ec0c64330e2413ea4ecb68860f297a714e9a6a304c04072 (37230 bytes, 529 lines), built by assemble_proof.sh
+from the repo at c198d1e; migration text md5 e335e80a8a1f73f4e20ac9edf61ca73c. Batch took 3.5 s. Clear of the 15:15-15:45 UTC cron window.
+
+SUMMARY  PASS 26  FAIL 0
+
+A. EVERY SEAT THAT IS NOT AN OVERSEER, and the nightly job (12 seats: app manager, executive director, office manager, compliance manager,
+   home director, home admin, accounting manager, resident services coordinator (emulated), placement agent, caregiver (emulated),
+   service_role, the nightly pg_cron job as the owner with no login): all PASS.
+   Each one: mismatched(dry) 12 -> 12 rows, mismatched(real) 12 -> 12 rows, missing check ok -> ok, coverage check ok -> ok; what each call
+   returned (row count + checksum of every value) and what it wrote (fingerprint of the alert and send-queue tables) identical before vs after; lock=false.
+
+B. THE FIVE OVERSEERS (four pilots + the test login): all PASS.
+   BEFORE: dry run 12 rows, real run 12 rows, missing check ran, coverage check ran (all four calls worked for her: the hole).
+   AFTER : dry run 0 rows; real run refused 42501 "Not authorized to run the mismatched timesheet link check"; missing check refused 42501;
+           coverage check refused 42501; nothing written.
+
+C. THE THREE FUNCTIONS AND EVERYTHING AROUND THEM: all PASS.
+   body before = the md5 read from live (2cf3eeaf / 8646f3f0 / 8ce0991b); after, the guard block appears exactly once in each and removing it
+   gives back the identical body; owner, security definer, search_path, volatility, return type, privileges and comment unchanged
+   (acl {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}; anon false, authenticated true, service_role true);
+   every other function (body and privileges), policy, table and trigger has the same fingerprint before and after;
+   the cron jobs are unchanged and exactly 3 of them call these functions; exactly the five listed logins hold a home_overseer row.
+
+After the run (read-only, same day): the three live bodies are still the originals (md5 2cf3eeaf/5507 bytes, 8646f3f0/4696, 8ce0991b/3548),
+no live function contains guard text, the only policies on timecard are authenticated_all + timecard_overseer_lock, ledger max
+20261204016000, nothing at 016500 / 017000 / 018000 / 019000.
+
+LIMITS OF THIS PROOF (stated, not hidden)
+ - On live TODAY the nightly calls change nothing in the alert / send-queue fingerprint (INFO line: mismatched(real) no, missing no, coverage no):
+   the 12 mismatch alerts already exist with identical text and the send queue is empty. So for the non-overseer seats "what each call WROTE is
+   identical" is true but weak on live; "what each call RETURNED" (12 rows, checksum of every value; ok -> ok for the two JSON checks) is the
+   meaningful half here. The write behaviour is proven in the local model, where all three calls write (scripts/verify-overseer-timecard-function-gate-sql.sh,
+   26 PASS, 0 FAIL, and three deliberately wrong migrations that fail).
+ - The overseer "nothing written" is guaranteed by the refusal (42501 before any statement runs), which the proof also shows.
+ - Two seats (resident services coordinator, caregiver) have no active login on live; they were emulated inside the rolled-back transaction.
+ - The proof drives the database as each login, not the website screens. No screen or edge function calls these three functions.

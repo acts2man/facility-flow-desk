@@ -3,13 +3,13 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { seesAllTasks, canSeeTask, isOwnTask } from "@/lib/taskVisibility";
+import { seesAllTasks, canSeeTask, isOwnTask, isCreatedByMe } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
-  ArrowUpCircle, RotateCcw, HelpCircle,
+  ArrowUpCircle, RotateCcw, HelpCircle, CalendarClock,
   User, Home, Check, ChevronsUpDown,
   UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
   Eye, Shuffle, Building2, ClipboardCheck,
@@ -48,7 +48,7 @@ import {
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
 import { makeLegalAuthorLabel } from "@/lib/legalCases";
-import { canViewPermitsProjects } from "@/lib/permissions";
+import { canViewPermitsProjects, canSeePersonInPicker } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
@@ -103,13 +103,21 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
+import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
+import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
+import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
+import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
+import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
+import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
   TASK_TYPE_APPROVAL,
   APPROVAL_CATEGORY_GROUPS,
   APPROVAL_RECURRENCES,
   DEFAULT_RECURRENCE,
   approvalCategoryLabel,
+  isExtensionApproval,
   recurrenceLabel,
   isApprovalRequest,
   parseApprovalAmount,
@@ -129,6 +137,7 @@ import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions"
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
+  TASK_TYPE_MAINTENANCE,
   TASK_TYPE_OPTIONS,
   TASK_TYPE_FILTER_OPTIONS,
   isErrorFound,
@@ -169,6 +178,7 @@ import {
   reassignRecurringCopy,
 } from "@/lib/taskReassignment";
 import { isRecurringTask, RECURRING_DELETE_REFUSED } from "@/lib/recurringTasks";
+import { canOverseerDeleteTask } from "@/lib/overseerTaskDelete";
 import { taskCloseHint, reviewerLine } from "@/lib/taskCloseHint";
 import {
   VERIFICATION_OUTCOMES,
@@ -214,6 +224,7 @@ import {
   taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
+import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import {
   CORRECTION_NEEDED_LABEL,
@@ -579,8 +590,8 @@ export default function Tasks() {
   // roles + caregivers). (Pre-migration the exclude column is undefined, so that
   // clause is a no-op until the migration is applied.)
   const assignableUsers = useMemo(
-    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
-    [activeUsers, vis],
+    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u) && canSeePersonInPicker(functionalRole, u.id)),
+    [activeUsers, vis, functionalRole],
   );
   // Who may be NAMED as the approver on a request — the PICKER tier
   // (executive_director + home_director), off the UNFILTERED active list and the
@@ -720,6 +731,11 @@ export default function Tasks() {
       : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
     [tasks, canSeeAllTasks, user?.id, coveredIds],
   );
+  // "Created by me": tasks the effective user assigned (even to someone else).
+  const createdByMeTasks = useMemo(
+    () => tasks.filter((t) => isCreatedByMe(t, user?.id)),
+    [tasks, user?.id],
+  );
   // Per-person performance rollup: an exec sees everyone; a regular staffer sees
   // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
   // assignments so the rollup collapses to that single person.
@@ -758,13 +774,24 @@ export default function Tasks() {
     mutationFn: async (form) => {
       const isApproval = form.task_type === TASK_TYPE_APPROVAL;
       const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+      const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE;
+
+      // A MAINTENANCE task goes to the Maintenance Primary. The database names
+      // that person (maintenance_request_owner); the picker is hidden, and
+      // whatever is left in form.assigned_to is ignored. Asked BEFORE anything is
+      // uploaded or written, so when nobody is found nothing is created.
+      let maintenanceOwnerId = null;
+      if (isMaintenance) {
+        maintenanceOwnerId = await getMaintenanceRequestOwner();
+        if (!maintenanceOwnerId) throw new Error(MAINTENANCE_NO_OWNER_MESSAGE);
+      }
 
       // A DEPARTMENT task resolves to that department's default assignee HERE,
       // at creation — it is a normal assigned task from its first second, and
       // task.department records how it arrived. See src/lib/taskDepartments.js.
       // With no configured (active) default it goes to the platform owner and
       // the event log + toast + System Health all say so; it is never dropped.
-      const departmentKey = !isApproval && !isError ? parseDepartmentValue(form.assigned_to) : null;
+      const departmentKey = !isApproval && !isError && !isMaintenance ? parseDepartmentValue(form.assigned_to) : null;
       const departmentRoute = departmentKey ? departmentPreview(departmentKey) : null;
       if (departmentKey && !departmentRoute?.user) {
         throw new Error(
@@ -773,17 +800,19 @@ export default function Tasks() {
       }
       const assigneeId = isApproval || isError
         ? user?.id || null
-        : departmentKey
+        : isMaintenance
+          ? maintenanceOwnerId
+          : departmentKey
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Possible correction only: screenshots / files picked on the form. They
+      // Any task (not approval requests): photos, video, files / files picked on the form. They
       // are uploaded BEFORE the insert (there is no task id yet, so they go in
       // a fresh folder of the same bucket) and land on the row in the same
       // write, in the same { name, url, uploaded_at, uploaded_by } shape the
       // card "Attach" button uses. A failed upload stops the save, so a report
       // is never filed silently missing a file its author attached.
-      const attachmentFiles = isError && Array.isArray(form.attachment_files) ? form.attachment_files : [];
+      const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
       const attachments = [];
       if (attachmentFiles.length > 0) {
         const folder = crypto.randomUUID();
@@ -843,7 +872,7 @@ export default function Tasks() {
                 ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
                 ...(attachments.length > 0 ? { attachments } : {}),
               }
-            : { task_type: TASK_TYPE_TASK }),
+            : { task_type: isMaintenance ? TASK_TYPE_MAINTENANCE : TASK_TYPE_TASK }),
       });
 
       if (isError) {
@@ -955,9 +984,11 @@ export default function Tasks() {
         actorId: user?.id,
         // The routing is part of the record: WHICH department, and WHO it
         // resolved to at the time — the seat may change hands later.
-        detail: departmentKey
-          ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
-          : null,
+        detail: isMaintenance
+          ? `maintenance request → ${nameFor(assigneeId)} (Maintenance Primary)`
+          : departmentKey
+            ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
+            : null,
       });
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
@@ -978,6 +1009,7 @@ export default function Tasks() {
       return {
         created,
         isApproval,
+        isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
         assigneeName: nameFor(assigneeId),
@@ -1005,6 +1037,11 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
+      } else if (res?.isMaintenance) {
+        toast({
+          title: "Maintenance task created",
+          description: `Assigned to ${res.assigneeName}, the Maintenance Primary.`,
+        });
       } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
@@ -1451,6 +1488,15 @@ export default function Tasks() {
       if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
         throw new Error("You are not the approver on this request.");
       }
+      // An approval made by an overseer's SECOND request for more time is decided by the database function that also moves the date
+      // (task_extension_decide). The generic write below would only flip the status (and the database refuses it: a trigger allows
+      // no direct status change on this category), leaving her task on the old date.
+      if (isExtensionApproval(task)) {
+        const res = await decideExtensionRequest({ requestId: task.source_entity_id, decision: "approved", note: null });
+        qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
+        qc.invalidateQueries({ queryKey: ["task-extension-request"] });
+        return { claimed: res.claimed };
+      }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
         taskId: task.id,
@@ -1509,6 +1555,13 @@ export default function Tasks() {
       // Same per-request gate as approve — see the note there.
       if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
         throw new Error("You are not the approver on this request.");
+      }
+      // Same reroute as approve: a declined extension closes as cancelled with the reason, and she may ask again.
+      if (isExtensionApproval(task)) {
+        const res = await decideExtensionRequest({ requestId: task.source_entity_id, decision: "declined", note: reason });
+        qc.invalidateQueries({ queryKey: ["task-extension-inbox"] });
+        qc.invalidateQueries({ queryKey: ["task-extension-request"] });
+        return { claimed: res.claimed };
       }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
@@ -2068,6 +2121,8 @@ export default function Tasks() {
 
   const attachMutation = useMutation({
     mutationFn: async ({ task, file }) => {
+      const problem = taskAttachmentProblem(file);
+      if (problem) throw new Error(problem);
       const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
         primary_entity_id: task.id,
       });
@@ -2504,6 +2559,12 @@ export default function Tasks() {
     () => (showSnoozed ? 0 : snoozedCount(myQueueAll) + snoozedCount(reviewInboxAll)),
     [myQueueAll, reviewInboxAll, showSnoozed],
   );
+  // The viewer's own approved / cancelled rows, for the queue's "Show finished" switch. Picked out of `tasks` (already
+  // permission-filtered); no second fetch. Rules: src/lib/taskQueueGrouping.js.
+  const finishedMine = useMemo(
+    () => finishedForQueue({ tasks, userId: user?.id, coveredIds }),
+    [tasks, user?.id, coveredIds],
+  );
 
   // ── Recently decided (approval outcomes for the requester) ─────────────────
   // The requester's own approval requests that were DECIDED in the last 14 days,
@@ -2757,6 +2818,8 @@ export default function Tasks() {
         </label>
       </div>
 
+      <ExtensionInboxCard />
+
       <Tabs value={tab} onValueChange={setTab} className="mt-2">
         <TabsList>
           <TabsTrigger value="queue" className="gap-1.5">
@@ -2798,6 +2861,9 @@ export default function Tasks() {
               )}
             </TabsTrigger>
           )}
+          <TabsTrigger value="created" className="gap-1.5">
+            <ListChecks className="w-4 h-4" /> Created by me
+          </TabsTrigger>
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
           </TabsTrigger>
@@ -2823,10 +2889,15 @@ export default function Tasks() {
           {myQueue.length === 0 ? (
             <EmptyState text="Nothing in your queue. 🎉" />
           ) : (
-            <div className="space-y-3">
-              {myQueue.map((t) => (
+            <GroupedTaskQueue
+              tasks={myQueue}
+              finishedTasks={finishedMine}
+              userId={user?.id}
+              focusTaskId={focusTaskId}
+              isOverdue={isOverdue}
+              onOpen={setDetailTaskId}
+              renderCard={(t) => (
                 <QueueCard
-                  key={t.id}
                   task={t}
                   coveringFor={coveringName(t.assigned_to)}
                   focused={t.id === focusTaskId}
@@ -2850,8 +2921,8 @@ export default function Tasks() {
                     requestReassignMutation.isPending
                   }
                 />
-              ))}
-            </div>
+              )}
+            />
           )}
 
           <RecentlyDecidedSection
@@ -2958,6 +3029,24 @@ export default function Tasks() {
             />
           </TabsContent>
         )}
+
+        {/* ── Created by me ────────────────────────────────────────────────── */}
+        <TabsContent value="created" className="mt-4">
+          <AllTasksTable
+            tasks={createdByMeTasks}
+            activeUsers={allTasksAssignees}
+            nameFor={nameFor}
+            residentNameFor={residentNameFor}
+            metrics={visibleMetrics}
+            focusTaskId={focusTaskId}
+            daysSinceActivityByTask={daysSinceActivityByTask}
+            reassignRequests={reassignRequests}
+            onOpen={(id) => setDetailTaskId(id)}
+            showSnoozed={showSnoozed}
+            onShowSnoozedChange={setShowSnoozed}
+            mayCloseErrors={mayCloseErrors}
+          />
+        </TabsContent>
 
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
@@ -3951,6 +4040,7 @@ function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy, children })
         <Paperclip className="w-3.5 h-3.5" /> Attach
         <input
           type="file"
+          accept={TASK_ATTACHMENT_ACCEPT}
           className="hidden"
           disabled={busy}
           onChange={(e) => {
@@ -4026,7 +4116,9 @@ function LegalQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4058,7 +4150,9 @@ function PermitQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4082,7 +4176,7 @@ function LicensingQueueCard({ task, focused, onOpen }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
-              <Badge variant="secondary">Licensing · shared</Badge>
+              <Badge variant="secondary">{task.assigned_to ? "Licensing · assigned" : "Licensing · shared"}</Badge>
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -4090,7 +4184,9 @@ function LicensingQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -5527,8 +5623,13 @@ const EMPTY_TASK_FORM = {
 // Sentinel for the Reviewer select's "No reviewer" choice (stored as "").
 const NO_REVIEWER = "__no_reviewer__";
 
-const taskFormValid = (form) => {
+//   • maintenance_request → nothing more: no assignee is asked for, because the
+//                         database names the Maintenance Primary at save time
+//                         (maintenance_request_owner). Only the CREATE dialog can
+//                         hold this type; an existing one is edited as a task.
+export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
+  if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!form.assigned_to;
@@ -5653,7 +5754,7 @@ function StaffCombobox({ users, value, onChange, nameFor = displayName, disabled
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
 // request (or stop being one) after it was created, because its routing and
 // alerts have already gone out to a different audience.
-function TaskFormFields({
+export function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
   routingWarning = null,
@@ -5674,6 +5775,9 @@ function TaskFormFields({
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
   const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+  // Create only: the edit dialog locks the type and always seeds an existing
+  // maintenance task as an ordinary task, so its assignee select stays.
+  const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE && !lockTaskType;
   const chosenDepartment = allowDepartments ? parseDepartmentValue(form.assigned_to) : null;
   const departmentRoute = chosenDepartment && departmentPreview ? departmentPreview(chosenDepartment) : null;
   // Two categories (policy exception, other) routinely have no dollar figure, so
@@ -5747,11 +5851,15 @@ function TaskFormFields({
         {isError && routingWarning && (
           <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
         )}
+        {isMaintenance && (
+          <p className="text-xs text-muted-foreground mt-1">Goes to the Maintenance Primary</p>
+        )}
       </div>
 
       {/* Assign to (required) — hidden for an approval request or an error
-          report, neither of which is handed to one person. */}
-      {!isApproval && !isError && (
+          report, neither of which is handed to one person, and for a
+          Maintenance task, which always goes to the Maintenance Primary. */}
+      {!isApproval && !isError && !isMaintenance && (
         <div>
           <Label>Assign to <span className="text-red-500">*</span></Label>
           <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)} disabled={assigneeLocked}>
@@ -6161,7 +6269,7 @@ function CreateTaskDialog({
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
-        onPaste={isError ? (e) => pickerRef.current?.handlePaste(e) : undefined}
+        onPaste={(e) => pickerRef.current?.handlePaste(e)}
       >
         <DialogHeader>
           <DialogTitle>
@@ -6191,11 +6299,11 @@ function CreateTaskDialog({
           showErrorType={showErrorType}
         />
 
-        {/* Possible correction only: screenshots and files. Drag and drop, the
+        {/* Photos, video and files (all task types except approvals). Drag and drop, the
             Attach button, or paste a screenshot anywhere in this dialog.
             Uploaded on submit (createMutation), same bucket and entry shape
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
-        {isError && (
+        {!isApproval && (
           <div>
             <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <AttachmentPicker
@@ -6203,6 +6311,8 @@ function CreateTaskDialog({
               ref={pickerRef}
               className="mt-1"
               disabled={submitting}
+              accept={TASK_ATTACHMENT_ACCEPT}
+              validate={taskAttachmentProblem}
               onReject={(message) => toast({ title: "File skipped", description: message, variant: "destructive" })}
             />
           </div>
@@ -6212,7 +6322,7 @@ function CreateTaskDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             disabled={!canSubmit}
-            onClick={() => onSubmit({ ...form, attachment_files: isError ? pickerRef.current?.getFiles() || [] : [] })}
+            onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
           >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"
@@ -6752,7 +6862,13 @@ function TaskDetailDialog({
   const mayCancel = !legal && !terminal && canCancelTask(task, currentUser, functionalRole);
   // A recurring copy is never deleted (the database guard refuses it for
   // everyone); it is cancelled instead. Same as a lawsuit task: no Delete.
-  const mayDelete = !legal && !isRecurringTask(task) && canDeleteTask(functionalRole);
+  // An Administrator Overseer may delete only a plain task SHE created (assigned to her at any time, or to someone else while untouched):
+  // canOverseerDeleteTask mirrors the database rule public.overseer_can_delete_task(). The thread is passed only once it has loaded.
+  const mayDelete =
+    !legal &&
+    !isRecurringTask(task) &&
+    (canDeleteTask(functionalRole) ||
+      canOverseerDeleteTask(task, currentUser?.id, functionalRole, isLoading ? null : thread.comments));
 
   // Reopen is a SEPARATE gate from mayEdit (which is gated on !terminal — a
   // reopen is by definition an action ON a terminal task). Same narrow tier as
@@ -6774,6 +6890,12 @@ function TaskDetailDialog({
   // would have had. Escalate / reopen are NOT widened: those carry their own
   // tiers (canEscalateTask / canDeleteTask), unchanged by coverage.
   const mayRequestChange = !legal && !terminal && !!(isAssignee || coveringAssignee);
+
+  // An Administrator Overseer cannot move the due date of her own task (the database refuses it). Her way to get more time is one
+  // request per task (see src/lib/taskExtensions.js). Shown in the same slot as "Request change"; everyone else's screen is unchanged.
+  const isOverseerViewer = functionalRole === "home_overseer";
+  const mayAskExtensionBase = !legal && !!isAssignee && isOverseerViewer
+    && canAskForExtension({ task, userId: currentUser?.id, isOverseer: true, pendingRequest: null });
 
   // Who may snooze: anyone with a seat on live work — the assignee, the
   // reviewer, either of their backups, or the edit tier (creator / task admin).
@@ -7103,6 +7225,8 @@ function TaskDetailDialog({
           canSubmit={canSubmit}
           canReview={canReview}
           canRequestChange={mayRequestChange}
+          canAskExtension={mayAskExtensionBase}
+          extensionTask={task}
           hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
@@ -7251,7 +7375,7 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
 // approve / send back). On submit, any staged comment text is posted first, so
 // "submit with a comment attached" works in one click.
 function TaskComposer({
-  taskId, canSubmit, canReview, canRequestChange, hasReviewer,
+  taskId, canSubmit, canReview, canRequestChange, canAskExtension = false, extensionTask = null, hasReviewer,
   onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
   onAttachToTask, uploadedBy, busy,
 }) {
@@ -7262,7 +7386,9 @@ function TaskComposer({
   // Three inline-input actions share one pattern (text required to submit) and
   // one exclusivity rule: opening any of them closes the other two, so the
   // composer never shows two competing inputs at once.
-  const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change'
+  const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change' | 'extension'
+  const { data: myExtensions = [] } = useMyExtensionRequests(extensionTask?.id, canAskExtension);
+  const myPendingExtension = pendingRequestOf(myExtensions);
   const [inlineText, setInlineText] = useState("");
   const toggleInline = (which) => {
     setInlineAction((cur) => (cur === which ? null : which));
@@ -7383,6 +7509,16 @@ function TaskComposer({
             <HelpCircle className="w-4 h-4" /> Request change
           </Button>
         )}
+        {canAskExtension && !myPendingExtension && (
+          <Button
+            size="sm" variant="outline" disabled={busy}
+            onClick={() => toggleInline("extension")}
+            className="gap-1.5"
+            title="You can't edit the due date yourself. A new date up to 7 days later uses your one extension and applies now; any other request goes to an approver"
+          >
+            <CalendarClock className="w-4 h-4" /> Ask for more time
+          </Button>
+        )}
         {canReview && (
           <>
             <Button size="sm" disabled={busy} onClick={onApprove} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
@@ -7467,6 +7603,14 @@ function TaskComposer({
             Nothing on the task changes until they act on it.
           </p>
         </div>
+      )}
+
+      {canAskExtension && extensionTask && (
+        <ExtensionRequestPanel
+          task={extensionTask}
+          formOpen={inlineAction === "extension"}
+          onDone={closeInline}
+        />
       )}
     </div>
   );

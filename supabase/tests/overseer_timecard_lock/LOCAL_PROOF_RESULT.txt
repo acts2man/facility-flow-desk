@@ -1,0 +1,105 @@
+LOCAL proof of 20261204016000_overseer_timecard_lock.sql
+Run on a throwaway PostgreSQL 16 cluster (scripts/verify-overseer-timecard-lock-sql.sh), 2026-12-04. Nothing touched the live database.
+Part 1: the lock itself, on a model of public.timecard in its live shape (one `authenticated_all` policy, RLS on, authenticated holds INSERT/SELECT/UPDATE/DELETE),
+        with the REAL overseer_lock_applies() loaded from the committed migration, as 19 logins / API roles, before the migration, after it, and after the rollback file.
+Part 2: the LIVE proof (01_proof.sql.in) assembled and run end to end against stand-in objects with the same names and login ids, plus two negative controls
+        (a lock that does nothing, a lock that shuts out everybody): the proof must say FAIL for each, and it does.
+This says nothing about live DATA. The live run is a separate, owner-watched step; its result goes in PROOF_RESULT.txt.
+
+psql:/tmp/tmp.WmjHqVPEQB/mig.sql:40: NOTICE:  policy "timecard_overseer_lock" for relation "public.timecard" does not exist, skipping
+PASS  accounting_manager              rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  anon                            rows ERR 42501->ERR 42501, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=refused 42501, update=refused 42501, delete=refused 42501
+PASS  app_manager                     rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  caregiver                       rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  compliance_manager              rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  executive_director              rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  home_admin                      rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  home_director                   rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  login_no_role                   rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  office_manager                  rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  placement_agent                 rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  platform_admin_no_role          rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  resident_services_coordinator   rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  service_role                    rows 12->12, every value / column list / caller-run function / insert / update / delete outcome identical before vs after (9 measures); insert=inserted 1, update=updated 1, delete=deleted 1
+PASS  app_manager                     the lock does NOT apply to this seat (lock=false)
+PASS  executive_director              the lock does NOT apply to this seat (lock=false)
+PASS  office_manager                  the lock does NOT apply to this seat (lock=false)
+PASS  compliance_manager              the lock does NOT apply to this seat (lock=false)
+PASS  home_director                   the lock does NOT apply to this seat (lock=false)
+PASS  home_admin                      the lock does NOT apply to this seat (lock=false)
+PASS  accounting_manager              the lock does NOT apply to this seat (lock=false)
+PASS  resident_services_coordinator   the lock does NOT apply to this seat (lock=false)
+PASS  placement_agent                 the lock does NOT apply to this seat (lock=false)
+PASS  caregiver                       the lock does NOT apply to this seat (lock=false)
+PASS  platform_admin_no_role          the lock does NOT apply to this seat (lock=false)
+PASS  login_no_role                   the lock does NOT apply to this seat (lock=false)
+PASS  overseer                        BEFORE rows=12 insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER rows=0 insert=refused 42501 update=updated 0 delete=deleted 0 | caller-run function rows 12->0
+PASS  overseer_2                      BEFORE rows=12 insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER rows=0 insert=refused 42501 update=updated 0 delete=deleted 0 | caller-run function rows 12->0
+PASS  overseer_also_executive         BEFORE rows=12 insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER rows=0 insert=refused 42501 update=updated 0 delete=deleted 0 | caller-run function rows 12->0
+PASS  overseer_inactive               BEFORE rows=12 insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER rows=0 insert=refused 42501 update=updated 0 delete=deleted 0 | caller-run function rows 12->0
+PASS  overseer_role_not_first         BEFORE rows=12 insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER rows=0 insert=refused 42501 update=updated 0 delete=deleted 0 | caller-run function rows 12->0
+PASS  overseer                        column privileges unchanged (the policy removes rows, not grants)
+PASS  overseer_2                      column privileges unchanged (the policy removes rows, not grants)
+PASS  overseer_also_executive         column privileges unchanged (the policy removes rows, not grants)
+PASS  overseer_inactive               column privileges unchanged (the policy removes rows, not grants)
+PASS  overseer_role_not_first         column privileges unchanged (the policy removes rows, not grants)
+PASS  overseer                        after the rollback file she reads 12 rows again, same values as before the migration
+PASS  overseer_2                      after the rollback file she reads 12 rows again, same values as before the migration
+PASS  overseer_also_executive         after the rollback file she reads 12 rows again, same values as before the migration
+PASS  overseer_inactive               after the rollback file she reads 12 rows again, same values as before the migration
+PASS  overseer_role_not_first         after the rollback file she reads 12 rows again, same values as before the migration
+PASS  accounting_manager              identical before the migration and after the rollback
+PASS  anon                            identical before the migration and after the rollback
+PASS  app_manager                     identical before the migration and after the rollback
+PASS  caregiver                       identical before the migration and after the rollback
+PASS  compliance_manager              identical before the migration and after the rollback
+PASS  executive_director              identical before the migration and after the rollback
+PASS  home_admin                      identical before the migration and after the rollback
+PASS  home_director                   identical before the migration and after the rollback
+PASS  login_no_role                   identical before the migration and after the rollback
+PASS  office_manager                  identical before the migration and after the rollback
+PASS  placement_agent                 identical before the migration and after the rollback
+PASS  platform_admin_no_role          identical before the migration and after the rollback
+PASS  resident_services_coordinator   identical before the migration and after the rollback
+PASS  service_role                    identical before the migration and after the rollback
+PASS  BEFORE: the only policy is authenticated_all:PERMISSIVE:ALL
+PASS  AFTER: policies are authenticated_all:PERMISSIVE:ALL,timecard_overseer_lock:RESTRICTIVE:ALL
+PASS  AFTER ROLLBACK: policies are back to authenticated_all:PERMISSIVE:ALL
+PASS  the triggers on timecard are unchanged (2 triggers, definitions identical in all three passes)
+PASS  table privileges and the row-security flags are unchanged (acl {postgres=arwdDxt/postgres,authenticated=arwd/postgres,service_role=arwdDxt/postgres}, rls/force true/false)
+PASS  nothing else changed: every other policy, function and table has the same fingerprint (aeb332f4b5141c7bf56a2b51f8e41048)
+PASS  a refused overseer write leaves no audit row (audit rows 12 -> 12)
+PASS  applying the migration a second time is harmless (ok: one lock policy)
+--- the LIVE proof's plumbing, against stand-in objects (says nothing about live data) ---
+PROOF_REPORT
+A. EVERY SEAT THAT IS NOT AN OVERSEER: timecard rows, column list and a checksum of every value, the ten caller-run functions, and an insert / update / delete, before vs after
+PASS  app_manager                              rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 8,2,2,8,E,1,5,1,E,1) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  executive_director                       rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 8,2,2,8,E,1,5,1,E,1) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  office_manager                           rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 8,2,2,8,E,1,5,1,E,1) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  compliance_manager                       rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  home_director                            rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  home_admin                               rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  accounting_manager                       rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  resident_services_coordinator (emulated) rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  placement_agent                          rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  caregiver (emulated)                     rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+PASS  service_role (edge functions)            rows 8->8, values identical, columns identical | functions identical 10/10 (result rows 0,0,0,0,E,E,5,1,E,E) | insert/update/delete inserted 1 / updated 1 / deleted 1 (same as before) | lock=false | read
+   (function result rows, in order: overlaps, missing_rates, payout_runs, payout_preview, outstanding_shifts, mark_paid, unsettled_days, paper_timecards, staggered_breaks, disbursement_batch; E = the function refused or raised, the same way before an
+B. THE FIVE OVERSEERS (four pilots and the test login): before = what she could do, after = nothing; and the #1395 board data
+PASS  overseer pilot 1     BEFORE: reads 8 of 8 rows, insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER: reads 0 rows, insert=refused 42501 update=updated 0 delete=deleted 0 | board data identical (rows 8,8,1,5,2,1)
+PASS  overseer pilot 2     BEFORE: reads 8 of 8 rows, insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER: reads 0 rows, insert=refused 42501 update=updated 0 delete=deleted 0 | board data identical (rows 8,8,1,5,2,1)
+PASS  overseer pilot 3     BEFORE: reads 8 of 8 rows, insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER: reads 0 rows, insert=refused 42501 update=updated 0 delete=deleted 0 | board data identical (rows 8,8,1,5,2,1)
+PASS  overseer pilot 4     BEFORE: reads 8 of 8 rows, insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER: reads 0 rows, insert=refused 42501 update=updated 0 delete=deleted 0 | board data identical (rows 8,8,1,5,2,1)
+PASS  overseer test login  BEFORE: reads 8 of 8 rows, insert=inserted 1 update=updated 1 delete=deleted 1 | AFTER: reads 0 rows, insert=refused 42501 update=updated 0 delete=deleted 0 | board data identical (rows 8,8,1,5,2,1)
+   (board rows, in order: assignments, staff six-columns, pay period, pay periods, homes, pay cycle)
+C. THE TABLE AND EVERYTHING AROUND IT
+PASS  policies BEFORE [authenticated_all:PERMISSIVE:ALL]  AFTER [authenticated_all:PERMISSIVE:ALL,timecard_overseer_lock:RESTRICTIVE:ALL]
+PASS  the 5 triggers on timecard are unchanged (definitions identical before and after)
+PASS  table privileges and row-security flags unchanged ({postgres=arwdDxt/postgres,authenticated=arwd/postgres,service_role=arwdDxt/postgres}, true/false)
+PASS  every other policy, function and table has the same fingerprint before and after
+PASS  exactly the five listed logins hold a home_overseer row (5 logins hold one; 5 of them are the five listed)
+INFO  text that ran: migration md5 5963f0108979793a1ec31cddca26e5e9, #1395 board migration md5 7fbf451efd5cabcd351bf5f5230ced1a | inputs: period 2026-11-14..2026-11-27, llc LLC-0001, payout run 3d48061b-ba10-4bd7-86d5-3be8ffe2f997 | batch took 0.1 s
+SUMMARY  PASS 21  FAIL 0
+negative control 'noop': SUMMARY  PASS 16  FAIL 5
+negative control 'everyone': SUMMARY  PASS 11  FAIL 10
+ALL PROOFS PASSED

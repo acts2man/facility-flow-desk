@@ -1,0 +1,74 @@
+Rolled-back proof of 20261203172000_overseer_money_lock.sql, run on live 2026-12-03 through the Supabase connector (execute_sql),
+built by assemble_money_lock_proof.sh. The batch ends in RAISE EXCEPTION, so every change in it was rolled back.
+Seats: test overseer 9951dc70 (home 16 only), accountant 115f6bc1 (accounting_manager), executive 7c46209b (executive_director).
+"home16" = rows whose resident has an active assignment in home 16 (6 residents); "other" = all other rows.
+
+ERROR:  P0001: DRY RUN, ROLLED BACK ON PURPOSE
+home 16 residents (active assignment): 6, probe resident 416ea677-ab08-4750-a841-3759303b910e
+BEFORE overseer   invoice_line_item            home16=81 other=2699 all=2780
+BEFORE overseer   accounting_payment           home16=67 other=4328 all=4395
+BEFORE overseer   billing_profile_operational  home16=15 other=0 all=15
+BEFORE overseer   resident_billing_flag        home16=7 other=0 all=7
+BEFORE overseer   resident_note                home16=10 other=0 all=10
+BEFORE overseer     resident_note type administrative         home16=1 other=0
+BEFORE overseer     resident_note type billing_collections    home16=1 other=0
+BEFORE overseer     resident_note type billing_general        home16=5 other=0
+BEFORE overseer     resident_note type care                   home16=3 other=0
+BEFORE accountant invoice_line_item            home16=81 other=2699 all=2780
+BEFORE accountant accounting_payment           home16=67 other=4328 all=4395
+BEFORE accountant billing_profile_operational  home16=15 other=551 all=566
+BEFORE accountant resident_billing_flag        home16=7 other=179 all=186
+BEFORE accountant resident_note                home16=10 other=480 all=490
+BEFORE accountant   resident_note type administrative         home16=1 other=41
+BEFORE accountant   resident_note type billing_collections    home16=1 other=69
+BEFORE accountant   resident_note type billing_general        home16=5 other=242
+BEFORE accountant   resident_note type care                   home16=3 other=103
+BEFORE accountant   resident_note type internal               home16=0 other=25
+BEFORE executive  invoice_line_item            home16=81 other=2699 all=2780
+BEFORE executive  accounting_payment           home16=67 other=4328 all=4395
+BEFORE executive  billing_profile_operational  home16=15 other=551 all=566
+BEFORE executive  resident_billing_flag        home16=7 other=179 all=186
+BEFORE executive  resident_note                home16=10 other=480 all=490
+BEFORE executive    resident_note type administrative         home16=1 other=41
+BEFORE executive    resident_note type billing_collections    home16=1 other=69
+BEFORE executive    resident_note type billing_general        home16=5 other=242
+BEFORE executive    resident_note type care                   home16=3 other=103
+BEFORE executive    resident_note type internal               home16=0 other=25
+--- migration 20261203172000 applied inside this block ---
+AFTER overseer   invoice_line_item            home16=0 other=0 all=0
+AFTER overseer   accounting_payment           home16=0 other=0 all=0
+AFTER overseer   billing_profile_operational  home16=15 other=0 all=15
+AFTER overseer   resident_billing_flag        home16=7 other=0 all=7
+AFTER overseer   resident_note                home16=3 other=0 all=3
+AFTER overseer     resident_note type care                   home16=3 other=0
+AFTER accountant invoice_line_item            home16=81 other=2699 all=2780
+AFTER accountant accounting_payment           home16=67 other=4328 all=4395
+AFTER accountant billing_profile_operational  home16=15 other=551 all=566
+AFTER accountant resident_billing_flag        home16=7 other=179 all=186
+AFTER accountant resident_note                home16=10 other=480 all=490
+AFTER accountant   resident_note type administrative         home16=1 other=41
+AFTER accountant   resident_note type billing_collections    home16=1 other=69
+AFTER accountant   resident_note type billing_general        home16=5 other=242
+AFTER accountant   resident_note type care                   home16=3 other=103
+AFTER accountant   resident_note type internal               home16=0 other=25
+AFTER executive  invoice_line_item            home16=81 other=2699 all=2780
+AFTER executive  accounting_payment           home16=67 other=4328 all=4395
+AFTER executive  billing_profile_operational  home16=15 other=551 all=566
+AFTER executive  resident_billing_flag        home16=7 other=179 all=186
+AFTER executive  resident_note                home16=10 other=480 all=490
+AFTER executive    resident_note type administrative         home16=1 other=41
+AFTER executive    resident_note type billing_collections    home16=1 other=69
+AFTER executive    resident_note type billing_general        home16=5 other=242
+AFTER executive    resident_note type care                   home16=3 other=103
+AFTER executive    resident_note type internal               home16=0 other=25
+WRITE overseer insert care note home16: allowed (expected allowed)
+WRITE overseer insert billing_general note home16: 42501 (expected 42501)
+WRITE overseer change care note to administrative: 42501 (expected 42501)
+WRITE overseer edit own care note body: changed 1 row(s) (expected 1)
+WRITE overseer update non-care notes home16: changed 0 row(s) (expected 0)
+WRITE overseer update accounting_payment home16: changed 0 row(s) (expected 0)
+WRITE overseer delete invoice_line_item home16: deleted 0 row(s) (expected 0)
+WRITE-TEST FAILURES: 0
+
+Separate read-only check afterwards: the three new policies on live = 0; resident_note rows whose body starts "DRY RUN" = 0;
+invoice_line_item = 2780 and accounting_payment = 4395 rows (unchanged); ledger max = 20261203155500.

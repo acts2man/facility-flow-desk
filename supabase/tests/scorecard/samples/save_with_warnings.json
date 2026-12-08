@@ -1,0 +1,16 @@
+{
+    "ok": true,
+    "saved": 2,
+    "warnings": [
+        {
+            "code": "rating_status_disagree",
+            "message": "The rating and the status do not match. Explain why, or change one of them.",
+            "item_code": "ZT-R1"
+        },
+        {
+            "code": "unknown_item",
+            "message": "This item is not on this scorecard.",
+            "item_code": "NOPE"
+        }
+    ]
+}

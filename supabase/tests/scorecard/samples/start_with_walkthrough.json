@@ -1,0 +1,100 @@
+{
+    "ok": true,
+    "prefill": [
+        {
+            "basis": "monday",
+            "item_code": "ZT-R1",
+            "source_codes": [
+                "ZW1"
+            ],
+            "source_labels": [
+                "Test question one"
+            ],
+            "computed_points": 10,
+            "computed_status": "met"
+        },
+        {
+            "basis": "monday",
+            "item_code": "ZT-R2",
+            "source_codes": [
+                "ZW1",
+                "ZW2"
+            ],
+            "source_labels": [
+                "Test question one",
+                "Test question two"
+            ],
+            "computed_points": 5,
+            "computed_status": "needs_attention"
+        },
+        {
+            "basis": "monday",
+            "item_code": "ZT-R3",
+            "source_codes": [
+                "ZW3"
+            ],
+            "source_labels": [
+                "Test question three (shared)"
+            ],
+            "computed_points": 1,
+            "computed_status": "not_met"
+        },
+        {
+            "basis": "monday",
+            "item_code": "ZT-R4",
+            "source_codes": [
+                "ZW3"
+            ],
+            "source_labels": [
+                "Test question three (shared)"
+            ],
+            "computed_points": 1,
+            "computed_status": "not_met"
+        },
+        {
+            "basis": null,
+            "item_code": "ZT-R5",
+            "source_codes": [
+                "ZW4"
+            ],
+            "source_labels": [
+                "Test question four (never answered)"
+            ],
+            "computed_points": null,
+            "computed_status": null
+        },
+        {
+            "basis": "monday",
+            "item_code": "ZT-R6",
+            "source_codes": [
+                "ZW5"
+            ],
+            "source_labels": [
+                "Test question five"
+            ],
+            "computed_points": 10,
+            "computed_status": "met"
+        },
+        {
+            "basis": null,
+            "item_code": "ZT-R7",
+            "source_codes": [
+            ],
+            "source_labels": [
+            ],
+            "computed_points": null,
+            "computed_status": null
+        }
+    ],
+    "scorecard": {
+        "id": "b057346a-d422-4f19-b598-03b33adfa870",
+        "kind": "resident",
+        "status": "draft",
+        "due_date": "2027-09-10",
+        "week_start": "2027-09-06",
+        "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+        "is_practice": false,
+        "late_work_days": 0
+    },
+    "no_walkthrough": false
+}

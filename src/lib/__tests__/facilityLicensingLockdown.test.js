@@ -52,10 +52,10 @@ describe("care-home licensing access (client)", () => {
     }
   });
 
-  it("separate from the #903 Licensing section: canViewLicensing is unchanged", () => {
+  it("separate from the #903 Licensing section: canViewLicensing keeps its own list (Team Lead added 2026-12-07)", () => {
     for (const role of ALL_ROLES) {
       expect(canViewLicensing(role), String(role))
-        .toBe(["executive_director", "app_manager", "home_director"].includes(role));
+        .toBe(["executive_director", "app_manager", "home_director", "compliance_manager"].includes(role));
     }
   });
 

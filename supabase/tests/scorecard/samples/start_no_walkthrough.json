@@ -1,0 +1,28 @@
+{
+    "ok": true,
+    "prefill": [
+        {
+            "basis": null,
+            "item_code": "ZT-F1",
+            "source_codes": [
+                "ZW3"
+            ],
+            "source_labels": [
+                "Test question three (shared)"
+            ],
+            "computed_points": null,
+            "computed_status": null
+        }
+    ],
+    "scorecard": {
+        "id": "8e5c62a0-459b-4555-899d-d5cd1d24b496",
+        "kind": "facility",
+        "status": "draft",
+        "due_date": "2027-09-17",
+        "week_start": "2027-09-13",
+        "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+        "is_practice": false,
+        "late_work_days": 0
+    },
+    "no_walkthrough": true
+}
