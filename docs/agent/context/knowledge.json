@@ -164,13 +164,14 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "Executive section & Lawsuits access",
-     "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
+     "heading": "Care-home licensing tables",
+     "sha": "3e122de2604ae1f8ac1670d6766cd4c8a4c6025b"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
-   "what_would_answer_it": "An owner decision on which predicate should guard license credentials, then one migration that changes both functions and a test that pins the chosen gate."
+   "what_would_answer_it": "An owner decision on which predicate should guard license credentials, then one migration that changes both functions and a test that pins the chosen gate.",
+   "repinned_at": "2026-12-08"
   },
   {
    "id": "hold-rules-are-mastercare-only",
@@ -496,7 +497,7 @@
   {
    "id": "task-rls-branches-on-task-type",
    "topic": "tasks",
-   "statement": "The task policies are a CASE on task_type: legal_case rows require is_legal_exec(), permit_item rows is_exec_projects_access(), licensing_item rows is_licensing_access(), and everything else can_see_task(...). Those shared executive tasks also carry NULL in every party column, which is what keeps the reminder sweep from writing globally readable alert and thread rows about them.",
+   "statement": "The task policies are a CASE on task_type: legal_case rows require is_legal_exec(), permit_item rows is_exec_projects_access(), licensing_item rows is_licensing_access(), and everything else can_see_task(...). Lawsuit and permit tasks carry NULL in every party column, which is what keeps the reminder sweep from writing globally readable alert and thread rows about them. Licensing tasks did too until 2026-12-07; since then task_licensing_item_no_parties_check lets assigned_to / assigned_by be set when an item has a CRM responsible person (reviewer, requested approver and escalated-to stay NULL), and an item with no CRM person is still all-NULL.",
    "provenance": "documented",
    "domains": [
     "executive-sections",
@@ -509,11 +510,17 @@
     {
      "path": "CLAUDE.md",
      "heading": "Executive section & Lawsuits access",
-     "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
+     "sha": "2f3c83d3cf193112d43e6da335b9a1869bcc7679"
+    },
+    {
+     "path": "CLAUDE.md",
+     "heading": "Licensing: Team Leads, Appeals / Annual Visits, responsible person",
+     "sha": "581b62a26fa5481377f523008143a65c086df04c"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-12-08"
   },
   {
    "id": "three-repo-tables-missing-from-live",
