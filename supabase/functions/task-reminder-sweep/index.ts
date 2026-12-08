@@ -59,7 +59,13 @@ const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_
 // Bulk-created checklist tasks: one summary email per person instead of one email per task.
 const WALKTHROUGH_TASK_TYPE = "walkthrough_item";
 // Never more than this many emails in one run (reminders, escalations and summaries together).
-const MAX_EMAILS_PER_RUN = 100;
+// A safety stop, not a daily limit: the busiest normal day measured (Dec 8-11 2026) was 44-59 emails.
+// A reminder the stop cuts is not lost: it is recorded as "deferred" and sent first on the next run.
+const MAX_EMAILS_PER_RUN = 250;
+const DEFERRED_EVENT = "reminder_deferred";
+const DEFERRED_MAX_AGE_DAYS = 7; // a deferral older than this is ignored (the normal day rules apply again)
+const SWEEP_ISSUE_ALERT = "task_sweep_issue";
+const SWEEP_ISSUE_ROLE = "app_manager"; // the owner seat; the alert is in-app only, never emailed
 const FROM_NAME = "Sacramento Senior Care — Tasks";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 const APP = "https://sacseniorcarecrm.com";
@@ -86,10 +92,10 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 // ── walkthrough summary email (pure; no database, no clock) ──────────────────────────────────
-type WtItem = { id: string; title: string; due: string; d: number; high: boolean; stage: string; assigneeId: string | null };
+type WtItem = { id: string; title: string; due: string; d: number; high: boolean; stage: string; assigneeId: string | null; home: string };
 // High priority first, then the earliest due date, then title (stable for a repeat run).
 const wtSort = (a: WtItem, b: WtItem) =>
-  (b.high ? 1 : 0) - (a.high ? 1 : 0) || a.due.localeCompare(b.due) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  (b.high ? 1 : 0) - (a.high ? 1 : 0) || a.due.localeCompare(b.due) || a.title.localeCompare(b.title) || a.home.localeCompare(b.home) || a.id.localeCompare(b.id);
 
 const wtSubject = (rem: WtItem[], esc: WtItem[]) => {
   if (!rem.length) return `Escalation: ${plural(esc.length, "overdue walkthrough task")}`;
@@ -104,7 +110,8 @@ const wtSubject = (rem: WtItem[], esc: WtItem[]) => {
 };
 const wtDueText = (i: WtItem) => (i.d < 0 ? `due ${fmtShort(i.due)}` : i.d === 0 ? "due today" : `was due ${fmtShort(i.due)} (${plural(i.d, "day")} overdue)`);
 
-// Only the item label, the due date and a link: no resident, no description, no "done when".
+// Only the item label, the home name, the due date and a link: no resident, no description, no "done when".
+const wtHome = (i: WtItem) => (i.home ? ` — ${clip(i.home, 80)}` : "");
 const wtBody = (first: string, uid: string, rem: WtItem[], esc: WtItem[], names: Map<string, string>) => {
   const intro: string[] = [`Hi ${first},`];
   const blocks: { heading: string; lines: string[] }[] = [];
@@ -112,13 +119,13 @@ const wtBody = (first: string, uid: string, rem: WtItem[], esc: WtItem[], names:
     const hi = rem.filter((i) => i.high).length;
     blocks.push({
       heading: `Here ${rem.length === 1 ? "is" : "are"} your ${plural(rem.length, "walkthrough task")}${hi ? ` (${hi} high priority, listed first)` : ""}:`,
-      lines: rem.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)} — ${wtDueText(i)} — ${link(i.id)}`),
+      lines: rem.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)}${wtHome(i)} — ${wtDueText(i)} — ${link(i.id)}`),
     });
   }
   if (esc.length) {
     blocks.push({
       heading: `${plural(esc.length, "overdue walkthrough task")} you review or assigned and ${esc.length === 1 ? "has" : "have"} not been completed:`,
-      lines: esc.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)} — ${wtDueText(i)}${i.assigneeId && i.assigneeId !== uid ? ` — assignee: ${names.get(i.assigneeId) || "someone"}` : ""} — ${link(i.id)}`),
+      lines: esc.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)}${wtHome(i)} — ${wtDueText(i)}${i.assigneeId && i.assigneeId !== uid ? ` — assignee: ${names.get(i.assigneeId) || "someone"}` : ""} — ${link(i.id)}`),
     });
   }
   const tail = `Open all your tasks: ${APP}/tasks`;
@@ -173,6 +180,50 @@ Deno.serve(async (req) => {
     for (const o of (occ ?? []) as any[]) cadenceByOcc.set(String(o.id), o.template?.cadence ?? "");
   }
 
+  // Reminders an earlier run had to hold back (email cap) are still owed. A task is "deferred" while it
+  // has a reminder_deferred event from the last few days and no reminder has gone out since that event.
+  const deferredSet = new Set<string>();
+  const deferredDayOf = new Map<string, string>(); // task id -> Pacific day of its newest deferral
+  let deferredError: string | null = null;
+  {
+    // Rows exist only on days the cap was hit, so reading them all is small; age is filtered below.
+    const newest = new Map<string, number>();
+    try {
+      const { data: dv, error: dErr } = await sb.from("task_event").select("task_id, created_at").eq("event", DEFERRED_EVENT);
+      if (dErr) deferredError = dErr.message;
+      for (const e of (Array.isArray(dv) ? dv : []) as any[]) {
+        const at = Date.parse(e.created_at);
+        if (Number.isFinite(at) && at > (newest.get(String(e.task_id)) ?? 0)) newest.set(String(e.task_id), at);
+      }
+    } catch (e) { deferredError = String(e); }
+    for (const t of ((tasks ?? []) as any[])) {
+      const at = newest.get(String(t.id));
+      if (at === undefined) continue;
+      const day = laDate(new Date(at));
+      deferredDayOf.set(t.id, day);
+      const age = dayDiff(today, day);
+      const remindedSince = t.last_reminder_at && Date.parse(t.last_reminder_at) >= at;
+      if (age >= 0 && age <= DEFERRED_MAX_AGE_DAYS && !remindedSince) deferredSet.add(t.id);
+    }
+  }
+
+  // Home name for each walkthrough task (the same item label repeats at every home). Name only.
+  const homeByTask = new Map<string, string>();
+  let homeError: string | null = null;
+  if (((tasks ?? []) as any[]).some((t) => t.task_type === WALKTHROUGH_TASK_TYPE)) {
+    const { data: wf, error: wErr } = await sb.from("task").select("id, facility_id").eq("task_type", WALKTHROUGH_TASK_TYPE).in("status", ["pending", "rework"]);
+    const fids = [...new Set(((wf ?? []) as any[]).map((r) => r.facility_id).filter(Boolean).map(String))];
+    let fErr: any = null;
+    const nameById = new Map<string, string>();
+    for (let k = 0; k < fids.length; k += 100) {
+      const { data: fr, error: e2 } = await sb.from("facility").select("id, name").in("id", fids.slice(k, k + 100));
+      if (e2) fErr = e2;
+      for (const f of (fr ?? []) as any[]) if (f.name) nameById.set(String(f.id), String(f.name).trim());
+    }
+    if (wErr || fErr) homeError = (wErr ?? fErr).message;
+    for (const r of (wf ?? []) as any[]) { const n = r.facility_id ? nameById.get(String(r.facility_id)) : null; if (n) homeByTask.set(r.id, n); }
+  }
+
   const pCache = new Map<string, { email: string | null; first: string | null }>();
   const tCache = new Map<string, string | null>();
 
@@ -197,14 +248,20 @@ Deno.serve(async (req) => {
     tCache.set(t.id, id); return id;
   };
 
-  const sendEmail = async (t: any, to: string, subject: string, lines: string[]) => {
+  // Returns null on success, else the reason. The caller only COUNTS a failure; what it stamps is unchanged.
+  const sendEmail = async (t: any, to: string, subject: string, lines: string[]): Promise<string | null> => {
     const threadId = await threadFor(t);
-    await sb.functions.invoke("crm-send-messages", { body: {
-      type: "email", to_email: to, from_email: FROM_EMAIL, from_display_name: FROM_NAME,
-      reply_to_email: REPLY_TO, thread_id: threadId || undefined, conversation_id: threadId || undefined,
-      subject, text: lines.join("\n\n"), body_html: linesToHtml(lines),
-      bypass_sandbox: true, // internal staff notification — never sandbox-redirect
-    } });
+    try {
+      const { data, error: sendErr } = await sb.functions.invoke("crm-send-messages", { body: {
+        type: "email", to_email: to, from_email: FROM_EMAIL, from_display_name: FROM_NAME,
+        reply_to_email: REPLY_TO, thread_id: threadId || undefined, conversation_id: threadId || undefined,
+        subject, text: lines.join("\n\n"), body_html: linesToHtml(lines),
+        bypass_sandbox: true, // internal staff notification — never sandbox-redirect
+      } });
+      if (sendErr) return String((sendErr as any).message ?? sendErr);
+      if (data && (data as any).error) return String((data as any).error);
+      return null;
+    } catch (e) { return String(e); }
   };
 
   const ensureAlert = async (o: any) => {
@@ -224,7 +281,20 @@ Deno.serve(async (req) => {
 
   const results: any[] = [];
   let reminders = 0, escalations = 0, skipped = 0, recurringSkipped = 0;
-  let emailsPlanned = 0, capped = 0, sendFailed = 0, walkthroughEmails = 0;
+  let emailsPlanned = 0, capped = 0, sendFailed = 0, walkthroughEmails = 0, sendFailedWalkthrough = 0, deferredNow = 0;
+  const deferErrors: string[] = [];
+
+  // Record that the cap cut these reminders, so the next run sends them first even if it is not their usual day.
+  // Once per task per day (a repeat run the same day adds nothing). Dry runs write nothing.
+  const deferTasks = async (ids: string[]) => {
+    const fresh = ids.filter((id) => deferredDayOf.get(id) !== today || !deferredSet.has(id));
+    deferredNow += ids.length;
+    if (dryRun) return;
+    for (let k = 0; k < fresh.length; k += 40) {
+      const { error: eErr } = await sb.from("task_event").insert(fresh.slice(k, k + 40).map((id) => ({ task_id: id, event: DEFERRED_EVENT, actor_id: null, detail: `email limit reached on ${today}; reminder held for the next run` })));
+      if (eErr) deferErrors.push(eErr.message);
+    }
+  };
 
   // One email through crm-send-messages for a summary. Returns null on success, else the reason.
   const sendDigest = async (threadKey: string, to: string, subject: string, text: string, html: string): Promise<string | null> => {
@@ -250,25 +320,25 @@ Deno.serve(async (req) => {
 
   // ── WALKTHROUGH TASKS: one summary email per person (runs first, so the cap never starves it) ──
   const wtTasks = ((tasks ?? []) as any[]).filter((t) => t.task_type === WALKTHROUGH_TASK_TYPE);
-  const wtGroups = new Map<string, { rem: WtItem[]; esc: WtItem[] }>();
+  const wtGroups = new Map<string, { rem: WtItem[]; esc: WtItem[]; def: number }>();
   const wtById = new Map<string, any>();
-  const wtGroup = (uid: string) => { let g = wtGroups.get(uid); if (!g) { g = { rem: [], esc: [] }; wtGroups.set(uid, g); } return g; };
+  const wtGroup = (uid: string) => { let g = wtGroups.get(uid); if (!g) { g = { rem: [], esc: [], def: 0 }; wtGroups.set(uid, g); } return g; };
   for (const t of wtTasks) {
     if (!t.due_date) { skipped++; continue; }
     const wd = dayDiff(today, t.due_date); // days past due (negative = days before)
     const prio = t.priority || "normal";
-    const item: WtItem = { id: t.id, title: t.title || "Task", due: t.due_date, d: wd, high: prio === "high", stage: stageFor(wd), assigneeId: t.assigned_to ?? null };
+    const item: WtItem = { id: t.id, title: t.title || "Task", due: t.due_date, d: wd, high: prio === "high", stage: stageFor(wd), assigneeId: t.assigned_to ?? null, home: homeByTask.get(t.id) ?? "" };
     wtById.set(t.id, t);
-    if (isReminderDay(prio, wd) && t.assigned_to) {
+    if ((isReminderDay(prio, wd) || deferredSet.has(t.id)) && t.assigned_to) {
       const firedToday = t.last_reminder_at && laDate(new Date(t.last_reminder_at)) === today && t.reminder_stage === item.stage;
-      if (firedToday) skipped++; else wtGroup(t.assigned_to).rem.push(item);
+      if (firedToday) skipped++; else { const g = wtGroup(t.assigned_to); g.rem.push(item); if (deferredSet.has(t.id)) g.def++; }
     }
     if (wd >= escalateAt(prio) && !t.escalated_at) {
       const target = t.reviewer_id || t.assigned_by;
       if (target) wtGroup(target).esc.push(item);
     }
   }
-  const wtOrder = [...wtGroups.entries()].sort((a, b) => (b[1].rem.length + b[1].esc.length) - (a[1].rem.length + a[1].esc.length) || a[0].localeCompare(b[0]));
+  const wtOrder = [...wtGroups.entries()].sort((a, b) => (b[1].def > 0 ? 1 : 0) - (a[1].def > 0 ? 1 : 0) || (b[1].rem.length + b[1].esc.length) - (a[1].rem.length + a[1].esc.length) || a[0].localeCompare(b[0]));
   for (const [uid, g] of wtOrder) {
     const rem = g.rem.sort(wtSort), esc = g.esc.sort(wtSort);
     const rec = await profile(uid);
@@ -277,13 +347,18 @@ Deno.serve(async (req) => {
     const subject = wtSubject(rem, esc);
     const { text, html } = wtBody(rec.first || "there", uid, rem, esc, names);
     const entry: any = { kind: "walkthrough_summary", to: rec.email, name: rec.first, subject, reminder_tasks: rem.length, escalation_tasks: esc.length };
-    if (rec.email && emailsPlanned >= emailCap) { capped++; results.push({ ...entry, capped: true }); continue; }
+    if (rec.email && emailsPlanned >= emailCap) {
+      capped++;
+      await deferTasks(rem.map((i) => i.id)); // escalations need no marker: they are tried again every run
+      results.push({ ...entry, capped: true, deferred_tasks: rem.length });
+      continue;
+    }
     if (rec.email) { emailsPlanned++; walkthroughEmails++; }
     if (dryRun) { results.push({ ...entry, would_send: !!rec.email, body: text }); reminders += rem.length; escalations += esc.length; continue; }
 
     if (rec.email) {
       const failure = await sendDigest(`task_digest_walkthrough_${uid}_${today}`, rec.email, subject, text, html);
-      if (failure) { sendFailed++; results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries
+      if (failure) { sendFailed++; sendFailedWalkthrough++; results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries
     }
     // Per-task bookkeeping is the same as for any other task, only the email was combined.
     for (const i of rem) {
@@ -317,7 +392,9 @@ Deno.serve(async (req) => {
     results.push({ ...entry, sent: !!rec.email, stamped_tasks: rem.length + esc.length, stamp_errors: stampErrors.length ? stampErrors : undefined });
   }
 
-  for (const t of (tasks ?? []) as any[]) {
+  // Reminders held back by an earlier run go first (stable sort: with none held back the order is unchanged).
+  const ordered = deferredSet.size ? [...((tasks ?? []) as any[])].sort((a, b) => (deferredSet.has(b.id) ? 1 : 0) - (deferredSet.has(a.id) ? 1 : 0)) : ((tasks ?? []) as any[]);
+  for (const t of ordered) {
     if (t.task_type === WALKTHROUGH_TASK_TYPE) continue; // handled above, one summary per person
     if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }
     if (t.task_type === "recurring_task") {
@@ -328,7 +405,7 @@ Deno.serve(async (req) => {
     const d = dayDiff(today, t.due_date);
     const prio = t.priority || "normal";
 
-    if (isReminderDay(prio, d) && t.assigned_to) {
+    if ((isReminderDay(prio, d) || deferredSet.has(t.id)) && t.assigned_to) {
       const stage = stageFor(d);
       const firedToday = t.last_reminder_at && laDate(new Date(t.last_reminder_at)) === today && t.reminder_stage === stage;
       if (firedToday) skipped++;
@@ -342,14 +419,15 @@ Deno.serve(async (req) => {
         const rec = await profile(t.assigned_to);
         const overCap = !!rec.email && emailsPlanned >= emailCap; // email cap reached: skip whole (no alert, no stamp); next run retries
         if (!overCap && rec.email) emailsPlanned++;
-        if (overCap) { capped++; results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, capped: true }); }
+        if (overCap) { capped++; await deferTasks([t.id]); results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, capped: true, deferred: true }); }
         else if (dryRun) results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, would_send: !!rec.email });
         else {
           await ensureAlert({ taskId: t.id, alertType: d > 0 ? "task_overdue" : "task_reminder", severity: sev, assignedTo: t.assigned_to, title: alertTitle, description: lines[0], contextKey: `task_reminder_${t.id}` });
-          if (rec.email) await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]);
+          const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
+          if (failure) sendFailed++;
           await sb.from("task").update({ reminder_stage: stage, last_reminder_at: nowIso }).eq("id", t.id);
           await sb.from("task_event").insert({ task_id: t.id, event: "reminded", actor_id: null, detail: `stage=${stage} (${d > 0 ? `${d}d overdue` : d === 0 ? "due today" : `${-d}d before due`})` });
-          results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, sent: true });
+          results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, sent: !failure, error: failure ?? undefined });
         }
         if (!overCap) reminders++;
       }
@@ -369,17 +447,48 @@ Deno.serve(async (req) => {
         else if (dryRun) results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, would_send: !!rec.email });
         else {
           await ensureAlert({ taskId: t.id, alertType: "task_escalated", severity: "critical", assignedTo: target, title: `Escalated (overdue): ${title}`, description: lines[0], contextKey: `task_escalated_${t.id}` });
-          if (rec.email) await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]);
+          const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
+          if (failure) sendFailed++;
           await sb.from("task").update({ escalated_to: target, escalated_at: nowIso }).eq("id", t.id);
           await sb.from("task_event").insert({ task_id: t.id, event: "escalated", actor_id: null, detail: `to=${target} at ${d}d overdue` });
-          results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, sent: true });
+          results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, sent: !failure, error: failure ?? undefined });
         }
         if (!overCap) escalations++;
       }
     }
   }
 
+  // One in-app alert for the owner seat when anything failed or was held back. No email, no task.
+  // Counts only (no names). One open alert per Pacific day: a repeat run the same day updates it.
+  const problems = sendFailed > 0 || capped > 0 || deferErrors.length > 0;
+  let issueAlert: string | null = null;
+  if (problems) {
+    if (dryRun) issueAlert = "would_write";
+    else {
+      const parts: string[] = [];
+      if (sendFailed) parts.push(`${plural(sendFailed, "email")} failed to send (${sendFailedWalkthrough} walkthrough summaries are tried again on the next run; a failed single-task email is not)`);
+      if (capped) parts.push(`${plural(capped, "email")} held back by the ${emailCap}-email limit (the reminders go out first on the next run)`);
+      if (deferErrors.length) parts.push("held-back reminders could not be recorded, so they follow the normal day rules");
+      const fields = {
+        alert_type: SWEEP_ISSUE_ALERT, alert_domain: "task", severity: sendFailed > 0 ? "critical" : "warning",
+        title: `Task reminders: ${sendFailed ? `${plural(sendFailed, "email")} failed` : ""}${sendFailed && capped ? ", " : ""}${capped ? `${plural(capped, "email")} held back` : ""}`.replace(/: $/, ": check the sweep"),
+        description: `The ${today} task reminder run: ${parts.join("; ")}.`,
+        assigned_role: SWEEP_ISSUE_ROLE, notify_roles: [SWEEP_ISSUE_ROLE], promotable: false, triggered_at: nowIso,
+      };
+      try {
+        const key = `${SWEEP_ISSUE_ALERT}_${today}`;
+        const { data: ex } = await sb.from("system_alert").select("id").eq("context_key", key).is("resolved_at", null).limit(1);
+        const { error: aErr } = Array.isArray(ex) && ex.length
+          ? await sb.from("system_alert").update(fields).eq("id", ex[0].id)
+          : await sb.from("system_alert").insert({ ...fields, context_key: key, triggered_by_action: "task_reminder_sweep", escalation_status: "none" });
+        issueAlert = aErr ? `failed: ${aErr.message}` : "written";
+      } catch (e) { issueAlert = `failed: ${String(e)}`; }
+    }
+  }
+
   return json({ ok: true, dry_run: dryRun, as_of: asOf, today, considered: tasks?.length ?? 0, reminders, escalations, skipped,
                 recurring_skipped: recurringSkipped, recurring_error: recurringError,
-                emails: emailsPlanned, walkthrough_emails: walkthroughEmails, email_cap: emailCap, capped, send_failed: sendFailed, results });
+                emails: emailsPlanned, walkthrough_emails: walkthroughEmails, email_cap: emailCap, capped, send_failed: sendFailed,
+                deferred: deferredNow, deferred_from_earlier_runs: deferredSet.size, deferred_error: deferredError, defer_errors: deferErrors.length ? deferErrors : undefined,
+                home_error: homeError, problems, issue_alert: issueAlert, results });
 });

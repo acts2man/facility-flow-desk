@@ -21,11 +21,27 @@ const day = (n) => offset(TODAY, n);
 
 const person = (n) => ({ id: `u${n}`, first_name: `Person${n}`, display_name: null, email: `p${n}@example.test` });
 
-function fakeDb(tasks, { people = [], sendResult = { data: {}, error: null } } = {}) {
+// A small in-memory database. Each run() gets its own copy of the tasks, so the caller's objects are never changed.
+// Pass a `state` (from newState) to several run() calls to follow the same data across runs; advanceDay() then moves
+// everything one day into the past, which is the same as the clock moving one day forward.
+const newState = (tasks, { facilities = [] } = {}) => ({ __state: true, tasks: tasks.map((t) => ({ ...t })), events: [], alerts: [], facilities });
+const DAY_MS = 86400000;
+const advanceDay = (state) => {
+  for (const t of state.tasks) {
+    t.due_date = offset(t.due_date, -1);
+    if (t.last_reminder_at) t.last_reminder_at = new Date(Date.parse(t.last_reminder_at) - DAY_MS).toISOString();
+  }
+  for (const e of state.events) e.created_at = new Date(Date.parse(e.created_at) - DAY_MS).toISOString();
+};
+
+function fakeDb(state, { people = [], sendResult = { data: {}, error: null }, failFacility = false, failTable = null, failSelect = null } = {}) {
   const profiles = new Map(people.map((p) => [p.id, p]));
   const rec = { emails: [], writes: [], reads: [] };
+  let n = 0;
   const builder = (table) => {
     const st = { op: 'select', filters: [], payload: null };
+    const eqv = (c) => st.filters.find((f) => f[0] === 'eq' && f[1] === c)?.[2];
+    const ids = () => st.filters.flatMap((f) => (f[1] === 'id' && f[0] === 'in' ? f[2] : f[1] === 'id' && f[0] === 'eq' ? [f[2]] : []));
     const b = {
       select() { return b; },
       in(col, vals) { st.filters.push(['in', col, vals]); return b; },
@@ -41,8 +57,23 @@ function fakeDb(tasks, { people = [], sendResult = { data: {}, error: null } } =
       update(row) { st.op = 'update'; st.payload = row; rec.writes.push({ table, op: 'update', payload: row, filters: st.filters }); return b; },
       then(res, rej) {
         if (st.op === 'select') rec.reads.push(table);
-        const data = st.op === 'select' && table === 'task' ? tasks : [];
-        return Promise.resolve({ data, error: null }).then(res, rej);
+        let data = [], error = null;
+        if (failTable === table && st.op !== 'select') error = { message: `${table} write refused` };
+        else if (st.op === 'select' && failSelect === table) error = { message: `${table} read refused` };
+        else if (st.op === 'select') {
+          if (table === 'task') data = state.tasks.filter((t) => !eqv('task_type') || t.task_type === eqv('task_type'));
+          else if (table === 'task_event') data = state.events.filter((e) => !eqv('event') || e.event === eqv('event'));
+          else if (table === 'facility') { if (failFacility) error = { message: 'facility lookup failed' }; else data = state.facilities.filter((f) => ids().includes(f.id)); }
+          else if (table === 'system_alert') data = state.alerts.filter((a) => a.context_key === eqv('context_key') && !a.resolved_at);
+        } else if (st.op === 'insert') {
+          const rows = Array.isArray(st.payload) ? st.payload : [st.payload];
+          if (table === 'task_event') for (const r of rows) state.events.push({ ...r, created_at: new Date().toISOString() });
+          if (table === 'system_alert') for (const r of rows) state.alerts.push({ ...r, id: `alert${++n}`, resolved_at: null });
+        } else if (st.op === 'update') {
+          if (table === 'task') for (const t of state.tasks) if (ids().includes(t.id)) Object.assign(t, st.payload);
+          if (table === 'system_alert') for (const a of state.alerts) if (ids().includes(a.id)) Object.assign(a, st.payload);
+        }
+        return Promise.resolve({ data, error }).then(res, rej);
       },
     };
     return b;
@@ -51,16 +82,18 @@ function fakeDb(tasks, { people = [], sendResult = { data: {}, error: null } } =
     rec,
     client: {
       from: builder,
-      functions: { invoke: (name, args) => { rec.emails.push({ name, body: args.body }); return Promise.resolve(sendResult); } },
+      functions: { invoke: (name, args) => { rec.emails.push({ name, body: args.body }); return Promise.resolve(typeof sendResult === 'function' ? sendResult(args.body) : sendResult); } },
     },
   };
 }
 
-async function run(tasks, { people, body = {}, sendResult, source = SWEEP } = {}) {
+async function run(input, { people, body = {}, sendResult, source = SWEEP, facilities, failFacility, failTable, failSelect } = {}) {
+  const state = input.__state ? input : newState(input, { facilities });
+  const tasks = state.tasks;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-wt-'));
   const file = path.join(dir, `sweep-${Math.random().toString(36).slice(2)}.ts`);
   fs.writeFileSync(file, source.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;'));
-  const db = fakeDb(tasks, { people: people ?? tasks.map((t) => t.assigned_to).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).map((id) => person(id.slice(1))), sendResult });
+  const db = fakeDb(state, { people: people ?? tasks.map((t) => t.assigned_to).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).map((id) => person(id.slice(1))), sendResult, failFacility, failTable, failSelect });
   let handler;
   globalThis.__fakeCreateClient = () => db.client;
   globalThis.Deno = { env: { get: (k) => ({ CRON_TOKEN: 't', SUPABASE_URL: 'http://x', SUPABASE_SERVICE_ROLE_KEY: 'k' }[k]) }, serve: (h) => { handler = h; } };
@@ -68,7 +101,7 @@ async function run(tasks, { people, body = {}, sendResult, source = SWEEP } = {}
   const res = await handler(new Request('http://x', { method: 'POST', body: JSON.stringify({ cron_token: 't', ...body }) }));
   const out = await res.json();
   fs.rmSync(dir, { recursive: true, force: true });
-  return { out, ...db.rec };
+  return { out, state, ...db.rec };
 }
 
 let seq = 0;
@@ -172,7 +205,8 @@ describe('each task in a summary is recorded as reminded', () => {
     const failed = await run(tasks, { sendResult: { data: { error: 'resend_failed' }, error: null } });
     expect(failed.out.send_failed).toBe(1);
     expect(stampedIds(failed.writes)).toEqual([]);
-    expect(failed.writes.filter((w) => w.table === 'task_event' || w.table === 'system_alert')).toEqual([]);
+    // no per-task alert or event; the only write is the one owner alert about the failure (tested below)
+    expect(failed.writes.filter((w) => w.table === 'task_event' || (w.table === 'system_alert' && w.payload.alert_type !== 'task_sweep_issue'))).toEqual([]);
     const thrown = await run(tasks, { sendResult: { data: null, error: { message: 'boom' } } });
     expect(thrown.out.send_failed).toBe(1);
     expect(stampedIds(thrown.writes)).toEqual([]);
@@ -241,19 +275,20 @@ describe('walkthrough escalations join the same single email', () => {
 });
 
 describe('the email cap', () => {
-  it('the cap constant is 100', () => {
-    expect(SWEEP).toMatch(/const MAX_EMAILS_PER_RUN = 100;/);
+  it('the cap constant is 250', () => {
+    expect(SWEEP).toMatch(/const MAX_EMAILS_PER_RUN = 250;/);
   });
 
-  it('never sends more than the cap: 120 people to remind -> 100 emails, 20 left for the next run, unsent ones not stamped', async () => {
-    const tasks = Array.from({ length: 120 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
+  it('never sends more than the cap: 270 people to remind -> 250 emails, 20 left for the next run, unsent ones not stamped', async () => {
+    const tasks = Array.from({ length: 270 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
     const { out, emails, writes } = await run(tasks);
-    expect(emails.length).toBe(100);
-    expect(out.emails).toBe(100);
+    expect(emails.length).toBe(250);
+    expect(out.emails).toBe(250);
     expect(out.capped).toBe(20);
-    expect(out.email_cap).toBe(100);
-    expect(stampedIds(writes).length).toBe(100); // the 20 capped ones were neither alerted nor stamped, so tomorrow retries them
-    expect(writes.filter((w) => w.table === 'system_alert').length).toBe(100);
+    expect(out.email_cap).toBe(250);
+    expect(stampedIds(writes).length).toBe(250); // the 20 capped ones were neither alerted nor stamped
+    expect(writes.filter((w) => w.table === 'system_alert' && w.payload.alert_type !== 'task_sweep_issue').length).toBe(250);
+    expect(writes.filter((w) => w.table === 'task_event' && w.payload[0]?.event === 'reminder_deferred').flatMap((w) => w.payload).length).toBe(20);
   });
 
   it('a request can lower the cap but never raise it', async () => {
@@ -262,7 +297,7 @@ describe('the email cap', () => {
     expect(low.emails.length).toBe(3);
     expect(low.out.capped).toBe(7);
     const high = await run(tasks, { body: { max_emails: 5000 } });
-    expect(high.out.email_cap).toBe(100);
+    expect(high.out.email_cap).toBe(250);
   });
 
   it('walkthrough summaries are counted against the cap and go first, so they are not starved by other tasks', async () => {
@@ -271,6 +306,241 @@ describe('the email cap', () => {
     expect(emails.length).toBe(6);
     expect(emails.filter((e) => /walkthrough task/.test(e.body.subject)).length).toBe(5);
     expect(out.capped).toBe(9);
+  });
+});
+
+describe('a reminder the cap cut is retried on the next run', () => {
+  // Normal priority is reminded when due in <=2 days and then every second day, so a task due today is NOT a reminder day
+  // tomorrow. Without the "held back" record, a task cut on its day would simply never be reminded.
+  const five = () => Array.from({ length: 5 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
+
+  it('cut tasks are recorded as held back, and the next day they are reminded even though tomorrow is not their usual day', async () => {
+    const state = newState(five());
+    const day1 = await run(state, { body: { max_emails: 3 } });
+    expect(day1.emails.length).toBe(3);
+    expect(day1.out.capped).toBe(2);
+    expect(day1.out.deferred).toBe(2);
+    const held = day1.state.events.filter((e) => e.event === 'reminder_deferred').map((e) => e.task_id);
+    expect(held.length).toBe(2);
+    const sent1 = new Set(day1.emails.map((e) => e.body.to_email));
+    advanceDay(state); // tomorrow
+    const day2 = await run(state);
+    expect(day2.emails.length).toBe(2); // exactly the two that were cut: the three sent yesterday are 1 day overdue = not a reminder day
+    expect(day2.emails.every((e) => !sent1.has(e.body.to_email))).toBe(true);
+    expect(new Set(stampedIds(day2.writes))).toEqual(new Set(held));
+    expect(day2.out.deferred_from_earlier_runs).toBe(2);
+    expect(day2.out.capped).toBe(0);
+    advanceDay(state); // the day after: nothing is owed any more
+    const day3 = await run(state);
+    expect(day3.out.deferred_from_earlier_runs).toBe(0);
+    expect(day3.emails.length).toBe(5); // from here the normal every-second-day rule applies to all five (2 days overdue)
+  });
+
+  it('CONTROL: with no held-back record the same cut tasks are never reminded the next day', async () => {
+    const state = newState(five());
+    await run(state, { body: { max_emails: 3 } });
+    state.events.length = 0; // forget the record
+    advanceDay(state);
+    const day2 = await run(state);
+    expect(day2.emails.length).toBe(0);
+  });
+
+  it('a repeat run the same day also picks them up, and does not email the ones already reminded', async () => {
+    const state = newState(five());
+    await run(state, { body: { max_emails: 3 } });
+    const again = await run(state);
+    expect(again.emails.length).toBe(2);
+    expect(again.out.capped).toBe(0);
+  });
+
+  it('a repeat capped run the same day does not pile up duplicate held-back rows', async () => {
+    const state = newState(five());
+    await run(state, { body: { max_emails: 0 } });
+    expect(state.events.filter((e) => e.event === 'reminder_deferred').length).toBe(5);
+    await run(state, { body: { max_emails: 0 } });
+    expect(state.events.filter((e) => e.event === 'reminder_deferred').length).toBe(5);
+  });
+
+  it('held-back reminders go first, ahead of new ones, when the cap is tight again', async () => {
+    const state = newState(five());
+    await run(state, { body: { max_emails: 3 } }); // u4 and u5 are cut (people are taken in task order)
+    advanceDay(state);
+    state.tasks.unshift(...Array.from({ length: 4 }, (_, i) => ({ ...plain(`u${i + 20}`, `New ${i}`, { due_date: day(-1) }) }))); // new tasks, same order as before the old ones
+    const day2 = await run(state, { body: { max_emails: 2 }, people: [1, 2, 3, 4, 5, 20, 21, 22, 23].map(person) });
+    expect(day2.emails.map((e) => e.body.to_email).sort()).toEqual(['p4@example.test', 'p5@example.test']);
+  });
+
+  it('a held-back walkthrough summary is sent on the next run even if that is not a reminder day', async () => {
+    const state = newState([wt('u1', 'Item A', { due_date: TODAY }), wt('u1', 'Item B', { due_date: TODAY }), wt('u2', 'Item C', { due_date: TODAY })]);
+    const day1 = await run(state, { body: { max_emails: 1 } });
+    expect(day1.emails.length).toBe(1);
+    expect(day1.out.capped).toBe(1);
+    expect(day1.out.results.find((r) => r.capped).deferred_tasks).toBe(1);
+    advanceDay(state);
+    const day2 = await run(state);
+    expect(day2.emails.length).toBe(1);
+    expect(day2.emails[0].body.to_email).toBe('p2@example.test');
+    expect(bodyOf(day2.emails[0])).toContain('Item C');
+    expect(day2.emails[0].body.subject).toMatch(/overdue/);
+  });
+
+  it('a cut escalation needs no marker: it is simply tried again, together with the held-back reminder', async () => {
+    const state = newState([plain('u1', 'Old task', { due_date: day(-4), reviewer_id: 'u2' })]);
+    const day1 = await run(state, { body: { max_emails: 0 }, people: [1, 2].map(person) });
+    expect(day1.emails.length).toBe(0);
+    expect(day1.out.capped).toBe(2);
+    advanceDay(state);
+    const day2 = await run(state, { people: [1, 2].map(person) });
+    expect(day2.emails.map((e) => e.body.subject).sort()).toEqual(['Escalation: Old task is overdue', expect.stringMatching(/^Overdue: Old task/)].sort());
+  });
+
+  it('a held-back record older than 7 days is ignored (normal day rules apply again)', async () => {
+    const state = newState([plain('u1', 'Task', { due_date: day(-1) })]); // 1 day overdue: not a normal reminder day
+    state.events.push({ task_id: state.tasks[0].id, event: 'reminder_deferred', created_at: new Date(Date.now() - 9 * DAY_MS).toISOString() });
+    const none = await run(state);
+    expect(none.emails.length).toBe(0);
+    state.events[0].created_at = new Date(Date.now() - 3 * DAY_MS).toISOString();
+    const some = await run(state);
+    expect(some.emails.length).toBe(1);
+  });
+
+  it('a failed lookup of held-back reminders does not stop the run, and says so', async () => {
+    const { out, emails } = await run([plain('u1', 'Task', { due_date: TODAY })], { failSelect: 'task_event' });
+    expect(out.ok).toBe(true);
+    expect(out.deferred_error).toBe('task_event read refused');
+    expect(emails.length).toBe(1); // reminded by the normal day rule, exactly as before this change
+  });
+
+  it('a dry run records nothing but says how many would be held back', async () => {
+    const { out, writes, emails } = await run(five(), { body: { dry_run: true, max_emails: 3 } });
+    expect(writes).toEqual([]);
+    expect(emails).toEqual([]);
+    expect(out.capped).toBe(2);
+    expect(out.deferred).toBe(2);
+    expect(out.issue_alert).toBe('would_write');
+  });
+});
+
+describe('failures and held-back emails are visible: counts in the result, one in-app alert for the owner seat', () => {
+  const issueAlerts = (writes) => writes.filter((w) => w.table === 'system_alert' && w.payload.alert_type === 'task_sweep_issue');
+
+  it('a failed walkthrough summary: send_failed in the result, one alert, ok stays true, no extra email', async () => {
+    const { out, writes, emails, state } = await run([wt('u1', 'A'), wt('u1', 'B')], { sendResult: { data: { error: 'resend_failed' }, error: null } });
+    expect(out.ok).toBe(true);
+    expect(out.send_failed).toBe(1);
+    expect(out.problems).toBe(true);
+    expect(out.issue_alert).toBe('written');
+    expect(out.results[0]).toMatchObject({ sent: false, error: 'resend_failed' });
+    expect(emails.length).toBe(1); // the failed attempt itself; the alert adds no email
+    const a = issueAlerts(writes);
+    expect(a.length).toBe(1);
+    expect(a[0].payload).toMatchObject({ alert_type: 'task_sweep_issue', alert_domain: 'task', severity: 'critical', assigned_role: 'app_manager', notify_roles: ['app_manager'], promotable: false });
+    expect(a[0].payload.task_id).toBeUndefined(); // no task id: nothing promotes it to a task or mails it
+    expect(a[0].payload.description).toMatch(/1 email failed to send/);
+    expect(a[0].payload.description).not.toMatch(/p1@example|Person1|walkthrough task [A-Z]/); // counts only, no names or addresses
+    expect(state.alerts.length).toBe(1);
+  });
+
+  it('a failed single-task email (any other type) is counted too, and its usual stamping is unchanged', async () => {
+    const { out, writes } = await run([plain('u1', 'Pay it', { due_date: TODAY })], { sendResult: { data: null, error: { message: 'boom' } } });
+    expect(out.send_failed).toBe(1);
+    expect(out.results[0]).toMatchObject({ kind: 'reminder', sent: false, error: 'boom' });
+    expect(stampedIds(writes).length).toBe(1); // as before this change: a single-task email is stamped even if it failed
+    expect(issueAlerts(writes).length).toBe(1);
+  });
+
+  it('held-back emails raise one warning alert that says how many and that they go first next run', async () => {
+    const tasks = Array.from({ length: 5 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
+    const { out, writes } = await run(tasks, { body: { max_emails: 3 } });
+    expect(out.capped).toBe(2);
+    const a = issueAlerts(writes);
+    expect(a.length).toBe(1);
+    expect(a[0].payload.severity).toBe('warning');
+    expect(a[0].payload.description).toMatch(/2 emails held back by the 3-email limit/);
+    expect(a[0].payload.title).toMatch(/2 emails held back/);
+  });
+
+  it('both problems in one run still make ONE alert, and a repeat run the same day updates it instead of adding another', async () => {
+    const tasks = Array.from({ length: 4 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
+    const state = newState(tasks);
+    const first = await run(state, { body: { max_emails: 2 }, sendResult: { data: { error: 'x' }, error: null } });
+    expect(issueAlerts(first.writes).length).toBe(1);
+    expect(first.out.send_failed).toBe(2);
+    const second = await run(state, { body: { max_emails: 1 }, sendResult: { data: { error: 'x' }, error: null } });
+    expect(state.alerts.filter((a) => a.alert_type === 'task_sweep_issue').length).toBe(1);
+    expect(second.writes.some((w) => w.table === 'system_alert' && w.op === 'update' && w.payload.alert_type === 'task_sweep_issue')).toBe(true);
+  });
+
+  it('a clean run writes no sweep alert', async () => {
+    const { out, writes } = await run([wt('u1', 'A'), plain('u2', 'B', { due_date: TODAY })]);
+    expect(out.problems).toBe(false);
+    expect(out.issue_alert).toBe(null);
+    expect(out.send_failed).toBe(0);
+    expect(issueAlerts(writes)).toEqual([]);
+  });
+
+  it('a dry run shows what it would do and writes no alert', async () => {
+    const { out, writes } = await run([wt('u1', 'A')], { body: { dry_run: true, max_emails: 0 } });
+    expect(out.capped).toBe(1);
+    expect(out.issue_alert).toBe('would_write');
+    expect(writes).toEqual([]);
+  });
+
+  it('if the alert itself cannot be written the run still finishes and the result says so', async () => {
+    const { out } = await run([wt('u1', 'A')], { sendResult: { data: { error: 'x' }, error: null }, failTable: 'system_alert' });
+    expect(out.ok).toBe(true);
+    expect(out.send_failed).toBe(1);
+    expect(out.issue_alert).toMatch(/^failed: /);
+  });
+});
+
+describe('each walkthrough line names the home', () => {
+  const homes = [{ id: 'f1', name: '#12 Golden Heritage Senior Care III' }, { id: 'f2', name: '#4 Maple House' }];
+
+  it('adds the home name (and only the home name) to every line, in both sections', async () => {
+    const tasks = [
+      wt('u1', 'Smoke detectors are working', { facility_id: 'f1' }),
+      wt('u1', 'Smoke detectors are working', { facility_id: 'f2' }), // same label at another home
+      wt('u1', 'Old item', { facility_id: 'f2', due_date: day(-4) }),
+    ];
+    const { emails } = await run(tasks, { facilities: homes });
+    const text = bodyOf(emails[0]);
+    const lines = text.split('\n').filter((l) => l.startsWith('• '));
+    expect(lines.filter((l) => l.includes('#12 Golden Heritage Senior Care III')).length).toBe(1);
+    expect(lines.length).toBe(4); // 3 reminder lines + the 1 escalation line (the old item appears in both sections)
+    expect(text).toMatch(/• Smoke detectors are working — #12 Golden Heritage Senior Care III — due /);
+    expect(text).toMatch(/• Smoke detectors are working — #4 Maple House — due /);
+    expect(text).toMatch(/• Old item — #4 Maple House — was due .* \(4 days overdue\) — https:/); // escalation line too
+    expect(text).not.toMatch(/Jane|Doe|PRIVATE|room 4/i);
+    expect(emails[0].body.body_html).toContain('#12 Golden Heritage Senior Care III');
+  });
+
+  it('two lines with the same label and date are told apart by the home (stable order)', async () => {
+    const a = wt('u1', 'Same item', { facility_id: 'f2' }), b = wt('u1', 'Same item', { facility_id: 'f1' });
+    const { emails } = await run([a, b], { facilities: homes });
+    const lines = bodyOf(emails[0]).split('\n').filter((l) => l.startsWith('• '));
+    expect(lines[0]).toContain('#12 Golden'); // "#12 …" sorts before "#4 …" as text; the order is fixed, not random
+    expect(lines[1]).toContain('#4 Maple');
+  });
+
+  it('a task with no home, or a home that cannot be found, just has no home text', async () => {
+    const { emails, out } = await run([wt('u1', 'No home'), wt('u1', 'Unknown home', { facility_id: 'zzz' })], { facilities: homes });
+    expect(bodyOf(emails[0])).toMatch(/• No home — due /);
+    expect(bodyOf(emails[0])).toMatch(/• Unknown home — due /);
+    expect(out.home_error).toBe(null);
+  });
+
+  it('if the home lookup fails the email still goes out without home names, and the result says so', async () => {
+    const { emails, out } = await run([wt('u1', 'Item', { facility_id: 'f1' })], { facilities: homes, failFacility: true });
+    expect(emails.length).toBe(1);
+    expect(bodyOf(emails[0])).toMatch(/• Item — due /);
+    expect(out.home_error).toBe('facility lookup failed');
+  });
+
+  it('does not touch other task types, and makes no home lookup when there are no walkthrough tasks', async () => {
+    const { reads, emails } = await run([plain('u1', 'Hand-made', { due_date: TODAY, facility_id: 'f1' })], { facilities: homes });
+    expect(reads.includes('facility')).toBe(false);
+    expect(bodyOf(emails[0])).not.toContain('Golden Heritage');
   });
 });
 
