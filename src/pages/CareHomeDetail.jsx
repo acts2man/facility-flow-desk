@@ -337,7 +337,7 @@ export default function CareHomeDetail() {
         )}
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
-          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} /></div>
+          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} /></div>
         )}
         {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess, functionalRole) && (
           <div className="mt-6">
