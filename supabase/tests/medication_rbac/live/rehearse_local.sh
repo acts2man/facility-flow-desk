@@ -2,10 +2,10 @@
 # LOCAL REHEARSAL of the live dry-run batch on a THROWAWAY cluster. Nothing touches Supabase.
 #   bash supabase/tests/medication_rbac/live/rehearse_local.sh        (as root it re-runs itself as `nobody`)
 # The batch is for the state AFTER the overseer portal (PR A, PR B, B2) is applied, so the throwaway cluster first gets a stand-in for that state:
-# the real overseer migration pieces the two medication tables depend on (make_prestate.sh) and the five ledger versions.
+# the real overseer migration pieces the two medication tables depend on (make_prestate.sh) and the eight ledger versions.
 # 1. builds the batch, 2. runs it exactly as the Supabase tool would (ONE simple query), 3. checks it ended in the planned error, changed
 # NOTHING, and that the report is small enough to come back whole, 4. compares every matrix cell with the local proof (live S0 = local S1, live S2 = local S2),
-# and the shared harness functions with their local twins, 5. breaks the batch nineteen ways and checks each stop.
+# and the shared harness functions with their local twins, 5. breaks the batch twenty ways and checks each stop.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../../.." && pwd)"; L="$REPO/supabase/tests/medication_rbac/live"; T="$REPO/supabase/tests/medication_rbac"
 if [ "$(id -u)" = 0 ]; then
@@ -26,7 +26,7 @@ q() { psql -h "$W/run" -p "$P" -U postgres -d t -X -At "$@"; }
 createdb -h "$W/run" -p "$P" -U postgres t
 q -q -f "$T/00_fixture.sql" >/dev/null; q -q -f "$L/90_rehearsal_fixture.sql" >/dev/null
 q -q -f "$OUTD/prestate.sql" >/dev/null           # the overseer portal as PR A / PR B leave the two medication tables
-q -q -c "insert into supabase_migrations.schema_migrations values ('20261203040000','overseer_core',null),('20261203040100','overseer_resident_access',null),('20261203120000','overseer_database_locks',null),('20261203120100','overseer_storage_locks',null),('20261203150000','overseer_b2',null)" >/dev/null
+q -q -c "insert into supabase_migrations.schema_migrations values ('20261203040000','overseer_core',null),('20261203040100','overseer_resident_access',null),('20261203120000','overseer_database_locks',null),('20261203120100','overseer_storage_locks',null),('20261203150000','overseer_b2',null),('20261203155000','overseer_home_scope',null),('20261203155500','overseer_lock_fail_closed',null),('20261203172000','overseer_money_lock',null)" >/dev/null
 snap() { q -c "select md5(coalesce((select string_agg(x, '|' order by x) from (
     select 'fa:' || user_email || ':' || coalesce(assigned_role, '-') || ':' || coalesce(additional_roles::text, '-') x from public.functional_assignment
     union all select 'ufa:' || coalesce(user_id::text, '-') || ':' || facility_id from public.user_facility_access
@@ -36,6 +36,7 @@ snap() { q -c "select md5(coalesce((select string_agg(x, '|' order by x) from (
     union all select 'schema:' || nspname from pg_namespace where nspname = 'rbac_t'
     union all select 'tbl:' || relname from pg_class where relname like 'medication_audit%'
     union all select 'trg:' || tgname from pg_trigger where not tgisinternal and tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass)
+    union all select 'lockfn:' || md5(prosrc) from pg_proc where oid = 'public.overseer_lock_applies()'::regprocedure
     union all select 'priv:' || has_table_privilege('authenticated', 'public.medication', 'DELETE')::text) s), ''))"; }
 BASE="$(snap)"; echo "baseline state hash: $BASE"
 run() { { q -c "$(cat "$1")" 2>&1 || true; } | { grep -m1 -E '^ERROR' || true; } | cut -c1-400; }
@@ -115,7 +116,7 @@ PY
 echo; echo "=== 3. the whole report exactly as the batch prints it"
 sed -n '/^ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED/,/^END OF REPORT/p' "$OUTD/result.txt" | cut -c1-200
 
-echo; echo "=== 4. BREAK THE BATCH NINETEEN WAYS (N1-N11, with N2b, N5b-d, N6b, N8a-c and N9b). Each must stop with its own message and leave the database exactly as it was."
+echo; echo "=== 4. BREAK THE BATCH TWENTY WAYS (N1-N11, with N2b, N5b-e, N6b, N8a-c and N9b). Each must stop with its own message and leave the database exactly as it was."
 chk() { echo "   -> state: $([ "$(snap)" = "$BASE" ] && echo UNCHANGED || echo '*** CHANGED ***')"; }
 neg() { echo "[$1]"; }
 neg "N1 one byte of my migration changed (constants untouched)"; sed 's/medication_select/medication_selecT/' "$B" > "$W/n1.sql"; run "$W/n1.sql" | cut -c1-260; chk
@@ -145,8 +146,10 @@ neg "N5c an audit trigger is missing"; q -c "drop trigger trg_medication_audit_w
 run "$B" | cut -c1-260; q -c "create trigger trg_medication_audit_write after insert or update or delete on public.medication for each row execute function public.medication_audit_write()" >/dev/null; chk
 neg "N5d an extra policy exists on medication"; q -c "create policy zz_extra on public.medication for select to authenticated using (true)" >/dev/null
 run "$B" | cut -c1-260; q -c "drop policy zz_extra on public.medication" >/dev/null; chk
-neg "N6 ledger already holds a later version"; q -c "insert into supabase_migrations.schema_migrations values ('20261204000001','later',null)" >/dev/null
-run "$B" | cut -c1-260; q -c "delete from supabase_migrations.schema_migrations where version = '20261204000001'" >/dev/null; chk
+neg "N5e overseer_lock_applies() is the OLD (fail-open) version"; q -c "create or replace function public.overseer_lock_applies() returns boolean language sql stable security definer set search_path = public as 'select public.overseer__is_overseer()'" >/dev/null
+run "$B" | cut -c1-260; awk '/^create or replace function public\.overseer_lock_applies\(\)/{p=1} p{print}' "$REPO"/supabase/migrations/*_overseer_lock_fail_closed.sql | q -q -f - >/dev/null; chk
+neg "N6 ledger already holds a later version"; q -c "insert into supabase_migrations.schema_migrations values ('20261209999999','later',null)" >/dev/null
+run "$B" | cut -c1-260; q -c "delete from supabase_migrations.schema_migrations where version = '20261209999999'" >/dev/null; chk
 neg "N6b an overseer portal version (B2) is missing from the ledger"; q -c "delete from supabase_migrations.schema_migrations where version = '20261203150000'" >/dev/null
 run "$B" | cut -c1-260; q -c "insert into supabase_migrations.schema_migrations values ('20261203150000','overseer_b2',null)" >/dev/null; chk
 # N7 the planned final error is MISSING from the (unhashed) bootstrap: the batch runs to the end and then tries to commit. Must NOT commit.

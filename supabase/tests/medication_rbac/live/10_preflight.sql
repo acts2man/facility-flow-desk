@@ -4,8 +4,8 @@
 do $pf$
 declare
   rec record; v_md5 text; v_sha text; bad text := ''; n bigint; v_max text; v_obj text; v_role text; v_pool int; v_homes int;
-  c_my_stamp constant text := '20261204000000';
-  c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000'];   -- overseer portal A, B, B2
+  c_my_stamp constant text := '20261209160059';
+  c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000', '20261203155000', '20261203155500', '20261203172000'];   -- overseer portal A, B, B2 and the later lock fixes
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
   select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, v_homes from rbac_texts;
@@ -49,6 +49,9 @@ begin
       'public.medication_delete_block_logs()']) o where to_regprocedure(o) is not null;
   if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: this migration is already (partly) applied; these functions exist: %', v_obj; end if;
   if to_regnamespace('rbac_t') is not null then raise exception 'MEDICATION-RBAC STOP: schema rbac_t already exists (an earlier run leaked)'; end if;
+  -- the overseer lock must be the fail-closed one (migration 20261203155500): true for ANY functional_assignment row with role home_overseer
+  if not coalesce((select prosrc like '%home_overseer%' and prosrc not like '%overseer__role%' from pg_proc where oid = 'public.overseer_lock_applies()'::regprocedure), false) then
+    raise exception 'MEDICATION-RBAC STOP: public.overseer_lock_applies() is not the fail-closed version (migration 20261203155500)'; end if;
 
   -- 5. The two tables are exactly what the overseer portal leaves: the open authenticated_all policy and the restrictive overseer lock, the two audit
   --    triggers and nothing else, DELETE granted. (Row counts are reported, not required: the MAR may have been used since 2026-12-02.)

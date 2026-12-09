@@ -55,14 +55,16 @@ insert into rbac_texts values ('mine', 1, 'ddl', $rbac_t$-- Medication RBAC (PR 
 --     The audit trigger records who deleted (it reads auth.uid(); the old row is stored).
 --
 --   Not changed here: the MAR audit triggers, the overseer portal's restrictive policies, service_role (edge functions such as analyze-med-list
---   bypass row security). Also revoked: TRUNCATE / REFERENCES / TRIGGER from authenticated and anon on both tables (TRUNCATE skips row security
---   and the delete trigger).
+--   bypass row security). Also revoked, as a GUARD: TRUNCATE / REFERENCES / TRIGGER from authenticated and anon on both tables (TRUNCATE skips row
+--   security and the delete trigger). Read on live 2026-12-09: authenticated already holds only SELECT, INSERT, UPDATE and DELETE and anon holds nothing,
+--   so on live today these revokes change nothing; they keep a future default-privilege grant from reopening the tables.
 --
--- DEPENDS ON the overseer portal migrations (PR A and PR B: 20261203040000 .. 20261203120100 and B2 20261203150000): public.overseer_can_access_resident(text),
+-- DEPENDS ON the overseer portal migrations (PR A, PR B, B2 and the later fixes: 20261203040000 .. 20261203172000, in particular 20261203155500 which makes
+-- public.overseer_lock_applies() fail closed): public.overseer_can_access_resident(text),
 -- the restrictive policy *_overseer_home_lock on both tables (ANDed with the policies below) and the MAR audit triggers. It must be applied AFTER
 -- them, and refuses to run otherwise (precondition below). It does not edit any of those files.
 --
--- ROLLBACK: supabase/rollbacks/20261204000000_rollback_medication_rbac_policies.sql
+-- ROLLBACK: supabase/rollbacks/20261209160059_rollback_medication_rbac_policies.sql
 -- PROOF: scripts/verify-medication-rbac-sql.sh (throwaway cluster) and supabase/tests/medication_rbac/ (rolled-back live batch).
 
 do $pre$
@@ -259,7 +261,8 @@ create trigger trg_medication_delete_block_logs before delete on public.medicati
 
 -- ── 5. table privileges ──
 -- Row security still decides every row; these say what a signed-in login may ATTEMPT. TRUNCATE skips row security and the delete triggers,
--- so no client role keeps it. Nothing here widens anything: SELECT/INSERT/UPDATE/DELETE were already granted to authenticated.
+-- so no client role keeps it. Nothing here widens anything: SELECT/INSERT/UPDATE/DELETE were already granted to authenticated, and the
+-- three revoked privileges were already absent on live (2026-12-09): this is a guard, not a change.
 revoke all on public.medication from anon;
 revoke all on public.medication_log from anon;
 revoke truncate, references, trigger on public.medication from authenticated;
@@ -268,15 +271,15 @@ grant select, insert, update, delete on public.medication to authenticated;
 grant select, insert, update, delete on public.medication_log to authenticated;
 
 notify pgrst, 'reload schema';
-$rbac_t$, 'f0865a6816fa0d2e887dabec269d4bd5', 'f8e4c310ee10491d68d9d8874bbf1b590570aa88a688c38946408b8451a22003');
+$rbac_t$, '19cf4603d97e45954630f51ae5dda579', '22f138e46c7a501ebcb15417757e0f43b039d2bfe0561ec3b337260048d61c40');
 insert into rbac_texts values ('preflight', 2, 'harness', $rbac_t$-- LIVE DRY RUN, part 1 of 4: pre-flight. READ-ONLY. Every failure here is a planned STOP that happens before any write.
 -- Every message that starts "MEDICATION-RBAC STOP:" means the batch refused to go on and changed nothing.
 -- This batch is for the state AFTER the overseer portal (PR A, PR B and B2) is applied: it checks that state, then runs ONLY the medication RBAC migration.
 do $pf$
 declare
   rec record; v_md5 text; v_sha text; bad text := ''; n bigint; v_max text; v_obj text; v_role text; v_pool int; v_homes int;
-  c_my_stamp constant text := '20261204000000';
-  c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000'];   -- overseer portal A, B, B2
+  c_my_stamp constant text := '20261209160059';
+  c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000', '20261203155000', '20261203155500', '20261203172000'];   -- overseer portal A, B, B2 and the later lock fixes
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
   select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, v_homes from rbac_texts;
@@ -320,6 +323,9 @@ begin
       'public.medication_delete_block_logs()']) o where to_regprocedure(o) is not null;
   if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: this migration is already (partly) applied; these functions exist: %', v_obj; end if;
   if to_regnamespace('rbac_t') is not null then raise exception 'MEDICATION-RBAC STOP: schema rbac_t already exists (an earlier run leaked)'; end if;
+  -- the overseer lock must be the fail-closed one (migration 20261203155500): true for ANY functional_assignment row with role home_overseer
+  if not coalesce((select prosrc like '%home_overseer%' and prosrc not like '%overseer__role%' from pg_proc where oid = 'public.overseer_lock_applies()'::regprocedure), false) then
+    raise exception 'MEDICATION-RBAC STOP: public.overseer_lock_applies() is not the fail-closed version (migration 20261203155500)'; end if;
 
   -- 5. The two tables are exactly what the overseer portal leaves: the open authenticated_all policy and the restrictive overseer lock, the two audit
   --    triggers and nothing else, DELETE granted. (Row counts are reported, not required: the MAR may have been used since 2026-12-02.)
@@ -363,7 +369,7 @@ begin
   insert into pf_echo (k, v) values ('real homes with an active resident', v_homes::text);
   if v_homes < 2 then raise exception 'MEDICATION-RBAC STOP: only % real home(s) with an active resident; need 2', v_homes; end if;
 end $pf$;
-$rbac_t$, '392ded36b45e5c22c332a43bc8230658', 'f6ffeebe849e3b31a10ef1b8b4710d5fbc6c93873fe91b8aaedb73ebb1760657');
+$rbac_t$, 'e5a83e72ed602488f85cbb955b510014', '2db043467bd74a6901955c1817626af2ded6ad96629d1bb17c3720345fac2bbd');
 insert into rbac_texts values ('scaffold', 3, 'harness', $rbac_t$-- LIVE DRY RUN, part 2 of 4: scaffolding. Creates ONLY new objects in a new schema (rbac_t); rolled back with everything else.
 -- Same battery as supabase/tests/medication_rbac/20_battery.sql (cases 1-25; 26-27 need a resident who has left and run only on the throwaway cluster),
 -- but every id comes from rbac_t.meta, so it acts on REAL residents. The functions marked "shared" are copied from the local proof files by
@@ -455,6 +461,7 @@ create function rbac_t.expected_tokens(p_label text) returns text[] language sql
     when 'overseerA' then 'OVA' when 'overseerB' then 'OVB' when 'homeadminA' then 'HAA' when 'homeadminB' then 'HAB'
     when 'caregiverA' then 'CGA' when 'caregiverB' then 'CGB' when 'caregiver_nohome' then 'CG0' when 'borrow_view' then 'CG0'
     when 'placement' then 'NONE' when 'acctmgr' then 'NONE' when 'it' then 'NONE' when 'nofunc' then 'NONE' when 'legacy' then 'NONE' when 'inactive' then 'NONE'
+    when 'overseer_inactive' then 'NONE' when 'overseer_multi' then 'LOCKED'
     when 'anon' then 'ANON' when 'service_role' then 'SVC' end, ' ') $$;
 
 create function rbac_t.token_string(p_group text) returns text language sql immutable as $$
@@ -469,6 +476,8 @@ create function rbac_t.token_string(p_group text) returns text language sql immu
     when 'CGB'  then 'r5 X  X  X  n0 n0 n0 n0 X  X  r3 X  ok X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
     when 'CG0'  then 'r5 X  X  X  n0 n0 n0 n0 X  X  r3 X  X  X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
     when 'NONE' then 'r0 X  X  X  n0 n0 n0 n0 X  X  r0 X  X  X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
+    -- an edit-level login that ALSO holds a home_overseer row: the fail-closed restrictive lock hides every row from her and refuses every write; a delete matches 0 rows (the gate lets her through, she is edit level)
+    when 'LOCKED' then 'r0 X  X  X  n0 n0 n0 n0 n0 n0 r0 X  X  X  X  n0 n0 n0 n0 n0 n0 -  n0 X  X  X  X'
     when 'ANON' then 'X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  -  X  X  X  X  X'
     when 'SVC'  then 'r5 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 -  n1 ok ok ok ok'
   end $$;
@@ -696,7 +705,7 @@ create function rbac_t.totals(p_a text, p_b text) returns setof text language sq
   union all
   select format('pairs changed by command: %s', (select string_agg(g || '=' || c, '  ' order by g) from (select split_part(g, '.', 2) g, count(*) c from p where ch group by 1) q(g, c)))
 $$;
-$rbac_t$, '06f20438ef3f66e36ca4e688fd333bb7', '869834baf9cc6992cac116938f8396dba591c70852e4fbf382ad120b7a5cf1ff');
+$rbac_t$, '64bedc6e96156100b86e006d22c55ff9', '795dfe333427c6b5e56861302e6006bb87d146fc624ec8e6347988f7dff60405');
 insert into rbac_texts values ('run', 4, 'harness', $rbac_t$-- LIVE DRY RUN, part 3 of 4: the run. Always ends in ONE planned error (SQLSTATE P0777) whose text starts
 --   "MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)".
 -- This text does NOT raise the error itself: it stores the report in rbac_report and the bootstrap raises it (a short error context).

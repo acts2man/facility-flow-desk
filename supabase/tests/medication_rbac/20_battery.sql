@@ -111,6 +111,7 @@ create or replace function rbac_t.expected_tokens(p_label text) returns text[] l
     when 'overseerA' then 'OVA' when 'overseerB' then 'OVB' when 'homeadminA' then 'HAA' when 'homeadminB' then 'HAB'
     when 'caregiverA' then 'CGA' when 'caregiverB' then 'CGB' when 'caregiver_nohome' then 'CG0' when 'borrow_view' then 'CG0'
     when 'placement' then 'NONE' when 'acctmgr' then 'NONE' when 'it' then 'NONE' when 'nofunc' then 'NONE' when 'legacy' then 'NONE' when 'inactive' then 'NONE'
+    when 'overseer_inactive' then 'NONE' when 'overseer_multi' then 'LOCKED'
     when 'anon' then 'ANON' when 'service_role' then 'SVC' end, ' ') $$;
 
 create or replace function rbac_t.token_string(p_group text) returns text language sql immutable as $$
@@ -125,6 +126,8 @@ create or replace function rbac_t.token_string(p_group text) returns text langua
     when 'CGB'  then 'r5 X  X  X  n0 n0 n0 n0 X  X  r3 X  ok X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
     when 'CG0'  then 'r5 X  X  X  n0 n0 n0 n0 X  X  r3 X  X  X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
     when 'NONE' then 'r0 X  X  X  n0 n0 n0 n0 X  X  r0 X  X  X  X  n0 n0 n0 n0 X  X  -  X  X  X  X  X'
+    -- an edit-level login that ALSO holds a home_overseer row: the fail-closed restrictive lock hides every row from her and refuses every write; a delete matches 0 rows (the gate lets her through, she is edit level)
+    when 'LOCKED' then 'r0 X  X  X  n0 n0 n0 n0 n0 n0 r0 X  X  X  X  n0 n0 n0 n0 n0 n0 -  n0 X  X  X  X'
     when 'ANON' then 'X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  -  X  X  X  X  X'
     when 'SVC'  then 'r5 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 -  n1 ok ok ok ok'
   end $$;

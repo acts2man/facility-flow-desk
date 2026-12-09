@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Prove the medication RBAC migration on a THROWAWAY PostgreSQL cluster. Nothing touches the live database.
 #   ./scripts/verify-medication-rbac-sql.sh        (PostgreSQL refuses to run as root; as root this re-runs itself as `nobody`)
-# Three states, same 25 seats x 27 cases each (the live dry run uses 23 seats and the first 25 cases):
+# Three states, same 27 seats x 27 cases each (the live dry run uses 23 seats and the first 25 cases):
 #   S0_live_today     = what production is right now (one open policy per table)
-#   S1_overseer_only  = after the overseer portal migrations 2 and 3 (the REAL files, unedited) and the four helper functions from migration 1
-#   S2_with_pr_c      = after 20261204000000_medication_rbac_policies.sql
+#   S1_overseer_only  = after the overseer portal migrations 2 and 3 and the fail-closed lock fix 20261203155500 (the REAL files, unedited) and the four helper functions from migration 1
+#   S2_with_pr_c      = after 20261209160059_medication_rbac_policies.sql
 # Output goes to $OUT (default: a file next to the repo's scratch dir) as well as the terminal.
 set -euo pipefail
 if [ "$(id -u)" = 0 ]; then
@@ -50,11 +50,12 @@ q "select 'cases run: ' || rbac_t.run_state('S0_live_today')"
 run -q -f "$WORK/core_helpers.sql" >/dev/null
 run -q -f "$(one overseer_portal_resident_access)" >/dev/null
 run -q -f "$(one overseer_portal_database_locks)" >/dev/null
-say "=== S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)"
+run -q -f "$(one overseer_lock_fail_closed)" >/dev/null     # 20261203155500: overseer_lock_applies() fails CLOSED (any home_overseer row, any order, active or not)
+say "=== S1_overseer_only (overseer migrations 2 and 3 and the fail-closed fix 20261203155500 applied, files unedited)"
 q "select 'cases run: ' || rbac_t.run_state('S1_overseer_only')"
 
-run -q -f "$M/20261204000000_medication_rbac_policies.sql" >/dev/null
-say "=== S2_with_pr_c (20261204000000_medication_rbac_policies.sql applied)"
+run -q -f "$M/20261209160059_medication_rbac_policies.sql" >/dev/null
+say "=== S2_with_pr_c (20261209160059_medication_rbac_policies.sql applied)"
 q "select 'cases run: ' || rbac_t.run_state('S2_with_pr_c')"
 
 for s in S0_live_today S1_overseer_only S2_with_pr_c; do
@@ -82,7 +83,7 @@ XC="$(run -At -c "select * from rbac_t.extra_checks()")"; say "$XC"
 ! echo "$XC" | grep -q '^FAIL' || { say "FAIL: an extra check failed"; exit 1; }
 say "extra checks: $(echo "$XC" | grep -c '^PASS') PASS, $(echo "$XC" | grep -c '^FAIL' || true) FAIL"
 say ""; say "##### ROLLBACK: the rollback file applied after the migration must put the tables back exactly where the overseer migrations alone leave them (S1)"
-run -q -f "$REPO/supabase/rollbacks/20261204000000_rollback_medication_rbac_policies.sql" >/dev/null
+run -q -f "$REPO/supabase/rollbacks/20261209160059_rollback_medication_rbac_policies.sql" >/dev/null
 q "select 'S3_after_rollback cases run: ' || rbac_t.run_state('S3_after_rollback')"
 RBD="$(run -At -c "select count(*) from rbac_t.diff_cases('S1_overseer_only','S3_after_rollback')")"; say "cases that differ S1_overseer_only -> S3_after_rollback: $RBD (must be 0)"
 RBL="$(run -At -c "select (select count(*) from pg_proc where pronamespace = 'public'::regnamespace and proname like 'medication%' and proname not like 'medication_audit%') || ' functions, ' || (select count(*) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) and t.tgname not like '%audit%') || ' non-audit triggers, policies: ' || (select string_agg(polrelid::regclass || ':' || polname, ' ' order by polrelid::regclass::text, polname) from pg_policy where polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass))")"; say "left behind after the rollback: $RBL"

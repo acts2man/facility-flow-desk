@@ -1,9 +1,9 @@
 === S0_live_today (fixture = production as read on 2026-12-02: one open policy per table)
-cases run: 675
-=== S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)
-cases run: 675
-=== S2_with_pr_c (20261204000000_medication_rbac_policies.sql applied)
-cases run: 675
+cases run: 729
+=== S1_overseer_only (overseer migrations 2 and 3 and the fail-closed fix 20261203155500 applied, files unedited)
+cases run: 729
+=== S2_with_pr_c (20261209160059_medication_rbac_policies.sql applied)
+cases run: 729
 
 ##### MATRIX S0_live_today   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | B = refused(23001: medication has logs) | X<code> = other refusal
 ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  
@@ -32,6 +32,8 @@ ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  1
 23  legacy           | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
 24  anon             | X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   
 25  service_role     | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
+26  overseer_inactive | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
+27  overseer_multi   | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
 
 ##### MATRIX S1_overseer_only   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | B = refused(23001: medication has logs) | X<code> = other refusal
 ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  
@@ -60,6 +62,8 @@ ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  1
 23  legacy           | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
 24  anon             | X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   
 25  service_role     | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
+26  overseer_inactive | r0  X   X   X   n0  n0  n0  n0  n0  n0  r0  X   X   X   X   n0  n0  n0  n0  n0  n0  r0  n0  X   X   X   X   
+27  overseer_multi   | r0  X   X   X   n0  n0  n0  n0  n0  n0  r0  X   X   X   X   n0  n0  n0  n0  n0  n0  r0  n0  X   X   X   X   
 
 ##### MATRIX S2_with_pr_c   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | B = refused(23001: medication has logs) | X<code> = other refusal
 ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  
@@ -88,11 +92,13 @@ ord seat             | 1   2   3   4   5   6   7   8   9   10  11  12  13  14  1
 23  legacy           | r0  X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X   X   X   
 24  anon             | X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   
 25  service_role     | r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  n1  ok  ok  ok  ok  
+26  overseer_inactive | r0  X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X   X   X   
+27  overseer_multi   | r0  X   X   X   n0  n0  n0  n0  n0  n0  r0  X   X   X   X   n0  n0  n0  n0  n0  n0  r0  n0  X   X   X   X   
 
 ##### CASES: 1=M.sel  2=M.ins_r1  3=M.ins_r2  4=M.ins_r3  5=M.upd_r1  6=M.upd_r2  7=M.stop_r1  8=M.move_r1_r2  9=M.del_r1  10=M.del_r2  11=L.sel  12=L.ins_r1  13=L.ins_r2  14=L.ins_mism  15=L.ins_orph  16=L.upd_r1  17=L.upd_r2  18=L.upd_orph  19=L.move_mism  20=L.del_r1  21=L.del_r2  22=L.sel_all  23=M.del_r3  24=L.ins_disc  25=L.ins_null  26=M.ins_former  27=L.ins_former
 
 ##### EXPECTATIONS (written from the rules, not copied from a run) vs the S2 matrix
-EXPECTATIONS in S2_with_pr_c: 650 cells asserted, 0 mismatches
+EXPECTATIONS in S2_with_pr_c: 702 cells asserted, 0 mismatches
 
 ##### POLICIES AND GRANTS IN S2
 medication | medication_delete | DELETE | permissive
@@ -111,9 +117,9 @@ grant medication_log authenticated: DELETE,INSERT,SELECT,UPDATE
 grant medication_log service_role: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
 
 ##### CHANGES S0_live_today -> S2_with_pr_c (what production sees once the overseer migrations and this one are both applied)
-seats=25  cases per state=675  cases changed=400  (seat,table,command) pairs=200  pairs changed=127
-pairs changed by command: DELETE=37  INSERT=37  SELECT=16  UPDATE=37
-seats with at least one changed pair: 23 of 25
+seats=27  cases per state=729  cases changed=454  (seat,table,command) pairs=216  pairs changed=143
+pairs changed by command: DELETE=41  INSERT=41  SELECT=20  UPDATE=41
+seats with at least one changed pair: 25 of 27
 exec             medication     SELECT  unchanged
 exec             medication     INSERT  unchanged
 exec             medication     UPDATE  unchanged
@@ -314,11 +320,27 @@ service_role     medication_log SELECT  unchanged
 service_role     medication_log INSERT  unchanged
 service_role     medication_log UPDATE  unchanged
 service_role     medication_log DELETE  unchanged
+overseer_inactive medication     SELECT  CHANGES   M.sel rows=5 -> rows=0
+overseer_inactive medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501) ; M.ins_former ok -> refused(42501)
+overseer_inactive medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+overseer_inactive medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501) ; M.del_r3 n=1 -> refused(42501)
+overseer_inactive medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0 ; L.sel_all rows=3 -> rows=0
+overseer_inactive medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501) ; L.ins_disc ok -> refused(42501) ; L.ins_null ok -> refused(42501) ; L.ins_former ok -> refused(42501)
+overseer_inactive medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+overseer_inactive medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+overseer_multi   medication     SELECT  CHANGES   M.sel rows=5 -> rows=0
+overseer_multi   medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501) ; M.ins_former ok -> refused(42501)
+overseer_multi   medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+overseer_multi   medication     DELETE  CHANGES   M.del_r1 n=1 -> n=0 ; M.del_r2 n=1 -> n=0 ; M.del_r3 n=1 -> n=0
+overseer_multi   medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0 ; L.sel_all rows=3 -> rows=0
+overseer_multi   medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501) ; L.ins_disc ok -> refused(42501) ; L.ins_null ok -> refused(42501) ; L.ins_former ok -> refused(42501)
+overseer_multi   medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+overseer_multi   medication_log DELETE  CHANGES   L.del_r1 n=1 -> n=0 ; L.del_r2 n=1 -> n=0
 
 ##### CHANGES S1_overseer_only -> S2_with_pr_c (what THIS migration alone changes)
-seats=25  cases per state=675  cases changed=370  (seat,table,command) pairs=200  pairs changed=118
-pairs changed by command: DELETE=37  INSERT=35  SELECT=12  UPDATE=34
-seats with at least one changed pair: 23 of 25
+seats=27  cases per state=729  cases changed=375  (seat,table,command) pairs=216  pairs changed=120
+pairs changed by command: DELETE=39  INSERT=35  SELECT=12  UPDATE=34
+seats with at least one changed pair: 24 of 27
 exec             medication     SELECT  unchanged
 exec             medication     INSERT  unchanged
 exec             medication     UPDATE  unchanged
@@ -519,6 +541,22 @@ service_role     medication_log SELECT  unchanged
 service_role     medication_log INSERT  unchanged
 service_role     medication_log UPDATE  unchanged
 service_role     medication_log DELETE  unchanged
+overseer_inactive medication     SELECT  unchanged
+overseer_inactive medication     INSERT  unchanged
+overseer_inactive medication     UPDATE  unchanged
+overseer_inactive medication     DELETE  CHANGES   M.del_r1 n=0 -> refused(42501) ; M.del_r2 n=0 -> refused(42501) ; M.del_r3 n=0 -> refused(42501)
+overseer_inactive medication_log SELECT  unchanged
+overseer_inactive medication_log INSERT  unchanged
+overseer_inactive medication_log UPDATE  unchanged
+overseer_inactive medication_log DELETE  CHANGES   L.del_r1 n=0 -> refused(42501) ; L.del_r2 n=0 -> refused(42501)
+overseer_multi   medication     SELECT  unchanged
+overseer_multi   medication     INSERT  unchanged
+overseer_multi   medication     UPDATE  unchanged
+overseer_multi   medication     DELETE  unchanged
+overseer_multi   medication_log SELECT  unchanged
+overseer_multi   medication_log INSERT  unchanged
+overseer_multi   medication_log UPDATE  unchanged
+overseer_multi   medication_log DELETE  unchanged
 
 ##### AUDIT RE-CHECK (S2)
 AUDIT: refused deletes -> overseer A: refused(42501) ; caregiver: refused(42501) ; executive (medication has a log): refused(23001) ; audit rows before=9 after=9 (no row written)
@@ -567,7 +605,7 @@ PASS: a NULL-status medication counts as active
 extra checks: 29 PASS, 0 FAIL
 
 ##### ROLLBACK: the rollback file applied after the migration must put the tables back exactly where the overseer migrations alone leave them (S1)
-S3_after_rollback cases run: 675
+S3_after_rollback cases run: 729
 cases that differ S1_overseer_only -> S3_after_rollback: 0 (must be 0)
 left behind after the rollback: 0 functions, 0 non-audit triggers, policies: medication:authenticated_all medication:medication_overseer_home_lock medication_log:authenticated_all medication_log:medication_log_overseer_home_lock
 PASS: the rollback restores S1 exactly (0 differing cases, 0 functions and triggers left, the two open policies and the two overseer locks back)
@@ -973,3 +1011,57 @@ legacy           medication_log INSERT    L.ins_disc     ok                     
 legacy           medication_log INSERT    L.ins_null     ok                       -> refused(42501)          
 legacy           medication     INSERT    M.ins_former   ok                       -> refused(42501)          
 legacy           medication_log INSERT    L.ins_former   ok                       -> refused(42501)          
+overseer_inactive medication     SELECT    M.sel          rows=5                   -> rows=0                  
+overseer_inactive medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+overseer_inactive medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+overseer_inactive medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+overseer_inactive medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+overseer_inactive medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+overseer_inactive medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+overseer_inactive medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+overseer_inactive medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+overseer_inactive medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+overseer_inactive medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+overseer_inactive medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+overseer_inactive medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+overseer_inactive medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+overseer_inactive medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+overseer_inactive medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+overseer_inactive medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+overseer_inactive medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+overseer_inactive medication_log SELECT    L.sel_all      rows=3                   -> rows=0                  
+overseer_inactive medication     DELETE    M.del_r3       n=1                      -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_disc     ok                       -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_null     ok                       -> refused(42501)          
+overseer_inactive medication     INSERT    M.ins_former   ok                       -> refused(42501)          
+overseer_inactive medication_log INSERT    L.ins_former   ok                       -> refused(42501)          
+overseer_multi   medication     SELECT    M.sel          rows=5                   -> rows=0                  
+overseer_multi   medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+overseer_multi   medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+overseer_multi   medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+overseer_multi   medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+overseer_multi   medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+overseer_multi   medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+overseer_multi   medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+overseer_multi   medication     DELETE    M.del_r1       n=1                      -> n=0                     
+overseer_multi   medication     DELETE    M.del_r2       n=1                      -> n=0                     
+overseer_multi   medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+overseer_multi   medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+overseer_multi   medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+overseer_multi   medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+overseer_multi   medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+overseer_multi   medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+overseer_multi   medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+overseer_multi   medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+overseer_multi   medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+overseer_multi   medication_log DELETE    L.del_r1       n=1                      -> n=0                     
+overseer_multi   medication_log DELETE    L.del_r2       n=1                      -> n=0                     
+overseer_multi   medication_log SELECT    L.sel_all      rows=3                   -> rows=0                  
+overseer_multi   medication     DELETE    M.del_r3       n=1                      -> n=0                     
+overseer_multi   medication_log INSERT    L.ins_disc     ok                       -> refused(42501)          
+overseer_multi   medication_log INSERT    L.ins_null     ok                       -> refused(42501)          
+overseer_multi   medication     INSERT    M.ins_former   ok                       -> refused(42501)          
+overseer_multi   medication_log INSERT    L.ins_former   ok                       -> refused(42501)          

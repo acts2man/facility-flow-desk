@@ -31,7 +31,9 @@ insert into rbac_t.seat (ord, label, uid, email, dbrole, prim, adds, plat, activ
   (22, 'inactive',       '00000000-0000-0000-0000-00000000e022', 'inactive@t.test',  'authenticated', 'executive_director',            null,                              'user',  false, null, 'inactive login: no access'),
   (23, 'legacy',         '00000000-0000-0000-0000-00000000e023', 'legacy@t.test',    'authenticated', 'care_home_staff',               null,                              'user',  true,  'f1', 'legacy token WITH a home row: no access'),
   (24, 'anon',           '00000000-0000-0000-0000-00000000e024', 'anon@t.test',      'anon',          null,                            null,                              null,    true,  null, 'signed out'),
-  (25, 'service_role',   '00000000-0000-0000-0000-00000000e025', 'service@t.test',   'service_role',  null,                            null,                              null,    true,  null, 'edge functions / the billing engine');
+  (25, 'service_role',   '00000000-0000-0000-0000-00000000e025', 'service@t.test',   'service_role',  null,                            null,                              null,    true,  null, 'edge functions / the billing engine'),
+  (26, 'overseer_inactive','00000000-0000-0000-0000-00000000e026','ovinactive@t.test','authenticated', 'home_overseer',                 null,                              'user',  false, 'f1', 'INACTIVE overseer with a home row (local only): the fail-closed lock hides everything'),
+  (27, 'overseer_multi', '00000000-0000-0000-0000-00000000e027', 'ovmulti@t.test',   'authenticated', 'home_overseer',                 null,                              'user',  true,  'f1', 'OLDER executive_director row + a home_overseer row (local only): the fail-closed lock hides everything, whatever else she holds');
 
 -- Real rows for every seat that is a login (anon / service_role are database roles, not logins).
 delete from public.functional_assignment where lower(user_email) in (select lower(email) from rbac_t.seat);
@@ -40,6 +42,8 @@ insert into public.user_profile (id, email, role, is_active)
   select uid, email, plat, active from rbac_t.seat where dbrole = 'authenticated';
 insert into public.functional_assignment (user_email, assigned_role, additional_roles)
   select email, prim, adds from rbac_t.seat where dbrole = 'authenticated' and prim is not null;
+-- overseer_multi: an OLDER executive row first (what overseer__role() reads), the home_overseer row second
+insert into public.functional_assignment (user_email, assigned_role, created_at) values ('ovmulti@t.test', 'executive_director', now() - interval '30 days');
 
 -- Homes, rooms, beds, residents, placements. r1 lives in f1, r2 in f2, r3 is in no home, r4 LEFT (discharged; last assignment ended at f1).
 delete from public.user_facility_access where user_id in (select uid from rbac_t.seat);

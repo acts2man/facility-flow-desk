@@ -8,7 +8,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../../.." && pwd)"
 L="${LIVE_SRC:-$REPO/supabase/tests/medication_rbac/live}"; M="$REPO/supabase/migrations"
 OUT="${1:-$L/out}"; F="$OUT/fragments"; mkdir -p "$F"; rm -f "$F"/*.sql
-MINE="$M/20261204000000_medication_rbac_policies.sql"; [ -f "$MINE" ] || { echo "FAIL: $MINE not found" >&2; exit 1; }
+MINE="$M/20261209160059_medication_rbac_policies.sql"; [ -f "$MINE" ] || { echo "FAIL: $MINE not found" >&2; exit 1; }
 
 # ---- the one migration text, byte for byte ----------------------------------------------------------------------------------
 cp "$MINE" "$F/1_mine.sql"
@@ -49,7 +49,7 @@ C="$OUT/constants.txt"
   printf 'WHOLE BATCH FILE %s | %s | %s | %s\n' "$(basename "$B")" "$(wc -c < "$B")" "$(md5sum "$B" | cut -d' ' -f1)" "$(sha256sum "$B" | cut -d' ' -f1)"
   echo
   echo "# Recompute them YOURSELF (no script of mine involved). Run from the repository root:"
-  echo "md5sum    supabase/migrations/20261204000000_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261204000000_medication_rbac_policies.sql     # must equal 1_mine.sql"
+  echo "md5sum    supabase/migrations/20261209160059_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261209160059_medication_rbac_policies.sql     # must equal 1_mine.sql"
   echo "for f in 10_preflight 20_scaffold 30_run 00_guard 05_bootstrap; do md5sum supabase/tests/medication_rbac/live/\$f.sql; sha256sum supabase/tests/medication_rbac/live/\$f.sql; done     # the three HARNESS texts, and the two unhashed parts"
   echo "perl -0pe 's/\\n+\\z//' supabase/tests/medication_rbac/live/05_bootstrap.sql | tee /tmp/f6.sql | md5sum; sha256sum /tmp/f6.sql     # the bootstrap as it appears in the batch (minus its last newline)"
   echo "md5sum $(realpath --relative-to="$REPO" "$B") ; sha256sum $(realpath --relative-to="$REPO" "$B")     # the whole batch file"

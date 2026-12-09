@@ -1,4 +1,4 @@
--- Rollback for 20261204000000_medication_rbac_policies.sql. Kept OUTSIDE supabase/migrations on purpose (it must not run on a merge).
+-- Rollback for 20261209160059_medication_rbac_policies.sql. Kept OUTSIDE supabase/migrations on purpose (it must not run on a merge).
 -- Restores exactly what was live on 2026-12-02: one open policy per table (authenticated_all, FOR ALL, true / true) and DELETE for authenticated.
 -- It does NOT touch the overseer portal's restrictive policy or the MAR audit triggers. Re-opening these tables to every signed-in login is
 -- the SAME exposure CLAUDE.md section 0B exists to prevent: run it only to undo a broken release, and say so in the PR.

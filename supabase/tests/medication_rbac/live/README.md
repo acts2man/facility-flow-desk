@@ -3,7 +3,7 @@
 **This batch is for the state AFTER the overseer portal (PR A #1360, PR B #1361, B2) is applied.** It contains ONLY the medication RBAC migration; its pre-flight refuses to run unless the overseer portal's functions, audit tables and triggers, restrictive lock policies and the five ledger versions (`20261203040000`, `…040100`, `…120000`, `…120100`, `…150000`) are present, and unless the two tables carry exactly `authenticated_all` + the overseer lock and the two audit triggers.
 
 `build_live_batch.sh` writes ONE SQL string (`out/medication_rbac_live_batch.sql`). It always ends in a planned error, so everything it does is rolled back.
-`rehearse_local.sh` runs it on a throwaway cluster (after loading `make_prestate.sh`'s stand-in for the applied overseer portal) and breaks it nineteen ways. Nothing in this folder talks to Supabase.
+`rehearse_local.sh` runs it on a throwaway cluster (after loading `make_prestate.sh`'s stand-in for the applied overseer portal) and breaks it twenty ways. Nothing in this folder talks to Supabase.
 `gen_scaffold.py` rebuilds `20_scaffold.sql` from `scaffold_head.sql` + the SHARED functions copied from the local proof (`../20_battery.sql`, `../30_audit_and_report.sql`, `../40_extra_checks.sql`) + `scaffold_tail.sql`; `rehearse_local.sh` fails if the copies drift. Run `gen_scaffold.py` after editing any shared function, then rebuild the batch.
 
 ## What runs, in order

@@ -40,14 +40,16 @@
 --     The audit trigger records who deleted (it reads auth.uid(); the old row is stored).
 --
 --   Not changed here: the MAR audit triggers, the overseer portal's restrictive policies, service_role (edge functions such as analyze-med-list
---   bypass row security). Also revoked: TRUNCATE / REFERENCES / TRIGGER from authenticated and anon on both tables (TRUNCATE skips row security
---   and the delete trigger).
+--   bypass row security). Also revoked, as a GUARD: TRUNCATE / REFERENCES / TRIGGER from authenticated and anon on both tables (TRUNCATE skips row
+--   security and the delete trigger). Read on live 2026-12-09: authenticated already holds only SELECT, INSERT, UPDATE and DELETE and anon holds nothing,
+--   so on live today these revokes change nothing; they keep a future default-privilege grant from reopening the tables.
 --
--- DEPENDS ON the overseer portal migrations (PR A and PR B: 20261203040000 .. 20261203120100 and B2 20261203150000): public.overseer_can_access_resident(text),
+-- DEPENDS ON the overseer portal migrations (PR A, PR B, B2 and the later fixes: 20261203040000 .. 20261203172000, in particular 20261203155500 which makes
+-- public.overseer_lock_applies() fail closed): public.overseer_can_access_resident(text),
 -- the restrictive policy *_overseer_home_lock on both tables (ANDed with the policies below) and the MAR audit triggers. It must be applied AFTER
 -- them, and refuses to run otherwise (precondition below). It does not edit any of those files.
 --
--- ROLLBACK: supabase/rollbacks/20261204000000_rollback_medication_rbac_policies.sql
+-- ROLLBACK: supabase/rollbacks/20261209160059_rollback_medication_rbac_policies.sql
 -- PROOF: scripts/verify-medication-rbac-sql.sh (throwaway cluster) and supabase/tests/medication_rbac/ (rolled-back live batch).
 
 do $pre$
@@ -244,7 +246,8 @@ create trigger trg_medication_delete_block_logs before delete on public.medicati
 
 -- ── 5. table privileges ──
 -- Row security still decides every row; these say what a signed-in login may ATTEMPT. TRUNCATE skips row security and the delete triggers,
--- so no client role keeps it. Nothing here widens anything: SELECT/INSERT/UPDATE/DELETE were already granted to authenticated.
+-- so no client role keeps it. Nothing here widens anything: SELECT/INSERT/UPDATE/DELETE were already granted to authenticated, and the
+-- three revoked privileges were already absent on live (2026-12-09): this is a guard, not a change.
 revoke all on public.medication from anon;
 revoke all on public.medication_log from anon;
 revoke truncate, references, trigger on public.medication from authenticated;
