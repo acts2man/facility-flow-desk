@@ -17,4 +17,4 @@
 #
 # One per line:   table_name: why every signed-in login must be able to read it
 #
-# (Empty: no new table has needed this yet.)
+pharmacy: shared lookup list of pharmacy business contacts (name, address, phone, fax, email); the MAR tab of every resident a login can open must show it. Writes are gated by can_manage_sensitive_resident_data(), no delete
