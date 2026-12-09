@@ -15,21 +15,29 @@ import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
 
 /**
- * SendReminderDialog — resend the invoices behind a case to the payer, and log
- * that we did.
+ * SendReminderDialog — send an OVERDUE REMINDER for the invoices behind a case
+ * to the payer, and log that we did.
  *
- * IT DOES NOT COMPOSE A NEW EMAIL. It re-sends the invoice through the SAME
- * audited sender the invoice screens use — `resendInvoice` with `resend: true`,
- * which routes to the send-invoices edge function WITHOUT force_real. Two
- * consequences that matter and are surfaced in the UI:
+ * IT DOES NOT RE-SEND THE INVOICE. It calls the SAME audited sender the invoice
+ * screens use — `resendInvoice` with `overdueReminder: true`, which routes to
+ * the send-invoices edge function in its overdue-reminder mode (reminder-only:
+ * the invoice's delivery status, attempts, delivered_at and resend_id are left
+ * exactly as they were; the email says the invoice is N days past due and has
+ * no late-fee text; a copy is attached). It never sends confirm_resend or
+ * force_real. Consequences that matter and are surfaced in the UI:
  *   - the send respects app_config.email_sandbox exactly like every other send
  *     path, so while the sandbox is on the reminder goes to bookkeeping, NOT
  *     the payer;
- *   - `require_prior_send: true` means an invoice that was never emailed in the
- *     first place is refused with a 422 rather than quietly first-sent from a
- *     collections screen.
+ *   - an invoice that was never emailed is refused (422), and the server refuses
+ *     with a plain reason any invoice that is not past due, has no balance, is
+ *     paid / void / deleted, or already had an email go out today. Those reasons
+ *     are shown in the "These did not send" box.
  * Building a second outbound mail path here would put invoice delivery in two
  * places; there is exactly one, and this is a caller of it.
+ *
+ * The effort note below deliberately keeps its "Invoice reminder resent" prefix:
+ * src/lib/collectionsReview.js (isResendEffort) recognises it so that a
+ * reminder never counts as a recovery effort. Do not reword the prefix.
  *
  * After the sends, ONE collection_effort is logged for the case (method
  * 'email') naming the invoices that went out, so the cadence advances — a
@@ -78,7 +86,7 @@ export default function SendReminderDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       setSubmitError(null);
-      if (chosen.length === 0) throw new Error("Pick at least one invoice to resend.");
+      if (chosen.length === 0) throw new Error("Pick at least one invoice to remind.");
 
       const sent = [];
       const failed = [];
@@ -87,7 +95,7 @@ export default function SendReminderDialog({
       for (const inv of chosen) {
         const res = await base44.functions.invoke("resendInvoice", {
           invoice_id: inv.invoice_id,
-          resend: true,
+          overdueReminder: true,
         });
         if (res?.data?.success) {
           sent.push(inv);
@@ -156,8 +164,10 @@ export default function SendReminderDialog({
 
         <div className="space-y-3 py-1">
           <p className="text-xs text-muted-foreground">
-            Resends the invoice itself through the normal invoice sender. An invoice that
-            has never been emailed is refused rather than first-sent from here.
+            Sends an overdue reminder for each selected invoice, with a copy of the invoice
+            attached. It does not re-send the invoice itself or change its delivery status.
+            An invoice that was never emailed, is not past due, has no balance, or already had
+            an email go out today is not sent, and the reason is shown here.
           </p>
 
           {isLoading ? (
@@ -213,8 +223,8 @@ export default function SendReminderDialog({
             <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 space-y-1">
               <p className="font-medium">These did not send:</p>
               <ul className="list-disc pl-5 text-xs space-y-0.5">
-                {results.failed.map((f) => (
-                  <li key={f.number}>{f.number} — {f.reason}</li>
+                {results.failed.map((f, i) => (
+                  <li key={`${f.number}-${i}`}>{f.number} — {f.reason}</li>
                 ))}
               </ul>
             </div>

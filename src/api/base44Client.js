@@ -5,6 +5,7 @@ import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supab
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
 import { generateStatementPdf } from '@/lib/statementPdfGenerator';
 import { todayLA } from '@/lib/dateLA';
+import { overdueReminderBody, overdueRefusalMessage } from '@/lib/overdueReminder';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -904,9 +905,17 @@ const FUNCTION_ROUTES = {
       //     sandbox is on it is redirected to bookkeeping, not the payer), plus
       //     require_prior_send:true so send-invoices 422s a resend of an invoice
       //     that has no prior email send.
-      if (p.sendNow || p.resend) {
+      //   overdueReminder       → an OVERDUE REMINDER for an invoice that was already
+      //     sent and is now past due (the two collections reminder dialogs). Sends
+      //     { invoice_id, reminder:true, overdue_reminder:true, require_prior_send:true }
+      //     and NOTHING else: never confirm_resend (original wording, overwrites
+      //     delivered_at) and never force_real. The invoice's delivery state is left
+      //     exactly as it was; the server refuses (with a code and plain reason)
+      //     when the invoice is not past due, has no balance, is paid/void/deleted,
+      //     was never sent, or a reminder already went out today.
+      if (p.sendNow || p.resend || p.overdueReminder) {
         const { data, error } = await supabase.functions.invoke('send-invoices', {
-          body: {
+          body: p.overdueReminder ? overdueReminderBody(p.invoice_id) : {
             invoice_id: p.invoice_id,
             ...(p.sendNow ? { force_real: true } : {}),
             ...(p.resend ? { require_prior_send: true } : {}),
@@ -951,6 +960,15 @@ const FUNCTION_ROUTES = {
             success: true,
             resend_id: result?.resend_id ?? null,
             sandbox: data?.sandbox === true && !p.sendNow,
+          };
+        }
+        if (p.overdueReminder && result?.status === 'refused') {
+          // A per-invoice refusal: plain text for the code, the server's own reason as the fallback.
+          return {
+            success: false,
+            refused: true,
+            code: result.code ?? null,
+            error: overdueRefusalMessage(result.code, result.error),
           };
         }
         return {

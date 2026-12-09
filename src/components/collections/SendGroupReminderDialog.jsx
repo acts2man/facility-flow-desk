@@ -16,8 +16,8 @@ import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoices";
 
 /**
- * SendGroupReminderDialog — remind ONE recipient about everything they owe
- * today, in one action.
+ * SendGroupReminderDialog — send overdue reminders to ONE recipient about
+ * everything they owe today, in one action.
  *
  * WHAT "IN ONE ACTION" HONESTLY MEANS
  * The accountant performs one action instead of opening six rows and
@@ -30,13 +30,21 @@ import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoice
  * the button counts messages, not recipients. Do not relabel it "send one
  * email" without building that digest first.
  *
- * It is the SAME sender as the per-case dialog, with the same two consequences,
- * both surfaced here:
+ * It is the SAME sender and the SAME mode as the per-case dialog
+ * (`resendInvoice` with `overdueReminder: true`: reminder-only, the invoice's
+ * delivery state is left exactly as it was, overdue wording, no late-fee text,
+ * never confirm_resend or force_real), with the same consequences, all
+ * surfaced here:
  *   - `app_config.email_sandbox` is respected, so while the sandbox is on the
  *     mail goes to bookkeeping, NOT the payer;
- *   - `require_prior_send: true` means an invoice never emailed before is
- *     refused with a 422 rather than quietly first-sent from a collections
- *     screen.
+ *   - an invoice never emailed before is refused (422) rather than quietly
+ *     first-sent from a collections screen;
+ *   - the server refuses, with a plain reason shown in "These did not send",
+ *     any invoice that is not past due, has no balance, is paid / void /
+ *     deleted, or already had an email go out today.
+ *
+ * The effort note below keeps its "Invoice reminder resent" prefix on purpose:
+ * collectionsReview.js (isResendEffort) matches it. Do not reword the prefix.
  *
  * ONE collection_effort is logged per CASE that actually sent — a reminder that
  * leaves no trace is one the ladder asks for again tomorrow — and only for
@@ -136,7 +144,7 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
   const mutation = useMutation({
     mutationFn: async () => {
       setSubmitError(null);
-      if (chosen.length === 0) throw new Error("Pick at least one invoice to resend.");
+      if (chosen.length === 0) throw new Error("Pick at least one invoice to remind.");
 
       const sent = [];
       const failed = [];
@@ -145,7 +153,7 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
       for (const inv of chosen) {
         const res = await base44.functions.invoke("resendInvoice", {
           invoice_id: inv.invoice_id,
-          resend: true,
+          overdueReminder: true,
         });
         if (res?.data?.success) {
           sent.push(inv);
@@ -261,11 +269,13 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-2.5 text-xs text-blue-900">
             <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
             <span>
-              This sends <strong>{chosen.length} separate email{chosen.length === 1 ? "" : "s"}</strong> to{" "}
+              This sends <strong>{chosen.length} separate overdue-reminder email{chosen.length === 1 ? "" : "s"}</strong> to{" "}
               {group.recipientEmail} — the invoice sender attaches one PDF per invoice, so one
-              message per invoice. It is one action for you, not one message for them. An invoice
-              that has never been emailed is refused rather than first-sent from here, and while the
-              email sandbox is on the mail goes to bookkeeping, not the payer.
+              message per invoice. It is one action for you, not one message for them. It does not
+              re-send the invoice itself or change its delivery status. An invoice that was never
+              emailed, is not past due, has no balance, or already had an email go out today is not
+              sent (the reason is shown after), and while the email sandbox is on the mail goes to
+              bookkeeping, not the payer.
             </span>
           </div>
 
