@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
+import PharmacyCard from "@/components/care/PharmacyCard";
 
 // Resident MAR — mobile.
 // MAR is implemented as `Medication` (active prescription rows) + `MedicationLog`
@@ -86,24 +87,36 @@ export default function MARTab({ resident }) {
     onError: (err) => toast({ title: "Could not save", description: err.message, variant: "destructive" }),
   });
 
+  // Pharmacy sits at the top in every state (loading, no medications, medications).
+  const pharmacyCard = <PharmacyCard residentId={residentId} variant="mobile" />;
+
   if (medsLoading || logsLoading) {
-    return <MobileListSkeleton rows={3} height="h-24" />;
+    return (
+      <div className="space-y-3">
+        {pharmacyCard}
+        <MobileListSkeleton rows={3} height="h-24" />
+      </div>
+    );
   }
 
   if (activeMeds.length === 0) {
     return (
-      <div className="bg-card border border-border rounded-xl p-6">
-        <MobileEmptyState
-          icon={Pill}
-          title="No active medications"
-          subtitle="When a prescriber adds meds, they'll appear here."
-        />
+      <div className="space-y-3">
+        {pharmacyCard}
+        <div className="bg-card border border-border rounded-xl p-6">
+          <MobileEmptyState
+            icon={Pill}
+            title="No active medications"
+            subtitle="When a prescriber adds meds, they'll appear here."
+          />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
+      {pharmacyCard}
       <p className="text-[11px] uppercase tracking-wider text-muted-foreground px-1">Today's MAR</p>
 
       <ul className="space-y-2">

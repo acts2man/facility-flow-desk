@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
+import PharmacyCard from "@/components/care/PharmacyCard";
 
 const LOG_STATUS = {
   given:   { label: "Given",   color: "bg-emerald-50 text-emerald-700 border-emerald-200", icon: CheckCircle2 },
@@ -372,6 +373,7 @@ export default function MARTab({ residentId }) {
 
   return (
     <div className="space-y-4">
+      <PharmacyCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
         {canAddMed && (
