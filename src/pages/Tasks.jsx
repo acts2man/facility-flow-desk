@@ -224,6 +224,7 @@ import {
   taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
+import MaintenanceProofPanel from "@/components/overseer/MaintenanceProofPanel";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import {
@@ -7028,6 +7029,16 @@ function TaskDetailDialog({
             </p>
           )}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
+          {/* Maintenance repair from a walkthrough: proof photos + approval. Draws nothing unless the server's switch is on and this is a repair. */}
+          {task.task_type === "walkthrough_item" && (
+            <MaintenanceProofPanel
+              taskId={task.id}
+              onChanged={() => {
+                qc.invalidateQueries({ queryKey: ["tasks"] });
+                qc.invalidateQueries({ queryKey: ["task-thread", taskId] });
+              }}
+            />
+          )}
           {task.description && (
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
