@@ -22,7 +22,7 @@ vi.mock("@/lib/app-params", () => ({
 }));
 
 import { base44 } from "@/api/base44Client";
-import { overdueReminderBody, overdueRefusalMessage, OVERDUE_REFUSAL_MESSAGES } from "@/lib/overdueReminder";
+import { overdueReminderBody, overdueRefusalMessage, OVERDUE_REFUSAL_MESSAGES, OVERDUE_WARNING_MESSAGES, overdueWarningMessages } from "@/lib/overdueReminder";
 import { OVERDUE_REFUSAL_CODES } from "../../../supabase/functions/_shared/overdueReminder.ts";
 import { isResendEffort } from "@/lib/collectionsReview";
 
@@ -106,6 +106,67 @@ describe("resendInvoice overdueReminder wiring", () => {
     expect(bodyOf(invokeSpy.mock.calls[0])).toEqual({ invoice_id: "i1", force_real: true });
     expect(bodyOf(invokeSpy.mock.calls[1])).toEqual({ invoice_id: "i1", require_prior_send: true });
   });
+});
+
+describe("follow-ups: not_emailed refusal, restore_error and unlogged reach the dialogs", () => {
+  const invokeOverdue = () => base44.functions.invoke("resendInvoice", { invoice_id: "i1", overdueReminder: true });
+
+  it("a not_emailed refusal comes back as Troy's approved sentence", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 0, failed: 1, results: [{ status: "refused", code: "not_emailed", error: "server words" }] }, error: null });
+    const res = await invokeOverdue();
+    expect(res.data).toEqual({
+      success: false, refused: true, code: "not_emailed",
+      error: "This invoice was delivered by portal or by hand, not by email, so it can't get an email reminder here. Follow up through the portal or by phone.",
+    });
+  });
+
+  it("a send whose restore failed is still success but carries a restore_failed warning", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_1", restore_error: "restore boom" }] }, error: null });
+    const res = await invokeOverdue();
+    expect(res.data).toEqual({ success: true, resend_id: "re_1", sandbox: false, warnings: ["restore_failed"] });
+    expect(overdueWarningMessages(res.data.warnings)).toEqual(["Email sent, but the invoice record could not be reset. Tell Troy."]);
+  });
+
+  it("a send that was not logged carries a not_recorded warning; both together carry both", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_1", unlogged: true }] }, error: null });
+    expect((await invokeOverdue()).data.warnings).toEqual(["not_recorded"]);
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_1", unlogged: true, restore_error: "x" }] }, error: null });
+    expect((await invokeOverdue()).data.warnings).toEqual(["restore_failed", "not_recorded"]);
+  });
+
+  it("a clean send has no warnings key at all", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_1" }] }, error: null });
+    expect((await invokeOverdue()).data).toEqual({ success: true, resend_id: "re_1", sandbox: false });
+  });
+
+  it("a failure whose restore also failed says so", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 0, failed: 1, results: [{ status: "failed", error: "Resend down", restore_error: "restore boom" }] }, error: null });
+    const res = await invokeOverdue();
+    expect(res.data.success).toBe(false);
+    expect(res.data.error).toBe("Resend down The invoice record could not be reset either. Tell Troy.");
+  });
+
+  it("a non-overdue send never gets warnings", async () => {
+    invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_1", restore_error: "x", unlogged: true }] }, error: null });
+    const res = await base44.functions.invoke("resendInvoice", { invoice_id: "i1", resend: true });
+    expect(res.data.warnings).toBeUndefined();
+  });
+
+  it("warning messages are plain sentences", () => {
+    for (const m of Object.values(OVERDUE_WARNING_MESSAGES)) {
+      expect(m).toMatch(/^[A-Z].*\.$/);
+      expect(m).not.toMatch(/undefined|null|NaN|\{|\}|_/);
+    }
+  });
+
+  it.each(["../../components/collections/SendReminderDialog.jsx", "../../components/collections/SendGroupReminderDialog.jsx"])(
+    "%s shows the warnings and the refusal reason", (rel) => {
+      const src = read(rel);
+      expect(src).toMatch(/overdueWarningMessages\(res\.data\.warnings\)/);
+      expect(src).toMatch(/Sent, but needs your attention:/);
+      expect(src).toMatch(/\{w\.number\} — \{w\.message\}/);
+      expect(src).toMatch(/These did not send:/);
+    });
 });
 
 describe("refusal codes: server and browser agree", () => {

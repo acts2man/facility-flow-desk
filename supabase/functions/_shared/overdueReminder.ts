@@ -14,10 +14,11 @@
 // EVERY NUMBER HERE IS COMPUTED BY THE SERVER. Days past due comes from the
 // invoice's due_date and the Pacific date; nothing the browser sends is used.
 //
-// THE WORDING IS PENDING OWNER APPROVAL. It lives only in overdueReminderCopy()
-// below; change the strings there and nowhere else.
+// THE WORDING WAS APPROVED BY TROY ON 2026-12-10. It lives only in
+// overdueReminderCopy() below; change the strings there and nowhere else.
 
 import { pacificDate } from "./resendOutcome.ts";
+import { reminderUnknownContextKey } from "./billingAlerts.ts";
 
 // Live invoice statuses (read 2026-12-09): paid, open, write_off, void,
 // credit_memo. An allow-list on purpose: a status nobody has thought about
@@ -32,16 +33,19 @@ export type OverdueRefusalCode =
   | "no_due_date"
   | "not_past_due"
   | "never_sent"
+  | "not_emailed"
   | "past_due_notice_pending"
   | "already_sent_today"
   | "possibly_sent_today"
+  | "sent_today_not_recorded"
   | "log_unreadable";
 
 // The browser keeps its own plain-language copy of these (src/lib/overdueReminder.js);
 // a test fails if the two code lists differ.
 export const OVERDUE_REFUSAL_CODES: OverdueRefusalCode[] = [
   "deleted", "voided", "not_open", "no_balance", "no_due_date", "not_past_due",
-  "never_sent", "past_due_notice_pending", "already_sent_today", "possibly_sent_today", "log_unreadable",
+  "never_sent", "not_emailed", "past_due_notice_pending", "already_sent_today", "possibly_sent_today",
+  "sent_today_not_recorded", "log_unreadable",
 ];
 
 export type OverdueCheck =
@@ -105,12 +109,23 @@ export function overdueReminderEligibility(inv: Record<string, any>, todayPT: st
       reason: `Invoice ${number} is not past due yet (due ${usDate(inv.due_date)}), so no overdue reminder was sent.`,
     };
   }
-  // Same test the existing require_prior_send guard applies to a single invoice.
-  if (!(inv?.resend_id || inv?.delivered_at)) {
-    return {
-      ok: false, code: "never_sent",
-      reason: `Invoice ${number} has never been sent, so there is nothing to remind about. Send the invoice first.`,
-    };
+  // "Was it emailed" is resend_id ONLY, in this mode ONLY (Troy, 2026-12-10).
+  // delivered_at is also stamped by a portal upload and by hand delivery, which
+  // are not emails: a payer who gets invoices through a portal, or on paper, must
+  // not get an email reminder from here. The shared "has it been sent" rule used
+  // by the other send paths (resend_id OR delivered_at) is deliberately unchanged.
+  if (!String(inv?.resend_id ?? "").trim()) {
+    const deliveredElsewhere = Boolean(inv?.delivered_at)
+      || ["portal_uploaded", "manual_delivered"].includes(String(inv?.delivery_status ?? "").toLowerCase());
+    return deliveredElsewhere
+      ? {
+          ok: false, code: "not_emailed",
+          reason: `Invoice ${number} was delivered by portal or by hand, not by email, so it can't get an email reminder here. Follow up through the portal or by phone.`,
+        }
+      : {
+          ok: false, code: "never_sent",
+          reason: `Invoice ${number} has never been sent, so there is nothing to remind about. Send the invoice first.`,
+        };
   }
   // A queued late-fee notice is a different email with different words; this
   // mode must not turn into it (it would also write delivery state). Let that
@@ -140,7 +155,7 @@ export interface DeliveryLogRow {
 
 export type SameDayBlock =
   | null
-  | { code: "already_sent_today" | "possibly_sent_today"; reason: string };
+  | { code: "already_sent_today" | "possibly_sent_today" | "sent_today_not_recorded"; reason: string };
 
 export function sameDayBlocker(rows: DeliveryLogRow[] | null | undefined, todayPT: string, effectiveSandbox: boolean): SameDayBlock {
   const today = (rows ?? []).filter((r) =>
@@ -161,7 +176,64 @@ export function sameDayBlocker(rows: DeliveryLogRow[] | null | undefined, todayP
   return null;
 }
 
-// ── Wording (pending owner approval) ────────────────────────────────────────
+// ── A second same-day signal, for when the log cannot be written ───────────
+// invoice_delivery_log is the guard's main proof that an email went out. If
+// Resend accepted an email and that insert then fails twice, the guard would be
+// blind and a second request the same day would send again. So, for a REAL send
+// only (a sandbox copy goes to bookkeeping, not the payer), up to two more
+// signals are left behind, with NO schema change:
+//
+//   1. a system_alert (billing) whose context_key is per invoice per Pacific day
+//      (unloggedAlertKey, or the existing reminderUnknownContextKey when Resend's
+//      answer was unreadable). Counted whether it is open OR resolved, so a
+//      person clearing the alert does not reopen the day.
+//   2. only if that alert could not be written either: a marker in
+//      accounting_invoice.last_delivery_error, written in the SAME update that
+//      restores the delivery state (so it costs no extra write). No screen reads
+//      last_delivery_error; send-invoices only writes it on failures / parks, and
+//      a marker for an earlier date never blocks.
+//
+// What this relies on: system_alert and accounting_invoice being writable by the
+// service role while invoice_delivery_log is not (a table-specific failure), and
+// the guard being able to read both (fail closed if it cannot). It does NOT help
+// if the whole database is down, or if the alert AND the restore both fail: then
+// only Resend's same-day idempotency key remains, which is not verified here.
+export const UNLOGGED_MARKER_PREFIX = "overdue_reminder_sent_unlogged:";
+
+export const unloggedAlertKey = (invoiceId: string, todayPT: string): string =>
+  `overdue_reminder_unlogged_${invoiceId}_${todayPT}`;
+
+export const unloggedMarker = (todayPT: string, resendId: string | null): string =>
+  `${UNLOGGED_MARKER_PREFIX}${todayPT}:${resendId ?? "unknown"} - email accepted but the delivery log write failed; no second overdue reminder today`;
+
+// The alert keys the guard checks (any state), for one invoice and Pacific day.
+export const sameDayAlertKeys = (invoiceId: string, todayPT: string): string[] => [
+  unloggedAlertKey(invoiceId, todayPT),
+  reminderUnknownContextKey(invoiceId, todayPT),
+];
+
+export function unloggedSignalBlocker(
+  a: { alertExists: boolean; lastDeliveryError?: string | null; todayPT: string },
+): SameDayBlock {
+  const marked = typeof a.lastDeliveryError === "string"
+    && a.lastDeliveryError.startsWith(`${UNLOGGED_MARKER_PREFIX}${a.todayPT}:`);
+  if (a.alertExists || marked) {
+    return {
+      code: "sent_today_not_recorded",
+      reason: "An email for this invoice went out today but could not be recorded, so no second email was sent. Check Resend, and try again tomorrow if it is still unpaid.",
+    };
+  }
+  return null;
+}
+
+// ── Wording (approved by Troy, 2026-12-10) ──────────────────────────────────
+// Body, exactly: "This is a reminder that invoice {number} for {resident} was due
+// on {date} and is now {N} days past due. A copy is attached. If you have already
+// sent payment, thank you. Please contact us at 916-538-6066 so we can apply it."
+// N = 1 reads "1 day". No late-fee text. The pay link and the WHAT IS OWED block
+// are added by send-invoices around this opening, not here.
+export const OVERDUE_CONTACT_PHONE = "916-538-6066";
+
 export function overdueReminderCopy(a: { number: string; residentName: string; dueDate: string; daysPastDue: number }) {
   const n = a.daysPastDue;
   const days = n === 1 ? "1 day" : `${n} days`;
@@ -169,6 +241,6 @@ export function overdueReminderCopy(a: { number: string; residentName: string; d
     subject: `Overdue reminder: invoice ${a.number} for ${a.residentName}`,
     openingHtml:
       `<p>This is a reminder that invoice <b>${a.number}</b> for ${a.residentName} was due on ${usDate(a.dueDate)} and is now <b>${days} past due</b>. A copy is attached.</p>`
-      + `<p style="color:#666">If you have already sent payment, thank you. Please contact us so we can apply it.</p>`,
+      + `<p style="color:#666">If you have already sent payment, thank you. Please contact us at ${OVERDUE_CONTACT_PHONE} so we can apply it.</p>`,
   };
 }

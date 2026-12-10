@@ -12,6 +12,7 @@ import { format, parseISO } from "date-fns";
 import { todayLA } from "@/lib/dateLA";
 import { resolveCurrentActor, displayActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
+import { overdueWarningMessages } from "@/lib/overdueReminder";
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
 
 /**
@@ -90,6 +91,9 @@ export default function SendReminderDialog({
 
       const sent = [];
       const failed = [];
+      // Sent, but a person needs to look (the invoice record could not be reset,
+      // or the delivery log could not be written). Not a failure, not plain success.
+      const warned = [];
       let sandboxed = false;
 
       for (const inv of chosen) {
@@ -100,6 +104,9 @@ export default function SendReminderDialog({
         if (res?.data?.success) {
           sent.push(inv);
           if (res.data.sandbox) sandboxed = true;
+          for (const message of overdueWarningMessages(res.data.warnings)) {
+            warned.push({ number: inv.number || "Draft", message });
+          }
         } else {
           failed.push({ number: inv.number || "Draft", reason: String(res?.data?.error || "send failed") });
         }
@@ -124,13 +131,13 @@ export default function SendReminderDialog({
         resolveLoggedEffort(resp);
       }
 
-      return { sent, failed, sandboxed };
+      return { sent, failed, warned, sandboxed };
     },
-    onSuccess: ({ sent, failed, sandboxed }) => {
+    onSuccess: ({ sent, failed, warned, sandboxed }) => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["case-efforts"] });
-      setResults({ sent, failed, sandboxed });
+      setResults({ sent, failed, warned, sandboxed });
 
       if (failed.length > 0) {
         toast({
@@ -138,6 +145,17 @@ export default function SendReminderDialog({
           description: "See the dialog for what failed.",
           variant: "destructive",
         });
+        return;
+      }
+      if (warned.length > 0) {
+        // The email went out, so the case is updated, but the dialog stays open:
+        // plain success would hide a record a person has to fix.
+        toast({
+          title: `${sent.length === 1 ? "Reminder" : `${sent.length} reminders`} sent, but needs attention`,
+          description: "See the dialog for what to do.",
+          variant: "destructive",
+        });
+        onSent?.({ sent, failed });
         return;
       }
       toast({
@@ -218,6 +236,17 @@ export default function SendReminderDialog({
               Leave blank to let the cadence ladder pick the next contact date.
             </p>
           </div>
+
+          {results?.warned?.length > 0 && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-1">
+              <p className="font-medium">Sent, but needs your attention:</p>
+              <ul className="list-disc pl-5 text-xs space-y-0.5">
+                {results.warned.map((w, i) => (
+                  <li key={`${w.number}-${i}`}>{w.number} — {w.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {results?.failed?.length > 0 && (
             <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 space-y-1">

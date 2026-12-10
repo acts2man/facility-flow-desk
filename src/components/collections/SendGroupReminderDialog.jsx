@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { todayLA } from "@/lib/dateLA";
 import { resolveCurrentActor, displayActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
+import { overdueWarningMessages } from "@/lib/overdueReminder";
 import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoices";
 
 /**
@@ -148,6 +149,9 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
 
       const sent = [];
       const failed = [];
+      // Sent, but a person needs to look (the invoice record could not be reset,
+      // or the delivery log could not be written). Not a failure, not plain success.
+      const warned = [];
       let sandboxed = false;
 
       for (const inv of chosen) {
@@ -158,6 +162,9 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
         if (res?.data?.success) {
           sent.push(inv);
           if (res.data.sandbox) sandboxed = true;
+          for (const message of overdueWarningMessages(res.data.warnings)) {
+            warned.push({ number: inv.number || "Draft", message });
+          }
         } else {
           failed.push({
             key: inv.invoice_id,
@@ -205,14 +212,14 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
         }
       }
 
-      return { sent, failed, sandboxed, loggedCaseIds };
+      return { sent, failed, warned, sandboxed, loggedCaseIds };
     },
-    onSuccess: ({ sent, failed, sandboxed, loggedCaseIds }) => {
+    onSuccess: ({ sent, failed, warned, sandboxed, loggedCaseIds }) => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["case-efforts"] });
       qc.invalidateQueries({ queryKey: ["collections-worklist"] });
-      setResults({ sent, failed, sandboxed });
+      setResults({ sent, failed, warned, sandboxed });
 
       if (failed.length > 0) {
         toast({
@@ -221,6 +228,18 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           variant: "destructive",
         });
         // Still close out what DID land, so the operator does not redo it.
+        onSent?.({ sent, failed, loggedCaseIds });
+        return;
+      }
+
+      if (warned.length > 0) {
+        // The email went out, so the cases are updated, but the dialog stays open:
+        // plain success would hide a record a person has to fix.
+        toast({
+          title: `${sent.length} reminder${sent.length === 1 ? "" : "s"} sent, but needs attention`,
+          description: "See the dialog for what to do.",
+          variant: "destructive",
+        });
         onSent?.({ sent, failed, loggedCaseIds });
         return;
       }
@@ -333,6 +352,17 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
               contact date.
             </p>
           </div>
+
+          {results?.warned?.length > 0 && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-1">
+              <p className="font-medium">Sent, but needs your attention:</p>
+              <ul className="list-disc pl-5 text-xs space-y-0.5">
+                {results.warned.map((w, i) => (
+                  <li key={`${w.number}-${i}`}>{w.number} — {w.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {results?.failed?.length > 0 && (
             <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 space-y-1">

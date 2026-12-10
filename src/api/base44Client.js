@@ -5,7 +5,7 @@ import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supab
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
 import { generateStatementPdf } from '@/lib/statementPdfGenerator';
 import { todayLA } from '@/lib/dateLA';
-import { overdueReminderBody, overdueRefusalMessage } from '@/lib/overdueReminder';
+import { overdueReminderBody, overdueRefusalMessage, overdueWarningCodes, withRestoreNote } from '@/lib/overdueReminder';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -956,10 +956,15 @@ const FUNCTION_ROUTES = {
           // Surface the effective sandbox state so the caller can say where the
           // mail actually went. A sandbox send is redirected to bookkeeping, NOT
           // the payer — reporting it as a plain success would be misleading.
+          // An overdue reminder that went out but needs a person to look (the
+          // invoice record could not be reset, or the delivery log could not be
+          // written): still success (the email left), with warnings the dialogs show.
+          const warnings = p.overdueReminder ? overdueWarningCodes(result) : [];
           return {
             success: true,
             resend_id: result?.resend_id ?? null,
             sandbox: data?.sandbox === true && !p.sendNow,
+            ...(warnings.length ? { warnings } : {}),
           };
         }
         if (p.overdueReminder && result?.status === 'refused') {
@@ -968,12 +973,13 @@ const FUNCTION_ROUTES = {
             success: false,
             refused: true,
             code: result.code ?? null,
-            error: overdueRefusalMessage(result.code, result.error),
+            error: withRestoreNote(overdueRefusalMessage(result.code, result.error), result),
           };
         }
+        const failMessage = result?.error || result?.status || data?.error || 'send failed';
         return {
           success: false,
-          error: result?.error || result?.status || data?.error || 'send failed',
+          error: p.overdueReminder ? withRestoreNote(failMessage, result) : failMessage,
         };
       }
       const scheduled_send_at = new Date(Date.now() + 15 * 60 * 1000).toISOString();

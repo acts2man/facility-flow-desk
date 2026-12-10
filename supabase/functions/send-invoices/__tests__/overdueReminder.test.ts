@@ -94,7 +94,7 @@ describe("overdue reminder: a past-due, already-emailed invoice", () => {
     expect(mail.bcc).toBeUndefined();
     expect(mail.subject).toBe("[SANDBOX] Overdue reminder: invoice LLC0005-INV-2026-0099 for Pat Doe");
     expect(mail.html).toContain("was due on 11/04/2026 and is now <b>35 days past due</b>");
-    expect(mail.html).toContain("If you have already sent payment, thank you. Please contact us so we can apply it.");
+    expect(mail.html).toContain("If you have already sent payment, thank you. Please contact us at 916-538-6066 so we can apply it.");
     expect(mail.html).toContain("Pay Online"); // the pay link is unchanged
     expect(mail.attachments).toHaveLength(1);
     expect(h.resendKeys[0]).toMatch(/^sandbox-[0-9a-f]{64}$/);
@@ -132,13 +132,16 @@ describe("overdue reminder: a past-due, already-emailed invoice", () => {
     expect(h.resendCalls[0].html).not.toMatch(/1 days/);
   });
 
-  it("an invoice only uploaded to a portal (delivered_at set, no resend_id) is reminded and restored exactly", async () => {
-    Object.assign(inv1(), { delivery_status: "portal_uploaded", resend_id: null, delivered_at: "2026-09-30T19:12:07.277Z", delivery_attempts: null, last_delivery_attempted_at: null });
+  it("an invoice with a resend_id is reminded whatever its status says (here portal_uploaded after an earlier email), and restored exactly", async () => {
+    Object.assign(inv1(), { delivery_status: "portal_uploaded", resend_id: "re_original", delivered_at: "2026-09-30T19:12:07.277Z", delivery_attempts: null, last_delivery_attempted_at: null });
     const before = delivery(inv1());
     const out = await overdue();
     expect(out.results[0].status).toBe("sent");
     expect(delivery(inv1())).toEqual(before);
   });
+
+  // Troy, 2026-12-10: "was it emailed" is resend_id ONLY in this mode. See
+  // overdueFollowups.test.ts for the refusal of an invoice with no resend_id.
 
   it("restores whatever status the invoice had (manual_delivered, attempts 3)", async () => {
     Object.assign(inv1(), { delivery_status: "manual_delivered", delivery_attempts: 3 });
@@ -493,10 +496,11 @@ describe("overdueReminder.ts pure rules", () => {
     };
     tryRow({ is_soft_deleted: true }); tryRow({ status: "void" }); tryRow({ status: "paid" }); tryRow({ balance: 0 });
     tryRow({ due_date: null }); tryRow({ due_date: "2026-12-09" }); tryRow({ resend_id: null, delivered_at: null });
+    tryRow({ resend_id: null, delivered_at: "2026-09-30T19:12:07.277Z", delivery_status: "portal_uploaded" });
     tryRow({ pending_past_due_notice: true });
-    expect([...seen].sort()).toEqual(["deleted", "never_sent", "no_balance", "no_due_date", "not_open", "not_past_due", "past_due_notice_pending", "voided"].sort());
+    expect([...seen].sort()).toEqual(["deleted", "never_sent", "no_balance", "no_due_date", "not_emailed", "not_open", "not_past_due", "past_due_notice_pending", "voided"].sort());
     for (const c of seen) expect(OVERDUE_REFUSAL_CODES).toContain(c);
-    for (const c of ["already_sent_today", "possibly_sent_today", "log_unreadable"]) expect(OVERDUE_REFUSAL_CODES).toContain(c);
+    for (const c of ["already_sent_today", "possibly_sent_today", "sent_today_not_recorded", "log_unreadable"]) expect(OVERDUE_REFUSAL_CODES).toContain(c);
   });
 
   it("sameDayBlocker: Pacific day, sandbox kept apart, unknown outcome blocks, definite failure does not", () => {
@@ -515,11 +519,14 @@ describe("overdueReminder.ts pure rules", () => {
     expect(sameDayBlocker([row({ resend_id: null, error: "resend error: {...}" })], today, false)).toBeNull();
   });
 
-  it("wording lives in one place and matches the proposal", () => {
+  it("wording lives in one place and is the text Troy approved on 2026-12-10", () => {
     const c = overdueReminderCopy({ number: "INV-1", residentName: "Pat Doe", dueDate: "2026-11-04", daysPastDue: 35 });
     expect(c.subject).toBe("Overdue reminder: invoice INV-1 for Pat Doe");
     expect(c.openingHtml).toBe(
       "<p>This is a reminder that invoice <b>INV-1</b> for Pat Doe was due on 11/04/2026 and is now <b>35 days past due</b>. A copy is attached.</p>"
-      + "<p style=\"color:#666\">If you have already sent payment, thank you. Please contact us so we can apply it.</p>");
+      + "<p style=\"color:#666\">If you have already sent payment, thank you. Please contact us at 916-538-6066 so we can apply it.</p>");
+    // The readable text, with the markup taken out, is exactly the approved sentence.
+    const text = c.openingHtml.replace(/<\/p>/g, " ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    expect(text).toBe("This is a reminder that invoice INV-1 for Pat Doe was due on 11/04/2026 and is now 35 days past due. A copy is attached. If you have already sent payment, thank you. Please contact us at 916-538-6066 so we can apply it.");
   });
 });
