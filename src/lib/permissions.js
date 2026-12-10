@@ -1517,6 +1517,17 @@ export function canApproveDoubleShift(functionalRole) {
  * Only these functional roles may set a PIN, view, or edit SSNs.
  * Platform `admin` is a fallback for users not yet assigned a functional role.
  *
+ * This is the SQL twin of public._can_access_ssn(); the two lists must match
+ * (migration 20261210234200_can_access_ssn_add_compliance_manager.sql, pinned by
+ * src/lib/__tests__/ssnTeamLeadAccess.test.js).
+ *
+ * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. NOTE: the
+ * screens also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(), whose
+ * `can_access` is _can_access_sensitive_docs() — a DIFFERENT allow-list that was
+ * deliberately NOT changed. Until that is decided, a Team Lead sees the control
+ * and is refused on click, and cannot set the required PIN (set_ssn_pin ->
+ * set_sensitive_doc_pin also gates on it).
+ *
  * Inline-copied byte-for-byte into each Deno backend function that gates SSN access.
  * If this changes, update every backend copy (grep for `canAccessSSN`).
  *
@@ -1530,7 +1541,8 @@ export function canAccessSSN(functionalRole, platformRole) {
     functionalRole === "accounting_manager" ||
     functionalRole === "resident_services_coordinator" ||
     functionalRole === "app_manager" ||
-    functionalRole === "it_department"
+    functionalRole === "it_department" ||
+    functionalRole === "compliance_manager"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -2266,9 +2278,8 @@ export const NOTE_TYPES = [
 // any role that can read a note_type can also author it).
 //
 // This is an explicit whitelist. There is NO admin / executive_director / FULL_ACCESS
-// fallthrough — roles not present here (including `compliance_manager`, which IS in
-// FULL_ACCESS_ROLES for nav but is intentionally excluded from Notes, and
-// `it_department`) get NO note access at all. Unlisted role => [].
+// fallthrough — roles not present here (including `it_department`) get NO note
+// access at all. Unlisted role => [].
 const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
 export const NOTE_TYPE_MATRIX = Object.freeze({
   caregiver: ["care"],
@@ -2281,7 +2292,13 @@ export const NOTE_TYPE_MATRIX = Object.freeze({
   executive_director: ALL_NOTE_TYPES,
   app_manager: ALL_NOTE_TYPES,
   resident_services_coordinator: ALL_NOTE_TYPES,
-  // compliance_manager: intentionally omitted -> no access (explicit exclusion)
+  // compliance_manager (Team Lead): all five types, read and write — owner
+  // decision 2026-12-10, reversing the earlier explicit exclusion. This grants
+  // VIEW and ADD only. Deleting is a separate rule in notesAccess.js
+  // (canSoftDeleteNote) and in the note_soft_delete RPC, and neither is changed
+  // here, so a Team Lead can still only delete their own note inside the usual
+  // one-hour author window.
+  compliance_manager: ALL_NOTE_TYPES,
 });
 
 /**
