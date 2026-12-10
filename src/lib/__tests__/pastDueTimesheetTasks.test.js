@@ -118,8 +118,10 @@ const SWEEP = read(SWEEP_PATH);
 const SKIP_LINE = 'if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }';
 
 describe('task-reminder-sweep source', () => {
-  it('skips exactly the two heads-up types, before any reminder or escalation logic', () => {
-    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"\]\);/);
+  it('still skips the two heads-up types, before any reminder or escalation logic', () => {
+    // The skip set grows as new silent task types are added (the two appointment types joined it on 2026-12-10, v55).
+    // What this pins is that THESE two are still in it and the skip still runs before any reminder logic.
+    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"(?:, "[a-z_]+")*\]\);/);
     expect(SWEEP).toContain(SKIP_LINE);
     expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = dayDiff(today, t.due_date)'));
     expect(SWEEP).toMatch(/escalated_at, escalated_to, task_type, source_entity_id"\)/);

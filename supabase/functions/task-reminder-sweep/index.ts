@@ -29,6 +29,14 @@
 // either: the heads-up is itself the notice and there is nothing to chase, and a
 // reminder would write a system_alert (readable by every signed-in login).
 //
+// APPOINTMENT TASKS (task_type 'appointment_prep' and 'appointment_followup', created by
+// public.appointment_task_sync from a resident_transportation row) are NEVER reminded or
+// escalated here either. Two tasks exist for every appointment from the moment it is entered,
+// so the day-before task can sit open for weeks before it is due; reminding on it, and then
+// every second day after, would add 8-16 e-mails a week to the very run that sent 44-59 on
+// 2026-12-08. The tasks carry no system_alert, so nothing else e-mails them: she sees them in
+// her own queue. See SKIP_SWEEP_TASK_TYPES below and docs/APPOINTMENT_OVERSEER_TASKS.md.
+//
 // WALKTHROUGH TASKS (task_type 'walkthrough_item') are created in bulk (one per checklist
 // item), so a person can hold 79 of them. They are NOT emailed one by one: every walkthrough
 // task that is due a reminder (or an escalation) today is grouped into ONE summary email per
@@ -42,9 +50,12 @@
 // the next run retries it. dry_run:true sends and writes nothing; with dry_run a request may
 // also pass as_of:"YYYY-MM-DD" to see what a later day would send (ignored on a real run).
 //
-// Version 54 (not deployed until someone deploys it by hand): production function
-// version 53 (read 2026-12-04) plus the SKIP_SWEEP_TASK_TYPES set and the check
-// at the top of the loop, plus the walkthrough summary email, the email cap and as_of.
+// Version 55 (not deployed until someone deploys it by hand). Version 54 IS live (deployed
+// 2026-12-08 17:10 UTC, after the last commit to this file that day): v53 plus the
+// SKIP_SWEEP_TASK_TYPES set and the check at the top of the loop, plus the walkthrough summary
+// email, the email cap and as_of. v55 adds the two appointment task types to that skip set and
+// changes nothing else. Deploy it BEFORE the overseer_rule switch appointment_tasks_enabled is
+// turned on.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
@@ -55,7 +66,7 @@ const FROM_EMAIL = "support@sacseniorcarecrm.com";
 // here on purpose: daily copies get no sweep reminders.
 const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);
 // Task types the sweep never reminds or escalates (no email, no alert, no update).
-const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up"]);
+const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up", "appointment_prep", "appointment_followup"]);
 // Bulk-created checklist tasks: one summary email per person instead of one email per task.
 const WALKTHROUGH_TASK_TYPE = "walkthrough_item";
 // Never more than this many emails in one run (reminders, escalations and summaries together).

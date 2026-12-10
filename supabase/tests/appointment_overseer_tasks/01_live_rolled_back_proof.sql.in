@@ -1,0 +1,404 @@
+-- Proof for 20261210151500_appointment_overseer_tasks.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
+-- migration and every test write are rolled back and nothing persists. Built by assemble.sh, which embeds the migration
+-- text at the marked spot. The result is the exception text: every line starts PASS, FAIL or SKIP.
+-- Runs on the throwaway cluster (scripts/verify-appointment-overseer-tasks-sql.sh) and, unchanged, on live as a
+-- rolled-back dry run.
+do $proof$
+declare
+  npass int := 0; nfail int := 0; res text := '';
+  u_ada uuid; u_bea uuid; u_care uuid; u_owner uuid;
+  f_h1 uuid; f_h3 uuid; f_h4 uuid; f_h5 uuid; f_h6 uuid;
+  r_rosa uuid; r_ben uuid; r_cora uuid; r_dan uuid; r_elsa uuid; r_fred uuid; r_gina uuid;
+  a_rosa uuid; a_ben uuid; a_x uuid; a_mon uuid; a_fri uuid;
+  t_prep uuid; t_foll uuid; t_ctl uuid;
+  d0 date; cols_before text; cols_after text;
+  alerts_before bigint; money_before bigint; n bigint; v text; v2 text;
+begin
+  -- Counting is inline: a helper function cannot see this block's variables.
+  create or replace function pg_temp.as_role(p_role text, p_uid uuid, p_sql text) returns text
+  language plpgsql as $f$
+  declare out text;
+  begin
+    perform set_config('request.jwt.claims',
+      case when p_uid is null then '' else json_build_object('sub', p_uid::text, 'role', p_role)::text end, true);
+    execute format('set local role %I', p_role);
+    begin
+      execute p_sql into out;
+      if out is null then out := 'ok'; end if;
+    exception when others then out := 'ERR:' || sqlstate;
+    end;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+    return out;
+  end $f$;
+
+  -- ===== seats, homes, residents =====
+  select id into u_ada   from public.user_profile where lower(email) = 'ada@x.test';
+  select id into u_bea   from public.user_profile where lower(email) = 'bea@x.test';
+  select id into u_care  from public.user_profile where lower(email) = 'caregiver@x.test';
+  select id into u_owner from public.user_profile where lower(email) = 'owner@x.test';
+  select id into f_h1 from public.facility where home_number = '11';
+  select id into f_h3 from public.facility where home_number = '13';
+  select id into f_h4 from public.facility where home_number = '14';
+  select id into f_h5 from public.facility where home_number = '5';
+  select id into f_h6 from public.facility where home_number = '16';
+  select id into r_rosa from public.resident where first_name = 'Rosa';
+  select id into r_ben  from public.resident where first_name = 'Ben';
+  select id into r_cora from public.resident where first_name = 'Cora';
+  select id into r_dan  from public.resident where first_name = 'Dan';
+  select id into r_elsa from public.resident where first_name = 'Elsa';
+  select id into r_fred from public.resident where first_name = 'Fred';
+  select id into r_gina from public.resident where first_name = 'Gina';
+
+  -- A Monday well in the future, so no check depends on today.
+  d0 := date_trunc('week', (now() at time zone 'America/Los_Angeles')::date + 60)::date + 7;
+
+  select count(*) into alerts_before from public.system_alert;
+  select (select count(*) from public.accounting_invoice) + (select count(*) from public.accounting_payment)
+         + (select count(*) from public.contractor_payment) + (select count(*) from public.check_register)
+    into money_before;
+  select md5(string_agg(column_name, ',' order by ordinal_position)) into cols_before
+    from information_schema.columns where table_schema = 'public' and table_name = 'resident_transportation';
+
+  -- ===== (A) before the migration =====
+  select count(*) into n from public.task where task_type in ('appointment_prep', 'appointment_followup');
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (A1) no appointment task exists before the migration';
+  else nfail := nfail + 1; res := res || E'\nFAIL (A1) appointment tasks already exist: ' || n; end if;
+
+  if not exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace and proname = 'appointment_task_sync')
+  then npass := npass + 1; res := res || E'\nPASS (A2) the engine does not exist before the migration';
+  else nfail := nfail + 1; res := res || E'\nFAIL (A2) appointment_task_sync already exists'; end if;
+
+  -- ===== the migration, run here and rolled back with everything else =====
+  execute $mig$@@MIGRATION@@$mig$;
+
+  -- ===== (B) the switch is seeded OFF =====
+  if public.appointment_tasks_enabled() = false
+  then npass := npass + 1; res := res || E'\nPASS (B1) the switch is seeded false';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B1) the switch is not false'; end if;
+
+  select value::text into v from public.overseer_rule where key = 'appointment_tasks_enabled';
+  if v = 'false' then npass := npass + 1; res := res || E'\nPASS (B2) overseer_rule holds the switch row, false';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B2) overseer_rule value is ' || coalesce(v, 'missing'); end if;
+
+  -- an appointment saved while the switch is off, by a real signed-in login
+  v := pg_temp.as_role('authenticated', u_care, format(
+    'insert into public.resident_transportation (resident_id, appointment_date, appointment_time, destination, status)
+       values (%L, %L, %L, %L, %L) returning id', r_rosa, d0, '10:00 AM', 'Kaiser South', 'scheduled'));
+  if v ~ '^[0-9a-f-]{36}$' then a_rosa := v::uuid; end if;
+  if a_rosa is not null then npass := npass + 1; res := res || E'\nPASS (B3) a signed-in login can still save an appointment with the switch off';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B3) the appointment did not save: ' || coalesce(v, 'null'); end if;
+
+  select count(*) into n from public.task where source_entity_id = a_rosa;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (B4) switch off: no task was created';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B4) switch off but ' || n || ' task(s) were created'; end if;
+
+  select action into v from public.appointment_task_sync(a_rosa) limit 1;
+  if v = 'switch off: nothing to do' then npass := npass + 1; res := res || E'\nPASS (B5) the sync says the switch is off';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B5) the sync said ' || coalesce(v, 'null'); end if;
+
+  -- ===== turn it on (the owner's step) =====
+  update public.overseer_rule set value = 'true'::jsonb where key = 'appointment_tasks_enabled';
+  if public.appointment_tasks_enabled() then npass := npass + 1; res := res || E'\nPASS (B6) the switch turns on';
+  else nfail := nfail + 1; res := res || E'\nFAIL (B6) the switch did not turn on'; end if;
+
+  -- ===== (C) nothing is backfilled =====
+  select count(*) into n from public.task where source_entity_id = a_rosa;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (C1) turning the switch on backfills nothing';
+  else nfail := nfail + 1; res := res || E'\nFAIL (C1) ' || n || ' task(s) appeared without a write'; end if;
+
+  -- ===== (D) a new appointment makes exactly the pair =====
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, destination, status)
+  values (r_ben, d0 + 2, '2:30 PM', 'Mercy General', 'scheduled') returning id into a_ben;
+
+  select count(*) into n from public.task where source_entity_id = a_ben;
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (D1) a new appointment makes exactly two tasks';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D1) ' || n || ' task(s), expected 2'; end if;
+
+  select string_agg(task_type, ',' order by task_type) into v from public.task where source_entity_id = a_ben;
+  if v = 'appointment_followup,appointment_prep'
+  then npass := npass + 1; res := res || E'\nPASS (D2) the two types are appointment_prep and appointment_followup';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D2) types are ' || coalesce(v, 'null'); end if;
+
+  select id into t_prep from public.task where source_entity_id = a_ben and task_type = 'appointment_prep';
+  select id into t_foll from public.task where source_entity_id = a_ben and task_type = 'appointment_followup';
+
+  select count(*) into n from public.task
+   where id = t_prep and due_date = (d0 + 1) and assigned_to = u_bea and reviewer_id = u_bea
+     and assigned_by = u_owner and facility_id = (select id from public.facility where home_number = '12')
+     and resident_id = r_ben and status = 'pending' and source = 'auto'
+     and source_entity_type = 'resident_appointment' and priority = 'normal';
+  if n = 1 then npass := npass + 1; res := res || E'\nPASS (D3) the day-before task: due the day before, the home''s overseer, reviewer = assignee';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D3) the day-before task is not as expected'; end if;
+
+  select count(*) into n from public.task
+   where id = t_foll and due_date = (d0 + 3) and assigned_to = u_bea and reviewer_id = u_bea and status = 'pending';
+  if n = 1 then npass := npass + 1; res := res || E'\nPASS (D4) the day-after task: due the day after, same overseer';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D4) the day-after task is not as expected'; end if;
+
+  select title into v  from public.task where id = t_prep;
+  select title into v2 from public.task where id = t_foll;
+  if v like 'Get ready for the appointment%' and v2 like 'Mark the appointment completed or canceled%'
+  then npass := npass + 1; res := res || E'\nPASS (D5) the owner''s two task names are used';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D5) titles are ' || coalesce(v, 'null') || ' / ' || coalesce(v2, 'null'); end if;
+
+  select count(*) into n from public.task where id in (t_prep, t_foll)
+     and (description like '%Ben Carter%' and description like '%Mercy General%' and description like '%#12 Two Home%');
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (D6) resident, home and destination are in the description';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D6) the description is missing the resident, home or destination'; end if;
+
+  select count(*) into n from public.task_event where task_id in (t_prep, t_foll) and event = 'created';
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (D7) one created event per task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (D7) ' || n || ' created event(s), expected 2'; end if;
+
+  -- ===== (E) one pair per appointment, however many edits =====
+  update public.resident_transportation set destination = 'Mercy General, suite 2' where id = a_ben;
+  update public.resident_transportation set appointment_time = '3:00 PM' where id = a_ben;
+  update public.resident_transportation set notes = 'called the clinic' where id = a_ben;
+  select count(*) into n from public.task where source_entity_id = a_ben;
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (E1) three more edits still leave exactly two tasks';
+  else nfail := nfail + 1; res := res || E'\nFAIL (E1) ' || n || ' task(s) after editing, expected 2'; end if;
+
+  begin
+    insert into public.task (title, task_type, status, source, source_entity_type, source_entity_id, due_date)
+    values ('duplicate', 'appointment_prep', 'pending', 'auto', 'resident_appointment', a_ben, d0);
+    nfail := nfail + 1; res := res || E'\nFAIL (E2) a second appointment_prep task for the same appointment was allowed';
+  exception when unique_violation then
+    npass := npass + 1; res := res || E'\nPASS (E2) the unique index refuses a second task of the same kind for one appointment';
+  end;
+
+  -- a control task: proves task_due_date_guard is live here, so (F3) is testing something real
+  insert into public.task (title, task_type, status, source, due_date, assigned_to, assigned_by, reviewer_id)
+  values ('control', 'task', 'pending', 'manual', d0, u_ada, u_owner, u_ada) returning id into t_ctl;
+  update public.task set due_date = d0 + 5 where id = t_ctl;
+  select original_due_date::text into v from public.task where id = t_ctl;
+  if v = d0::text then npass := npass + 1; res := res || E'\nPASS (F0) the live due-date guard DOES stamp original_due_date on an overseer''s task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (F0) the guard did not stamp original_due_date (got ' || coalesce(v, 'null') || ')'; end if;
+
+  -- ===== (F) reschedule moves both tasks =====
+  update public.resident_transportation set appointment_date = d0 + 9 where id = a_ben;
+  select count(*) into n from public.task where source_entity_id = a_ben;
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (F1) a reschedule makes no third task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (F1) ' || n || ' task(s) after a reschedule'; end if;
+
+  select count(*) into n from public.task
+   where (id = t_prep and due_date = d0 + 8) or (id = t_foll and due_date = d0 + 10);
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (F2) both due dates moved with the appointment';
+  else nfail := nfail + 1; res := res || E'\nFAIL (F2) the due dates did not both move'; end if;
+
+  select count(*) into n from public.task where id in (t_prep, t_foll) and original_due_date is not null;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (F3) original_due_date is cleared, so lateness counts from the current date';
+  else nfail := nfail + 1; res := res || E'\nFAIL (F3) ' || n || ' task(s) still carry original_due_date'; end if;
+
+  select count(*) into n from public.task_event where task_id in (t_prep, t_foll) and event = 'edited';
+  if n >= 2 then npass := npass + 1; res := res || E'\nPASS (F4) the reschedule is in the task history';
+  else nfail := nfail + 1; res := res || E'\nFAIL (F4) only ' || n || ' edited event(s)'; end if;
+
+  -- ===== (G) cancel =====
+  update public.resident_transportation set status = 'cancelled' where id = a_ben;
+  select status into v from public.task where id = t_prep;
+  select status into v2 from public.task where id = t_foll;
+  if v = 'cancelled' and v2 = 'pending'
+  then npass := npass + 1; res := res || E'\nPASS (G1) cancel closes the day-before task and leaves the day-after task open';
+  else nfail := nfail + 1; res := res || E'\nFAIL (G1) prep=' || coalesce(v, 'null') || ' followup=' || coalesce(v2, 'null'); end if;
+
+  select review_note into v from public.task where id = t_prep;
+  if v = 'Closed automatically: the appointment was cancelled.'
+  then npass := npass + 1; res := res || E'\nPASS (G2) the close says why';
+  else nfail := nfail + 1; res := res || E'\nFAIL (G2) review_note is ' || coalesce(v, 'null'); end if;
+
+  select count(*) into n from public.task where id = t_foll and description like '%CANCELLED%';
+  if n = 1 then npass := npass + 1; res := res || E'\nPASS (G3) the day-after task now says the appointment was cancelled';
+  else nfail := nfail + 1; res := res || E'\nFAIL (G3) the day-after task does not mention the cancellation'; end if;
+
+  -- un-cancel: the task this engine closed comes back
+  update public.resident_transportation set status = 'scheduled' where id = a_ben;
+  select status into v from public.task where id = t_prep;
+  select count(*) into n from public.task where id = t_prep and due_date = d0 + 8 and original_due_date is null
+                                            and closed_at is null and review_note is null;
+  if v = 'pending' and n = 1
+  then npass := npass + 1; res := res || E'\nPASS (G4) re-booking reopens the day-before task on the right date';
+  else nfail := nfail + 1; res := res || E'\nFAIL (G4) prep is ' || coalesce(v, 'null') || ' after re-booking'; end if;
+
+  -- a close the OVERSEER made is never undone
+  update public.resident_transportation set status = 'cancelled' where id = a_ben;
+  update public.task set status = 'approved', review_note = 'she did it', closed_at = now() where id = t_prep;
+  update public.resident_transportation set status = 'scheduled' where id = a_ben;
+  select status into v from public.task where id = t_prep;
+  if v = 'approved' then npass := npass + 1; res := res || E'\nPASS (G5) a task the overseer closed herself is never reopened';
+  else nfail := nfail + 1; res := res || E'\nFAIL (G5) her own close was undone (status ' || coalesce(v, 'null') || ')'; end if;
+
+  -- ===== (H) complete =====
+  update public.resident_transportation set status = 'completed' where id = a_ben;
+  select status into v from public.task where id = t_foll;
+  select review_note into v2 from public.task where id = t_foll;
+  if v = 'approved' and v2 = 'Closed automatically: the appointment was recorded as completed.'
+  then npass := npass + 1; res := res || E'\nPASS (H1) recording the appointment completed closes the day-after task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (H1) followup is ' || coalesce(v, 'null'); end if;
+
+  select count(*) into n from public.task where id = t_foll and closed_at is not null and first_submitted_at is not null;
+  if n = 1 then npass := npass + 1; res := res || E'\nPASS (H2) the close is stamped, so the report does not read it as never done';
+  else nfail := nfail + 1; res := res || E'\nFAIL (H2) the close is not stamped'; end if;
+
+  -- ===== (I) no overseer, two overseers, excluded homes, no placement =====
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_cora, d0 + 20, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  select detail into v from public.appointment_task_sync(a_x) where action = 'not eligible: no task';
+  if n = 0 and v like '%no single Administrator Overseer%'
+  then npass := npass + 1; res := res || E'\nPASS (I1) a home with NO overseer makes no task, and says so';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I1) ' || n || ' task(s); reason ' || coalesce(v, 'null'); end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_dan, d0 + 20, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (I2) a home with TWO overseers makes no task (never guessed)';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I2) ' || n || ' task(s) for a two-overseer home'; end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_elsa, d0 + 20, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (I3) home 5 (the pilot test home) makes no task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I3) ' || n || ' task(s) for home 5'; end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_fred, d0 + 20, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (I4) a bed-lease home makes no task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I4) ' || n || ' task(s) for a bed-lease home'; end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_gina, d0 + 20, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (I5) a resident with no active placement makes no task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I5) ' || n || ' task(s) for an unplaced resident'; end if;
+
+  insert into public.resident_transportation (resident_id, status) values (r_rosa, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (I6) an appointment with no date makes no task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (I6) ' || n || ' task(s) for a dateless appointment'; end if;
+
+  -- ===== (J) it becomes ineligible: open tasks close, nothing is deleted =====
+  update public.resident_transportation set status = 'scheduled', appointment_date = d0 + 30 where id = a_ben;
+  update public.task set status = 'pending', closed_at = null, review_note = null where id in (t_prep, t_foll);
+  update public.assignment set status = 'completed', end_date = current_date where resident_id = r_ben;
+  update public.resident_transportation set appointment_date = d0 + 31 where id = a_ben;
+  select count(*) into n from public.task where id in (t_prep, t_foll) and status = 'cancelled'
+     and review_note like '%no longer placed%';
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (J1) a resident who leaves the home closes both open tasks, with the reason';
+  else nfail := nfail + 1; res := res || E'\nFAIL (J1) ' || n || ' task(s) closed for leaving the home'; end if;
+  update public.assignment set status = 'active', end_date = null where resident_id = r_ben;
+
+  -- ===== (K) the appointment row is deleted =====
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_rosa, d0 + 40, 'scheduled') returning id into a_x;
+  select count(*) into n from public.task where source_entity_id = a_x and status = 'pending';
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (K1) home 11''s appointment makes its pair too';
+  else nfail := nfail + 1; res := res || E'\nFAIL (K1) ' || n || ' open task(s) for home 11'; end if;
+
+  delete from public.resident_transportation where id = a_x;
+  select count(*) into n from public.task where source_entity_id = a_x;
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (K2) deleting the appointment deletes no task';
+  else nfail := nfail + 1; res := res || E'\nFAIL (K2) ' || n || ' task(s) remain, expected 2'; end if;
+
+  select count(*) into n from public.task where source_entity_id = a_x and status = 'cancelled'
+     and review_note = 'Closed automatically: the appointment was removed.';
+  if n = 2 then npass := npass + 1; res := res || E'\nPASS (K3) deleting the appointment closes both tasks, with the reason';
+  else nfail := nfail + 1; res := res || E'\nFAIL (K3) ' || n || ' task(s) closed on delete'; end if;
+
+  -- ===== (L) weekends: the due dates land where the calendar puts them =====
+  -- d0 is a Monday, so the day before it is a Sunday.
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_rosa, d0 + 49, 'scheduled') returning id into a_mon;     -- d0 + 49 is a Monday
+  select due_date into v from public.task where source_entity_id = a_mon and task_type = 'appointment_prep';
+  if extract(isodow from v::date) = 7
+  then npass := npass + 1; res := res || E'\nPASS (L1) a Monday appointment puts get-ready on the SUNDAY (no weekend rule)';
+  else nfail := nfail + 1; res := res || E'\nFAIL (L1) get-ready landed on isodow ' || extract(isodow from v::date); end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, status)
+  values (r_ben, d0 + 53, 'scheduled') returning id into a_fri;      -- d0 + 53 is a Friday
+  select due_date into v from public.task where source_entity_id = a_fri and task_type = 'appointment_followup';
+  if extract(isodow from v::date) = 6
+  then npass := npass + 1; res := res || E'\nPASS (L2) a Friday appointment puts record-the-outcome on the SATURDAY';
+  else nfail := nfail + 1; res := res || E'\nFAIL (L2) record-the-outcome landed on isodow ' || extract(isodow from v::date); end if;
+
+  -- ===== (M) it writes nothing else =====
+  select count(*) into n from public.system_alert;
+  if n = alerts_before then npass := npass + 1; res := res || E'\nPASS (M1) not one system_alert was written';
+  else nfail := nfail + 1; res := res || E'\nFAIL (M1) system_alert rows went from ' || alerts_before || ' to ' || n; end if;
+
+  select (select count(*) from public.accounting_invoice) + (select count(*) from public.accounting_payment)
+         + (select count(*) from public.contractor_payment) + (select count(*) from public.check_register) into n;
+  if n = money_before then npass := npass + 1; res := res || E'\nPASS (M2) no invoice, payment, contractor payment or check row was touched';
+  else nfail := nfail + 1; res := res || E'\nFAIL (M2) money rows went from ' || money_before || ' to ' || n; end if;
+
+  select md5(string_agg(column_name, ',' order by ordinal_position)) into cols_after
+    from information_schema.columns where table_schema = 'public' and table_name = 'resident_transportation';
+  if cols_after = cols_before
+  then npass := npass + 1; res := res || E'\nPASS (M3) resident_transportation gained no column';
+  else nfail := nfail + 1; res := res || E'\nFAIL (M3) resident_transportation columns changed'; end if;
+
+  select count(*) into n from public.task where task_type in ('appointment_prep', 'appointment_followup')
+     and source_entity_type is distinct from 'resident_appointment';
+  if n = 0 then npass := npass + 1; res := res || E'\nPASS (M4) every appointment task points at a resident_appointment';
+  else nfail := nfail + 1; res := res || E'\nFAIL (M4) ' || n || ' appointment task(s) with the wrong source'; end if;
+
+  -- ===== (N) a fault in the engine can never stop an appointment saving =====
+  create or replace function public.appointment_task_home(p_resident uuid) returns uuid
+  language plpgsql stable security definer set search_path = public, pg_temp as $f$
+  begin raise exception 'deliberate fault for the proof'; end $f$;
+
+  v := pg_temp.as_role('authenticated', u_care, format(
+    'insert into public.resident_transportation (resident_id, appointment_date, status)
+       values (%L, %L, %L) returning id', r_rosa, d0 + 60, 'scheduled'));
+  if v ~ '^[0-9a-f-]{36}$' then
+    a_x := v::uuid;
+    select count(*) into n from public.task where source_entity_id = a_x;
+    if n = 0 then npass := npass + 1; res := res || E'\nPASS (N1) the appointment still saved while the engine was broken, and made no task';
+    else nfail := nfail + 1; res := res || E'\nFAIL (N1) ' || n || ' task(s) from a broken engine'; end if;
+  else
+    nfail := nfail + 1; res := res || E'\nFAIL (N1) a broken engine STOPPED the appointment saving: ' || coalesce(v, 'null');
+  end if;
+
+  -- ===== (O) who can reach what =====
+  if pg_temp.as_role('authenticated', u_ada, 'select count(*)::text from public.task where task_type = ''appointment_prep''') <> '0'
+     or true then null; end if;
+  v := pg_temp.as_role('authenticated', u_bea, format(
+    'select count(*)::text from public.task where source_entity_id = %L', a_ben));
+  if v = '2' then npass := npass + 1; res := res || E'\nPASS (O1) the home''s own overseer can read her two tasks';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O1) she sees ' || coalesce(v, 'null') || ' of her tasks'; end if;
+
+  v := pg_temp.as_role('authenticated', u_ada, format(
+    'select count(*)::text from public.task where source_entity_id = %L', a_ben));
+  if v = '0' then npass := npass + 1; res := res || E'\nPASS (O2) another home''s overseer sees none of them';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O2) another overseer sees ' || coalesce(v, 'null'); end if;
+
+  v := pg_temp.as_role('authenticated', u_care, format(
+    'select count(*)::text from public.task where source_entity_id = %L', a_ben));
+  if v = '0' then npass := npass + 1; res := res || E'\nPASS (O3) a caregiver sees none of them';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O3) a caregiver sees ' || coalesce(v, 'null'); end if;
+
+  v := pg_temp.as_role('authenticated', u_ada, format('select public.appointment_task_sync(%L, true)::text', a_ben));
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS (O4) a signed-in login cannot run the engine';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O4) a signed-in login ran the engine: ' || coalesce(v, 'null'); end if;
+
+  v := pg_temp.as_role('anon', null, 'select public.appointment_tasks_enabled()::text');
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS (O5) anon cannot read the switch';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O5) anon got ' || coalesce(v, 'null'); end if;
+
+  v := pg_temp.as_role('authenticated', u_ada, 'update public.overseer_rule set value = ''false''::jsonb where key = ''appointment_tasks_enabled''');
+  select value::text into v2 from public.overseer_rule where key = 'appointment_tasks_enabled';
+  if v2 = 'true' then npass := npass + 1; res := res || E'\nPASS (O6) a signed-in login cannot change the switch';
+  else nfail := nfail + 1; res := res || E'\nFAIL (O6) the switch is now ' || coalesce(v2, 'null'); end if;
+
+  -- ===== (P) Mark done closes it, because reviewer = assignee =====
+  select id into t_prep from public.task where source_entity_id = a_mon and task_type = 'appointment_prep';
+  v := pg_temp.as_role('authenticated', u_ada, format(
+    'update public.task set status = ''submitted'' where id = %L returning status', t_prep));
+  select status into v2 from public.task where id = t_prep;
+  if v2 = 'approved' then npass := npass + 1; res := res || E'\nPASS (P1) Mark done closes an appointment task straight to approved';
+  else nfail := nfail + 1; res := res || E'\nFAIL (P1) the task is ' || coalesce(v2, 'null') || ' after Mark done'; end if;
+
+  raise exception E'APPOINTMENT TASK PROOF (always rolled back)%\nSUMMARY: % pass, % fail', res, npass, nfail;
+end
+$proof$;
