@@ -259,17 +259,17 @@ describe.each(MODES.map((make) => ({ name: make().name, make })))('failed sends 
     expect(text).toMatch(/\[email\]/);
   });
 
-  it('a non-2xx answer: the reason is read from the response body\'s "error" field only, never the rest of the body', async () => {
+  it('a non-2xx answer records the error message the sweep already read, and never reads the response body', async () => {
+    let bodyReads = 0;
     const ctx = new Response(JSON.stringify({ error: 'recipient_suppressed', body_html: 'PRIVATE-EMAIL-BODY', text: 'PRIVATE-EMAIL-BODY' }), { status: 422 });
+    const origText = ctx.text.bind(ctx);
+    ctx.text = () => { bodyReads++; return origText(); };
     await run([single(P1)], table, { sendResult: { data: null, error: { message: 'Edge Function returned a non-2xx status code', context: ctx } } });
     const text = table.rows()[0].error_text;
-    expect(text).toBe('Edge Function returned a non-2xx status code: recipient_suppressed');
+    expect(text).toBe('Edge Function returned a non-2xx status code');
     expect(text).not.toContain('PRIVATE-EMAIL-BODY');
-  });
-
-  it('a non-2xx answer whose body cannot be read still records the generic message', async () => {
-    await run([single(P1)], table, { sendResult: { data: null, error: { message: 'Edge Function returned a non-2xx status code', context: new Response('<html>bad gateway</html>', { status: 502 }) } } });
-    expect(table.rows()[0].error_text).toBe('Edge Function returned a non-2xx status code');
+    expect(text).not.toContain('recipient_suppressed');
+    expect(bodyReads).toBe(0);
   });
 
   it('a thrown error is recorded too', async () => {
@@ -371,6 +371,16 @@ describe('the table is locked the way the migration says (static; the role-by-ro
     expect(code).toMatch(/grant select on public\.task_sweep_send_failure to authenticated;/);
     expect(code).toMatch(/grant select, insert, update on public\.task_sweep_send_failure to service_role;/);
     expect(code).not.toMatch(/grant [^;]*\b(insert|update|delete|truncate|references|trigger|all)\b[^;]* to (anon|public|authenticated)/i);
+  });
+  it('service_role cannot delete or truncate (Supabase grants it everything by default, so the file revokes both) and the self-check enforces it', () => {
+    // the revoke comes AFTER the grant, and the self-check refuses to finish if either privilege is still held
+    expect(code).toMatch(/revoke delete, truncate on public\.task_sweep_send_failure from service_role;/);
+    expect(code.indexOf('revoke delete, truncate on public.task_sweep_send_failure from service_role;')).toBeGreaterThan(code.indexOf('grant select, insert, update on public.task_sweep_send_failure to service_role;'));
+    expect(code).toMatch(/has_table_privilege\('service_role', 'public\.task_sweep_send_failure', 'DELETE,TRUNCATE'\)/);
+    expect(code).toMatch(/service_role can still DELETE or TRUNCATE/);
+    for (const p of ['SELECT', 'INSERT', 'UPDATE']) expect(code).toContain(`not has_table_privilege('service_role', 'public.task_sweep_send_failure', '${p}')`);
+    // the file never grants service_role delete or truncate
+    expect(code).not.toMatch(/grant [^;]*\b(delete|truncate|all)\b[^;]* to [^;]*service_role/i);
   });
   it('one policy only: the SELECT for authenticated through the existing executive predicate; nothing says "any signed-in login"', () => {
     expect((code.match(/create policy/gi) || []).length).toBe(1);

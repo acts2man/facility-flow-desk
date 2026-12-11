@@ -37,6 +37,12 @@
 // that fails to send stamps nothing, so the next run tries again. Every other task type is
 // handled exactly as before.
 //
+// FAILED-SEND LOG (table task_sweep_send_failure): each email that fails to send (single-task reminder, walkthrough summary,
+// escalation) is recorded with who it was for, the task and the scrubbed error text. It only records; who is emailed, what is
+// retried and what is stamped "reminded" are unchanged, and a failed log insert never stops the sweep.
+// VERSION NOTE (live read 2026-12-11): the deployed function IS version 54 (deployed by hand). Any note below that says 54 is not
+// deployed predates that. This file is main's copy plus the failed-send log, and has no version number until it is deployed.
+//
 // SAFETY: at most MAX_EMAILS_PER_RUN emails per run (a body field may only LOWER it). A
 // reminder or escalation that would go over the cap is skipped whole (no alert, no stamp), so
 // the next run retries it. dry_run:true sends and writes nothing; with dry_run a request may
@@ -159,20 +165,6 @@ const scrubErrorText = (raw: unknown): string => {
     .trim();
   return (t || "unknown error").slice(0, ERROR_TEXT_MAX);
 };
-// supabase-js reports a non-2xx answer from crm-send-messages with a generic message; the reason is a JSON "error"/"message"
-// string in the response body (error.context). Only that one string is used; the rest of the body is never read into the log.
-const sendErrorText = async (sendErr: any): Promise<string> => {
-  const generic = String(sendErr?.message ?? sendErr);
-  try {
-    const ctx = sendErr?.context;
-    if (ctx && typeof ctx.text === "function") {
-      const j = JSON.parse(await ctx.text());
-      const why = j && (typeof j.error === "string" ? j.error : typeof j.message === "string" ? j.message : "");
-      if (why) return `${generic}: ${why}`;
-    }
-  } catch (_) { /* keep the generic message */ }
-  return generic;
-};
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -292,7 +284,7 @@ Deno.serve(async (req) => {
         subject, text: lines.join("\n\n"), body_html: linesToHtml(lines),
         bypass_sandbox: true, // internal staff notification — never sandbox-redirect
       } });
-      if (sendErr) return await sendErrorText(sendErr);
+      if (sendErr) return String((sendErr as any).message ?? sendErr);
       if (data && (data as any).error) return String((data as any).error);
       return null;
     } catch (e) { return String(e); }
@@ -358,7 +350,7 @@ Deno.serve(async (req) => {
         bypass_sandbox: true, // internal staff notification — never sandbox-redirect
       } });
       // crm-send-messages reports most refusals as a 200 with an `error` field.
-      if (sendErr) return await sendErrorText(sendErr);
+      if (sendErr) return String((sendErr as any).message ?? sendErr);
       if (data && (data as any).error) return String((data as any).error);
       return null;
     } catch (e) { return String(e); }

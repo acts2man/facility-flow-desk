@@ -24,6 +24,19 @@ MIG="$(ls "$REPO"/supabase/migrations/*_task_sweep_send_failure.sql)"
 RB="$(ls "$REPO"/supabase/rollbacks/*_rollback_task_sweep_send_failure.sql)"
 : > "$WORK/out.txt"
 run -d t -q -f "$T/00_fixture.sql" >/dev/null
+# the fixture simulates Supabase's default privileges BEFORE the migration: prove a brand-new table really starts out with service_role able to delete and truncate
+if [ "$(run -d t -qAt -c "select has_table_privilege('service_role','public._default_priv_probe','DELETE') and has_table_privilege('service_role','public._default_priv_probe','TRUNCATE') and has_table_privilege('service_role','public._default_priv_probe','SELECT,INSERT,UPDATE')")" = "t" ]; then
+  echo "PASS: fixture: a brand-new public table starts with service_role holding select, insert, update, delete AND truncate (Supabase default privileges simulated first)" | tee -a "$WORK/out.txt"
+else echo "FAIL: fixture did not simulate the default privileges, so the delete/truncate checks below would prove nothing" | tee -a "$WORK/out.txt"; exit 1; fi
+run -d t -q -c "drop table public._default_priv_probe" >/dev/null
+# negative control: the SAME migration with only the revoke line removed must be stopped by its own self-check
+createdb -h "$WORK/run" -p "$PORT" -U postgres t2
+run -d t2 -q -f "$T/00_fixture.sql" >/dev/null
+grep -v '^revoke delete, truncate on public.task_sweep_send_failure from service_role;' "$MIG" > "$WORK/mig_without_revoke.sql"
+[ "$(diff "$MIG" "$WORK/mig_without_revoke.sql" | grep -c '^<')" = "1" ] || { echo "FAIL: negative control did not remove exactly the one revoke line"; exit 1; }
+if run -d t2 -q -f "$WORK/mig_without_revoke.sql" > "$WORK/neg.txt" 2>&1; then echo "FAIL: migration WITHOUT the revoke was accepted: its self-check does not catch a service_role that can still delete/truncate" | tee -a "$WORK/out.txt"; exit 1
+elif grep -q 'service_role can still DELETE or TRUNCATE' "$WORK/neg.txt"; then echo "PASS: negative control: the migration without the revoke line is refused by its own self-check (service_role can still DELETE or TRUNCATE)" | tee -a "$WORK/out.txt"
+else echo "FAIL: negative control failed for a different reason:"; cat "$WORK/neg.txt"; exit 1; fi
 run -d t -q -f "$MIG" >/dev/null && echo "PASS: migration applies on a fresh database" | tee -a "$WORK/out.txt"
 run -d t -q -f "$MIG" >/dev/null && echo "PASS: migration applies a second time (idempotent)" | tee -a "$WORK/out.txt"
 psql -h "$WORK/run" -p "$PORT" -U postgres -d t -f "$T/01_checks.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | sed 's/^psql:[^ ]* NOTICE:  //;s/^NOTICE:  //' | tee -a "$WORK/out.txt" || true
@@ -39,5 +52,5 @@ run -d t -q -f "$RB" >/dev/null && [ "$(run -d t -qAt -c "select to_regclass('pu
 run -d t -q -f "$RB" >/dev/null && echo "PASS: rollback is repeatable" | tee -a "$WORK/out.txt"
 echo "----"; echo "PASS lines: $(grep -c 'PASS' "$WORK/out.txt")   FAIL/ERROR lines: $(grep -cE 'FAIL|ERROR' "$WORK/out.txt" || true)"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 55 ] || { echo "FAIL: fewer than 55 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 62 ] || { echo "FAIL: fewer than 62 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

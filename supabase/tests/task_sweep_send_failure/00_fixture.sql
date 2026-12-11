@@ -12,6 +12,10 @@ do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role; end if;
 end $$;
 alter role service_role bypassrls;
+-- Supabase gives service_role broad privileges on EVERY new public table (live default ACL read 2026-12-11: service_role=arwdDxtm, i.e.
+-- including DELETE and TRUNCATE). A bare local cluster has no such default, which is how an earlier version of this proof passed
+-- "service_role has no delete grant" without ever testing it. Simulate the default FIRST, before any table below (or the migration) is created.
+alter default privileges in schema public grant select, insert, update, delete, truncate on tables to service_role;
 create schema if not exists auth;
 create table if not exists auth.users (id uuid primary key);
 grant usage on schema auth to anon, authenticated, service_role;
@@ -55,3 +59,6 @@ select pg_temp.mk(5, 'acct@example.test',      'accounting_manager');   -- 05
 select pg_temp.mk(6, 'cg@example.test',        'caregiver');            -- 06
 select pg_temp.mk(7, 'off@example.test',       'executive_director', false);  -- 07 inactive executive
 select pg_temp.mk(8, 'tl@example.test',        'compliance_manager');   -- 08 team lead
+
+-- probe: a brand-new public table, to show the simulated default really applied (run_local_proof.sh asserts this, then drops it)
+create table public._default_priv_probe (id int);

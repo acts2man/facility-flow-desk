@@ -48,6 +48,8 @@ select pg_temp.ok('service_role insert ok', pg_temp.try('service_role', null,
 select pg_temp.ok('service_role update (resolved_at) ok', pg_temp.try('service_role', null,
   $q$update public.task_sweep_send_failure set resolved_at = now() where error_text = 'by service'$q$) = 'ok');
 select pg_temp.ok('service_role has NO delete grant (42501)', pg_temp.try('service_role', null, $q$delete from public.task_sweep_send_failure where error_text = 'by service'$q$) = '42501');
+select pg_temp.ok('service_role has NO truncate grant (42501)', pg_temp.try('service_role', null, $q$truncate public.task_sweep_send_failure$q$) = '42501');
+select pg_temp.ok('service_role: the refused delete / truncate left every row in place', (select count(*) from public.task_sweep_send_failure) >= 4);
 do $$ declare u text; begin
   for u in select unnest(array['00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000006']) loop
     perform pg_temp.ok('authenticated ' || right(u, 2) || ': insert refused (42501)', pg_temp.try('authenticated', u,
@@ -84,6 +86,9 @@ select pg_temp.ok('exactly ONE policy, a SELECT for authenticated that calls is_
   (select count(*) = 1 and bool_and(cmd = 'SELECT' and roles = '{authenticated}' and qual like '%is_legal_exec%') from pg_policies where schemaname = 'public' and tablename = 'task_sweep_send_failure'));
 select pg_temp.ok('no policy named authenticated_all and none with a literal true', not exists (select 1 from pg_policies where tablename = 'task_sweep_send_failure' and (policyname = 'authenticated_all' or qual = 'true' or with_check = 'true')));
 select pg_temp.ok('anon holds no privilege of any kind', not has_table_privilege('anon', 'public.task_sweep_send_failure', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'));
+select pg_temp.ok('service_role holds SELECT, INSERT and UPDATE (what the sweep needs)', has_table_privilege('service_role', 'public.task_sweep_send_failure', 'SELECT')
+  and has_table_privilege('service_role', 'public.task_sweep_send_failure', 'INSERT') and has_table_privilege('service_role', 'public.task_sweep_send_failure', 'UPDATE'));
+select pg_temp.ok('service_role holds neither DELETE nor TRUNCATE (even though the default gave it both)', not has_table_privilege('service_role', 'public.task_sweep_send_failure', 'DELETE,TRUNCATE'));
 select pg_temp.ok('authenticated holds SELECT only', has_table_privilege('authenticated', 'public.task_sweep_send_failure', 'SELECT')
   and not has_table_privilege('authenticated', 'public.task_sweep_send_failure', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'));
 rollback;

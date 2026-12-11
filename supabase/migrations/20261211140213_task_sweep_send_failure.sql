@@ -12,8 +12,12 @@
 -- person to stamp once a failure has been looked at; nothing writes it automatically.
 --
 -- WHO CAN READ / WRITE (section 0B).
---   write: service_role only (the sweep runs with the service key). authenticated and anon hold no INSERT / UPDATE / DELETE grant
---          and there is no write policy, so a signed-in login cannot add, change or remove a row.
+--   write: service_role only (the sweep runs with the service key), and only INSERT, UPDATE and SELECT. Supabase gives service_role
+--          EVERY privilege on a new public table by default, so this file revokes DELETE and TRUNCATE from it explicitly: a failure
+--          log that the sweep (or anything holding the service key) could empty would not be a record. authenticated and anon hold
+--          no INSERT / UPDATE / DELETE grant and there is no write policy, so a signed-in login cannot add, change or remove a row.
+--          (Read from live 2026-12-11: the default ACL for tables created by postgres in public is service_role=arwdDxtm. This file
+--          takes away only DELETE and TRUNCATE; REFERENCES, TRIGGER and MAINTAIN stay as the default leaves them. None of those three reads, adds, changes or removes a row.)
 --   read:  public.is_legal_exec() only = an ACTIVE login whose PRIMARY functional role is executive_director or app_manager (the same
 --          two seats as the Lawsuits and Security Policies screens). Chosen because it is the existing predicate for exactly those
 --          seats and the precedent for a non-lawsuit table (20261127170500). It is NOT is_exec(), which means platform role 'admin'.
@@ -27,8 +31,8 @@
 -- function. A function that runs before the table exists logs the insert error into its result and carries on (it never stops the
 -- sweep), but then records nothing.
 --
--- ROLLBACK: supabase/rollbacks/20261211131500_rollback_task_sweep_send_failure.sql
--- Ledger max when this was written: 20261211060758 (read from live 2026-12-11). Re-check immediately before merge (section 0A rule 3).
+-- ROLLBACK: supabase/rollbacks/20261211140213_rollback_task_sweep_send_failure.sql
+-- Ledger max when this was written: 20261211133000 (read from live 2026-12-11; open PR stamps compared: #1460 20261211134800, #1452 20261210151500, #1450 20261209161500, #1449 20261209160059). Re-check immediately before merge (section 0A rule 3).
 
 create table if not exists public.task_sweep_send_failure (
   id                uuid primary key default gen_random_uuid(),
@@ -56,6 +60,9 @@ revoke all on public.task_sweep_send_failure from public;
 revoke all on public.task_sweep_send_failure from authenticated;
 grant select on public.task_sweep_send_failure to authenticated;
 grant select, insert, update on public.task_sweep_send_failure to service_role;
+-- Supabase's default privileges already gave service_role ALL on this new table (a plain GRANT above cannot take any away), so the
+-- two that could destroy the log are revoked by name. Repeatable: revoking a privilege that is not held is a no-op.
+revoke delete, truncate on public.task_sweep_send_failure from service_role;
 
 drop policy if exists task_sweep_send_failure_select on public.task_sweep_send_failure;
 create policy task_sweep_send_failure_select on public.task_sweep_send_failure
@@ -72,8 +79,14 @@ begin
   if has_table_privilege('anon', 'public.task_sweep_send_failure', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      or has_table_privilege('authenticated', 'public.task_sweep_send_failure', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      or not has_table_privilege('authenticated', 'public.task_sweep_send_failure', 'SELECT')
-     or not has_table_privilege('service_role', 'public.task_sweep_send_failure', 'INSERT,UPDATE') then
+     or not has_table_privilege('service_role', 'public.task_sweep_send_failure', 'SELECT')
+     or not has_table_privilege('service_role', 'public.task_sweep_send_failure', 'INSERT')
+     or not has_table_privilege('service_role', 'public.task_sweep_send_failure', 'UPDATE') then
     raise exception 'self-check failed: privileges on task_sweep_send_failure are not as intended';
+  end if;
+  -- has_table_privilege with a list is true if ANY one is held, so this one line fails if service_role can still delete OR truncate
+  if has_table_privilege('service_role', 'public.task_sweep_send_failure', 'DELETE,TRUNCATE') then
+    raise exception 'self-check failed: service_role can still DELETE or TRUNCATE task_sweep_send_failure';
   end if;
   if (select count(*) from pg_policies where schemaname = 'public' and tablename = 'task_sweep_send_failure') <> 1 then
     raise exception 'self-check failed: task_sweep_send_failure must have exactly one policy (the executive SELECT)';
