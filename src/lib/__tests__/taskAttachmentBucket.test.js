@@ -1,6 +1,7 @@
-// Task attachments live in the PRIVATE bucket task-attachments (migration 20261211134800). Pins: the bucket mapping, the staging folder, the
-// fallback when the bucket does not exist yet (deploy order), signing of NEW files while OLD public links stay plain links, the four call sites
-// in Tasks.jsx, and that staff documents still use care-home-files.
+// Task attachments live in the PRIVATE bucket task-attachments (migration 20261211150000). Pins: the bucket mapping, ONE folder rule
+// ({task id}/..., no staging folder), create-the-task-first for the create dialog, the fallback when the bucket does not exist yet (deploy
+// order), signing of NEW files while OLD public links stay plain links, the call sites in Tasks.jsx, the migration's text, and that staff
+// documents and correction copies still use care-home-files.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 
@@ -21,7 +22,8 @@ vi.mock("@/lib/supabaseClient", () => ({
 }));
 
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
-import { uploadTaskAttachment, newStagingFolder, isBucketMissingError, TASK_ATTACHMENT_BUCKET } from "@/lib/taskAttachmentUpload";
+import * as taskUpload from "@/lib/taskAttachmentUpload";
+import { uploadTaskAttachment, attachFilesToCreatedTask, isBucketMissingError, TASK_ATTACHMENT_BUCKET } from "@/lib/taskAttachmentUpload";
 import { SIGN_ON_READ_BUCKETS, needsSigning, resolveStorageUrl, clearSignedUrlCache } from "@/lib/storageUrls";
 
 const file = { name: "shot 1.png", type: "image/png", size: 10 };
@@ -58,16 +60,66 @@ describe("bucket mapping", () => {
   });
 });
 
-describe("staging folder (a file uploaded before its task exists)", () => {
-  it("is {real login id}/{uuid}", async () => {
-    getSession.mockResolvedValue({ data: { session: { user: { id: "u-123" } } } });
-    const f = await newStagingFolder();
-    expect(f).toMatch(/^u-123\/[0-9a-f-]{36}$/);
-    expect(await newStagingFolder()).not.toBe(f);
+describe("one folder rule: {task id}/{file}, nothing else", () => {
+  it("there is no staging folder helper any more, and no code that builds a {login id}/{uuid} path", () => {
+    expect(taskUpload.newStagingFolder).toBeUndefined();
+    expect(read("src/lib/taskAttachmentUpload.js")).not.toMatch(/getSession|auth\.getUser|randomUUID/);
   });
-  it("refuses when signed out, instead of uploading into a folder the database would refuse", async () => {
-    getSession.mockResolvedValue({ data: { session: null } });
-    await expect(newStagingFolder()).rejects.toThrow(/signed out/i);
+  it("the path the app writes always satisfies the database's path shape (two levels, plain file name): the recovery listing in uploadFileToSupabase can find it", async () => {
+    for (const name of ["shot 1.png", "../../x.png", "a/b.png", ".hidden", "Résumé (final).pdf"]) {
+      upload.mockClear();
+      await uploadTaskAttachment({ ...file, name }, { folder: TASK_ID });
+      expect(upload.mock.calls[0][1]).toMatch(new RegExp(`^${TASK_ID}/[a-z0-9][a-z0-9._-]*$`, "i"));
+      expect(upload.mock.calls[0][1].split("/").length).toBe(2);
+    }
+  });
+});
+
+describe("create-task dialog: the task is created FIRST, then its files go into its own folder", () => {
+  const entryOf = (name) => ({ name, url: `https://x/storage/v1/object/public/task-attachments/${TASK_ID}/${name}`, uploaded_at: "t", uploaded_by: "me@x" });
+  it("uploads into {task id}/ and writes ALL entries in one update", async () => {
+    const up = vi.fn(async (f, { folder }) => ({ success: true, filename: f.name, file_url: `https://x/storage/v1/object/public/task-attachments/${folder}/${f.name}` }));
+    const update = vi.fn(async () => ({}));
+    const r = await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [{ name: "a.png" }, { name: "b.png" }], uploadedBy: "me@x", nowIso: "t", update, upload: up });
+    expect(up.mock.calls.map((c) => c[1].folder)).toEqual([TASK_ID, TASK_ID]);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0]).toBe(TASK_ID);
+    expect(update.mock.calls[0][1].attachments.map((a) => a.name)).toEqual(["a.png", "b.png"]);
+    expect(r.failed).toEqual([]);
+    expect(r.attachments[0]).toEqual(entryOf("a.png"));
+  });
+  it("one upload fails: the others are still saved on the task and the failed one is NAMED (never thrown, so the task is not filed twice)", async () => {
+    const up = vi.fn(async (f) => (f.name === "bad.png" ? { success: false, error: "too big" } : { success: true, filename: f.name, file_url: `https://x/${f.name}` }));
+    const update = vi.fn(async () => ({}));
+    const r = await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [{ name: "ok.png" }, { name: "bad.png" }], nowIso: "t", update, upload: up });
+    expect(r.attachments.map((a) => a.name)).toEqual(["ok.png"]);
+    expect(r.failed).toEqual([{ name: "bad.png", error: "too big" }]);
+    expect(update.mock.calls[0][1].attachments.map((a) => a.name)).toEqual(["ok.png"]);
+  });
+  it("an upload that THROWS is reported, not thrown", async () => {
+    const up = vi.fn(async () => { throw new Error("network"); });
+    const update = vi.fn();
+    const r = await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [{ name: "a.png" }], nowIso: "t", update, upload: up });
+    expect(r).toEqual({ attachments: [], failed: [{ name: "a.png", error: "network" }] });
+    expect(update).not.toHaveBeenCalled();
+  });
+  it("every upload fails: the task is not updated at all", async () => {
+    const up = vi.fn(async () => ({ success: false, error: "nope" }));
+    const update = vi.fn();
+    const r = await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [{ name: "a.png" }, { name: "b.png" }], nowIso: "t", update, upload: up });
+    expect(r.failed.length).toBe(2); expect(update).not.toHaveBeenCalled();
+  });
+  it("the update fails after the bytes are uploaded: every file is reported as NOT attached (the list on the task is the truth)", async () => {
+    const up = vi.fn(async (f) => ({ success: true, filename: f.name, file_url: `https://x/${f.name}` }));
+    const update = vi.fn(async () => { throw new Error("rls"); });
+    const r = await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [{ name: "a.png" }], nowIso: "t", update, upload: up });
+    expect(r.attachments).toEqual([]);
+    expect(r.failed).toEqual([{ name: "a.png", error: "rls" }]);
+  });
+  it("no files: nothing uploaded, nothing updated", async () => {
+    const update = vi.fn(); const up = vi.fn();
+    expect(await attachFilesToCreatedTask({ task: { id: TASK_ID }, files: [], nowIso: "t", update, upload: up })).toEqual({ attachments: [], failed: [] });
+    expect(update).not.toHaveBeenCalled(); expect(up).not.toHaveBeenCalled();
   });
 });
 
@@ -122,18 +174,24 @@ describe("opening attachments: OLD and NEW", () => {
 
 describe("Tasks.jsx wiring (source pins)", () => {
   const tasks = read("src/pages/Tasks.jsx");
-  it("no task attachment path uploads as a staff document any more", () => {
-    expect(tasks).not.toMatch(/uploadStaffDocument/);
-    expect(tasks).not.toMatch(/uploadFileToSupabase/);
-  });
-  it("all four entry points go through uploadTaskAttachment", () => {
-    expect(tasks.match(/uploadTaskAttachment\(/g).length).toBe(4);
+  it("the three task Attach entry points go through uploadTaskAttachment / attachFilesToCreatedTask", () => {
+    expect(tasks.match(/uploadTaskAttachment\(/g).length).toBe(2);
     expect(tasks).toMatch(/uploadTaskAttachment\(file, \{ folder: task\.id \}\)/);   // card / detail Attach
     expect(tasks).toMatch(/uploadTaskAttachment\(file, \{ folder: taskId \}\)/);     // composer + paste-a-screenshot
-    expect(tasks).toMatch(/const folder = await newStagingFolder\(\)/);              // create-task dialog
-    expect(tasks).toMatch(/const stagingFolder = await newStagingFolder\(\)/);       // copy for correction
+    expect(tasks).toMatch(/await attachFilesToCreatedTask\(\{/);                      // create-task dialog
   });
-  it("copy-for-correction signs a new attachment before fetching it", () => {
+  it("create-task dialog: the files are uploaded AFTER Task.create, never before, and are never sent in the insert", () => {
+    const iCreate = tasks.indexOf("const created = await base44.entities.Task.create({");
+    const iAttach = tasks.indexOf("await attachFilesToCreatedTask({");
+    expect(iCreate).toBeGreaterThan(0);
+    expect(iAttach).toBeGreaterThan(iCreate);
+    const insertBlock = tasks.slice(iCreate, iAttach);
+    expect(insertBlock).not.toMatch(/attachments/);
+    expect(tasks).not.toMatch(/newStagingFolder/);
+  });
+  it("copy-for-correction STAYS in care-home-files (the live RPC error_correction_attachments only accepts that URL shape) and signs a new report attachment before reading it", () => {
+    expect(tasks).toMatch(/upload: \(file, params\) => uploadFileToSupabase\(file, "uploadStaffDocument", params\)/);
+    expect(tasks).toMatch(/newFolderId: \(\) => crypto\.randomUUID\(\)/);
     expect(tasks).toMatch(/fetch\(await resolveStorageUrl\(url\)\)/);
   });
   it("both places that SHOW a task attachment use TaskAttachmentLink (no raw href={f.url})", () => {
@@ -146,7 +204,8 @@ describe("Tasks.jsx wiring (source pins)", () => {
 });
 
 describe("migration text pins", () => {
-  const mig = read("supabase/migrations/20261211134800_task_attachments_bucket.sql");
+  const mig = read("supabase/migrations/20261211150000_task_attachments_bucket.sql");
+  const code = mig.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");   // SQL without the comment lines
   it("the bucket is private with today's (no) limits", () => {
     expect(mig).toMatch(/values \('task-attachments', 'task-attachments', false, null, null\)/);
   });
@@ -157,11 +216,22 @@ describe("migration text pins", () => {
     expect(mig).not.toMatch(/for (update|delete|all)\b/);
   });
   it("the visibility helpers are SECURITY INVOKER (task row security decides) and never definer", () => {
-    for (const fn of ["task_attachment_task_visible", "task_attachment_referenced_visible", "task_attachment_can_add", "task_attachment_can_read"]) {
+    for (const fn of ["task_attachment_task_visible", "task_attachment_can_add", "task_attachment_can_read"]) {
       const body = mig.slice(mig.indexOf(`function public.${fn}(`)).split("$$;")[0];
       expect(body).toMatch(/security invoker/);
       expect(body).not.toMatch(/security definer/);
     }
+  });
+  it("NOTHING in a task or comment attachment list can grant access: no helper reads task.attachments / task_comment, no staging-folder rule", () => {
+    expect(code).not.toMatch(/task_comment/);
+    expect(code).not.toMatch(/\battachments\b\s*(->|\))/);              // no jsonb read of an attachments column
+    expect(code).not.toMatch(/jsonb_array_elements|\burl\b/);
+    expect(code).not.toMatch(/referenced_visible/);
+    expect(code).not.toMatch(/auth\.uid\(\)::text/);                     // no "first folder = my own login id" rule
+  });
+  it("the write path shape is exactly {uuid}/{plain file}", () => {
+    expect(code).toMatch(/\^\[0-9a-f\]\{8\}-\[0-9a-f\]\{4\}-\[0-9a-f\]\{4\}-\[0-9a-f\]\{4\}-\[0-9a-f\]\{12\}\/\[a-z0-9\]\[a-z0-9\._-\]\*\$/);
+    expect(code).toMatch(/task_attachment_path_ok\(p_name\)\s+and public\.task_attachment_task_visible\(p_name\)/);
   });
   it("the lock keeps care-home-files / discharge-paperwork closed and only adds the new bucket", () => {
     expect(mig).toMatch(/when p_bucket = 'care-home-files' then false/);
@@ -173,7 +243,14 @@ describe("migration text pins", () => {
     const hits = mig.split("\n").filter((l) => l.includes("care-home-files") && !l.trim().startsWith("--"));
     expect(hits.length).toBe(1);
   });
-  it("the stamp is later than the live ledger max (20261211130500) and every open PR stamp seen (20261211131500)", () => {
-    expect("20261211134800" > "20261211131500").toBe(true);
+  it("the old stamp is gone everywhere and the new one sorts after the live ledger max (20261211140500) and the newest open PR stamp seen (20261211143000)", () => {
+    expect("20261211150000" > "20261211143000").toBe(true);
+    for (const f of ["src/lib/supabaseStorageClient.js", "src/lib/storageUrls.js", "src/lib/taskAttachmentUpload.js", "supabase/tests/task_attachments_bucket/run_proof.sh",
+      "supabase/rollbacks/20261211150000_rollback_task_attachments_bucket.sql", "src/lib/__tests__/taskAttachmentBucket.test.js"]) {
+      expect(read(f)).not.toContain(["2026121113", "4800"].join(""));   // the first stamp, built in two pieces so this file does not contain it
+    }
+  });
+  it("the rollback tells the operator to roll the CODE back first", () => {
+    expect(read("supabase/rollbacks/20261211150000_rollback_task_attachments_bucket.sql")).toMatch(/ROLL THE CODE BACK FIRST/);
   });
 });

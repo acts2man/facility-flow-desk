@@ -56,7 +56,8 @@ import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
-import { uploadTaskAttachment, newStagingFolder } from "@/lib/taskAttachmentUpload";
+import { uploadTaskAttachment, attachFilesToCreatedTask } from "@/lib/taskAttachmentUpload";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { resolveStorageUrl } from "@/lib/storageUrls";
 import {
   createTaskAlert,
@@ -222,7 +223,6 @@ import {
   errorTypeLabel,
   canEditErrorType,
   errorTypeEditPatch,
-  taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
@@ -808,22 +808,11 @@ export default function Tasks() {
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Any task (not approval requests): photos, video, files / files picked on the form. They
-      // are uploaded BEFORE the insert (there is no task id yet, so they go in
-      // a fresh folder of the same bucket) and land on the row in the same
-      // write, in the same { name, url, uploaded_at, uploaded_by } shape the
-      // card "Attach" button uses. A failed upload stops the save, so a report
-      // is never filed silently missing a file its author attached.
+      // Files picked on the form (photos, video, files). They are uploaded AFTER the task is created, into the task's own folder
+      // (task-attachments/{task id}/...): the storage rule only lets a login write or read under a task she can see, and there is no
+      // staging folder. Today only an Error Found report keeps them on the row (unchanged from before this change). See the block
+      // right after the insert for what happens when an upload fails.
       const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
-      const attachments = [];
-      if (attachmentFiles.length > 0) {
-        const folder = await newStagingFolder(); // "{real login id}/{uuid}": the task does not exist yet
-        for (const file of attachmentFiles) {
-          const res = await uploadTaskAttachment(file, { folder });
-          if (!res.success) throw new Error(`Upload failed for ${file.name}: ${res.error || "unknown error"}`);
-          attachments.push(taskAttachmentEntry(res, { uploadedBy: user?.email, nowIso: new Date().toISOString() }));
-        }
-      }
 
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
@@ -872,10 +861,24 @@ export default function Tasks() {
                 // Optional category. The review outcome is never set at
                 // creation — NULL reads as "needs review".
                 ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
-                ...(attachments.length > 0 ? { attachments } : {}),
               }
             : { task_type: isMaintenance ? TASK_TYPE_MAINTENANCE : TASK_TYPE_TASK }),
       });
+
+      // The task exists now, so its files can go into its own folder. A failure here must NOT read as "the report was not filed" (a retry
+      // would file it twice): the report stays, the files that did upload are saved on it, and the failed ones are named to the person.
+      let attachmentFailures = [];
+      if (isError && attachmentFiles.length > 0) {
+        const saved = await attachFilesToCreatedTask({
+          task: created,
+          files: attachmentFiles,
+          uploadedBy: user?.email,
+          nowIso: new Date().toISOString(),
+          update: (id, patch) => base44.entities.Task.update(id, patch),
+        });
+        attachmentFailures = saved.failed;
+        if (saved.attachments.length > 0) created.attachments = saved.attachments;
+      }
 
       if (isError) {
         // Who to alert — every holder of the Operations role token, resolved
@@ -929,7 +932,7 @@ export default function Tasks() {
             detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
           });
         }
-        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason };
+        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason, attachmentFailures };
       }
 
       if (isApproval) {
@@ -1039,6 +1042,13 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
+        if (res.attachmentFailures?.length) {
+          toast({
+            title: "Report filed, but not every file was attached",
+            description: `Could not attach: ${res.attachmentFailures.map((f) => f.name).join(", ")}. Open the report and use Attach to add ${res.attachmentFailures.length === 1 ? "it" : "them"} again.`,
+            variant: "destructive",
+          });
+        }
       } else if (res?.isMaintenance) {
         toast({
           title: "Maintenance task created",
@@ -1652,7 +1662,8 @@ export default function Tasks() {
       if (!mayCloseErrors) throw new Error("Only Operations can confirm a possible correction.");
       // Copy ticked files to a NEW folder under neutral names BEFORE the call;
       // only the copies are passed (never the report's own URLs, never uploaded_by).
-      const stagingFolder = await newStagingFolder();
+      // The copies stay where the live RPC error_correction_attachments() requires them: care-home-files/<uuid>/<n>-attachment-<n>.<ext>
+      // (it rejects any other URL). Operations does this, never an overseer, so the overseer storage lock does not apply.
       const copies = await copyAttachmentsForCorrection({
         selected,
         fetchBlob: async (url) => {
@@ -1661,8 +1672,8 @@ export default function Tasks() {
           if (!r.ok) throw new Error("An attachment could not be read.");
           return r.blob();
         },
-        upload: (file, params) => uploadTaskAttachment(file, { folder: params.primary_entity_id }),
-        newFolderId: () => stagingFolder,
+        upload: (file, params) => uploadFileToSupabase(file, "uploadStaffDocument", params),
+        newFolderId: () => crypto.randomUUID(),
       });
       const res = await confirmCorrection(supabase, {
         reportId: report.id, title, description, doneWhen, fixerId, dueDate, priority, attachments: copies,

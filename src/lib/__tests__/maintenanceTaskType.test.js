@@ -53,12 +53,12 @@ describe("maintenance_request_owner migration", () => {
 describe("create path in Tasks.jsx", () => {
   it("asks the database for the Primary before uploading or writing anything", () => {
     const iAsk = page.indexOf("getMaintenanceRequestOwner()");
-    const iUpload = page.indexOf("uploadTaskAttachment(file, { folder })"); // the create-task dialog's upload (task attachments have their own bucket now)
+    const iUpload = page.indexOf("await attachFilesToCreatedTask({"); // the create-task dialog's upload: files go into the task's own folder AFTER the task exists
     const iCreate = page.indexOf("base44.entities.Task.create({");
     expect(iAsk).toBeGreaterThan(0);
     expect(iUpload).toBeGreaterThan(0); // fail loudly if the upload call is renamed again, rather than comparing against -1
-    expect(iAsk).toBeLessThan(iUpload);
     expect(iAsk).toBeLessThan(iCreate);
+    expect(iCreate).toBeLessThan(iUpload);
     expect(page).toMatch(/if \(!maintenanceOwnerId\) throw new Error\(MAINTENANCE_NO_OWNER_MESSAGE\)/);
   });
   it("assigns to the database's answer, never to form.assigned_to, and stamps the type", () => {

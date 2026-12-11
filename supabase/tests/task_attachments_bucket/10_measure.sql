@@ -25,3 +25,10 @@ begin
     insert into public.snap values (ph, 'fn', b || ':can_read', public.overseer_can_read_object(b, 'a/b.pdf')::text);
   end loop;
 end $m$;
+
+-- fingerprints of the two lock-function bodies. norm_md5 = the body with the ONE task-attachments line taken out, so the migration's body
+-- can be compared with the body that was there before it (the "only one new line" claim).
+create table if not exists public.bodies (phase text, fn text, md5 text, norm_md5 text);
+insert into public.bodies
+select :'phase', proname, md5(prosrc), md5(regexp_replace(prosrc, E'\n[^\n]*when p_bucket = \'task-attachments\'[^\n]*', '', 'g'))
+  from pg_proc where pronamespace = 'public'::regnamespace and proname in ('overseer_can_read_object', 'overseer_can_add_object');

@@ -131,11 +131,24 @@ begin
             when others then return 'err:' || sqlstate;
   end;
 end $$;
+-- attack(): run one statement as the CURRENT role (the "trick"), then count rows with a second statement, then ALWAYS undo both.
+-- Returns the count as text, or 'err:<sqlstate>' when the trick itself was refused. The proof asserts the count is exactly '0', so a trick
+-- that is refused outright (the attack never happened) reads as a failed check, not a pass.
+create function public.attack(p_trick text, p_count text) returns text language plpgsql as $$
+declare n bigint;
+begin
+  begin
+    execute p_trick; execute p_count into n;
+    raise exception 'undo:%', n using errcode = 'P0001';
+  exception when sqlstate 'P0001' then return substring(sqlerrm from 6);
+            when others then return 'err:' || sqlstate;
+  end;
+end $$;
 create function public.cnt(p_sql text) returns text language plpgsql as $$
 declare n bigint;
 begin execute p_sql into n; return n::text; exception when others then return 'err:' || sqlstate; end $$;
 create function public.as_seat(p_uid text, p_role text) returns void language plpgsql as $$
 begin perform set_config('test.uid', coalesce(p_uid, ''), true); execute format('set local role %I', p_role); end $$;
-grant execute on function public.probe(text), public.cnt(text), public.as_seat(text, text) to authenticated, service_role, anon;
+grant execute on function public.probe(text), public.cnt(text), public.attack(text, text), public.as_seat(text, text) to authenticated, service_role, anon;
 create table public.snap (phase text, seat text, probe text, result text);
 grant insert, select on public.snap to authenticated, service_role, anon;

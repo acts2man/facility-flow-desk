@@ -4,7 +4,7 @@
 # Loads the REAL can_see_task migration, the REAL overseer_lock_applies and the REAL overseer storage-lock migration; only the surrounding
 # tables / the storage schema are modelled (supabase/tests/task_attachments_bucket/00_fixture.sql).
 # Part 1: the real migration: 4 overseer / non-overseer groups of checks, the unchanged-old-buckets comparison, the rollback.
-# Part 2: NEGATIVE CONTROLS: four deliberately wrong migrations; the same proof must report at least one FAIL for each.
+# Part 2: NEGATIVE CONTROLS: twelve deliberately wrong migrations; the same proof must report at least one FAIL for each.
 set -euo pipefail
 if [ -z "${T:-}" ]; then
   REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
@@ -12,8 +12,8 @@ if [ -z "${T:-}" ]; then
     id pgtest >/dev/null 2>&1 || useradd -m pgtest
     COPY="$(mktemp -d)"; mkdir -p "$COPY/t"
     cp "$REPO"/supabase/tests/task_attachments_bucket/*.sql "$COPY/t/"
-    cp "$REPO"/supabase/migrations/20261211134800_task_attachments_bucket.sql "$COPY/mig.sql"
-    cp "$REPO"/supabase/rollbacks/20261211134800_rollback_task_attachments_bucket.sql "$COPY/rb.sql"
+    cp "$REPO"/supabase/migrations/20261211150000_task_attachments_bucket.sql "$COPY/mig.sql"
+    cp "$REPO"/supabase/rollbacks/20261211150000_rollback_task_attachments_bucket.sql "$COPY/rb.sql"
     cp "$REPO"/supabase/migrations/20260910103507_task_visibility_rls.sql "$COPY/task.sql"
     cp "$REPO"/supabase/migrations/20261203155500_overseer_lock_fail_closed.sql "$COPY/lock.sql"
     cp "$REPO"/supabase/migrations/20261203120100_overseer_portal_storage_locks.sql "$COPY/storage.sql"
@@ -72,12 +72,40 @@ f = fn('task_attachment_task_visible'); muts['any_uuid_is_a_task'] = src.replace
 f = fn('task_attachment_task_visible'); muts['definer_bypasses_task_rls'] = src.replace(f, f.replace('security invoker', 'security definer'))
 # 4. the lock hands care-home-files to the permissive policy as well (the thing that must never happen)
 f = fn('overseer_can_add_object'); muts['lock_opens_care_home_files'] = src.replace(f, f.replace("else false end", "when p_bucket = 'care-home-files' then true\n    else false end"))
+# 5. THE REPORTED HOLE: a read is also granted when any task / comment the caller can see carries a URL ending in the path (no creator, no host check)
+ref = """create or replace function public.task_attachment_referenced_visible(p_name text) returns boolean
+language sql stable security invoker set search_path = public as $$
+  select coalesce(p_name, '') <> '' and (
+    exists (select 1 from public.task t where jsonb_typeof(t.attachments) = 'array' and exists (select 1 from jsonb_array_elements(t.attachments) a
+            where right(split_part(coalesce(a ->> 'url', ''), '?', 1), length('/task-attachments/' || p_name)) = '/task-attachments/' || p_name))
+    or exists (select 1 from public.task_comment c where jsonb_typeof(c.attachments) = 'array' and exists (select 1 from jsonb_array_elements(c.attachments) a
+            where right(split_part(coalesce(a ->> 'url', ''), '?', 1), length('/task-attachments/' || p_name)) = '/task-attachments/' || p_name)))
+$$;
+"""
+f = fn('task_attachment_can_read')
+g = f.replace("and public.task_attachment_task_visible(p_name)", "and (public.task_attachment_task_visible(p_name) or public.task_attachment_referenced_visible(p_name))")
+assert g != f
+muts['reference_grants_read'] = src.replace(f, ref + g)
+# 6. a read through a COMMENT only (the part of the reference rule that cannot be bound to an unforgeable author)
+muts['comment_reference_grants_read'] = src.replace(f, ref.replace("exists (select 1 from public.task t where jsonb_typeof(t.attachments) = 'array' and exists (select 1 from jsonb_array_elements(t.attachments) a\n            where right(split_part(coalesce(a ->> 'url', ''), '?', 1), length('/task-attachments/' || p_name)) = '/task-attachments/' || p_name))\n    or ", "") + g)
+# 7. own-folder rule is back for reads
+muts['own_folder_readable'] = src.replace(f, f.replace("and public.task_attachment_task_visible(p_name)", "and (public.task_attachment_task_visible(p_name) or split_part(coalesce(p_name, ''), '/', 1) = auth.uid()::text)"))
+# 8. own-folder rule is back for inserts
+f = fn('task_attachment_can_add'); muts['own_folder_writable'] = src.replace(f, f.replace("and public.task_attachment_task_visible(p_name)", "and (public.task_attachment_task_visible(p_name) or split_part(p_name, '/', 1) = auth.uid()::text)"))
+# 9. the exact path shape is not checked
+f = fn('task_attachment_path_ok'); muts['path_shape_not_checked'] = src.replace(f, re.sub(r'select coalesce.*?\n\$\$', 'select true\n$$', f, flags=re.S))
+# 10. a read needs no visible task at all (any signed-in login)
+f = fn('task_attachment_can_read'); muts['read_needs_no_visible_task'] = src.replace(f, re.sub(r'and public\.task_attachment_task_visible\(p_name\)', '', f))
+# 11. the lock grew a SECOND changed line (resident-documents is opened): the "one line only" claim must break
+f = fn('overseer_can_read_object'); muts['lock_second_line_changed'] = src.replace(f, f.replace("when p_bucket = 'discharge-paperwork' then false", "when p_bucket = 'discharge-paperwork' then true"))
+# 12. the INSERT policy forgets the bucket test (applies to every bucket) -> care-home-files opens for an overseer
+muts['insert_policy_any_bucket'] = src.replace("with check (bucket_id = 'task-attachments' and public.task_attachment_can_add(name));", "with check (public.task_attachment_can_add(name));")
 for k, v in muts.items():
     assert v != src, k
     open('%s/%s.sql' % (out, k), 'w').write(v)
 PY
 BAD=0
-for m in can_add_always_true any_uuid_is_a_task definer_bypasses_task_rls lock_opens_care_home_files; do
+for m in can_add_always_true any_uuid_is_a_task definer_bypasses_task_rls lock_opens_care_home_files reference_grants_read comment_reference_grants_read own_folder_readable own_folder_writable path_shape_not_checked read_needs_no_visible_task lock_second_line_changed insert_policy_any_bucket; do
   SHOW=0 run_proof "$NEG/$m.sql" "negative: $m"
   if [ "$FAIL" = "0" ]; then echo "NEGATIVE CONTROL DID NOT FAIL: $m"; BAD=1; fi
 done
