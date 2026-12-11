@@ -37,7 +37,7 @@
 -- DEPLOY ORDER: apply this migration BEFORE (or together with) the code. With the code live and this migration missing the new bucket does
 --   not exist: the code then falls back to care-home-files for everyone (status quo) and an overseer still gets the old refusal.
 -- ROLLBACK: supabase/rollbacks/20261211134800_rollback_task_attachments_bucket.sql
--- PROOF:    bash scripts/verify-task-attachments-bucket-sql.sh (throwaway Postgres)
+-- PROOF:    bash supabase/tests/task_attachments_bucket/run_proof.sh (throwaway Postgres)
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('task-attachments', 'task-attachments', false, null, null)

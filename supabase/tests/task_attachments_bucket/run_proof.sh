@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Prove the task-attachments bucket migration (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches the live database.
-#   bash scripts/verify-task-attachments-bucket-sql.sh   (PostgreSQL refuses to run as root; as root this script re-runs itself as a normal user)
+#   bash supabase/tests/task_attachments_bucket/run_proof.sh   (PostgreSQL refuses to run as root; as root this script re-runs itself as a normal user)
 # Loads the REAL can_see_task migration, the REAL overseer_lock_applies and the REAL overseer storage-lock migration; only the surrounding
 # tables / the storage schema are modelled (supabase/tests/task_attachments_bucket/00_fixture.sql).
 # Part 1: the real migration: 4 overseer / non-overseer groups of checks, the unchanged-old-buckets comparison, the rollback.
 # Part 2: NEGATIVE CONTROLS: four deliberately wrong migrations; the same proof must report at least one FAIL for each.
 set -euo pipefail
 if [ -z "${T:-}" ]; then
-  REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
+  REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
   if [ "$(id -u)" = "0" ]; then
     id pgtest >/dev/null 2>&1 || useradd -m pgtest
     COPY="$(mktemp -d)"; mkdir -p "$COPY/t"
