@@ -1,5 +1,6 @@
 // The photo rule on the client: the SAME matrix the database proof runs (supabase/tests/walkthrough_photo_rule).
-//   'required'            unchanged: a photo is needed on every answer (the screen has always asked on N/A too).
+//   'required'            a photo is needed on every answer EXCEPT N/A (owner decision 2026-12-11: N/A with no photo is allowed; before
+//                         that decision this screen blocked N/A while the server did not - see walkthroughPhotoServerParity.test.js).
 //   'required_if_problem' a photo is needed ONLY while the answer is Needs attention or Not met.
 //   'optional'            never blocks.
 // Also pinned here: the camera button's label, that a problem answer turned to Met lifts the requirement and keeps the
@@ -19,10 +20,11 @@ const item = (req, extra = {}) => ({ id: "i1", photo_requirement: req, ...extra 
 const ans = (status, photos = []) => ({ status, photo_paths: photos });
 
 // What each setting does, per status, with and without a photo. `true` = blocked.
-// 'required' is the column the current function already produces; it must not move.
+// 'required' is the column the server function already produces: every answer but N/A. (CHANGED 2026-12-11: na was `true` here,
+// the one screen/server disagreement; the three problem answers and Met still block.)
 const MATRIX = {
   [PHOTO_OPTIONAL]:            { met: false, needs_attention: false, not_met: false, na: false },
-  [PHOTO_REQUIRED]:            { met: true,  needs_attention: true,  not_met: true,  na: true  },
+  [PHOTO_REQUIRED]:            { met: true,  needs_attention: true,  not_met: true,  na: false },
   [PHOTO_REQUIRED_IF_PROBLEM]: { met: false, needs_attention: true,  not_met: true,  na: false },
 };
 
@@ -93,7 +95,8 @@ describe("changing the answer away from a problem lifts the requirement and keep
 describe("the camera button's label", () => {
   it('reads "(required)" only when a photo is needed for the answer on screen', () => {
     expect(photoButtonLabel(item(PHOTO_REQUIRED), {})).toBe("Take photo (required)");
-    expect(photoButtonLabel(item(PHOTO_REQUIRED), ans("na"))).toBe("Take photo (required)");
+    expect(photoButtonLabel(item(PHOTO_REQUIRED), ans("met"))).toBe("Take photo (required)");
+    expect(photoButtonLabel(item(PHOTO_REQUIRED), ans("na"))).toBe("Take photo (optional)"); // CHANGED 2026-12-11: was "(required)"
     expect(photoButtonLabel(item(PHOTO_REQUIRED_IF_PROBLEM), {})).toBe("Take photo (optional)");
     expect(photoButtonLabel(item(PHOTO_REQUIRED_IF_PROBLEM), ans("met"))).toBe("Take photo (optional)");
     expect(photoButtonLabel(item(PHOTO_REQUIRED_IF_PROBLEM), ans("na"))).toBe("Take photo (optional)");

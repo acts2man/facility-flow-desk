@@ -36,7 +36,7 @@ describe("the camera button label", () => {
     ["optional", { status: "not_met" }, "Take photo (optional)"],
     ["required", {}, "Take photo (required)"],
     ["required", { status: "met" }, "Take photo (required)"],
-    ["required", { status: "na" }, "Take photo (required)"],
+    ["required", { status: "na" }, "Take photo (optional)"], // CHANGED 2026-12-11: was "(required)"; N/A with no photo is allowed, as on the server
     ["required_if_problem", {}, "Take photo (optional)"],
     ["required_if_problem", { status: "met" }, "Take photo (optional)"],
     ["required_if_problem", { status: "na" }, "Take photo (optional)"],
