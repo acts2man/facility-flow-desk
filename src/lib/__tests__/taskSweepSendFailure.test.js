@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 //
 // Every behaviour test runs in TWO modes where possible:
 //   "in-memory table"  - the failure table is a JavaScript array that enforces the same column rules as the migration.
-//   "real Postgres"    - only when scripts/verify-task-sweep-send-failure-sql.sh has started a throwaway cluster
+//   "real Postgres"    - only when supabase/tests/task_sweep_send_failure/run_local_proof.sh has started a throwaway cluster
 //                        (SWEEP_PG_SOCKET / SWEEP_PG_PORT are set): each log insert is a real INSERT, as role service_role, into the
 //                        real table built by the committed migration, so its CHECKs, NOT NULLs, foreign key and grants really apply.
 const ROOT = path.resolve(__dirname, '../../..');
@@ -360,7 +360,7 @@ describe('what the sweep writes matches the migration', () => {
   });
 });
 
-describe('the table is locked the way the migration says (static; the role-by-role proof is scripts/verify-task-sweep-send-failure-sql.sh)', () => {
+describe('the table is locked the way the migration says (static; the role-by-role proof is supabase/tests/task_sweep_send_failure/run_local_proof.sh)', () => {
   const code = MIGRATION.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
   it('row security on; anon and PUBLIC revoked; only SELECT for authenticated; writes for service_role', () => {
     expect(code).toMatch(/alter table public\.task_sweep_send_failure enable row level security;/);

@@ -2,14 +2,14 @@
 # Prove task_sweep_send_failure on a throwaway PostgreSQL cluster: the migration (twice), a role-by-role check battery, the REAL
 # task-reminder-sweep code writing into the REAL table (vitest "real Postgres" mode), a read-back by seat, and the rollback.
 # Nothing touches the live database.
-#   ./scripts/verify-task-sweep-send-failure-sql.sh
+#   bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
 # PostgreSQL refuses to run as root. As root (a container), the database SERVER is started as the "postgres" OS user and everything
 # else (psql, vitest) runs as you; as a normal user everything runs as you.
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
 export PATH
-REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
-T="$REPO/supabase/tests/task_sweep_send_failure"
+T="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+REPO="${REPO:-$(cd "$T/../../.." && pwd)}"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55543}"
 AS=""
 if [ "$(id -u)" = "0" ]; then AS="runuser -u postgres -- env PATH=$PATH"; chown postgres "$WORK"; fi

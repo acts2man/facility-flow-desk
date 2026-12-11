@@ -1,5 +1,5 @@
 task_sweep_send_failure — LOCAL proof, throwaway PostgreSQL 16.15 cluster. NOT run on the live database.
-Run: 2026-12-11T13:15:52Z   Command: bash scripts/verify-task-sweep-send-failure-sql.sh
+Run: 2026-12-11T13:15:52Z   Command: bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
 Fixture models: the API roles, auth.uid(), user_profile, functional_assignment, the LIVE body of is_legal_exec() (read 2026-12-11), a stub public.task(id). It is NOT the live schema.
 -----
 PASS: migration applies on a fresh database
