@@ -1,5 +1,5 @@
 task_sweep_send_failure — LOCAL proof, throwaway PostgreSQL 16.15 cluster. NOT run on the live database.
-Run: 2026-12-11T13:15:52Z   Command: bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
+Run: 2026-12-11T13:17:27Z   Command: bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
 Fixture models: the API roles, auth.uid(), user_profile, functional_assignment, the LIVE body of is_legal_exec() (read 2026-12-11), a stub public.task(id). It is NOT the live schema.
 -----
 PASS: migration applies on a fresh database
@@ -54,11 +54,11 @@ PASS: anon holds no privilege of any kind
 PASS: authenticated holds SELECT only
 PASS: table is empty again after this file
  RUN  v2.1.9 /home/user/facility-flow-desk
- ✓ src/lib/__tests__/taskSweepSendFailure.test.js (37 tests) 1671ms
+ ✓ src/lib/__tests__/taskSweepSendFailure.test.js (37 tests) 2032ms
  Test Files  1 passed (1)
       Tests  37 passed (37)
-   Start at  13:15:56
-   Duration  2.10s (transform 708ms, setup 0ms, collect 61ms, tests 1.67s, environment 0ms, prepare 44ms)
+   Start at  13:17:31
+   Duration  2.45s (transform 765ms, setup 0ms, collect 54ms, tests 2.03s, environment 0ms, prepare 46ms)
 vitest (both modes):       Tests  37 passed (37)
 PASS: rows written by the real sweep are present (>= 2)
 PASS: an executive seat reads exactly what the sweep wrote
