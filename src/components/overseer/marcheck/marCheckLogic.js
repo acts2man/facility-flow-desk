@@ -21,6 +21,11 @@ export const DAYS_MAX = 3650;
 export const NOTICE_MAX = 21;
 export const NOTICE_TEXT = "Will run low before next week's check.";
 export const DAYS_ERROR = "Enter a whole number of days, 0 or more.";
+
+/** "1 day", "0 days", "9 days". The screen said "1 days is a problem"; an overseer reads that as a typo and distrusts the rest. */
+export function dayCount(n) {
+  return `${n} ${Number(n) === 1 ? "day" : "days"}`;
+}
 export const ISSUE_MAX = 40;
 export const MEDICATION_MAX = 100;
 export const ROW_NOTE_MAX = 300;
@@ -89,7 +94,7 @@ export function noticeProblem(n) {
   if (raw === "") return "";
   const d = parseDays(n.days);
   if (d === null) return DAYS_ERROR;
-  if (d < DAYS_MET_AT) return `${d} days is a problem, not a notice. Put it under the problems above.`;
+  if (d < DAYS_MET_AT) return `${dayCount(d)} is a problem, not a notice. Put it under the problems above.`;
   if (d > NOTICE_MAX) return `A notice is for ${DAYS_MET_AT} to ${NOTICE_MAX} days of supply. ${NOTICE_MAX + 1} or more days needs nothing.`;
   return "";
 }
@@ -211,6 +216,108 @@ export function missingIssues(residents) { return active(residents).filter((r) =
 export function hasIncompleteMed(residents) {
   return active(residents).some((r) => (isFlagged(r.status) && (r.meds || []).some((m) => !medComplete(m))) || (r.notices || []).some((n) => !noticeComplete(n)));
 }
+/**
+ * THE ROW'S OWN ADDRESS ON THE SCREEN. One id per medication row and per notice row, so the message at the
+ * bottom can carry a tap that jumps straight to the row it is talking about. `key` is the row's React key,
+ * which is stable for as long as the row is on screen; it is never sent to the database.
+ */
+export function rowDomId(residentId, kind, key) {
+  return `mar-row-${residentId}-${kind}-${key}`;
+}
+
+/**
+ * EVERY ROW THAT IS HOLDING SUBMIT BACK, in screen order, each with the resident's name, which row it is,
+ * and one plain sentence saying what to do about it.
+ *
+ * WHY. The bottom of the screen used to say only "Finish or remove the medication rows that are not
+ * complete." - no resident, no row, no way to get there, and only ever one line however many rows were
+ * wrong. An Administrator Overseer read "remove" as an instruction and deleted rows she had just typed
+ * (Troy's screenshot, Home #16: a resident answered Yes with two "running low soon" rows at 1 and 0 days
+ * left, Submit greyed out).
+ *
+ * THIS DECIDES NOTHING. Which rows block Submit is still `hasIncompleteMed` / `canSubmit`, unchanged, and
+ * the three tests that something blocks are still `medComplete`, `noticeComplete` and `isFlagged` - the
+ * same three this function reads. `marCheckBlocked.test.js` runs a table over both and fails if the set of
+ * blocking rows here ever stops matching the set Submit waits on.
+ */
+export function blockingRows(residents) {
+  const out = [];
+  for (const r of active(residents)) {
+    const name = r.resident_name || "This resident";
+    // A medication row only counts while the resident is answered Needs attention or No: a Yes clears the list.
+    if (isFlagged(r.status)) {
+      (r.meds || []).forEach((m, i) => {
+        if (medComplete(m)) return;
+        out.push({
+          residentId: r.resident_id, residentName: name, kind: "med", rowKey: m.key, position: i + 1,
+          domId: rowDomId(r.resident_id, "med", m.key),
+          rowLabel: medRowLabel(m, i + 1), sentence: medSentence(name, m),
+        });
+      });
+    }
+    // A notice row counts whatever the answer is - that is why a resident answered Yes can still be blocked.
+    (r.notices || []).forEach((n, i) => {
+      if (noticeComplete(n)) return;
+      out.push({
+        residentId: r.resident_id, residentName: name, kind: "notice", rowKey: n.key, position: i + 1,
+        domId: rowDomId(r.resident_id, "notice", n.key),
+        rowLabel: noticeRowLabel(n, i + 1), sentence: noticeSentence(name, n),
+      });
+    });
+  }
+  return out;
+}
+
+/** "Lisinopril" when it is typed, else "medication 2" / "running low row 2" so the row can still be named. */
+function medRowLabel(m, position) {
+  const typed = String(m?.medication_name || "").trim();
+  return typed ? `medication "${typed}"` : `medication row ${position}`;
+}
+function noticeRowLabel(n, position) {
+  const typed = String(n?.medication_name || "").trim();
+  return typed ? `running low row for "${typed}"` : `running low row ${position}`;
+}
+
+/** One sentence for a medication (problem) row that is not finished. */
+function medSentence(name, m) {
+  const raw = String(m?.days ?? "").trim();
+  if (!String(m?.medication_name || "").trim()) {
+    return `Type the medication name for ${name}, or remove the row.`;
+  }
+  if (raw === "") {
+    return `Type how many days of supply are left for ${name}, or remove the row.`;
+  }
+  const d = parseDays(m.days);
+  if (d === null) {
+    return `Type a whole number of days, 0 or more, for ${name}, or remove the row.`;
+  }
+  // d >= DAYS_MET_AT is the only remaining way medComplete can be false here.
+  const asNotice = d <= NOTICE_MAX
+    ? ` ${DAYS_MET_AT} to ${NOTICE_MAX} days belongs in a "running low soon" row instead.`
+    : "";
+  return `${dayCount(d)} is not a problem, so this row cannot stay under ${name}'s problems - remove it.${asNotice}`;
+}
+
+/** One sentence for a "running low soon" (notice) row that is not finished. */
+function noticeSentence(name, n) {
+  const raw = String(n?.days ?? "").trim();
+  if (!String(n?.medication_name || "").trim()) {
+    return `Type the medication name for ${name}, or remove the row.`;
+  }
+  if (raw === "") {
+    return `Type how many days of supply are left for ${name} (${DAYS_MET_AT} to ${NOTICE_MAX}), or remove the row.`;
+  }
+  const d = parseDays(n.days);
+  if (d === null) {
+    return `Type a whole number of days, 0 or more, for ${name}, or remove the row.`;
+  }
+  if (d < DAYS_MET_AT) {
+    // Troy's screenshot. Keep the typing: answer the resident Needs attention or No and move it up, do not delete it.
+    return `${dayCount(d)} left is a problem, not a notice - answer ${name} "Needs attention" or "No" and type this medication under her problems, or remove the row.`;
+  }
+  return `${dayCount(d)} is enough that nothing is needed, so remove this row for ${name} (a notice is for ${DAYS_MET_AT} to ${NOTICE_MAX} days).`;
+}
+
 export function canSubmit(residents) {
   const a = active(residents);
   // a home with no residents has nothing to check: the database re-reads the roster at submit, so an empty list can be submitted

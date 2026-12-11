@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Plus, Trash2 } from "lucide-react";
 import {
-  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, NOTICE_MAX, NOTICE_TEXT, capitalizeFirst, medProblem, noticeProblem, problemCount,
+  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, NOTICE_MAX, NOTICE_TEXT, capitalizeFirst, medProblem, noticeProblem, problemCount, rowDomId,
 } from "./marCheckLogic";
 
 const STATUS_STYLE = {
@@ -58,7 +58,7 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                     {r.meds.map((m, idx) => {
                       const bad = medProblem(m);
                       return (
-                        <div key={m.key} className="space-y-2 rounded-md border bg-muted/30 p-2" data-testid="mar-med">
+                        <div key={m.key} id={rowDomId(r.resident_id, "med", m.key)} className="space-y-2 rounded-md border bg-muted/30 p-2" data-testid="mar-med">
                           <Input type="text" value={m.medication_name} disabled={disabled} maxLength={MEDICATION_MAX} placeholder="Medication"
                             aria-label={`Medication ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
                             onChange={(e) => onMed(r.resident_id, m.key, { medication_name: e.target.value })} />
@@ -88,7 +88,7 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                 {(r.notices || []).map((n, idx) => {
                   const bad = noticeProblem(n);
                   return (
-                    <div key={n.key} className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-2 text-foreground" data-testid="mar-notice">
+                    <div key={n.key} id={rowDomId(r.resident_id, "notice", n.key)} className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-2 text-foreground" data-testid="mar-notice">
                       <p className="text-xs text-sky-900" data-testid="notice-text">{NOTICE_TEXT}</p>
                       <Input type="text" value={n.medication_name} disabled={disabled} maxLength={MEDICATION_MAX} placeholder="Medication"
                         aria-label={`Notice medication ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"

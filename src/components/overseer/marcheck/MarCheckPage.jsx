@@ -8,6 +8,7 @@ import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit } from "
 import {
   NOT_AVAILABLE, mondayOf, formatDay, newClientKey, residentsFromServer, residentsToArray, setStatus, setNote, toggleTick,
   unansweredNames, addMed, updateMed, removeMed, addNotice, updateNotice, removeNotice, canSubmit, counts, submitSummary, missingResidents, missingIssues, hasIncompleteMed,
+  blockingRows,
 } from "./marCheckLogic";
 
 /**
@@ -46,6 +47,7 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
 
   const submitted = check?.status === "submitted" || result?.ok === true;
   const c = useMemo(() => counts(residents), [residents]);
+  const blocked = useMemo(() => blockingRows(residents), [residents]);
   const edit = useCallback((fn) => (...args) => { setError(""); setSaveState(""); setResidents((prev) => fn(prev, ...args)); }, []);
 
   async function save() {
@@ -68,6 +70,15 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
       if (r?.ok) { setResult(r); return; }
       setError(r?.error || NOT_AVAILABLE);
     } finally { submitting.current = false; setBusy(false); }
+  }
+
+  // Scroll the row into view and put the cursor in its first box. It only moves the page; it changes no answer.
+  function goToRow(domId) {
+    const el = typeof document === "undefined" ? null : document.getElementById(domId);
+    if (!el) return;
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const first = el.querySelector("input:not([type=checkbox]), textarea");
+    if (first && typeof first.focus === "function") first.focus();
   }
 
   if (items === null) return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
@@ -98,7 +109,30 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
           <p className="text-xs text-muted-foreground">{c.answered} of {c.total} residents answered{c.tasks ? `. ${c.tasks} ${c.tasks === 1 ? "task" : "tasks"} will be added to your list for today.` : "."}{c.orders ? ` ${c.orders} order ${c.orders === 1 ? "task" : "tasks"} will be due Thursday.` : ""}{practice ? " Practice makes no tasks." : ""}</p>
           {unansweredNames(residents).length > 0 && <p className="text-xs text-amber-800" data-testid="still-to-answer">Still to answer: {unansweredNames(residents).join(", ")}.</p>}
           {missingIssues(residents).length > 0 && <p className="text-xs text-amber-800" data-testid="issues-needed-note">Each resident marked Needs attention or No needs at least one problem.</p>}
-          {hasIncompleteMed(residents) && <p className="text-xs text-amber-800" data-testid="rows-incomplete-note">Finish or remove the medication rows that are not complete.</p>}
+          {/* Every row that is holding Submit back, each naming the resident and the row, with a tap that jumps to it. */}
+          {/* hasIncompleteMed is still what decides that something blocks; this only says WHICH rows and what to do. */}
+          {hasIncompleteMed(residents) && (
+            <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2" data-testid="rows-incomplete-note">
+              <p className="text-xs font-medium text-amber-900">
+                {blocked.length === 1
+                  ? "One row still needs you before you can submit."
+                  : `${blocked.length} rows still need you before you can submit.`}
+              </p>
+              <ul className="space-y-1">
+                {blocked.map((b) => (
+                  <li key={b.domId} className="text-xs text-amber-900" data-testid="blocking-row">
+                    <span data-testid="blocking-row-text">
+                      <span className="font-medium">{b.residentName}</span>, {b.rowLabel}: {b.sentence}
+                    </span>{" "}
+                    <button type="button" className="underline underline-offset-2" data-testid="blocking-row-jump"
+                      data-target={b.domId} onClick={() => goToRow(b.domId)}>
+                      Go to this row
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="flex gap-2">
             <Button type="button" variant="outline" className="h-12 flex-1" disabled={busy} onClick={onSave}>Save draft</Button>
             <Button type="button" className="h-12 flex-1" disabled={busy || !canSubmit(residents)} onClick={onSubmit}>Submit</Button>
