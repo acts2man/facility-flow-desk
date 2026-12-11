@@ -352,9 +352,9 @@ describe('what the sweep writes matches the migration', () => {
     expect((SWEEP.match(/logSendFailure\(/g) || []).length).toBe(3); // exactly the 3 call sites (the definition is `logSendFailure = async (`)
   });
 
-  it('does not touch the lines another open change edits, nor who is emailed or what is stamped', () => {
-    expect(SWEEP).toContain('const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up"]);'); // line #1452 edits: untouched here
-    expect(SWEEP).toContain('// Version 54 (not deployed until someone deploys it by hand)');                                  // comment #1452 edits: untouched here
+  it('leaves who is emailed and what is stamped alone: the skip set and the retry/stamp lines are still there', () => {
+    // Deliberately NOT an exact-line pin on SKIP_SWEEP_TASK_TYPES or the version comment: other open changes edit those lines.
+    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\[[^\]]*"past_due_timesheets"[^\]]*"birthday_heads_up"/);
     expect(SWEEP).toContain('if (failure) { sendFailed++; sendFailedWalkthrough++; await logSendFailure(');
     expect(SWEEP).toContain('results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries'); // still retried, still unstamped
   });
