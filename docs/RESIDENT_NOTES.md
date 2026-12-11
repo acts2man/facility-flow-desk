@@ -95,21 +95,32 @@ back to executive_director.
 | `resolveSnoozeApproval` | Manager grant/deny; on grant set `manager_approval_granted`; notify requester (alert) |
 | `syncFollowUpAlerts` | **Scheduled daily (PT)** — raise `ResidentAlert` on due date only; idempotent |
 | `migrateCareNotesToResidentNotes` | One-time, idempotent (`source_care_note_id`) |
-| `softDeleteNote` | 1h author window / app_manager, executive_director, admin, accounting_manager override; cancel open follow-ups |
+| `softDeleteNote` | 1h author window / app_manager, executive_director, admin override (accounting_manager removed 2026-12-11); cancel open follow-ups |
 | `listAssignableNoteUsers` | Active users + functional role for the assignee dropdown |
 
-### Delete / edit / restore rules (owner-confirmed 2026-11-01)
+### Delete / edit / restore rules (delete and restore changed by owner decision 2026-12-11)
 
 Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
 `note_soft_delete` / `note_edit` / `note_restore` functions.
 
 | Action | Author | Override roles (any note, any time) |
 |---|---|---|
-| Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin, accounting_manager |
-| Edit body | within 24 hours of creation (never a deleted note) | same four |
-| Restore | any time | same four |
+| Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin |
+| Edit body | within 24 hours of creation (never a deleted note) | app_manager, executive_director, admin, accounting_manager |
+| Restore | any time | app_manager, executive_director, admin |
 
-The accounting manager override was added in PR #296 and is intended.
+- **Accounting Manager can no longer delete or restore other people's notes** (owner decision 2026-12-11,
+  restating 2026-10-20). Her PR #296 override survives only for **editing** a note's body; the owner decision
+  did not cover edit, so `note_edit` / `canEditNote` are unchanged.
+- **Nobody can permanently delete a note.** Soft delete (`deleted_at`) and `note_restore` are the only ways a
+  note leaves or returns to the feed. `resident_note`, `care_note` and `note_follow_up` have SELECT / INSERT /
+  UPDATE policies for signed-in logins and **no DELETE policy** (migration
+  `20261211140500_notes_delete_gate_and_close_delete_policy.sql`), so a direct DELETE through the API matches
+  zero rows. The only hard removal is the cascade when the resident row itself is deleted (Purge Test Resident),
+  which the database runs as the table owner.
+- The functions read `user_profile.role` (the platform role), not the functional role. On live that is the same
+  four logins as the App Manager / Executive Director seats (all hold platform `admin`), but a person who holds
+  one of those functional roles WITHOUT platform `admin` would see the buttons and be refused by the database.
 `src/lib/__tests__/notesAccess.test.js` pins the delete rule.
 
 **Known gaps (open, not fixed):**
