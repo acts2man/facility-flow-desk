@@ -1,7 +1,9 @@
 task_sweep_send_failure — LOCAL proof, throwaway PostgreSQL 16.15 cluster. NOT run on the live database.
-Run: 2026-12-11T13:19:56Z   Command: bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
-Fixture models: the API roles, auth.uid(), user_profile, functional_assignment, the LIVE body of is_legal_exec() (read 2026-12-11), a stub public.task(id). It is NOT the live schema.
+Run: 2026-12-11T14:05:37Z   Command: bash supabase/tests/task_sweep_send_failure/run_local_proof.sh
+Fixture models: the API roles, auth.uid(), user_profile, functional_assignment, the LIVE body of is_legal_exec() (read 2026-12-11), a stub public.task(id), and Supabase's default table privileges (service_role gets select, insert, update, delete, truncate on every new public table) applied BEFORE the migration. It is NOT the live schema.
 -----
+PASS: fixture: a brand-new public table starts with service_role holding select, insert, update, delete AND truncate (Supabase default privileges simulated first)
+PASS: negative control: the migration without the revoke line is refused by its own self-check (service_role can still DELETE or TRUNCATE)
 PASS: migration applies on a fresh database
 PASS: migration applies a second time (idempotent)
 PASS: executive_director reads all 3 rows
@@ -18,6 +20,8 @@ PASS: service_role reads all 3 rows
 PASS: service_role insert ok
 PASS: service_role update (resolved_at) ok
 PASS: service_role has NO delete grant (42501)
+PASS: service_role has NO truncate grant (42501)
+PASS: service_role: the refused delete / truncate left every row in place
 PASS: authenticated 01: insert refused (42501)
 PASS: authenticated 01: update refused (42501)
 PASS: authenticated 01: delete refused (42501)
@@ -51,15 +55,12 @@ PASS: row security is ON
 PASS: exactly ONE policy, a SELECT for authenticated that calls is_legal_exec()
 PASS: no policy named authenticated_all and none with a literal true
 PASS: anon holds no privilege of any kind
+PASS: service_role holds SELECT, INSERT and UPDATE (what the sweep needs)
+PASS: service_role holds neither DELETE nor TRUNCATE (even though the default gave it both)
 PASS: authenticated holds SELECT only
 PASS: table is empty again after this file
- RUN  v2.1.9 /home/user/facility-flow-desk
- ✓ src/lib/__tests__/taskSweepSendFailure.test.js (37 tests) 1486ms
- Test Files  1 passed (1)
-      Tests  37 passed (37)
-   Start at  13:19:59
-   Duration  1.83s (transform 586ms, setup 0ms, collect 41ms, tests 1.49s, environment 0ms, prepare 35ms)
-vitest (both modes):       Tests  37 passed (37)
+      Tests  36 passed (36)
+vitest (both modes):       Tests  36 passed (36)
 PASS: rows written by the real sweep are present (>= 2)
 PASS: an executive seat reads exactly what the sweep wrote
 PASS: a caregiver reads none of it
@@ -68,5 +69,5 @@ PASS: no stored error text holds an e-mail address, a bearer value or a JWT
 PASS: rollback removes the table
 PASS: rollback is repeatable
 ----
-PASS lines: 58   FAIL/ERROR lines: 0
+PASS lines: 64   FAIL/ERROR lines: 0
 ALL PROOFS PASSED
