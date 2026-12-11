@@ -29,14 +29,14 @@
 --
 -- NOT CHANGED, AND THIS MATTERS: public._can_access_sensitive_docs() (Cheema /
 -- SS Card documents) is deliberately left exactly as it is, per the owner's
--- instruction. It is ALSO the gate behind sensitive_doc_pin_status() ->
+-- instruction. It was ALSO the gate behind sensitive_doc_pin_status() ->
 -- get_ssn_pin_status(), which every SSN screen calls first, and behind
--- set_sensitive_doc_pin() -> set_ssn_pin(), which is the only way to create the
--- PIN that reveal_ssn/edit_ssn require. So until the owner decides on that
--- function, a Team Lead will SEE the SSN control and still be told "not
--- authorized" when they click it, and cannot set a PIN. This migration is
--- correct and complete for what it claims; the screens do not work end to end
--- until that separate decision is made. See the pull request body.
+-- set_sensitive_doc_pin() -> set_ssn_pin(), which creates the PIN that
+-- reveal_ssn/edit_ssn require. Owner decision 2026-12-11 (option 2): those two
+-- functions now also accept _can_access_ssn(), and sensitive_doc_pin_status()
+-- returns a separate documents-only flag, `can_access_docs`. That is done in
+-- the follow-up migration 20261211060758_pin_status_docs_flag_team_lead_pin.sql;
+-- both migrations must merge together for a Team Lead to reach SSNs end to end.
 create or replace function public._can_access_ssn()
  returns boolean
  language sql

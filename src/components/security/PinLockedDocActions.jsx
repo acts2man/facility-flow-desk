@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock, Trash2 } from "lucide-react";
-import { PIN_LENGTH } from "@/lib/pinPolicy";
+import { base44 } from "@/api/base44Client";
+import { PIN_LENGTH, canOpenLockedDocs } from "@/lib/pinPolicy";
 import {
   viewPinLockedDoc, deletePinLockedDoc,
   viewStaffSensitiveDoc, deleteStaffSensitiveDoc,
@@ -35,6 +36,24 @@ export default function PinLockedDocActions({
   const [busy, setBusy] = useState(false);
 
   const close = () => { setMode(null); setPin(""); setPinError(""); };
+
+  // Never show a document PIN prompt to someone the server will refuse (a Team Lead
+  // may reveal SSNs but not open locked documents). The server still decides.
+  const openDialog = async (next) => {
+    let status;
+    try {
+      const res = await base44.functions.invoke("getSSNPinStatus", {});
+      status = res?.data;
+    } catch (err) {
+      toast({ title: "Could not check PIN status", description: err?.message, variant: "destructive" });
+      return;
+    }
+    if (!canOpenLockedDocs(status)) {
+      toast({ title: "You don't have permission to view this document.", variant: "destructive" });
+      return;
+    }
+    setMode(next);
+  };
 
   const submit = async () => {
     if (pin.length !== PIN_LENGTH) {
@@ -79,7 +98,7 @@ export default function PinLockedDocActions({
     <>
       <button
         type="button"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setMode("view"); }}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); openDialog("view"); }}
         className={viewClassName}
         title="Locked: PIN required to view"
       >
@@ -88,7 +107,7 @@ export default function PinLockedDocActions({
       {showDelete && (
         <button
           type="button"
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setMode("delete"); }}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); openDialog("delete"); }}
           className={deleteClassName}
           title="Delete (PIN required)"
         >

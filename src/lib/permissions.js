@@ -1521,12 +1521,13 @@ export function canApproveDoubleShift(functionalRole) {
  * (migration 20261210234200_can_access_ssn_add_compliance_manager.sql, pinned by
  * src/lib/__tests__/ssnTeamLeadAccess.test.js).
  *
- * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. NOTE: the
- * screens also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(), whose
- * `can_access` is _can_access_sensitive_docs() — a DIFFERENT allow-list that was
- * deliberately NOT changed. Until that is decided, a Team Lead sees the control
- * and is refused on click, and cannot set the required PIN (set_ssn_pin ->
- * set_sensitive_doc_pin also gates on it).
+ * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. The screens
+ * also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(). Owner decision
+ * 2026-12-11 (option 2): its `can_access` is now documents OR SSN (so a Team Lead
+ * can reach SSN screens and set her PIN), and a separate `can_access_docs` flag is
+ * documents ONLY. _can_access_sensitive_docs() is unchanged: a Team Lead cannot
+ * open Cheema / SS Card / ACH / Credit Card documents or any other PIN-locked
+ * document. Document screens read `canOpenLockedDocs()` (src/lib/pinPolicy.js).
  *
  * Inline-copied byte-for-byte into each Deno backend function that gates SSN access.
  * If this changes, update every backend copy (grep for `canAccessSSN`).
