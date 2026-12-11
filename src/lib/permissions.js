@@ -1517,9 +1517,19 @@ export function canApproveDoubleShift(functionalRole) {
  * Only these functional roles may set a PIN, view, or edit SSNs.
  * Platform `admin` is a fallback for users not yet assigned a functional role.
  *
- * This is the SQL twin of public._can_access_ssn(); the two lists must match
- * (migration 20261210234200_can_access_ssn_add_compliance_manager.sql, pinned by
- * src/lib/__tests__/ssnTeamLeadAccess.test.js).
+ * This is the SQL twin of public._can_access_ssn(); the two lists must match.
+ * The newest migration that redefines that function is the authority — today
+ * 20261211133000_can_access_ssn_add_home_director.sql, before it
+ * 20261210234200_can_access_ssn_add_compliance_manager.sql. The drift guard
+ * src/lib/__tests__/ssnTeamLeadAccess.test.js reads the newest one, so adding a
+ * role means editing this list and shipping one migration, nothing else.
+ *
+ * `home_director` (Home Director) added 2026-12-11 by owner decision: she is the
+ * Team Leads' boss, so she gets at least what they get. Like a Team Lead she
+ * reveals / edits SSNs, sets her own PIN, and opens the SSN-bearing documents
+ * (Social Security Card, Cheema packet, staff W-9) — and like a Team Lead she is
+ * still refused the resident ACH / Credit Card form and the staff ACH file,
+ * because those hang off _can_access_sensitive_docs(), which she is NOT in.
  *
  * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. The screens
  * also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(). Owner decision
@@ -1543,7 +1553,8 @@ export function canAccessSSN(functionalRole, platformRole) {
     functionalRole === "resident_services_coordinator" ||
     functionalRole === "app_manager" ||
     functionalRole === "it_department" ||
-    functionalRole === "compliance_manager"
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_director"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
