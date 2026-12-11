@@ -68,9 +68,11 @@ describe("canOpenLockedDocs", () => {
 
 describe("who reads which flag", () => {
   it("document consumers use the docs-only flag", () => {
-    expect(read("src/components/security/SensitiveDocLink.jsx")).toMatch(/canOpenLockedDocs\(status\)/);
-    expect(read("src/components/security/PinLockedDocActions.jsx")).toMatch(/canOpenLockedDocs\(status\)/);
-    expect(read("supabase/functions/sensitive-doc-access/index.ts")).toMatch(/data\?\.can_access_docs \?\? data\?\.can_access/);
+    // Superseded by the type-aware rule (20261211130500, see teamLeadDocTypes.test.js): the screens ask
+    // per type, the edge function asks can_open_pin_locked_doc and only falls back to this flag.
+    expect(read("src/components/security/SensitiveDocLink.jsx")).toMatch(/canOpenLockedDocType\(status, documentType\)/);
+    expect(read("src/components/security/PinLockedDocActions.jsx")).toMatch(/canOpenLockedDocType\(status,/);
+    expect(read("supabase/functions/sensitive-doc-access/index.ts")).toMatch(/status\?\.can_access_docs \?\? status\?\.can_access/);
   });
   it("SSN / credential screens still read can_access", () => {
     for (const p of ["src/components/security/SSNField.jsx"]) {

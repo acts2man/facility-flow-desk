@@ -1,0 +1,24 @@
+Team Leads open SS Card / Cheema / staff W-9; ACH / Credit Card forms and staff ACH stay locked.
+Run on live (project ntkmjjfjlipdqxkykrtw) 2026-12-11, each batch one BEGIN ... RAISE EXCEPTION (rolled back).
+Batches are built by: bash assemble.sh <outdir>
+
+Definitions (pg_get_functiondef md5)
+  can_open_pin_locked_doc      before: (did not exist)                          after: 4d7be304eaffcb5449a5af01534bbdf1
+  verify_sensitive_doc_pin     before: 0098a057406f25f1562728c041986da5          after: 19b4c727c918fd02d8d3aead6d9b9231
+  staff_sensitive_docs_list    before: 984db04dc7cc16564d598a55dd41d7d2          after: 06c6ee5120c7ea4887656156bc5d47d5
+  _can_access_sensitive_docs   before: 77a2b86f50d3d3121dd7425ef010ecec          after: unchanged
+
+Per login group (gate result for SS Card / Cheema / staff W-9 / staff ACH / resident ACH-Credit Card form)
+  Team Leads (2):  PIN_NOT_SET x3 (gate passed; no PIN row yet) / not_authorized / not_authorized
+                   staff list ok, doc_types ["w9"], rows w9 only
+  Document-gate seats (RSC, Office Manager, 3 Executive Directors, App Manager, Accounting Manager):
+                   all five pass the gate (PIN_NOT_SET / INVALID_PIN / LOCKED, LOCKED = in-transaction counter, rolled back)
+                   staff list doc_types ["ach","w9"]
+  Non-seats (2 placement agents, home_overseer, home_admin, home_director): not_authorized on all five; staff list not_authorized
+  Not tested: caregiver (no active login with that functional role).
+
+After the last batch (live re-read): ledger max unchanged (20261211060758), can_open_pin_locked_doc absent,
+all md5s above (before column) unchanged, staff_sensitive_document 4 rows / 0 w9, sensitive_doc_pin 4 rows with no
+failed attempts or locks, access-log row counts unchanged. Nothing persisted.
+
+Not run live: the edge function itself (its type check calls can_open_pin_locked_doc, tested directly).

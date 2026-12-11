@@ -170,6 +170,7 @@ export function StaffLockedList({ docs, status, label, onChanged }) {
           </span>
           <PinLockedDocActions
             kind="staff"
+            docType={d.doc_type}
             documentId={d.id}
             showDelete
             onDeleted={onChanged}

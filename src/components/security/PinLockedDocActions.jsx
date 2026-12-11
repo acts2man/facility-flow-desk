@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock, Trash2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { PIN_LENGTH, canOpenLockedDocs } from "@/lib/pinPolicy";
+import { PIN_LENGTH, canOpenLockedDocType } from "@/lib/pinPolicy";
 import {
   viewPinLockedDoc, deletePinLockedDoc,
   viewStaffSensitiveDoc, deleteStaffSensitiveDoc,
@@ -18,12 +18,14 @@ import {
  * the PIN and returns a signed link that works for 60 seconds.
  *
  *   kind         "resident" (default) or "staff" (W-9 / ACH Info tabs)
+ *   docType      the stored type (staff: "w9" | "ach"); resident rows are ach_cc_form
  *   showDelete   also render a delete button (PIN required)
  *   onDeleted    called after a successful delete
  */
 export default function PinLockedDocActions({
   documentId,
   kind = "resident",
+  docType,
   showDelete = false,
   onDeleted,
   viewClassName,
@@ -37,8 +39,9 @@ export default function PinLockedDocActions({
 
   const close = () => { setMode(null); setPin(""); setPinError(""); };
 
-  // Never show a document PIN prompt to someone the server will refuse (a Team Lead
-  // may reveal SSNs but not open locked documents). The server still decides.
+  // Never show a document PIN prompt to someone the server will refuse. A Team Lead
+  // may open an SSN-carrying type (staff W-9) but not an ACH / Credit Card form or a
+  // staff ACH file. Resident locked documents are always ach_cc_form. The server still decides.
   const openDialog = async (next) => {
     let status;
     try {
@@ -48,7 +51,7 @@ export default function PinLockedDocActions({
       toast({ title: "Could not check PIN status", description: err?.message, variant: "destructive" });
       return;
     }
-    if (!canOpenLockedDocs(status)) {
+    if (!canOpenLockedDocType(status, docType ?? (kind === "staff" ? undefined : "ach_cc_form"))) {
       toast({ title: "You don't have permission to view this document.", variant: "destructive" });
       return;
     }
