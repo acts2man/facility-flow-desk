@@ -6,7 +6,7 @@ import PhotoCapture from "./PhotoCapture";
 import MaintenanceRoutePicker from "./MaintenanceRoutePicker";
 import PersonRows from "./PersonRows";
 import { STATUS_ORDER, STATUS_LABELS, showsHint, showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
-import { itemBlocker, rowBlocker } from "@/lib/walkthroughAnswers";
+import { itemBlocker, rowBlocker, photoButtonLabel } from "@/lib/walkthroughAnswers";
 
 const STATUS_STYLE = {
   met: "bg-green-600 hover:bg-green-700 text-white",
@@ -72,7 +72,7 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
         paths={photos}
         disabled={disabled}
         onChange={(p) => onChange({ photo_paths: p })}
-        label={item.photo_requirement === "required" ? "Take photo (required)" : "Take photo"}
+        label={photoButtonLabel(item, answer)}
       />
       {blocker && <p role="alert" className="text-xs font-medium text-red-600">{blocker}</p>}
 
