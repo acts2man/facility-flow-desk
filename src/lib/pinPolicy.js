@@ -52,18 +52,41 @@ export function isWeakPin(pin) {
 }
 
 /**
- * Can this person open PIN-locked DOCUMENTS (Cheema packet, Social Security
- * Card, ACH / Credit Card forms, staff W-9 / ACH)?
+ * The locked documents a Team Lead (compliance_manager) may open with her PIN:
+ * the ones that carry an SSN. Owner decision 2026-12-11. The bank / card ones
+ * (resident ach_cc_form, staff ach) stay locked to her.
+ *
+ * SQL twin: public.can_open_pin_locked_doc() in
+ * supabase/migrations/20261211130500_team_lead_ssn_documents.sql. Change both
+ * together; teamLeadDocTypes.test.js fails if they differ.
+ */
+export const TEAM_LEAD_DOC_TYPES = ["social_security_card", "cheema_packet", "w9"];
+
+/**
+ * Can this person open PIN-locked DOCUMENTS (any type)?
  *
  * `sensitive_doc_pin_status()` returns two flags (migration
  * 20261211060758): `can_access` = documents OR SSN (the SSN / credential
- * screens and setting the one PIN), `can_access_docs` = documents ONLY. A
- * Team Lead (compliance_manager) has `can_access` true and `can_access_docs`
- * false: she may reveal/edit SSNs with her PIN but must never see a document
- * PIN prompt. Before that migration is applied the field is absent and
- * `can_access` still meant documents, so fall back to it.
+ * screens and setting the one PIN), `can_access_docs` = the document
+ * allow-list ONLY. A Team Lead has `can_access` true and `can_access_docs`
+ * false. Before that migration the field is absent and `can_access` still
+ * meant documents, so fall back to it. For a screen about ONE document type use
+ * canOpenLockedDocType().
  */
 export function canOpenLockedDocs(status) {
   if (!status) return false;
   return (status.can_access_docs ?? status.can_access) === true;
+}
+
+/**
+ * Can this person open a locked document of this type? The allow-list seats open
+ * every type; a Team Lead (SSN PIN, not the allow-list) opens only
+ * TEAM_LEAD_DOC_TYPES. The server decides again on every call
+ * (can_open_pin_locked_doc), so this only keeps a PIN box off screens that
+ * would refuse.
+ */
+export function canOpenLockedDocType(status, docType) {
+  if (!status) return false;
+  if (canOpenLockedDocs(status)) return true;
+  return status.can_access === true && TEAM_LEAD_DOC_TYPES.includes(docType);
 }
