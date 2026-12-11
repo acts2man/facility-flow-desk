@@ -40,3 +40,14 @@ WHAT THIS PROOF DOES NOT COVER
     so a new Team Lead inherits it.
   - The roles shown are whoever held them on live on 2026-12-10, one login per role
     where several exist.
+
+=== PIN flags live proof, 2026-12-11 (files 04, 05, 06; each = BEGIN; CREATE OR REPLACE of the three functions; DO block; RAISE EXCEPTION; so nothing persists) ===
+Group 1, both Team Leads (compliance_manager): can_access=true can_access_docs=false; old docs gate false;
+  set_sensitive_doc_pin allowed (no PIN row, set inside the rolled-back txn); verify_sensitive_doc_pin = not_authorized; staff_sensitive_docs_list = not_authorized.
+Group 2, docs seats (RSC, Office Manager, Executive Directors x3, App Manager, Accounting Manager): can_access=true can_access_docs=true; old gate true (unchanged);
+  set allowed; verify reaches the PIN check (PIN_NOT_SET / INVALID_PIN); list returns.
+Group 3, non-seats (2 placement agents, home_overseer, home_admin, home_director, one staff login with no functional role): all false/false; set, verify and list = not_authorized.
+  Not covered: no active login has functional role caregiver; the no-functional-role staff login stands in for it.
+After the run (live re-read): md5 sensitive_doc_pin_status 80d0d335babbd071e2c72bec021c199e, set_sensitive_doc_pin 404b30cdae2b5c2ae679d036ab98b560,
+  _can_access_ssn b6f6d434d419c5fa253b0c8a788d0af9 (no compliance_manager), _can_access_sensitive_docs 77a2b86f50d3d3121dd7425ef010ecec; ledger max 20261209044500; no row for either Team Lead in sensitive_doc_pin. Nothing persisted.
+Note: both migrations must ship together; with only 20261211060758 applied, Team Leads still get can_access=false because _can_access_ssn() lacks compliance_manager.
