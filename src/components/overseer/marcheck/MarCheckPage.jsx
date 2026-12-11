@@ -3,12 +3,21 @@ import { Button } from "@/components/ui/button";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import PracticeBanner from "../PracticeBanner";
-import ResidentList from "./ResidentList";
+import ResidentList, { rowDomId } from "./ResidentList";
 import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit } from "@/lib/overseerMarCheckApi";
 import {
   NOT_AVAILABLE, mondayOf, formatDay, newClientKey, residentsFromServer, residentsToArray, setStatus, setNote, toggleTick,
-  unansweredNames, addMed, updateMed, removeMed, addNotice, updateNotice, removeNotice, canSubmit, counts, submitSummary, missingResidents, missingIssues, hasIncompleteMed,
+  unansweredNames, addMed, updateMed, removeMed, addNotice, updateNotice, removeNotice, moveNoticeToProblem, canSubmit, counts, submitSummary, missingResidents, missingIssues,
+  incompleteRows, incompleteRowSentence,
 } from "./marCheckLogic";
+
+/** Bring one typed row into view and put the cursor in its first box. The row's own controls do the rest. */
+function jumpToRow(residentId, rowKey) {
+  const el = typeof document === "undefined" ? null : document.getElementById(rowDomId(residentId, rowKey));
+  if (!el) return;
+  el.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  el.querySelector("input")?.focus?.();
+}
 
 /**
  * The weekly MAR check: five questions; every Needs attention or No answer names the resident and medication. Paper is still the MAR record.
@@ -46,6 +55,7 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
 
   const submitted = check?.status === "submitted" || result?.ok === true;
   const c = useMemo(() => counts(residents), [residents]);
+  const unfinished = useMemo(() => incompleteRows(residents), [residents]);
   const edit = useCallback((fn) => (...args) => { setError(""); setSaveState(""); setResidents((prev) => fn(prev, ...args)); }, []);
 
   async function save() {
@@ -91,14 +101,28 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
       <ResidentList residents={residents} items={items} disabled={submitted || busy}
         onStatus={edit(setStatus)} onNote={edit(setNote)} onTick={edit(toggleTick)} onAddMed={edit(addMed)}
         onMed={edit(updateMed)} onRemoveMed={edit(removeMed)}
-        onAddNotice={edit(addNotice)} onNotice={edit(updateNotice)} onRemoveNotice={edit(removeNotice)} />
+        onAddNotice={edit(addNotice)} onNotice={edit(updateNotice)} onRemoveNotice={edit(removeNotice)} onMoveNotice={edit(moveNoticeToProblem)} />
       {error && <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900" data-testid="mar-check-error">{error}</div>}
       {!submitted && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">{c.answered} of {c.total} residents answered{c.tasks ? `. ${c.tasks} ${c.tasks === 1 ? "task" : "tasks"} will be added to your list for today.` : "."}{c.orders ? ` ${c.orders} order ${c.orders === 1 ? "task" : "tasks"} will be due Thursday.` : ""}{practice ? " Practice makes no tasks." : ""}</p>
           {unansweredNames(residents).length > 0 && <p className="text-xs text-amber-800" data-testid="still-to-answer">Still to answer: {unansweredNames(residents).join(", ")}.</p>}
           {missingIssues(residents).length > 0 && <p className="text-xs text-amber-800" data-testid="issues-needed-note">Each resident marked Needs attention or No needs at least one problem.</p>}
-          {hasIncompleteMed(residents) && <p className="text-xs text-amber-800" data-testid="rows-incomplete-note">Finish or remove the medication rows that are not complete.</p>}
+          {unfinished.length > 0 && (
+            <div className="text-xs text-amber-800" data-testid="rows-incomplete-note">
+              <p>{unfinished.length === 1 ? "One row is not finished:" : `${unfinished.length} rows are not finished:`}</p>
+              <ul className="mt-1 space-y-1" data-testid="incomplete-row-list">
+                {unfinished.map((row) => (
+                  <li key={`${row.resident_id}-${row.key}`} data-row-key={row.key} data-row-action={row.action}>
+                    {incompleteRowSentence(row)}{" "}
+                    <button type="button" className="underline" data-testid="go-to-row"
+                      aria-label={`Go to ${row.medication_name || row.label} for ${row.resident_name}`}
+                      onClick={() => jumpToRow(row.resident_id, row.key)}>Go to this row</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="flex gap-2">
             <Button type="button" variant="outline" className="h-12 flex-1" disabled={busy} onClick={onSave}>Save draft</Button>
             <Button type="button" className="h-12 flex-1" disabled={busy || !canSubmit(residents)} onClick={onSubmit}>Submit</Button>
