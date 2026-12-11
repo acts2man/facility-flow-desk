@@ -54,11 +54,21 @@ export function usersWithReadAccess(users, noteType) {
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 /**
+ * Roles that may delete or restore ANOTHER person's note, at any time.
+ * Owner decision 2026-12-11: App Manager and Executive Director only (`admin` is the platform
+ * role that already means the same logins). Accounting Manager is NOT on this list.
+ * SQL twin: the `v_role in (...)` test in note_soft_delete and note_restore
+ * (migration 20261211140500). Change both together; notesAccess.test.js reads the migration
+ * and fails if they disagree. canEditNote keeps its own, wider list on purpose.
+ */
+export const NOTE_DELETE_RESTORE_OVERRIDE_ROLES = Object.freeze(["app_manager", "executive_director", "admin"]);
+
+/**
  * Whether `role`/`userId` may soft-delete `note` at time `now`.
- * Mirrors the server-side rule in base44/functions/softDeleteNote/entry.ts —
- * if this changes, update that inline copy too.
+ * Mirrors the server-side rule in the note_soft_delete RPC — if this changes,
+ * update that function too.
  *   - Author may delete own note within 1 hour of creation.
- *   - After 1 hour, only app_manager and executive_director.
+ *   - After 1 hour (and for anyone else's note), only NOTE_DELETE_RESTORE_OVERRIDE_ROLES.
  *
  * @param {string} role functional role
  * @param {object} note ResidentNote (needs author_user_id, created_date)
@@ -72,7 +82,7 @@ export function canSoftDeleteNote(role, note, userId, nowMs = Date.now()) {
   const createdMs = note.created_date ? new Date(note.created_date).getTime() : 0;
   const withinWindow = createdMs > 0 && nowMs - createdMs <= ONE_HOUR_MS;
   if (isAuthor && withinWindow) return true;
-  if (role === "app_manager" || role === "executive_director" || role === "admin" || role === "accounting_manager") return true;
+  if (NOTE_DELETE_RESTORE_OVERRIDE_ROLES.includes(role)) return true;
   return false;
 }
 
@@ -81,7 +91,7 @@ export function canSoftDeleteNote(role, note, userId, nowMs = Date.now()) {
  * Mirrors the server-side rule in the note_restore RPC — if this changes, update
  * that function too. Unlike delete/edit there is NO time window:
  *   - The note's author may restore their own note at any time.
- *   - So may app_manager / executive_director / admin / accounting_manager.
+ *   - So may NOTE_DELETE_RESTORE_OVERRIDE_ROLES (app_manager / executive_director / admin).
  * This is only the UI gate for showing the control; the RPC re-checks regardless.
  *
  * @param {string} role functional role
@@ -93,7 +103,7 @@ export function canRestoreNote(role, note, userId) {
   if (!note) return false;
   const isAuthor = !!note.author_user_id && note.author_user_id === userId;
   if (isAuthor) return true;
-  if (role === "app_manager" || role === "executive_director" || role === "admin" || role === "accounting_manager") return true;
+  if (NOTE_DELETE_RESTORE_OVERRIDE_ROLES.includes(role)) return true;
   return false;
 }
 

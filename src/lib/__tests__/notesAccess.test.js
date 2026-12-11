@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
   visibleNoteTypes, writableNoteTypes, hasAnyNoteAccess,
-  usersWithReadAccess, canSoftDeleteNote,
+  usersWithReadAccess, canSoftDeleteNote, canRestoreNote, NOTE_DELETE_RESTORE_OVERRIDE_ROLES,
 } from "@/lib/notesAccess";
 
 describe("visible / writable note types", () => {
@@ -66,11 +68,10 @@ describe("canSoftDeleteNote — deletion policy", () => {
 
   it("author can delete own note within 1 hour", () => {
     expect(canSoftDeleteNote("caregiver", freshNote, "author1", now)).toBe(true);
+    // The author window applies to everyone, Accounting Manager included.
     expect(canSoftDeleteNote("accounting_manager", freshNote, "author1", now)).toBe(true);
   });
 
-  // accounting_manager is an override role (owner-confirmed 2026-11-01; added in
-  // PR #296), so the "ordinary user" cases below use roles with no override.
   it("author cannot delete own note after 1 hour", () => {
     expect(canSoftDeleteNote("caregiver", oldNote, "author1", now)).toBe(false);
     expect(canSoftDeleteNote("home_director", oldNote, "author1", now)).toBe(false);
@@ -81,11 +82,17 @@ describe("canSoftDeleteNote — deletion policy", () => {
     expect(canSoftDeleteNote("caregiver", freshNote, "someone_else", now)).toBe(false);
   });
 
-  it("app_manager, executive_director, admin and accounting_manager can delete any note any time", () => {
+  it("app_manager, executive_director and admin can delete any note any time", () => {
     expect(canSoftDeleteNote("app_manager", oldNote, "someone_else", now)).toBe(true);
     expect(canSoftDeleteNote("executive_director", oldNote, "someone_else", now)).toBe(true);
     expect(canSoftDeleteNote("admin", oldNote, "someone_else", now)).toBe(true);
-    expect(canSoftDeleteNote("accounting_manager", oldNote, "someone_else", now)).toBe(true);
+  });
+
+  // Owner decision 2026-12-11: Accounting Manager is NOT a delete / restore override.
+  it("accounting_manager cannot delete someone else's note, or her own after 1 hour", () => {
+    expect(canSoftDeleteNote("accounting_manager", oldNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("accounting_manager", freshNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("accounting_manager", oldNote, "author1", now)).toBe(false);
   });
 
   // The 2026-12-10 note grant is view + add only. Reading every type must NOT
@@ -100,5 +107,51 @@ describe("canSoftDeleteNote — deletion policy", () => {
 
   it("returns false for missing note", () => {
     expect(canSoftDeleteNote("app_manager", null, "x", now)).toBe(false);
+  });
+});
+
+describe("canRestoreNote — restore policy", () => {
+  const note = { author_user_id: "author1" };
+
+  it("the author may restore their own note at any time", () => {
+    expect(canRestoreNote("caregiver", note, "author1")).toBe(true);
+    expect(canRestoreNote("accounting_manager", note, "author1")).toBe(true);
+  });
+
+  it("app_manager, executive_director and admin may restore anyone's note", () => {
+    for (const r of ["app_manager", "executive_director", "admin"]) {
+      expect(canRestoreNote(r, note, "someone_else")).toBe(true);
+    }
+  });
+
+  it("accounting_manager and every other role may NOT restore someone else's note", () => {
+    for (const r of ["accounting_manager", "compliance_manager", "home_director", "home_admin", "office_manager",
+      "resident_services_coordinator", "placement_agent", "caregiver", null, undefined]) {
+      expect(canRestoreNote(r, note, "someone_else")).toBe(false);
+    }
+    expect(canRestoreNote("app_manager", null, "x")).toBe(false);
+  });
+});
+
+describe("delete / restore override list matches the database", () => {
+  const sqlWithComments = fs.readFileSync(
+    path.resolve(__dirname, "../../../supabase/migrations/20261211140500_notes_delete_gate_and_close_delete_policy.sql"),
+    "utf8",
+  );
+  const sql = sqlWithComments.replace(/^\s*--.*$/gm, "");
+  const lists = [...sql.matchAll(/v_role in \(([^)]*)\)/g)].map((m) => m[1].match(/'([a-z_]+)'/g).map((x) => x.replace(/'/g, "")));
+
+  it("note_soft_delete and note_restore each carry exactly the JS list", () => {
+    expect(lists).toHaveLength(2);
+    for (const l of lists) expect([...l].sort()).toEqual([...NOTE_DELETE_RESTORE_OVERRIDE_ROLES].sort());
+  });
+
+  it("the migration drops the open FOR ALL policy and creates no DELETE policy on the three note tables", () => {
+    for (const t of ["resident_note", "care_note", "note_follow_up"]) {
+      expect(sql).toMatch(new RegExp(`drop policy if exists authenticated_all on public\\.${t};`));
+    }
+    expect(sql).not.toMatch(/for delete/i);
+    expect(sql).not.toMatch(/for all/i);
+    expect(sql).toMatch(/notify pgrst, 'reload schema';/);
   });
 });

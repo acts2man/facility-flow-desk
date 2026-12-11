@@ -1025,7 +1025,7 @@ const FUNCTION_ROUTES = {
   // Undo a soft-delete. note_restore returns jsonb: { success:true } |
   // { error:'...' } (not_authorized / note_not_found) | { success:true,
   // already_active:true }. RBAC (author OR app_manager/executive_director/
-  // admin/accounting_manager, no time window) is re-checked server-side; the
+  // admin, no time window; accounting_manager removed 2026-12-11) is re-checked server-side; the
   // business { error } is read off r.data.error. Reopens ONLY the follow-ups
   // this delete cancelled (cancelled_reason='note_deleted').
   restoreNote: {
