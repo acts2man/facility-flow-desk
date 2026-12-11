@@ -139,9 +139,13 @@ Deno.serve(async (req) => {
     });
 
   // Same role list as every locked document, asked of Postgres as the caller.
+  // `can_access_docs` is the documents-only flag (a Team Lead may reveal SSNs,
+  // so `can_access` is true for her, but she must never upload a locked
+  // document). Before migration 20261211060758 only `can_access` exists and it
+  // meant documents, hence the fallback.
   const canUnlock = async () => {
     const { data } = await userDb.rpc("sensitive_doc_pin_status");
-    return data?.can_access === true;
+    return (data?.can_access_docs ?? data?.can_access) === true;
   };
 
   const staffUpload = async (form: FormData) => {

@@ -50,3 +50,20 @@ export function isWeakPin(pin) {
     || "01234567890".includes(p)
     || "09876543210".includes(p);
 }
+
+/**
+ * Can this person open PIN-locked DOCUMENTS (Cheema packet, Social Security
+ * Card, ACH / Credit Card forms, staff W-9 / ACH)?
+ *
+ * `sensitive_doc_pin_status()` returns two flags (migration
+ * 20261211060758): `can_access` = documents OR SSN (the SSN / credential
+ * screens and setting the one PIN), `can_access_docs` = documents ONLY. A
+ * Team Lead (compliance_manager) has `can_access` true and `can_access_docs`
+ * false: she may reveal/edit SSNs with her PIN but must never see a document
+ * PIN prompt. Before that migration is applied the field is absent and
+ * `can_access` still meant documents, so fall back to it.
+ */
+export function canOpenLockedDocs(status) {
+  if (!status) return false;
+  return (status.can_access_docs ?? status.can_access) === true;
+}
