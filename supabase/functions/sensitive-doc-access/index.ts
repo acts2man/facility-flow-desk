@@ -29,6 +29,12 @@
  * Audit: the SQL function writes unlock / pin_failed / locked. This function
  * adds view / upload / delete (service role; users can't write the log).
  *
+ * Who may open which type: public.can_open_pin_locked_doc(type). The document
+ * allow-list opens every type; a Team Lead opens only the SSN-carrying ones
+ * (staff W-9 here), never staff ACH Info or a resident ACH / Credit Card form.
+ * verify_sensitive_doc_pin() re-checks it from the document row on every view,
+ * upload (with a file already on the tab) and delete.
+ *
  * Deploy with JWT verification ON.
  */
 
@@ -138,14 +144,20 @@ Deno.serve(async (req) => {
       staff_id, document_id, doc_type, first_save, success: true,
     });
 
-  // Same role list as every locked document, asked of Postgres as the caller.
-  // `can_access_docs` is the documents-only flag (a Team Lead may reveal SSNs,
-  // so `can_access` is true for her, but she must never upload a locked
-  // document). Before migration 20261211060758 only `can_access` exists and it
-  // meant documents, hence the fallback.
-  const canUnlock = async () => {
-    const { data } = await userDb.rpc("sensitive_doc_pin_status");
-    return (data?.can_access_docs ?? data?.can_access) === true;
+  // May this caller open a locked document of THIS type? Asked of Postgres as the
+  // caller: public.can_open_pin_locked_doc(type) = the document allow-list, or, for
+  // a Team Lead (SSN PIN but not the allow-list), only the SSN-carrying types
+  // (w9 here; social_security_card / cheema_packet never reach this function).
+  // A Team Lead therefore may add a W-9 but never an ACH Info file.
+  //
+  // Safe before migration 20261211130500 is applied: while the function does not
+  // exist, fall back to the documents-only flag (`can_access_docs`, or
+  // `can_access` before 20261211060758), which is false for a Team Lead.
+  const canOpenType = async (docType: string) => {
+    const { data, error } = await userDb.rpc("can_open_pin_locked_doc", { p_doc_type: docType });
+    if (!error && typeof data === "boolean") return data;
+    const { data: status } = await userDb.rpc("sensitive_doc_pin_status");
+    return (status?.can_access_docs ?? status?.can_access) === true;
   };
 
   const staffUpload = async (form: FormData) => {
@@ -159,22 +171,24 @@ Deno.serve(async (req) => {
     if (!ext) return fail("file_type_not_allowed (PDF, PNG or JPEG only)");
     if (file.size <= 0 || file.size > MAX_BYTES) return fail("file_too_large (max 10 MB)");
 
-    if (!(await canUnlock())) return fail("not_authorized");
+    if (!(await canOpenType(doc_type))) return fail("not_authorized");
 
     const { data: staff } = await admin.from("staff").select("id").eq("id", staff_id).maybeSingle();
     if (!staff) return fail("staff_not_found");
 
     // First file on this tab: no PIN. Any file already there: PIN required.
-    const { count, error: cntErr } = await admin.from("staff_sensitive_document")
-      .select("id", { count: "exact", head: true })
-      .eq("staff_id", staff_id).eq("doc_type", doc_type);
+    const { data: existing, error: cntErr } = await admin.from("staff_sensitive_document")
+      .select("id")
+      .eq("staff_id", staff_id).eq("doc_type", doc_type).limit(1);
     if (cntErr) return fail(`save_failed: ${cntErr.message}`);
-    const firstSave = (count ?? 0) === 0;
+    const firstSave = (existing?.length ?? 0) === 0;
     if (!firstSave) {
       // No PIN sent (the page thought the tab was empty): say so, don't burn a try.
       const sent = form.get("pin");
       if (typeof sent !== "string" || sent === "") return fail("PIN_REQUIRED");
-      const pin = await checkPin(sent, "upload", null, null);
+      // The id of a file already on this tab tells the database which TYPE of
+      // document this PIN unlocks (verify_sensitive_doc_pin reads it from the row).
+      const pin = await checkPin(sent, "upload", null, existing![0].id);
       if (!pin.ok) return pin.res!;
     }
 
