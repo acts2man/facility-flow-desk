@@ -56,7 +56,8 @@ import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
-import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { uploadTaskAttachment, newStagingFolder } from "@/lib/taskAttachmentUpload";
+import { resolveStorageUrl } from "@/lib/storageUrls";
 import {
   createTaskAlert,
   resolveTaskAlerts,
@@ -226,6 +227,7 @@ import {
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
+import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
 import {
   CORRECTION_NEEDED_LABEL,
   ALREADY_DECIDED_MESSAGE,
@@ -815,9 +817,9 @@ export default function Tasks() {
       const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
       const attachments = [];
       if (attachmentFiles.length > 0) {
-        const folder = crypto.randomUUID();
+        const folder = await newStagingFolder(); // "{real login id}/{uuid}": the task does not exist yet
         for (const file of attachmentFiles) {
-          const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: folder });
+          const res = await uploadTaskAttachment(file, { folder });
           if (!res.success) throw new Error(`Upload failed for ${file.name}: ${res.error || "unknown error"}`);
           attachments.push(taskAttachmentEntry(res, { uploadedBy: user?.email, nowIso: new Date().toISOString() }));
         }
@@ -1650,15 +1652,17 @@ export default function Tasks() {
       if (!mayCloseErrors) throw new Error("Only Operations can confirm a possible correction.");
       // Copy ticked files to a NEW folder under neutral names BEFORE the call;
       // only the copies are passed (never the report's own URLs, never uploaded_by).
+      const stagingFolder = await newStagingFolder();
       const copies = await copyAttachmentsForCorrection({
         selected,
         fetchBlob: async (url) => {
-          const r = await fetch(url);
+          // An old attachment is a public link (returned unchanged); a new one lives in a private bucket and must be signed first.
+          const r = await fetch(await resolveStorageUrl(url));
           if (!r.ok) throw new Error("An attachment could not be read.");
           return r.blob();
         },
-        upload: (file, params) => uploadFileToSupabase(file, "uploadStaffDocument", params),
-        newFolderId: () => crypto.randomUUID(),
+        upload: (file, params) => uploadTaskAttachment(file, { folder: params.primary_entity_id }),
+        newFolderId: () => stagingFolder,
       });
       const res = await confirmCorrection(supabase, {
         reportId: report.id, title, description, doneWhen, fixerId, dueDate, priority, attachments: copies,
@@ -2123,9 +2127,7 @@ export default function Tasks() {
     mutationFn: async ({ task, file }) => {
       const problem = taskAttachmentProblem(file);
       if (problem) throw new Error(problem);
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
-        primary_entity_id: task.id,
-      });
+      const res = await uploadTaskAttachment(file, { folder: task.id });
       if (!res.success) throw new Error(res.error || "Upload failed");
       const next = [
         ...(Array.isArray(task.attachments) ? task.attachments : []),
@@ -4004,15 +4006,13 @@ function AttachmentsRow({ task }) {
   return (
     <div className="flex flex-wrap gap-2 mt-2">
       {files.map((f, i) => (
-        <a
+        <TaskAttachmentLink
           key={i}
-          href={f.url}
-          target="_blank"
-          rel="noreferrer"
+          file={f}
           className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
         >
           <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-        </a>
+        </TaskAttachmentLink>
       ))}
     </div>
   );
@@ -7343,15 +7343,13 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
           {files.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-1.5">
               {files.map((f, i) => (
-                <a
+                <TaskAttachmentLink
                   key={i}
-                  href={f.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  file={f}
                   className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
                 >
                   <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-                </a>
+                </TaskAttachmentLink>
               ))}
             </div>
           )}
@@ -7402,7 +7400,7 @@ function TaskComposer({
     if (!file) return;
     setUploading(true);
     try {
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: taskId });
+      const res = await uploadTaskAttachment(file, { folder: taskId });
       if (!res.success) throw new Error(res.error || "Upload failed");
       setAttachments((prev) => [
         ...prev,
