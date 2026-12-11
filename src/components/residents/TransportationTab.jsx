@@ -12,6 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogFooter,
+  AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -38,6 +42,7 @@ import {
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
   payerLabel, ridesNeedingPayer,
 } from "@/lib/transportRides";
+import { rideDeletePrompt } from "@/lib/transportRideDelete";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
 const TRANSPORT_MODES = [
@@ -175,6 +180,8 @@ export default function TransportationTab({ residentId, resident }) {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  // The one ride the "Are you sure?" prompt is open for. null = no prompt, and nothing is ever deleted.
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [zipDraft, setZipDraft] = useState("");
   const [zipEditing, setZipEditing] = useState(false);
@@ -459,9 +466,13 @@ export default function TransportationTab({ residentId, resident }) {
     onSuccess: () => {
       // A backbilled ride's PNI charge is removed by the database with it.
       refreshRidesAndPni();
+      setDeleteTarget(null);
       toast({ title: "Appointment removed" });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      setDeleteTarget(null);
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const handleNew = () => {
@@ -720,10 +731,9 @@ export default function TransportationTab({ residentId, resident }) {
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
-                        if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
-                        deleteMutation.mutate(appt.id);
-                      }}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
+                      aria-label="Delete ride" data-testid="ride-delete"
+                      onClick={() => setDeleteTarget(appt)}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>
@@ -821,6 +831,51 @@ export default function TransportationTab({ residentId, resident }) {
       </div>
 
       <TransportDriverRatesDialog open={ratesOpen} onOpenChange={setRatesOpen} drivers={drivers} />
+
+      {/* ── "Are you sure?" before a ride is deleted ─────────────────────── */}
+      {/* Owner rule (Troy): every role that can delete a ride is asked first, and the prompt names the    */}
+      {/* resident and the ride date. Cancel closes it and deletes nothing; Delete removes that one ride.  */}
+      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <AlertDialogContent data-testid="ride-delete-confirm">
+          {(() => {
+            const prompt = rideDeletePrompt(deleteTarget, resident);
+            return (
+              <>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>{prompt.title}</AlertDialogTitle>
+                  <AlertDialogDescription data-testid="ride-delete-body">
+                    {prompt.body}
+                    {prompt.pniWarning && (
+                      <span className="mt-2 block font-medium text-amber-700" data-testid="ride-delete-pni">
+                        {prompt.pniWarning}
+                      </span>
+                    )}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel data-testid="ride-delete-cancel" disabled={deleteMutation.isPending}>
+                    Cancel
+                  </AlertDialogCancel>
+                  <AlertDialogAction
+                    data-testid="ride-delete-go"
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    disabled={deleteMutation.isPending}
+                    onClick={(e) => {
+                      // Keep the prompt mounted until the delete answers, so a second tap cannot fire a second delete.
+                      e.preventDefault();
+                      if (deleteMutation.isPending || !deleteTarget?.id) return;
+                      deleteMutation.mutate(deleteTarget.id);
+                    }}
+                  >
+                    Delete ride
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </>
+            );
+          })()}
+        </AlertDialogContent>
+      </AlertDialog>
+
 
       <TransportPayerDialog
         ride={payerRide}
