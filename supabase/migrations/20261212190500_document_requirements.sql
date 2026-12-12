@@ -18,7 +18,7 @@
 --     executive_director, office_manager, compliance_manager, home_director, accounting_manager, resident_services_coordinator or
 --     placement_agent, or a platform admin. Anyone else gets 42501. It reads resident_document, which is already open to every signed-in
 --     login today, so it exposes nothing new; it returns document labels, never file links.
---   * missing_staff_documents(): can_use_staff_files() (the Part 2 gate in 20261212163000), so it can never tell a login that is locked out
+--   * missing_staff_documents(): can_use_staff_files() (the Part 2 gate in 20261212190400), so it can never tell a login that is locked out
 --     of staff files which staff files exist. Anyone else gets 42501.
 --
 -- WHAT "PRESENT" MEANS:
@@ -32,7 +32,7 @@
 -- switch on. PIN-locked and money documents (ACH / credit card form, Cheema packet, Social Security card, SBA, W-9, ACH info) are left out
 -- on purpose: they sit behind other gates and need a "contractors only" style rule that does not exist yet.
 --
--- Rollback: supabase/rollbacks/20261212163100_rollback_document_requirements.sql
+-- Rollback: supabase/rollbacks/20261212190500_rollback_document_requirements.sql
 -- Proof:    supabase/tests/document_requirements/
 
 -- ── 1. who may manage the list ─────────────────────────────────────────────────

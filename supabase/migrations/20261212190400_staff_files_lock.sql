@@ -39,7 +39,7 @@
 --   * No file, row, bucket setting, grant or existing policy is changed. The 102 non-staff objects in care-home-files keep their behaviour.
 --   * service_role (edge functions, scheduled jobs) and the table owner bypass row security, so cpr renewal sync and the nightly jobs are unaffected.
 --
--- Rollback: supabase/rollbacks/20261212163000_rollback_staff_files_lock.sql
+-- Rollback: supabase/rollbacks/20261212190400_rollback_staff_files_lock.sql
 -- Proof:    supabase/tests/staff_files_lock/ (assemble.sh builds rolled-back live batches; PROOF_RESULT.txt)
 
 -- ── 1. the one list ────────────────────────────────────────────────────────────

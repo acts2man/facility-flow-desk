@@ -1,4 +1,4 @@
--- Rollback for 20261212163100_document_requirements.sql. Drops only what that migration created.
+-- Rollback for 20261212190500_document_requirements.sql. Drops only what that migration created.
 drop function if exists public.missing_staff_documents(uuid);
 drop function if exists public.missing_resident_documents(uuid);
 drop function if exists public.document_requirements_enabled();

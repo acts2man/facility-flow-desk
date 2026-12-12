@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the live proof for 20261212163000_staff_files_lock.sql as SHORT batches, one login group each.
+"""Builds the live proof for 20261212190400_staff_files_lock.sql as SHORT batches, one login group each.
 
 Every batch is
     begin;

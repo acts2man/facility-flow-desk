@@ -1,4 +1,4 @@
-// Document requirements (migration 20261212163100): safety properties, seed rules, client helpers.
+// Document requirements (migration 20261212190500): safety properties, seed rules, client helpers.
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ const sql = fs.readFileSync(path.join(dir, file), "utf8").replace(/--[^\n]*/g, "
 
 describe("document_requirement migration", () => {
   it("is in the stamp lane and sorts after the staff files lock", () => {
-    expect(file.slice(0, 14) > "20261212163000").toBe(true);
+    expect(file.slice(0, 14) > "20261212190400").toBe(true);
   });
 
   it("is secure by default: RLS on, anon/PUBLIC revoked, no delete, per-command policies, no authenticated_all", () => {
@@ -64,7 +64,7 @@ describe("document_requirement migration", () => {
   });
 
   it("has a rollback", () => {
-    const rb = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261212163100_rollback_document_requirements.sql"), "utf8");
+    const rb = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261212190500_rollback_document_requirements.sql"), "utf8");
     expect(rb).toMatch(/drop table if exists public\.document_requirement/);
   });
 });

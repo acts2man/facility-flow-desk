@@ -1,4 +1,4 @@
-// Staff files lock (migration 20261212163000): drift guard + safety properties.
+// Staff files lock (migration 20261212190400): drift guard + safety properties.
 //  1. The roles that may use staff files include EVERY role that already holds the staff SSN gate (_can_access_ssn()), read from the
 //     NEWEST migration that defines it, so a merged decision (#1454/#1455/#1457) can never be locked out of staff files by a later edit.
 //  2. The roles the owner left out stay out.
@@ -35,8 +35,8 @@ function ssnRoles() {
 }
 
 describe("staff files lock", () => {
-  it("is stamped in the 20261212163000+ lane", () => {
-    expect(lockFile.slice(0, 14) >= "20261212163000").toBe(true);
+  it("is stamped in the 20261212190400+ lane", () => {
+    expect(lockFile.slice(0, 14) >= "20261212190400").toBe(true);
   });
 
   it("every role that holds the staff SSN gate may also use staff files", () => {
@@ -85,7 +85,7 @@ describe("staff files lock", () => {
   });
 
   it("has a rollback file that drops what the migration made", () => {
-    const rb = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261212163000_rollback_staff_files_lock.sql"), "utf8");
+    const rb = fs.readFileSync(path.join(ROOT, "supabase/rollbacks/20261212190400_rollback_staff_files_lock.sql"), "utf8");
     expect(rb).toMatch(/drop policy if exists care_home_file_staff_lock/);
     expect(rb).toMatch(/drop policy if exists care_home_files_staff_folder_lock/);
     expect(rb).toMatch(/drop function if exists public\.can_use_staff_files/);

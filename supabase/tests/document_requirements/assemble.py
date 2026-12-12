@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the rolled-back live proof for 20261212163100_document_requirements.sql as ONE batch.
+"""Builds the rolled-back live proof for 20261212190500_document_requirements.sql as ONE batch.
 
     begin;  <snapshot of the overseer + staff-file functions>  <the migration's own statements, comments removed>
             <one DO block: measure every login as itself>  <RAISE EXCEPTION report>  rollback;
