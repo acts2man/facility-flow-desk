@@ -1,0 +1,516 @@
+-- Proof for 20261212168000_overseer_cover.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the migration, every test row and
+-- every test change are rolled back and nothing persists. Built by assemble.sh, which embeds the migration text at the marked spot.
+-- It reads LIVE seats and homes (it names logins by the first 8 characters of their id), so it is a live rolled-back batch, not a
+-- throwaway-cluster test. The result is the exception text: every line starts PASS, FAIL or SEAT.
+--
+-- Shape: (1) baseline fingerprint of 14 seats BEFORE the migration; (2) variant 1 = the migration as written, then every scenario;
+-- (3) variant 2 = the migration with the date test removed from overseer__cover_homes(); (4) variant 3 = the migration plus a widened
+-- overseer__my_homes(). Each variant runs in its own sub-block that is rolled back. Variants 2 and 3 MUST report FAIL lines.
+do $proof$
+declare
+  mig text := $mig$@@MIGRATION@@$mig$;
+  seats text[] := array['afda7cd9','bfbe687a','ee98cddc','fb7c36ca','9951dc70','5f504def','41e48971','7c46209b','56e8c703','00e331ef','115f6bc1','4e2c7f9b','56359539','2d118e7e'];
+  s text; v int; vtxt text; det text; allout text := ''; mutated text; nf int; np int;
+  r14 uuid; r04 uuid; r12 uuid; f14 uuid;
+begin
+  -- ===== helpers (pg_temp only) =====
+  create or replace function pg_temp.as_sup(p_uid uuid, p_sql text) returns text language plpgsql as $f$
+  declare o text;
+  begin
+    perform set_config('request.jwt.claims', case when p_uid is null then '' else json_build_object('sub', p_uid::text, 'role', 'authenticated')::text end, true);
+    perform set_config('request.jwt.claim.sub', coalesce(p_uid::text, ''), true);
+    begin
+      execute p_sql into o;
+      if o is null then o := 'null'; end if;
+    exception when others then o := 'ERR:' || sqlstate;
+    end;
+    perform set_config('request.jwt.claims', '', true);
+    perform set_config('request.jwt.claim.sub', '', true);
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.as_auth(p_uid uuid, p_sql text) returns text language plpgsql as $f$
+  declare o text;
+  begin
+    perform set_config('request.jwt.claims', case when p_uid is null then '' else json_build_object('sub', p_uid::text, 'role', 'authenticated')::text end, true);
+    perform set_config('request.jwt.claim.sub', coalesce(p_uid::text, ''), true);
+    execute 'set local role authenticated';
+    begin
+      execute p_sql into o;
+      if o is null then o := 'null'; end if;
+    exception when others then o := 'ERR:' || sqlstate;
+    end;
+    execute 'reset role';
+    perform set_config('request.jwt.claims', '', true);
+    perform set_config('request.jwt.claim.sub', '', true);
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.chk(p_ok boolean, p_name text, p_detail text default '') returns text language sql as $f$
+    select case when coalesce(p_ok, false) then 'PASS ' || p_name || E'\n' else 'FAIL ' || p_name || ' :: ' || coalesce(p_detail, '') || E'\n' end
+  $f$;
+
+  create or replace function pg_temp.u(p text) returns uuid language sql as $f$
+    select id from public.user_profile where id::text like p || '%'
+  $f$;
+
+  create or replace function pg_temp.role_of(p uuid) returns text language sql as $f$
+    select coalesce((select fa.assigned_role from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+                     where up.id = p order by fa.created_at limit 1), 'none')
+  $f$;
+
+  create or replace function pg_temp.kv(fp text, k text) returns text language sql as $f$
+    select (regexp_match(fp, '(?:^| )' || k || '=([^ ]+)'))[1]
+  $f$;
+
+  create or replace function pg_temp.ncount(p text) returns int language sql as $f$
+    select case when p is null or p = '-' then 0 else array_length(string_to_array(p, ','), 1) end
+  $f$;
+
+  -- One seat's whole picture: own homes, homes that pass the home check, residents it may open, the portal and Today screens,
+  -- the schedule homes, medication level, row counts the database shows it under row security, storage counts, object helpers.
+  create or replace function pg_temp.fp(p uuid) returns text language plpgsql as $f$
+  declare s text; t text;
+  begin
+    s := 'my=' || pg_temp.as_sup(p, $q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.id in (select public.overseer__my_homes())$q$);
+    s := s || ' ok=' || pg_temp.as_sup(p, $q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.facility_type = 'main' and f.status = 'active' and public.overseer__home_ok(f.id)$q$);
+    s := s || ' res=' || pg_temp.as_auth(p, $q$select count(*) || '/' || coalesce(md5(string_agg(r.id::text, ',' order by r.id)), '-') from public.resident r where public.overseer_can_access_resident(r.id::text)$q$);
+    s := s || ' pma=' || pg_temp.as_auth(p, $q$select coalesce(jsonb_array_length(public.overseer_portal_my_access()->'homes'), 0) || '/' || md5((public.overseer_portal_my_access()->'homes')::text)$q$);
+    s := s || ' today=' || pg_temp.as_auth(p, $q$select md5(public.overseer_today(null::uuid)::text)$q$);
+    s := s || ' sch=' || pg_temp.as_auth(p, $q$select coalesce(array_length(public.overseer_schedule_homes(), 1), 0) || '/' || md5(array_to_string(array(select x from unnest(public.overseer_schedule_homes()) x order by x), ','))$q$);
+    s := s || ' med=' || pg_temp.as_auth(p, $q$select coalesce(public.medication_access_level(), '-')$q$);
+    foreach t in array array['resident','assignment','room','bed','facility','care_home','resident_contact','resident_document','resident_note','medication','schedule_assignment','facility_document'] loop
+      s := s || ' ' || t || '=' || pg_temp.as_auth(p, format('select count(*) from public.%I', t));
+    end loop;
+    s := s || ' st=' || pg_temp.as_auth(p, $q$select (select count(*) from storage.objects where bucket_id = 'care-home-files') || ',' || (select count(*) from storage.objects where bucket_id = 'facility-documents') || ',' || (select count(*) from storage.objects where bucket_id = 'resident-documents')$q$);
+    s := s || ' obj=' || pg_temp.as_sup(p, format($q$select public.overseer_can_read_object('care-home-files', 'x/y')::text || ',' || public.overseer_can_add_object('care-home-files', 'x/y')::text || ',' || public.overseer_can_add_object('resident-documents', '%s/f.pdf')::text || ',' || public.overseer_can_add_object('resident-documents', '%s/f.pdf')::text || ',' || public.overseer_folder_home_ok('%s/f.pdf')::text$q$,
+                          current_setting('proof.r14'), current_setting('proof.r04'), current_setting('proof.f14')));
+    return s;
+  end $f$;
+
+  -- The four dry runs (duty, appointment, past-due, birthday) plus the task and alert tables, so "identical with and without a cover" is one string.
+  create or replace function pg_temp.dry() returns text language plpgsql as $f$
+  declare s text;
+  begin
+    s := 'pastdue=' || pg_temp.as_sup(null, $q$select count(*) || '/' || coalesce(md5(string_agg(t::text, '|' order by t::text)), '-') from public.generate_past_due_timesheet_tasks(true) t$q$);
+    s := s || ' birthday=' || pg_temp.as_sup(null, $q$select count(*) || '/' || coalesce(md5(string_agg(t::text, '|' order by t::text)), '-') from public.generate_birthday_heads_up_tasks(true) t$q$);
+    s := s || ' duty=' || pg_temp.as_sup(null, $q$select count(*) || '/' || coalesce(md5(string_agg(t::text, '|' order by t::text)), '-') from public.overseer_duty_engine(true) t$q$);
+    s := s || ' apptover=' || pg_temp.as_sup(null, $q$select md5(string_agg(coalesce(public.appointment_task_overseer(f.id)::text, '-'), ',' order by f.id)) from public.facility f where f.facility_type = 'main' and f.status = 'active'$q$);
+    s := s || ' apptsync=' || pg_temp.as_sup(null, $q$select count(*) || '/' || coalesce(md5(string_agg(x::text, '|' order by x::text)), '-') from public.resident_transportation rt cross join lateral public.appointment_task_sync(rt.id, true) x$q$);
+    s := s || ' tasks=' || pg_temp.as_sup(null, $q$select count(*) || '/' || md5(string_agg(id::text || ':' || coalesce(assigned_to::text, '-'), ',' order by id)) from public.task$q$);
+    s := s || ' alerts=' || pg_temp.as_sup(null, $q$select count(*)::text from public.system_alert$q$);
+    return s;
+  end $f$;
+
+  create or replace function pg_temp.mk(p_covered uuid, p_covering uuid, p_s date, p_e date, p_us date, p_ue date) returns uuid language plpgsql as $f$
+  declare uc uuid; cid uuid;
+  begin
+    insert into public.user_coverage (covered_user_id, covering_user_id, starts_on, ends_on) values (p_covered, p_covering, p_us, p_ue) returning id into uc;
+    insert into public.overseer_cover (covered_user_id, covering_user_id, start_date, end_date, user_coverage_id) values (p_covered, p_covering, p_s, p_e, uc) returning id into cid;
+    return cid;
+  end $f$;
+
+  create or replace function pg_temp.wipe() returns void language plpgsql as $f$
+  begin
+    delete from public.overseer_cover;
+    delete from public.user_coverage;
+  end $f$;
+
+  create or replace function pg_temp.gain(p uuid) returns text language sql as $f$
+    select pg_temp.as_sup(p, $q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.id in (select public.overseer__cover_homes())$q$)
+  $f$;
+
+  create or replace function pg_temp.sql(p_sql text) returns text language sql as $f$
+    select pg_temp.as_sup(null, p_sql)
+  $f$;
+
+  -- ===== the scenarios, as functions the variants call =====
+  create or replace function pg_temp.sec_identity() returns text language plpgsql as $f$
+  declare o text := ''; s text; cur text; b text; chg text; rec record; snip constant text := ' union select public.overseer__cover_homes()';
+  begin
+    -- every seat identical before and after the migration, with no cover row anywhere
+    o := o || pg_temp.chk((select count(*) from public.overseer_cover) = 0 and (select count(*) from public.user_coverage) = 0, 'start state: no cover rows, no coverage rows');
+    for s in select unnest(array['afda7cd9','bfbe687a','ee98cddc','fb7c36ca','9951dc70','5f504def','41e48971','7c46209b','56e8c703','00e331ef','115f6bc1','4e2c7f9b','56359539','2d118e7e']) loop
+      cur := pg_temp.fp(pg_temp.u(s));
+      select fp into b from zz_base where seat = s;
+      o := o || pg_temp.chk(cur = b, 'no cover row: seat ' || s || ' identical to baseline', E'\n    before=' || b || E'\n    after =' || cur);
+    end loop;
+    -- the five edited bodies differ from the old live body by exactly the added union text
+    for rec in select * from (values
+        ('overseer__home_ok',            '337b1c9091422201227c9788e95609ab'),
+        ('overseer_can_access_resident', '30f97486ca020213710e172240179468'),
+        ('overseer_portal_my_access',    '0c41679d8eeeb8397f5dfb7bbf6a2c79'),
+        ('overseer_today',               'c62fd833e93dc6eeadcd98a21245cdc1'),
+        ('overseer_schedule_homes',      '4deb571573cc0772ac63b376bb3d9dec')) as t(fname, old_md5) loop
+      o := o || pg_temp.chk(
+        (select md5(replace(prosrc, snip, '')) = rec.old_md5 and (length(prosrc) - length(replace(prosrc, snip, ''))) = length(snip)
+           from pg_proc where pronamespace = 'public'::regnamespace and proname = rec.fname),
+        'edited body = old live body + exactly one union: ' || rec.fname);
+    end loop;
+    -- the ones that must NOT change
+    for rec in select * from zz_md5 loop
+      o := o || pg_temp.chk((select md5(prosrc) from pg_proc where pronamespace = 'public'::regnamespace and proname = rec.proname) = rec.m, 'body unchanged: ' || rec.proname);
+    end loop;
+    -- the helper that reads a person's homes gives the same homes as overseer__my_homes for every live overseer
+    for s in select unnest(array['afda7cd9','bfbe687a','ee98cddc','fb7c36ca','9951dc70','5f504def']) loop
+      o := o || pg_temp.chk(
+        pg_temp.as_sup(pg_temp.u(s), $q$select coalesce(string_agg(x::text, ',' order by x), '-') from public.overseer__my_homes() x$q$)
+        = pg_temp.as_sup(pg_temp.u(s), format($q$select coalesce(string_agg(x::text, ',' order by x), '-') from public.overseer__homes_of('%s') x$q$, pg_temp.u(s))),
+        'overseer__homes_of = overseer__my_homes: ' || s);
+    end loop;
+    -- ledger order
+    o := o || pg_temp.chk((select max(version) from supabase_migrations.schema_migrations) < '20261212168000', 'this file sorts after the live ledger max', (select max(version) from supabase_migrations.schema_migrations));
+    -- grants
+    o := o || pg_temp.chk(not has_function_privilege('anon', 'public.overseer__cover_homes()', 'execute') and not has_function_privilege('authenticated', 'public.overseer__cover_homes()', 'execute')
+                          and not has_function_privilege('authenticated', 'public.overseer__homes_of(uuid)', 'execute') and not has_function_privilege('authenticated', 'public.overseer__is_overseer_user(uuid)', 'execute'), 'internal helpers: not executable by anon or signed-in');
+    o := o || pg_temp.chk(not has_function_privilege('anon', 'public.overseer_cover_set(uuid,uuid,date,date,text)', 'execute') and not has_function_privilege('anon', 'public.overseer_cover_end(uuid)', 'execute')
+                          and not has_function_privilege('anon', 'public.overseer_cover_overview()', 'execute')
+                          and has_function_privilege('authenticated', 'public.overseer_cover_set(uuid,uuid,date,date,text)', 'execute'), 'picker functions: anon cannot run them');
+    o := o || pg_temp.chk(not has_table_privilege('anon', 'public.overseer_cover', 'select') and has_table_privilege('authenticated', 'public.overseer_cover', 'select')
+                          and not has_table_privilege('authenticated', 'public.overseer_cover', 'insert') and not has_table_privilege('authenticated', 'public.overseer_cover', 'update')
+                          and not has_table_privilege('authenticated', 'public.overseer_cover', 'delete') and not has_table_privilege('authenticated', 'public.overseer_cover', 'truncate')
+                          and (select relrowsecurity from pg_class where oid = 'public.overseer_cover'::regclass), 'overseer_cover: row security on, anon none, signed-in select only');
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_rpc() returns text language plpgsql as $f$
+  declare o text := ''; s text; r text; today date := public.overseer__today();
+          uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); uC uuid := pg_temp.u('ee98cddc'); uD uuid := pg_temp.u('fb7c36ca');
+          uE uuid := pg_temp.u('7c46209b'); uH uuid := pg_temp.u('56e8c703'); cid uuid; ucid uuid; n int;
+  begin
+    perform pg_temp.wipe();
+    foreach s in array array['bfbe687a','00e331ef','56e8c703','56359539','115f6bc1','afda7cd9'] loop
+      r := pg_temp.as_auth(pg_temp.u(s), format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uB, today, today + 5));
+      o := o || pg_temp.chk(r = 'ERR:42501', 'set refused (42501) for non-admin seat ' || s, r);
+    end loop;
+    r := pg_temp.as_auth(uB, format($q$select public.overseer_cover_end('%s')::text$q$, gen_random_uuid()));
+    o := o || pg_temp.chk(r = 'ERR:42501', 'end refused (42501) for a non-admin seat', r);
+    r := pg_temp.as_auth(uB, 'select public.overseer_cover_overview()::text');
+    o := o || pg_temp.chk(r = 'ERR:42501', 'overview refused (42501) for a non-admin seat', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uA, today, today + 5));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'same person refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uH, today, today + 5));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'covering person who is not an overseer refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uH, uA, today, today + 5));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'covered person who is not an overseer refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uB, today - 1, today + 3));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'start in the past refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uB, today + 3, today + 2));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'end before start refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,null::date,'x')::text$q$, uA, uB, today));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'missing end date refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uA, uB, today + 1, today + 31));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'a 31-day window (both ends counted) refused', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'x')::text$q$, uC, uD, today + 1, today + 30));
+    o := o || pg_temp.chk(r not like 'ERR:%', 'a 30-day window (both ends counted) accepted', r);
+    r := pg_temp.as_auth(uE, format($q$select public.overseer_cover_set('%s','%s',%L,%L,'dup')::text$q$, uC, uD, today + 5, today + 9));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'same pair, overlapping dates refused', r);
+    perform pg_temp.wipe();
+    -- the real call
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_set('%s','%s',%L,%L,'proof cover')->>'ok')$q$, uA, uB, today, today + 6));
+    o := o || pg_temp.chk(r = 'true', 'admin sets up a cover (RPC returns ok)', r);
+    select id, user_coverage_id into cid, ucid from public.overseer_cover where covering_user_id = uB and covered_user_id = uA;
+    o := o || pg_temp.chk(cid is not null and ucid is not null, 'one call wrote the overseer_cover row AND its user_coverage row');
+    o := o || pg_temp.chk((select count(*) from public.user_coverage u where u.id = ucid and u.covered_user_id = uA and u.covering_user_id = uB and u.starts_on = today and u.ends_on = today + 6) = 1, 'the user_coverage row has the same two people and the same dates');
+    o := o || pg_temp.chk((select created_by from public.overseer_cover where id = cid) = public.effective_actor_uuid(uE), 'created_by is stamped from the real caller');
+    r := pg_temp.as_auth(uE, 'select count(*)::text from public.overseer_cover');
+    o := o || pg_temp.chk(r = '1', 'admin can read the cover row', r);
+    r := pg_temp.as_auth(uB, 'select count(*)::text from public.overseer_cover');
+    o := o || pg_temp.chk(r = '1', 'the covering overseer reads her own cover row', r);
+    r := pg_temp.as_auth(uA, 'select count(*)::text from public.overseer_cover');
+    o := o || pg_temp.chk(r = '1', 'the covered overseer reads her own cover row', r);
+    r := pg_temp.as_auth(uC, 'select count(*)::text from public.overseer_cover');
+    o := o || pg_temp.chk(r = '0', 'an unrelated overseer reads no cover rows', r);
+    r := pg_temp.as_auth(uH, 'select count(*)::text from public.overseer_cover');
+    o := o || pg_temp.chk(r = '0', 'a home director reads no cover rows', r);
+    foreach s in array array['7c46209b','bfbe687a'] loop
+      r := pg_temp.as_auth(pg_temp.u(s), format($q$insert into public.overseer_cover (covered_user_id, covering_user_id, start_date, end_date) values ('%s','%s',%L,%L)$q$, uC, uB, today, today + 3));
+      o := o || pg_temp.chk(r = 'ERR:42501', 'direct insert refused for seat ' || s, r);
+      r := pg_temp.as_auth(pg_temp.u(s), $q$update public.overseer_cover set note = 'z'$q$);
+      o := o || pg_temp.chk(r = 'ERR:42501', 'direct update refused for seat ' || s, r);
+      r := pg_temp.as_auth(pg_temp.u(s), 'delete from public.overseer_cover');
+      o := o || pg_temp.chk(r = 'ERR:42501', 'direct delete refused for seat ' || s, r);
+    end loop;
+    r := pg_temp.as_auth(uE, 'select jsonb_array_length(public.overseer_cover_overview()->''overseers'')::text || ''/'' || jsonb_array_length(public.overseer_cover_overview()->''covers'')::text');
+    o := o || pg_temp.chk(r ~ '^[0-9]+/1$', 'overview lists the overseers and the one open cover', r);
+    -- table rules, written as the owner so only the constraints speak
+    r := pg_temp.sql(format($q$insert into public.overseer_cover (covered_user_id, covering_user_id, start_date, end_date) values ('%s','%s',%L,%L)$q$, uC, uD, today, today + 30));
+    o := o || pg_temp.chk(r = 'ERR:23514', 'table refuses a window of more than 30 days', r);
+    r := pg_temp.sql(format($q$insert into public.overseer_cover (covered_user_id, covering_user_id, start_date, end_date) values ('%s','%s',%L,null)$q$, uC, uD, today));
+    o := o || pg_temp.chk(r = 'ERR:23502', 'table requires an end date', r);
+    r := pg_temp.sql(format($q$insert into public.overseer_cover (covered_user_id, covering_user_id, start_date, end_date) values ('%s','%s',%L,%L)$q$, uC, uC, today, today + 3));
+    o := o || pg_temp.chk(r = 'ERR:23514', 'table refuses the same person twice', r);
+    -- ending it
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_end('%s')->>'ok')$q$, cid));
+    o := o || pg_temp.chk(r = 'true', 'admin ends the cover', r);
+    o := o || pg_temp.chk(pg_temp.gain(uB) = '-', 'after End, the covering overseer has no cover homes');
+    o := o || pg_temp.chk((select ended_at is not null and ended_by = public.effective_actor_uuid(uE) from public.overseer_cover where id = cid), 'End stamps who and when, and keeps the row');
+    o := o || pg_temp.chk(not exists (select 1 from public.user_coverage where id = ucid), 'End removes the paired Tasks row when the cover had not started before today');
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_end('%s')->>'ok')$q$, cid));
+    o := o || pg_temp.chk(r = 'ERR:22023', 'ending an already-ended cover is refused', r);
+    perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today - 3, today + 3, today - 3, today + 3);
+    select user_coverage_id into ucid from public.overseer_cover where id = cid;
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_end('%s')->>'ok')$q$, cid));
+    o := o || pg_temp.chk(r = 'true' and (select ends_on from public.user_coverage where id = ucid) = today - 1, 'End on a cover that began earlier moves the Tasks row to end yesterday', r);
+    o := o || pg_temp.chk(pg_temp.gain(uB) = '-', 'that ended cover gives no homes');
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_windows() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); hA text; cid uuid; g text; ucid uuid;
+  begin
+    perform pg_temp.wipe();
+    hA := pg_temp.as_sup(uA, $q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.id in (select public.overseer__my_homes())$q$);
+    o := o || pg_temp.chk(hA <> '-', 'the covered overseer has homes to cover', hA);
+    cid := pg_temp.mk(uA, uB, today + 1, today + 5, today, null);          g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'window starting TOMORROW: no homes today (Tasks row says open)', g);                    perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today - 3, today - 1, today - 3, null);      g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'window that ENDED YESTERDAY: no homes (Tasks row says open)', g);                       perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today - 4, today, today - 4, today);         g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = hA, 'window ENDING TODAY: the covered homes, exactly', g);                                     perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today, today + 4, today, today + 4);         g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = hA, 'window STARTING TODAY: the covered homes, exactly', g);                                   perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today - 2, today + 3, today - 2, today - 1); g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'Tasks row ended yesterday: no homes even though the cover row is open', g);              perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today - 1, today + 3, today + 1, null);      g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'Tasks row starts tomorrow: no homes even though the cover row is open', g);             perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today, today + 3, today, today + 3);
+    update public.overseer_cover set ended_at = now() where id = cid;      g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'ended_at set: no homes', g);                                                             perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uB, today, today + 3, today, today + 3);
+    select user_coverage_id into ucid from public.overseer_cover where id = cid;
+    delete from public.user_coverage where id = ucid;                       g := pg_temp.gain(uB);
+    o := o || pg_temp.chk(g = '-', 'Tasks row deleted: no homes', g);                                                        perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_cut_off() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); uH uuid := pg_temp.u('56e8c703');
+          uI uuid := pg_temp.u('5f504def'); hA text; g text; r text; em text; old_role text; fa_id uuid; cid uuid; b text;
+  begin
+    perform pg_temp.wipe();
+    hA := pg_temp.as_sup(uA, $q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.id in (select public.overseer__my_homes())$q$);
+    cid := pg_temp.mk(uA, uB, today, today + 4, today, today + 4);
+    o := o || pg_temp.chk(pg_temp.gain(uB) = hA, 'open cover: the covering overseer has the covered homes', pg_temp.gain(uB));
+    r := pg_temp.sql(format($q$with u as (update public.user_profile set is_active = false where id = '%s' returning 1) select count(*)::text from u$q$, uB));
+    o := o || pg_temp.chk(r = '1', 'test setup: deactivate the covering user', r);
+    o := o || pg_temp.chk(pg_temp.gain(uB) = '-', 'covering user deactivated: no cover homes at once', pg_temp.gain(uB));
+    o := o || pg_temp.chk(pg_temp.as_auth(uB, 'select count(*)::text from (select 1 from public.resident r where public.overseer_can_access_resident(r.id::text)) z') = '0', 'covering user deactivated: opens no resident');
+    r := pg_temp.sql(format($q$with u as (update public.user_profile set is_active = true where id = '%s' returning 1) select count(*)::text from u$q$, uB));
+    o := o || pg_temp.chk(r = '1' and pg_temp.gain(uB) = hA, 'reactivated inside the same cover window: homes are back (nothing was deleted)', pg_temp.gain(uB));
+    select lower(email) into em from public.user_profile where id = uB;
+    select id, assigned_role into fa_id, old_role from public.functional_assignment where lower(user_email) = em order by created_at limit 1;
+    r := pg_temp.sql(format($q$with u as (update public.functional_assignment set assigned_role = 'home_director' where id = '%s' returning 1) select count(*)::text from u$q$, fa_id));
+    o := o || pg_temp.chk(r = '1', 'test setup: change the covering user''s role', r);
+    o := o || pg_temp.chk(pg_temp.gain(uB) = '-', 'covering user lost the overseer role: no cover homes at once', pg_temp.gain(uB));
+    r := pg_temp.sql(format($q$with u as (update public.functional_assignment set assigned_role = %L where id = '%s' returning 1) select count(*)::text from u$q$, old_role, fa_id));
+    o := o || pg_temp.chk(r = '1' and pg_temp.gain(uB) = hA, 'role restored inside the window: homes are back', pg_temp.gain(uB));
+    perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uH, today, today + 4, today, today + 4);
+    o := o || pg_temp.chk(pg_temp.gain(uH) = '-', 'a cover row naming a non-overseer gives nothing', pg_temp.gain(uH));
+    b := (select fp from zz_base where seat = '56e8c703');
+    o := o || pg_temp.chk(pg_temp.fp(uH) = b, 'that non-overseer seat is identical to baseline');
+    perform pg_temp.wipe();
+    cid := pg_temp.mk(uA, uI, today, today + 4, today, today + 4);
+    o := o || pg_temp.chk(pg_temp.gain(uI) = '-', 'a cover row naming an inactive overseer gives nothing', pg_temp.gain(uI));
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_medication() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); uE uuid := pg_temp.u('7c46209b');
+          r14 uuid := current_setting('proof.r14')::uuid; r04 uuid := current_setting('proof.r04')::uuid; r12 uuid := current_setting('proof.r12')::uuid;
+          m14 uuid; m04 uuid; m12 uuid; r text; mnew text;
+  begin
+    perform pg_temp.wipe();
+    insert into public.medication (resident_id, medication_name, status) values (r14, 'proof-med-a', 'active') returning id into m14;
+    insert into public.medication (resident_id, medication_name, status) values (r04, 'proof-med-b', 'active') returning id into m04;
+    insert into public.medication (resident_id, medication_name, status) values (r12, 'proof-med-c', 'active') returning id into m12;
+    -- without a cover (contrast)
+    r := pg_temp.as_auth(uB, format($q$with u as (update public.medication set dosage = '1' where id = '%s' returning 1) select count(*)::text from u$q$, m14));
+    o := o || pg_temp.chk(r = '0', 'no cover: the overseer cannot update a medication in the other overseer''s home', r);
+    r := pg_temp.as_auth(uB, format($q$insert into public.medication (resident_id, medication_name, status) values ('%s','x','active')$q$, r14));
+    o := o || pg_temp.chk(r = 'ERR:42501', 'no cover: the overseer cannot add a medication in the other overseer''s home', r);
+    r := pg_temp.as_auth(uB, format($q$with u as (update public.medication set dosage = '1' where id = '%s' returning 1) select count(*)::text from u$q$, m04));
+    o := o || pg_temp.chk(r = '1', 'no cover: she can still update a medication in her own home', r);
+    -- with the cover
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_set('%s','%s',%L,%L,'proof')->>'ok')$q$, uA, uB, today, today + 3));
+    o := o || pg_temp.chk(r = 'true', 'test setup: cover set up through the admin function', r);
+    r := pg_temp.as_auth(uB, format($q$with u as (update public.medication set dosage = '2' where id = '%s' returning 1) select count(*)::text from u$q$, m14));
+    o := o || pg_temp.chk(r = '1', 'cover: medication UPDATE passes in the covered home', r);
+    r := pg_temp.as_auth(uB, format($q$insert into public.medication (resident_id, medication_name, status) values ('%s','proof-new','active') returning id::text$q$, r14));
+    o := o || pg_temp.chk(r not like 'ERR:%', 'cover: medication INSERT passes in the covered home', r);
+    mnew := r;
+    r := pg_temp.as_auth(uB, format($q$delete from public.medication where id = '%s'$q$, m14));
+    o := o || pg_temp.chk(r = 'ERR:42501', 'cover: medication DELETE is refused (42501)', r);
+    if mnew not like 'ERR:%' then
+      r := pg_temp.as_auth(uB, format($q$delete from public.medication where id = '%s'$q$, mnew));
+      o := o || pg_temp.chk(r = 'ERR:42501', 'cover: DELETE of the row she just added is refused too (42501)', r);
+    end if;
+    r := pg_temp.as_auth(uB, format($q$with u as (update public.medication set dosage = '3' where id = '%s' returning 1) select count(*)::text from u$q$, m12));
+    o := o || pg_temp.chk(r = '0', 'cover: a medication in a home she does NOT cover is not updatable', r);
+    r := pg_temp.as_auth(uB, format($q$insert into public.medication (resident_id, medication_name, status) values ('%s','x','active')$q$, r12));
+    o := o || pg_temp.chk(r = 'ERR:42501', 'cover: a medication in a home she does NOT cover cannot be added', r);
+    r := pg_temp.as_auth(uB, format($q$select count(*)::text from public.medication where id in ('%s','%s')$q$, m14, m12));
+    o := o || pg_temp.chk(r = '1', 'cover: she reads the covered home''s medication and not the uncovered one', r);
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_untouched_tables() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); uE uuid := pg_temp.u('7c46209b');
+          c0 text; c1 text; r text;
+  begin
+    perform pg_temp.wipe();
+    c0 := pg_temp.sql($q$select count(*) || '/' || coalesce(md5(string_agg(u::text, '|' order by u::text)), '-') from public.user_facility_access u$q$);
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_set('%s','%s',%L,%L,'proof')->>'ok')$q$, uA, uB, today, today + 3));
+    c1 := pg_temp.sql($q$select count(*) || '/' || coalesce(md5(string_agg(u::text, '|' order by u::text)), '-') from public.user_facility_access u$q$);
+    o := o || pg_temp.chk(r = 'true' and c0 = c1, 'user_facility_access: 0 rows written by setting up a cover', c0 || ' vs ' || c1);
+    r := pg_temp.as_auth(uB, format($q$insert into public.user_facility_access (user_id, user_email, facility_id) select '%s', 'x@x.test', id from public.facility limit 1$q$, uB));
+    o := o || pg_temp.chk(r = 'ERR:42501', 'user_facility_access: the covering overseer still cannot add a row', r);
+    r := pg_temp.as_auth(uB, $q$with u as (update public.user_facility_access set facility_id = facility_id returning 1) select count(*)::text from u$q$);
+    o := o || pg_temp.chk(r in ('0', 'ERR:42501'), 'user_facility_access: the covering overseer still cannot change a row', r);
+    r := pg_temp.as_auth(uB, $q$with d as (delete from public.user_facility_access returning 1) select count(*)::text from d$q$);
+    o := o || pg_temp.chk(r in ('0', 'ERR:42501'), 'user_facility_access: the covering overseer still cannot delete a row', r);
+    c1 := pg_temp.sql($q$select count(*) || '/' || coalesce(md5(string_agg(u::text, '|' order by u::text)), '-') from public.user_facility_access u$q$);
+    o := o || pg_temp.chk(c0 = c1, 'user_facility_access: identical at the end', c0 || ' vs ' || c1);
+    r := pg_temp.as_sup(uB, $q$select public.overseer_can_read_object('care-home-files', 'x/y')::text || ',' || public.overseer_can_add_object('care-home-files', 'x/y')::text$q$);
+    o := o || pg_temp.chk(r = 'false,false', 'care-home-files: still cannot be read or added to, with a cover open', r);
+    r := pg_temp.as_auth(uB, $q$select count(*)::text from storage.objects where bucket_id = 'care-home-files'$q$);
+    o := o || pg_temp.chk(r = '0', 'care-home-files: the covering overseer lists no objects, with a cover open', r);
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_dry() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); d0 text; d1 text; cid uuid;
+  begin
+    perform pg_temp.wipe();
+    d0 := pg_temp.dry();
+    cid := pg_temp.mk(uA, uB, today, today + 4, today, today + 4);
+    d1 := pg_temp.dry();
+    o := o || pg_temp.chk(d0 = d1, 'duty, appointment, past-due, birthday dry runs and task assignees: identical with an active cover row', E'\n    without=' || d0 || E'\n    with   =' || d1);
+    o := o || pg_temp.chk(d0 !~ 'ERR:', 'those dry runs all answered (no ERR in the baseline string)', d0);
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.sec_seats() returns text language plpgsql as $f$
+  declare o text := ''; today date := public.overseer__today(); uA uuid := pg_temp.u('afda7cd9'); uB uuid := pg_temp.u('bfbe687a'); uE uuid := pg_temp.u('7c46209b');
+          s text; b text; cur text; r text; hU text; expres text; expn text; hA text; line text; rec record;
+  begin
+    perform pg_temp.wipe();
+    r := pg_temp.as_auth(uE, format($q$select (public.overseer_cover_set('%s','%s',%L,%L,'proof')->>'ok')$q$, uA, uB, today, today + 6));
+    o := o || pg_temp.chk(r = 'true', 'test setup: cover A -> B through the admin function', r);
+    hA := (select pg_temp.kv(fp, 'my') from zz_base where seat = 'afda7cd9');
+    hU := pg_temp.sql(format($q$select coalesce(string_agg(f.home_number, ',' order by f.home_number), '-') from public.facility f where f.id in (select public.overseer__homes_of('%s') union select public.overseer__homes_of('%s'))$q$, uA, uB));
+    expres := pg_temp.sql(format($q$select count(distinct r.id)::text from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active' join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id where r.status = 'active' and coalesce(r.is_soft_deleted, false) = false and rm.facility_id in (select public.overseer__homes_of('%s') union select public.overseer__homes_of('%s'))$q$, uA, uB));
+    expn := pg_temp.sql(format($q$select count(*)::text from (select public.overseer__homes_of('%s') union select public.overseer__homes_of('%s')) z$q$, uA, uB));
+    o := o || E'SEAT id       role                         own-homes  home-check  residents-open  rooms  beds  portal-homes  today  care-home-files\n';
+    for s in select unnest(array['afda7cd9','bfbe687a','ee98cddc','fb7c36ca','9951dc70','5f504def','41e48971','7c46209b','56e8c703','00e331ef','115f6bc1','4e2c7f9b','56359539','2d118e7e']) loop
+      cur := pg_temp.fp(pg_temp.u(s));
+      select fp into b from zz_base where seat = s;
+      line := concat_ws(' ', 'SEAT', rpad(s, 9), rpad(pg_temp.role_of(pg_temp.u(s)), 28),
+        rpad(pg_temp.ncount(pg_temp.kv(b, 'my'))::text || '->' || pg_temp.ncount(pg_temp.kv(cur, 'my'))::text, 10),
+        rpad(pg_temp.ncount(pg_temp.kv(b, 'ok'))::text || '->' || pg_temp.ncount(pg_temp.kv(cur, 'ok'))::text, 11),
+        rpad(concat(split_part(pg_temp.kv(b, 'res'), '/', 1), '->', split_part(pg_temp.kv(cur, 'res'), '/', 1)), 15),
+        rpad(concat(pg_temp.kv(b, 'room'), '->', pg_temp.kv(cur, 'room')), 6),
+        rpad(concat(pg_temp.kv(b, 'bed'), '->', pg_temp.kv(cur, 'bed')), 5),
+        rpad(concat(split_part(pg_temp.kv(b, 'pma'), '/', 1), '->', split_part(pg_temp.kv(cur, 'pma'), '/', 1)), 13),
+        rpad(case when pg_temp.kv(b, 'today') = pg_temp.kv(cur, 'today') then 'same' else 'DIFF' end, 4),
+        concat(split_part(pg_temp.kv(b, 'st'), ',', 1), '->', split_part(pg_temp.kv(cur, 'st'), ',', 1)),
+        case when cur = b then 'SAME' else 'CHANGED' end);
+      o := o || line || E'\n';
+      if s <> 'bfbe687a' then
+        o := o || pg_temp.chk(cur = b, 'cover A->B: seat ' || s || ' is identical to baseline', E'\n    before=' || b || E'\n    after =' || cur);
+      else
+        o := o || pg_temp.chk(pg_temp.kv(cur, 'my') = pg_temp.kv(b, 'my'), 'cover A->B: B''s OWN homes (overseer__my_homes) did not change', pg_temp.kv(cur, 'my'));
+        o := o || pg_temp.chk(pg_temp.kv(cur, 'ok') = hU, 'cover A->B: B passes the home check for her homes plus A''s homes, exactly', pg_temp.kv(cur, 'ok') || ' vs ' || hU);
+        o := o || pg_temp.chk(split_part(pg_temp.kv(cur, 'res'), '/', 1) = expres, 'cover A->B: B can open exactly the active residents of those homes', split_part(pg_temp.kv(cur, 'res'), '/', 1) || ' vs ' || expres);
+        o := o || pg_temp.chk(split_part(pg_temp.kv(cur, 'pma'), '/', 1) = expn, 'cover A->B: portal home list = her homes plus A''s homes', split_part(pg_temp.kv(cur, 'pma'), '/', 1) || ' vs ' || expn);
+        o := o || pg_temp.chk(split_part(pg_temp.kv(cur, 'sch'), '/', 1) = expn, 'cover A->B: schedule homes = her homes plus A''s homes', split_part(pg_temp.kv(cur, 'sch'), '/', 1) || ' vs ' || expn);
+        o := o || pg_temp.chk(pg_temp.kv(cur, 'med') = pg_temp.kv(b, 'med'), 'cover A->B: medication_access_level for B unchanged', pg_temp.kv(cur, 'med'));
+        o := o || pg_temp.chk(pg_temp.kv(cur, 'st') = pg_temp.kv(b, 'st') and substr(pg_temp.kv(cur, 'obj'), 1, 11) = 'false,false', 'cover A->B: care-home-files objects and helpers unchanged for B', pg_temp.kv(cur, 'st') || ' ' || pg_temp.kv(cur, 'obj'));
+        o := o || pg_temp.chk(pg_temp.as_auth(uB, format($q$select (public.overseer_today('%s'::uuid)->>'ok')$q$, current_setting('proof.f14'))) = 'true', 'cover A->B: overseer_today for a covered home is allowed for B');
+      end if;
+    end loop;
+    perform pg_temp.wipe();
+    return o;
+  end $f$;
+
+  create or replace function pg_temp.run_checks(p_variant int) returns text language plpgsql as $f$
+  declare o text := ''; np int; nf int;
+  begin
+    if p_variant = 1 then
+      o := o || pg_temp.sec_identity() || pg_temp.sec_rpc() || pg_temp.sec_windows() || pg_temp.sec_cut_off() || pg_temp.sec_medication()
+              || pg_temp.sec_untouched_tables() || pg_temp.sec_dry() || pg_temp.sec_seats();
+    elsif p_variant = 2 then
+      o := o || pg_temp.sec_windows();
+    else
+      o := o || pg_temp.sec_identity() || pg_temp.sec_dry() || pg_temp.sec_seats();
+    end if;
+    return o;
+  end $f$;
+
+  -- ===== probes and baseline (BEFORE the migration) =====
+  select r.id into r14 from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active' join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id join public.facility f on f.id = rm.facility_id
+    where f.home_number = '14' and f.facility_type = 'main' and f.status = 'active' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false order by r.id limit 1;
+  select r.id into r04 from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active' join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id join public.facility f on f.id = rm.facility_id
+    where f.home_number = '4' and f.facility_type = 'main' and f.status = 'active' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false order by r.id limit 1;
+  select r.id into r12 from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active' join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id join public.facility f on f.id = rm.facility_id
+    where f.home_number = '12' and f.facility_type = 'main' and f.status = 'active' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false order by r.id limit 1;
+  select id into f14 from public.facility where home_number = '14' and facility_type = 'main' and status = 'active' limit 1;
+  perform set_config('proof.r14', r14::text, true); perform set_config('proof.r04', r04::text, true);
+  perform set_config('proof.r12', r12::text, true); perform set_config('proof.f14', f14::text, true);
+
+  create temp table zz_base (seat text primary key, fp text) on commit drop;
+  foreach s in array seats loop
+    insert into zz_base values (s, pg_temp.fp(pg_temp.u(s)));
+  end loop;
+  create temp table zz_md5 on commit drop as
+    select proname, md5(prosrc) as m from pg_proc
+    where pronamespace = 'public'::regnamespace and proname in ('overseer__my_homes', 'medication_access_level', 'can_see_task', 'overseer_can_add_object', 'overseer_can_read_object', 'is_exec', 'overseer__is_overseer');
+  allout := allout || 'BASELINE seats=' || (select count(*) from zz_base) || ' probes r14=' || coalesce(left(r14::text, 8), 'NONE') || ' r04=' || coalesce(left(r04::text, 8), 'NONE')
+                   || ' r12=' || coalesce(left(r12::text, 8), 'NONE') || ' f14=' || coalesce(left(f14::text, 8), 'NONE') || E'\n';
+
+  -- ===== the three variants =====
+  for v in 1..3 loop
+    begin
+      mutated := case v
+        when 1 then mig
+        when 2 then replace(mig, 'and public.overseer__today() between c.start_date and c.end_date', 'and true')
+        else mig || E'\n' || $m3$
+create or replace function public.overseer__my_homes()
+ returns setof uuid
+ language sql
+ stable security definer
+ set search_path to 'public'
+as $function$
+  select distinct f.id
+  from public.user_facility_access u
+  join public.facility f on f.id = u.facility_id and f.facility_type = 'main' and f.status = 'active'
+  where u.user_id = auth.uid()
+     or lower(coalesce(u.user_email, '')) = lower(coalesce((select email from public.user_profile where id = auth.uid()), '~'))
+  union select public.overseer__cover_homes()
+$function$;
+$m3$ end;
+      if v = 2 and mutated = mig then raise exception 'MUTATION 2 DID NOT CHANGE THE MIGRATION TEXT'; end if;
+      execute mutated;
+      vtxt := pg_temp.run_checks(v);
+      raise exception 'VARIANT_DONE' using detail = vtxt;
+    exception when others then
+      get stacked diagnostics det = pg_exception_detail;
+      if sqlerrm = 'VARIANT_DONE' then
+        select count(*) filter (where l like 'PASS %'), count(*) filter (where l like 'FAIL %') into np, nf from unnest(string_to_array(det, E'\n')) l;
+        allout := allout || '=== VARIANT ' || v || case v when 1 then ' (the migration as written)' when 2 then ' (MUTATION: date test removed from overseer__cover_homes)' else ' (MUTATION: overseer__my_homes widened with the cover homes)' end
+                         || ': pass=' || np || ' fail=' || nf || E' ===\n' || case when v = 1 then det else coalesce((select string_agg(l, E'\n') from unnest(string_to_array(det, E'\n')) l where l like 'FAIL %'), '(NO FAIL LINES: the mutation was NOT caught)') end || E'\n';
+      else
+        allout := allout || '=== VARIANT ' || v || ' FATAL: ' || sqlerrm || ' [' || sqlstate || E'] ===\n';
+      end if;
+    end;
+  end loop;
+
+  raise exception E'PROOF RESULT\n%', allout;
+end $proof$;
