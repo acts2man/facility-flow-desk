@@ -65,6 +65,8 @@ import {
   writeTaskEvent,
   TASK_ALERT_TYPES,
 } from "@/lib/taskAlerts";
+import { sendTaskAlertEmail } from "@/lib/taskAlertEmails";
+import { notifyExecutivesOfApproval } from "@/lib/approvalNotifyApi";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { isInactiveResident } from "@/lib/residentStatus";
 import { currentFacilityIdForResident } from "@/lib/residentPlacement";
@@ -131,6 +133,7 @@ import {
   // (it is what the picker renders), so the helper keeps a distinct name.
   approverOptions as approverTierOptions,
   approvalRecipients,
+  approvalNotifyOutcome,
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
   selfClosesOnSubmit,
@@ -945,23 +948,45 @@ export default function Tasks() {
         // SEE and action the request on the Approvals tab — see
         // approvalRecipients in src/lib/taskApprovals.js.
         const targetedApproverId = form.requested_approver_id || null;
-        const execs = approvalRecipients({
-          users: activeUsers,
-          roleFor: vis.roleFor,
-          requestedApproverId: targetedApproverId,
-          requesterId: user?.id,
-        });
-        for (const exec of execs) {
-          await createTaskAlert(base44, {
-            task: created,
-            alertType: TASK_ALERT_TYPES.APPROVAL_REQUESTED,
-            severity: "warning",
-            assignedToUserId: exec.id,
-            actorName: displayName(user),
-            // Per-recipient key — without it the first insert would claim the
-            // shared context_key and the other execs would never be told.
-            contextKeySuffix: exec.id,
+        // The DATABASE decides who is alerted (task_approval_notify_executives): an Administrator Overseer's screen cannot read the
+        // role rows, so the list built below came back empty for her and nobody was alerted. The server uses the same rule as
+        // approvalRecipients. Only if that call fails (for example the migration is not applied yet) do we fall back to the list
+        // this screen can build itself, and if THAT is empty too the toast says the alert did not go out (notifyFailed).
+        const server = await notifyExecutivesOfApproval(created.id);
+        let execCount = 0;
+        let notifyFailed = false;
+        if (server.ok) {
+          execCount = server.recipientCount;
+          // Email only the people the server just alerted for the first time, so a repeat call never emails twice.
+          for (const id of server.newRecipientIds) {
+            sendTaskAlertEmail(base44, {
+              task: created,
+              alertType: TASK_ALERT_TYPES.APPROVAL_REQUESTED,
+              recipientUserId: id,
+              actorName: displayName(user),
+            }).catch(() => {});
+          }
+        } else {
+          const execs = approvalRecipients({
+            users: activeUsers,
+            roleFor: vis.roleFor,
+            requestedApproverId: targetedApproverId,
+            requesterId: user?.id,
           });
+          for (const exec of execs) {
+            await createTaskAlert(base44, {
+              task: created,
+              alertType: TASK_ALERT_TYPES.APPROVAL_REQUESTED,
+              severity: "warning",
+              assignedToUserId: exec.id,
+              actorName: displayName(user),
+              // Per-recipient key — without it the first insert would claim the
+              // shared context_key and the other execs would never be told.
+              contextKeySuffix: exec.id,
+            });
+          }
+          execCount = execs.length;
+          notifyFailed = execs.length === 0;
         }
         // The audit line names the target when there is one, so the timeline
         // records WHO the requester asked for — not just how many were told.
@@ -971,9 +996,9 @@ export default function Tasks() {
           event: "created",
           toStatus: "pending",
           actorId: user?.id,
-          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount, created.approval_recurrence)}${targetedName ? ` → ${targetedName}` : ""} · ${execs.length} executive(s) notified`,
+          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount, created.approval_recurrence)}${targetedName ? ` → ${targetedName}` : ""} · ${notifyFailed ? "the alert to the executives could not be sent" : `${execCount} executive(s) notified`}`,
         });
-        return { created, execCount: execs.length, targetedName, isApproval };
+        return { created, execCount, targetedName, isApproval, notifyFailed };
       }
 
       await createTaskAlert(base44, {
@@ -1057,26 +1082,9 @@ export default function Tasks() {
         });
       } else if (!res?.isApproval) {
         toast({ title: "Task created" });
-      } else if (res.execCount === 0) {
-        // No exec to route to — the request is saved and visible on the
-        // Approvals tab, but nobody was told. Say so rather than implying it
-        // went somewhere.
-        toast({
-          title: "Approval request saved — nobody notified",
-          description:
-            "No executive was left to alert — either nobody active holds an executive_director or app_manager role, or you are the only one and named yourself. The request is still on the Approvals tab.",
-          variant: "destructive",
-        });
-      } else if (res.targetedName) {
-        toast({
-          title: "Approval request sent",
-          description: `${res.targetedName} was notified — any executive can still action it, so it won't stall.`,
-        });
       } else {
-        toast({
-          title: "Approval request sent",
-          description: `${res.execCount} executive${res.execCount === 1 ? "" : "s"} notified — the first decision closes it.`,
-        });
+        // One place decides the wording, so the toast only claims what happened (src/lib/taskApprovals.js).
+        toast(approvalNotifyOutcome({ execCount: res.execCount, targetedName: res.targetedName, notifyFailed: res.notifyFailed }));
       }
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
