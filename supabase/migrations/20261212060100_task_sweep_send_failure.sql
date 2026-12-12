@@ -31,7 +31,7 @@
 -- function. A function that runs before the table exists logs the insert error into its result and carries on (it never stops the
 -- sweep), but then records nothing.
 --
--- ROLLBACK: supabase/rollbacks/20261211142513_rollback_task_sweep_send_failure.sql
+-- ROLLBACK: supabase/rollbacks/20261212060100_rollback_task_sweep_send_failure.sql
 -- Ledger max when this was written: 20261211133000 (read from live 2026-12-11; open PR stamps compared: #1462 20261211141500, #1461 20261211140500, #1460 20261211134800, #1452 20261210151500, #1450 20261209161500, #1449 20261209160059). Re-check immediately before merge (section 0A rule 3).
 
 create table if not exists public.task_sweep_send_failure (
