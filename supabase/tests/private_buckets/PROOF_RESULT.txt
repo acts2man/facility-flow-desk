@@ -1,0 +1,28 @@
+Rolled-back live dry run of 20261212173500_private_buckets_storage_policies.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
+Batch = migration statements (header comments omitted) + 01_policies_proof.sql, always ends in RAISE EXCEPTION.
+Result: 128 checks, 0 failed. Afterwards: storage.objects policies = 44 (unchanged), gate functions absent, 0 zz_proof objects, all four buckets still public.
+
+probe objects: photo/staff/other/discharge/comm all found
+storage_is_staff_document(staff_obj)=t, (other_obj)=f
+(1 = allowed)                  photoR photoW disR disW commR commW chfStaffR chfOtherR chfW chfU
+executive_director                1      1     1    1    1     1      1         1        1    1
+app_manager                       1      1     1    1    1     1      1         1        1    1
+office_manager                    1      1     1    1    1     1      1         1        1    1
+compliance_manager                1      1     1    1    1     1      1         1        1    1
+accounting_manager                1      1     1    1    1     1      0         1        0    0
+resident_services_coordinator     1      1     1    1    1     1      0         1        0    0
+placement_agent                   1      1     1    1    1     1      0         1        0    0
+home_director                     0      0     0    0    0     0      0         1        0    0
+home_admin                        1      1     0    0    0     0      0         1        0    0
+caregiver                         1      1     0    0    0     0      0         1        0    0
+it_department                     0      0     0    0    1     1      0         1        0    0
+home_overseer                     0      0     0    0    0     0      0         0        0    0
+operations-token seat adds a correction copy to care-home-files: true
+inactive executive_director sees 0 objects in the four buckets
+anon sees 0 objects, cannot insert; authenticated with no login id sees 0 objects
+gate functions executable by anon/PUBLIC: 0
+bucket public flags and object counts unchanged by the migration
+Rows touched (all rolled back): functional_assignment x12 (one per role, 1 row each), user_profile x1 (tab_access/is_active), storage.objects zz_proof test inserts.
+
+NOT TESTED: a real overseer reading a photo of a resident in HER home (the fixture login has no home link, so photoR=0 shows only the lock's
+default refusal); real unmodified office-manager / accounting logins (a fixture login stood in for each role); Resend fetching a signed URL.

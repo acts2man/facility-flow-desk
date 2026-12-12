@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+import React, { act } from "react";
+import fs from "node:fs";
+import path from "node:path";
+import { createRoot } from "react-dom/client";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  SIGN_ON_READ_BUCKETS,
+  clearSignedUrlCache,
+  needsSigning,
+  parseStorageUrl,
+  signLinksForServerFetch,
+} from "@/lib/storageUrls";
+import SignedImage from "@/components/ui/SignedImage";
+import StorageLink from "@/components/ui/StorageLink";
+
+// Private-buckets PR A (code half): communication-attachments, care-home-files, resident-photos, discharge-paperwork.
+// The four buckets are NOT added to SIGN_ON_READ_BUCKETS in this PR (each bucket's own migration PR does that in the same change
+// that flips it), so every read site still passes the stored link through untouched. These tests (1) pin that sequencing, (2) prove
+// each site WOULD sign once its bucket joins the set, using the real SignedImage / StorageLink / signLinksForServerFetch with Storage
+// mocked, and (3) fail if a raw <img>/<a> of a stored value of these buckets comes back.
+
+const createSignedUrl = vi.fn();
+vi.mock("@/lib/supabaseClient", () => ({
+  supabase: { storage: { from: (bucket) => ({ createSignedUrl: (p, s) => createSignedUrl(bucket, p, s) }) } },
+}));
+vi.mock("@/lib/AuthContext", () => ({
+  useAuth: () => {
+    throw new Error("useAuth must be used within an AuthProvider");
+  },
+}));
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const ROOT = path.resolve(__dirname, "../../..");
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public";
+const RETIRED = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public";
+const BUCKETS = ["communication-attachments", "care-home-files", "resident-photos", "discharge-paperwork"];
+
+// Real stored shapes read from live on 2026-12-12.
+const PHOTO = `${BASE}/resident-photos/1502ff5c-8d8e-4af0-bbc6-f8819d701941/1795640816031-image__25_.jpeg`;
+const STAFF_DOC = `${BASE}/care-home-files/8afd0654-9209-43ff-bc49-9f058ef9187b/1797028588132-aliti_tove_cpr_card_.pdf`;
+const DISCHARGE = `${BASE}/discharge-paperwork/misc/1782233568834-D_Young_DC_LETTER.pdf`;
+const COMM = `${BASE}/communication-attachments/attachments/1796253766094-Golden-Residence_Senior-Care-LLC_2026-YTD.pdf`;
+
+let mounted = [];
+function mount(el) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  mounted.push({ root, host });
+  return { root, host };
+}
+
+beforeEach(() => {
+  clearSignedUrlCache();
+  createSignedUrl.mockReset();
+  createSignedUrl.mockImplementation(async (bucket, p) => ({ data: { signedUrl: `https://signed.test/${bucket}/${p}?token=T` }, error: null }));
+});
+afterEach(async () => {
+  for (const b of BUCKETS) SIGN_ON_READ_BUCKETS.delete(b);
+  for (const m of mounted) await act(async () => m.root.unmount());
+  mounted = [];
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("sequencing: PR A changes no bucket's behaviour", () => {
+  for (const b of BUCKETS) {
+    it(`${b} is not signed on read yet (its own migration PR adds it)`, () => {
+      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
+    });
+  }
+  it("a stored link of each bucket passes through untouched, with no Storage call", async () => {
+    for (const u of [PHOTO, STAFF_DOC, DISCHARGE, COMM]) expect(needsSigning(u)).toBe(false);
+    const out = await signLinksForServerFetch([COMM, null, DISCHARGE]);
+    expect(out).toEqual([COMM, "", DISCHARGE]);
+    expect(createSignedUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe("the stored shapes of the four buckets are understood", () => {
+  it("parses each real shape to bucket + path", () => {
+    expect(parseStorageUrl(PHOTO)).toEqual({ bucket: "resident-photos", path: "1502ff5c-8d8e-4af0-bbc6-f8819d701941/1795640816031-image__25_.jpeg" });
+    expect(parseStorageUrl(STAFF_DOC).bucket).toBe("care-home-files");
+    expect(parseStorageUrl(DISCHARGE)).toEqual({ bucket: "discharge-paperwork", path: "misc/1782233568834-D_Young_DC_LETTER.pdf" });
+    expect(parseStorageUrl(COMM).bucket).toBe("communication-attachments");
+  });
+  it("a link into the RETIRED project is never signed (313 resident_document + 27 resident rows hold them)", () => {
+    SIGN_ON_READ_BUCKETS.add("resident-photos");
+    expect(needsSigning(`${RETIRED}/resident-photos/x/y.jpg`)).toBe(false);
+  });
+});
+
+describe("once a bucket joins the set, each reader signs", () => {
+  it("SignedImage (resident avatar) shows a signed link and renders nothing until it is ready", async () => {
+    SIGN_ON_READ_BUCKETS.add("resident-photos");
+    const { root, host } = mount();
+    await act(async () => root.render(<SignedImage src={PHOTO} alt="r" />));
+    await act(async () => {});
+    const img = host.querySelector("img");
+    expect(img.getAttribute("src")).toMatch(/^https:\/\/signed\.test\/resident-photos\/1502ff5c/);
+    expect(createSignedUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("SignedImage keeps working for a freshly uploaded value (public-shaped URL) and for a bare path + bucket", async () => {
+    SIGN_ON_READ_BUCKETS.add("resident-photos");
+    const { root, host } = mount();
+    await act(async () => root.render(<SignedImage src="abc/1-new.png" bucket="resident-photos" alt="r" />));
+    await act(async () => {});
+    expect(host.querySelector("img").getAttribute("src")).toBe("https://signed.test/resident-photos/abc/1-new.png?token=T");
+  });
+
+  it("StorageLink (staff document) opens a freshly signed link at click time, not at render", async () => {
+    SIGN_ON_READ_BUCKETS.add("care-home-files");
+    const tab = { location: { href: "" }, close: vi.fn(), document: { body: {}, title: "" } };
+    vi.spyOn(window, "open").mockImplementation(() => tab);
+    const { root, host } = mount();
+    await act(async () => root.render(<StorageLink value={STAFF_DOC}>CPR card</StorageLink>));
+    expect(createSignedUrl).not.toHaveBeenCalled();
+    await act(async () => {
+      host.querySelector("a").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await act(async () => {});
+    expect(tab.location.href).toMatch(/^https:\/\/signed\.test\/care-home-files\/8afd0654/);
+  });
+
+  it("StorageLink on discharge paperwork (path misc/…) signs the same way", async () => {
+    SIGN_ON_READ_BUCKETS.add("discharge-paperwork");
+    const tab = { location: { href: "" }, close: vi.fn(), document: { body: {}, title: "" } };
+    vi.spyOn(window, "open").mockImplementation(() => tab);
+    const { root, host } = mount();
+    await act(async () => root.render(<StorageLink value={DISCHARGE}>DC letter</StorageLink>));
+    await act(async () => {
+      host.querySelector("a").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await act(async () => {});
+    expect(tab.location.href).toBe("https://signed.test/discharge-paperwork/misc/1782233568834-D_Young_DC_LETTER.pdf?token=T");
+  });
+
+  it("an email attachment list is signed in order for the server that fetches it (Resend), 1 hour by default", async () => {
+    SIGN_ON_READ_BUCKETS.add("communication-attachments");
+    const other = "https://example.org/some.pdf";
+    const out = await signLinksForServerFetch([COMM, other]);
+    expect(out[0]).toMatch(/^https:\/\/signed\.test\/communication-attachments\/attachments\//);
+    expect(out[1]).toBe(other); // external links are never touched
+    expect(createSignedUrl.mock.calls[0][2]).toBe(3600);
+  });
+
+  it("a link that cannot be signed comes back as stored, so the send fails loudly at Resend and nothing is silently dropped", async () => {
+    SIGN_ON_READ_BUCKETS.add("communication-attachments");
+    createSignedUrl.mockImplementation(async () => ({ data: null, error: new Error("denied") }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const out = await signLinksForServerFetch([COMM]);
+    expect(out).toEqual([COMM]);
+  });
+});
+
+describe("no raw read of a stored value of these buckets comes back", () => {
+  const RAW_PHOTO_IMG = /<img[^>]*src=\{[^}]*profile_image_url[^}]*\}/s;
+  const PHOTO_FILES = [
+    "src/components/residents/ResidentStickyHeader.jsx",
+    "src/components/residents/ResidentOverviewCard.jsx",
+    "src/components/residents/ResidentEditDialog.jsx",
+    "src/pages/Occupancy.jsx",
+    "src/pages/MobileResidentDetail.jsx",
+    "src/pages/Residents.jsx",
+    "src/pages/ResidentFaceSheet.jsx",
+  ];
+  for (const f of PHOTO_FILES) {
+    it(`${f}: avatar goes through SignedImage`, () => {
+      const src = read(f);
+      expect(src).toMatch(/import SignedImage from "@\/components\/ui\/SignedImage"/);
+      expect(RAW_PHOTO_IMG.test(src)).toBe(false);
+      expect(src).not.toMatch(/<img\s+src=\{(imgUrl|resident\.profile_image_url|form\.profile_image_url)\}/);
+    });
+  }
+
+  const CHF_FILES = {
+    "src/components/workforce/StaffDocumentsTab.jsx": /href=\{f\.file_url\}/,
+    "src/components/carehome/CareHomeFilesSection.jsx": /href=\{f\.file_url\}/,
+    "src/components/carehome/MaintenanceTab.jsx": /href=\{(photo\.file_url|url)\}/,
+    "src/components/carehome/FacilityInformationTab.jsx": /href=\{(photo\.file_url|url)\}/,
+    "src/components/carehome/ToDoTab.jsx": /href=\{url\}/,
+    "src/components/carehome/StaffAssociationTab.jsx": /href=\{att\}/,
+    "src/components/carehome/BlankFormsTab.jsx": /href=\{att\}/,
+    "src/components/carehome/MealsTab.jsx": /href=\{att\}/,
+  };
+  for (const [f, raw] of Object.entries(CHF_FILES)) {
+    it(`${f}: file links go through StorageLink`, () => {
+      const src = read(f);
+      expect(src).toMatch(/import StorageLink from "@\/components\/ui\/StorageLink"/);
+      expect(raw.test(src)).toBe(false);
+    });
+  }
+
+  it("the three composers sign attachment links before handing them to crm-send-messages", () => {
+    for (const f of [
+      "src/components/communications/ComposeEmailModal.jsx",
+      "src/components/communications/ThreadView.jsx",
+      "src/components/communications/composer/ThreadComposer.jsx",
+    ]) {
+      const src = read(f);
+      expect(src).toMatch(/signLinksForServerFetch/);
+      expect(src).not.toMatch(/attachment_urls: attachmentUrls\.length \? attachmentUrls : undefined/);
+      expect(src).not.toMatch(/attachment_urls: attachments\.map\(a => a\.url\)/);
+    }
+  });
+
+  it("crm-send-messages still takes plain https links (a signed link has a query string; the filename ignores it)", () => {
+    const src = read("supabase/functions/crm-send-messages/index.ts");
+    expect(src).toMatch(/split\("\?"\)\[0\]/);
+  });
+});

@@ -25,6 +25,7 @@ import SaveAsContactOptions from "../SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
 import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
+import { signLinksForServerFetch } from "@/lib/storageUrls";
 
 // ── Shared composer chrome helpers ─────────────────────────────────────────
 // These were lifted verbatim from GHLThreadPanel so the pop-out composer
@@ -612,7 +613,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
           cc: ccList || undefined,
           bcc: bccList || undefined,
-          attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+          attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
         });
         assertCrmSendOk(emailResult);
       }
