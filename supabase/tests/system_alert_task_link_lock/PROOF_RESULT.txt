@@ -1,0 +1,35 @@
+system_alert task-link lock - proof result (migration 20261212192000_system_alert_task_link_lock.sql)
+Run 2026-12-12 on live (project ntkmjjfjlipdqxkykrtw) through read-only execute_sql batches that always end in RAISE EXCEPTION (SQLSTATE P0777),
+so nothing persisted. Built by assemble.py (modes: full, ov_insert, ov_update_link, ov_resolve_stranger, cg_insert, tl_update_link, allowed).
+
+FULL BATCH (before -> migration text applied inside the batch -> trusted-frame stage -> variant with the frame test off -> checks):
+  245 PASS, 0 FAIL
+
+BEFORE the migration, every seat (overseer, caregiver*, Team Lead, Home Director, executive, accounting manager, an addressed Team Lead) could:
+  A  insert an alert carrying a task_id          B  move an alert onto a task          C1/C2/C3 resolve a promoted alert that is not theirs
+  D  re-address an alert                         H  detach an alert                    E/F/G plain create / resolve / edit
+  and after a forged insert plus resolve_alert_tasks() the victim task was CANCELLED for all seven seats. anon was refused (42501) on A and E.
+
+Task types cancelled by the server sweep when an overseer forged the alert (VERIFIED): (no type), ach_enrollment_gap_rollup, approval_request, auth_renewal,
+  billing_delivery, cash_envelope_pickup, collections, recup_wrap_followup, task.
+  NOT cancelled: walkthrough_item (skipped inside resolve_alert_tasks). Refused already by the existing restrictive policies: legal_case, licensing_item.
+  No open task to test, so INFERRED from the function source: recurring_task (skipped), permit_item (no rows), error_found, transportation_payment, cpr_renewal_*,
+  lost_timesheet_submission, discharge_billing_review, mar_check_item, birthday_report, ach_enrollment_gap (no filter, so exposed).
+
+AFTER (guard installed):
+  A, B, H refused 42501 for every seat including Home Director and executive; D refused unless the value is unchanged.
+  forged insert + sweep: alert refused for every seat, every task type, so no task is cancelled.
+  C1 (addressed to a user) allowed only for that user, executive, Home Director; C2 (addressed to a role) only for that role, executive, Home Director;
+  C3 (addressed to nobody) only executive and Home Director; everyone else 42501.
+  E/F/G (plain alerts) allowed for every seat. anon refused.
+  a legitimate resolve still cancels the resolver's own task; a stranger is refused and the victim task stays open.
+Real guard, top-level statements on live, each rolled back: overseer forged insert -> 42501; overseer update task_id on a plain alert -> 42501;
+  overseer resolve of a task-linked alert addressed to nobody -> 42501; allowed path as an addressed Team Lead -> 5 PASS.
+
+* No ACTIVE caregiver login exists on live. The caregiver seat is a placement agent relabelled to caregiver INSIDE the transaction only.
+
+NOT checked: real PostgREST traffic and a browser; the deployed edge function bodies (task-reminder-sweep, send-alert-task-emails were read from repo source only);
+  concurrency; discharge_resident and the other invoker alert writers were not run live; the real cron promote_alerts_to_tasks run; task types with no open task
+  (source reading only); permit_item (no rows); per-seat top-level refusals beyond the three overseer cases (the other seats were proved with the frame test
+  switched off in a variant); the duty engine, task_sweep_issue and approval flows beyond a static writer inventory.
+Persistence check afterwards: ledger max still 20261212191000, guard and helper absent from live, 0 triggers on system_alert, system_alert row count unchanged (5240).
