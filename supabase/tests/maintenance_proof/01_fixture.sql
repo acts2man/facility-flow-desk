@@ -1,4 +1,4 @@
--- Fixture for 20261212120100_maintenance_proof_photos (throwaway cluster only; never run against live).
+-- Fixture for 20261212124700_maintenance_proof_photos (throwaway cluster only; never run against live).
 -- Shapes read from live (read-only, 2026-12-09). The functions under test and the ones they depend on are cut out of the REAL migrations by
 -- scripts/verify-maintenance-proof-sql.sh. Stand-ins: normalize_role, storage.objects + storage.foldername (Supabase's own), the live
 -- task_sync_completed_flag Rule 1 + completed flag, resident_document / overseer_can_access_resident (only reached by other buckets).

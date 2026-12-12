@@ -1,6 +1,6 @@
 /**
  * Maintenance proof photos: pure rules (no network, no React).
- * Server rules live in supabase/migrations/20261212120100_maintenance_proof_photos.sql; these only decide what the screen shows.
+ * Server rules live in supabase/migrations/20261212124700_maintenance_proof_photos.sql; these only decide what the screen shows.
  */
 export const MAX_PROOF_PHOTOS = 8;
 export const MAX_PROOF_BYTES = 1024 * 1024; // the private bucket refuses anything over 1 MB

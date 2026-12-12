@@ -1,4 +1,4 @@
--- Checks for 20261212120100_maintenance_proof_photos. One transaction, ends in ROLLBACK. Every line is PASS or FAIL with the observed value.
+-- Checks for 20261212124700_maintenance_proof_photos. One transaction, ends in ROLLBACK. Every line is PASS or FAIL with the observed value.
 drop function if exists public.try_rb(text), public.js_rb(text);
 create function public.try_rb(p_sql text) returns text language plpgsql as $$ begin begin execute p_sql; raise exception using errcode = 'PX001'; exception when sqlstate 'PX001' then return 'ok'; when others then return sqlstate; end; end $$;
 create function public.js_rb(p_sql text) returns jsonb language plpgsql as $$ declare r jsonb; begin begin execute p_sql into r; raise exception using errcode = 'PX001'; exception when sqlstate 'PX001' then return r; when others then return jsonb_build_object('sqlstate', sqlstate); end; end $$;
