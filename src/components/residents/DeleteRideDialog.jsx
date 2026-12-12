@@ -34,7 +34,6 @@ export default function DeleteRideDialog({ ride, resident, onConfirm, onClose })
               {details.hasCharge && (
                 <p>This ride was charged to the resident's PNI account. Deleting it removes that charge too.</p>
               )}
-              <p>A record of who deleted it is kept.</p>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>

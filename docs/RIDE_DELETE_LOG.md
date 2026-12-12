@@ -12,7 +12,7 @@ Files: migration `supabase/migrations/20261212164000_ride_delete_log.sql`, rollb
 - **Confirm.** The trash icon on a ride (PCP & Transportation tab, which the Administrator Overseer's resident view also uses) no longer
   deletes. It opens "Delete this ride?" naming the resident, the date and the time. Only "Delete ride" deletes, once. "Keep ride", Escape
   and a tap outside close it and delete nothing. Focus starts on "Keep ride". A ride with a PNI charge says the charge goes with it (this
-  replaces the old browser `window.confirm`).
+  replaces the old browser `window.confirm`). The dialog says nothing about the log, because the migration deploys separately and can land after the screen.
 - **Log.** `public.resident_transportation_delete_log` gets one row per deleted ride: when, who, which ride (id, date, time, status), which
   home (id and label), which resident (id and name). Written by an AFTER DELETE row trigger, so a delete the database refuses (for example a
   ride whose driver payout is already recorded) logs nothing. A delete with no signed-in login is logged as `System`. "Who" uses
@@ -33,7 +33,8 @@ Files: migration `supabase/migrations/20261212164000_ride_delete_log.sql`, rollb
 - **Read:** primary functional role `executive_director` or `app_manager`, through `can_view_resident_transportation_delete_log()` (a wrapper
   around `batch_c_seat`, which signed-in users cannot execute, so a policy cannot call it directly). Everyone else, an overseer included, reads zero rows.
 - **Write:** nobody signed in. No insert, update or delete policy or grant for anon or authenticated; only the SECURITY DEFINER trigger
-  function writes. UPDATE and DELETE are also refused by trigger for everyone, the table owner included.
+  function writes. UPDATE and DELETE of a log row are also refused by trigger for everyone, the table owner included. TRUNCATE is not
+  blocked for the table owner or service_role (the reviewer saw it succeed); no signed-in login can run it.
 - There is **no screen** for the log yet. Executives can read it through the database only.
 
 ## Fail closed, deliberately

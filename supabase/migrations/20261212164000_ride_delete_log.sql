@@ -7,8 +7,8 @@
 --
 -- HOW. An AFTER DELETE ... FOR EACH ROW trigger on public.resident_transportation. AFTER (not BEFORE) on purpose: if the delete is
 -- refused (for example a ride whose driver payout is already recorded, which transport_ride_pni_sync refuses), no row is logged,
--- because nothing was deleted. A delete caused by a resident being purged (ON DELETE cascade) logs too, with the home and resident
--- name left empty when they can no longer be read.
+-- because nothing was deleted. There is no foreign key from a ride to its resident, so deleting a resident never deletes rides; a ride
+-- whose resident row is gone still logs, with the resident name and home left empty.
 --
 -- WHO. deleted_by = public.effective_actor_uuid(auth.uid()), the attribution rule of CLAUDE.md ("who" uses the mapping, "may they"
 -- uses the real id). deleted_by_name is a snapshot of that person's name, or 'System' when there is no signed-in login (cron, service
@@ -26,7 +26,8 @@
 --   READ  : primary functional role executive_director or app_manager (public.can_view_resident_transportation_delete_log(), which
 --           wraps public.batch_c_seat with no tab tokens), through ONE select policy.
 --   WRITE : nobody signed in. No insert / update / delete policy and no grant for anon or authenticated. The only writer is the
---           SECURITY DEFINER trigger function below. UPDATE and DELETE are also refused by trigger for everyone, owner included.
+--           SECURITY DEFINER trigger function below. UPDATE and DELETE of a log row are also refused by trigger for everyone, owner
+--           included. TRUNCATE is NOT blocked for the table owner or service_role (no signed-in login can run it).
 --   An Administrator Overseer, a caregiver and every other seat read zero rows.
 --
 -- No existing object is altered. Rollback: supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql
@@ -80,7 +81,7 @@ create policy resident_transportation_delete_log_select_exec
   for select to authenticated
   using (public.can_view_resident_transportation_delete_log());
 
--- ── append-only, for everyone including the table owner ──
+-- ── no UPDATE or DELETE of a log row, for anyone including the table owner (TRUNCATE by owner / service_role is not blocked) ──
 create or replace function public.resident_transportation_delete_log_immutable()
 returns trigger
 language plpgsql

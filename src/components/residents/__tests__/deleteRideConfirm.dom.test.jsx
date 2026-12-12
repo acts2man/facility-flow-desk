@@ -86,7 +86,8 @@ describe("Delete this ride? confirm", () => {
     expect(text).toContain("Rosa Lee");
     expect(text).toContain("Thu, Dec 24, 2026");
     expect(text).toContain("10:00 AM");
-    expect(text).toContain("A record of who deleted it is kept.");
+    // No claim about the log: the migration deploys separately and may land after the screen.
+    expect(text).not.toContain("record");
     expect(text).not.toContain("PNI");
   });
 
