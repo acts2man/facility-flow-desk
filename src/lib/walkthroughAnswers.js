@@ -184,9 +184,9 @@ export function orphanTombstones(snapshot, currentMap) {
 // Three settings on the item, the SQL twin of public.walkthrough_item.photo_requirement and of the one condition in
 // walkthrough_submit:
 //   "optional"             a photo is never needed.
-//   "required"             a photo is needed. UNCHANGED from before this rule existed, including on screen for an item
-//                          that has not been answered yet and for N/A. (The server exempts N/A at Submit; this screen
-//                          has always asked for the photo anyway, and that was deliberately left alone.)
+//   "required"             a photo is needed on every answer EXCEPT N/A (owner decision 2026-12-11: N/A with no photo is
+//                          allowed, exactly as the server has always allowed it at Submit). An item that has not been
+//                          answered yet still owes its photo, as it always has.
 //   "required_if_problem"  a photo is needed only while the answer is Needs attention or Not met. Met and N/A are
 //                          exempt, so changing a problem answer to Met lifts the requirement - photos already taken are
 //                          kept, because nothing here removes a path from photo_paths.
@@ -196,12 +196,16 @@ export const PHOTO_REQUIRED_IF_PROBLEM = "required_if_problem";
 export const PHOTO_REQUIREMENTS = [PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM];
 /** The two answers that count as a problem. Same pair as walkthrough_submit and the force_urgent trigger. */
 export const PROBLEM_STATUSES = ["needs_attention", "not_met"];
-export const PHOTO_BLOCKER_MESSAGE = "This item needs a photo before you can move on.";
+/** The stored value of the N/A answer. The server skips every photo check for it. */
+export const NOT_APPLICABLE = "na";
+// Says what to DO, not only what is wrong: a photo that failed to upload or could not be shrunk leaves this item with no photo, and
+// this is the line that shows beside Submit while it does (PhotoCapture shows the reason next to the photo itself).
+export const PHOTO_BLOCKER_MESSAGE = "This item needs a photo before you can move on. Tap Take photo on it; if the last photo showed an error, tap \"Take or choose another photo\".";
 
 /** Does this item need a photo for the answer it carries right now? */
 export function photoRequired(item, answer) {
   const req = item?.photo_requirement;
-  if (req === PHOTO_REQUIRED) return true;
+  if (req === PHOTO_REQUIRED) return answer?.status !== NOT_APPLICABLE;
   if (req === PHOTO_REQUIRED_IF_PROBLEM) return PROBLEM_STATUSES.includes(answer?.status);
   return false;
 }
