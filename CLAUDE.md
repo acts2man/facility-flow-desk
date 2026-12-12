@@ -580,6 +580,17 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Role alerts reach every holder of the role** (Team Lead: Julie and Pio Vunimatana; Home Director: Una Waqalala, read 2026-12-07), not one person per home.
 > - **Not tested:** concurrency (the advisory lock is a deliberate surviving mutation), real pg_cron firing at `late_alert_hour`, the rolled-back batch on live.
 
+### Administrator Overseer: "My Reports" in the care-home Reports tab (stage 1, draft)
+
+> **Added 2026-12-12 (draft; pending owner approval; not live until merged. The switch stays OFF).** Migration `20261212165000_overseer_my_reports.sql`, rollback `supabase/rollbacks/20261212165000_rollback_overseer_my_reports.sql`, live rolled-back proof `supabase/tests/overseer_my_reports/` (`assemble.sh`, `PROOF_RESULT.txt`), tests `src/lib/__tests__/myReports.test.js`, `myReports.dom.test.jsx`, `myReportsCareHome.dom.test.jsx`.
+>
+> - **What it is.** On a care-home page the overseer's **Reports** tab shows her own week instead of the old placeholder: late tasks, visits that ran over time, visit minutes, and a Scorecards section that is always drawn (a plain sentence when empty). Only while `overseer_rule` `page_open.my_reports` is `"true"` (shipped `"false"`) and only for the primary role `home_overseer` (`canSeeMyReports()`); every other role and the switch-off case keep the old `ReportsTab` exactly. It is not a new tab, so the tab allow-list is unchanged.
+> - **Database.** `overseer_my_reports(p_week_start, p_facility_id, p_include_test)` is read-only (STABLE, SECURITY DEFINER, 42501 unless `overseer__is_overseer()`), returns only rows for HER homes (`overseer__my_homes()`), asking for another overseer's home raises 42501, and home 5 is hidden unless `p_include_test`. Tasks use the same lateness count as `overseer_accountability_report` (`v_task_metrics.days_late`, counting stops at her first submit). A section the database cannot answer is `not_tracked` with the reason, never a 0.
+> - **Range ("this week forward").** Counted from the rule `my_reports_start_week` (seeded `"2026-12-07"`, `on conflict do nothing`); an earlier week answers "not tracked", a future week "has not started yet". This is an interpretation of the owner's words; change the rule row, not code.
+> - **Scorecards belong to the home.** They are read through the existing per-home scorecard read (via `overseerReportApi.js`), which lets any overseer assigned to that home see them. Nothing here writes, scores or edits a scorecard, and the scorecard screen is untouched.
+> - **Not in stage 1:** proof photos as pictures, PDF / Excel export, an executive view of an overseer's My Reports. Practice walkthroughs: a visit needs a home and practice walkthroughs have none, so none can appear (read live 2026-12-12).
+> - Does not touch `care-home-files` or `overseer_lock_applies()`.
+
 ### Overseer accountability report (draft)
 
 > **Added 2026-12-07 (draft; pending owner approval; not live until merged).** A report inside **Care Home Reports** (`/care-home-reports`, picker entry "Overseer accountability", group "Overseer Accountability", executives only: primary role `executive_director` / `app_manager`; see the Care Home Reports section below). It is not in Placement Reports. Migration `20261207034443_overseer_accountability_report.sql`, doc [`docs/OVERSEER_ACCOUNTABILITY_REPORT.md`](docs/OVERSEER_ACCOUNTABILITY_REPORT.md), proofs `bash scripts/verify-overseer-accountability-sql.sh` and `scripts/verify-overseer-accountability-mutations.sh`.

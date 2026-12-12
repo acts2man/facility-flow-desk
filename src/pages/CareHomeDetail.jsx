@@ -37,12 +37,13 @@ import { useOverseerRules } from "@/hooks/useOverseerRules";
 import MarCheckMount from "@/components/overseer/MarCheckMount";
 import ScorecardMount from "@/components/overseer/ScorecardMount";
 import LeadershipScorecardMount from "@/components/overseer/LeadershipScorecardMount";
+import MyReportsMount from "@/components/overseer/MyReportsMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
   LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
-  LEADERSHIP_SCORECARD_TAB, needsOverseerRules,
+  LEADERSHIP_SCORECARD_TAB, needsOverseerRules, canSeeMyReports,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -487,7 +488,10 @@ export default function CareHomeDetail() {
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
         {currentTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
         {currentTab === "checklist"  && <ChecklistTab careHome={resolved} />}
-        {currentTab === "reports"    && <ReportsTab careHome={resolved} />}
+        {currentTab === "reports"    && (canSeeMyReports({ role: functionalRole, rules: overseerRules })
+          // Overseer with page_open.my_reports 'true': her own weekly report. Anyone else, or the switch off: the old tab, unchanged.
+          ? <MyReportsMount facilityId={resolvedFacilityId} />
+          : <ReportsTab careHome={resolved} />)}
         {currentTab === "documents"  && (
           <CareHomeDocumentsTab
             careHome={resolved}

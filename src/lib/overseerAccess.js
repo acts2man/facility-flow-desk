@@ -48,6 +48,13 @@ export const LEADERSHIP_SCORECARD_TAB = "leadership-scorecard";
 export const LEADERSHIP_SCORECARD_PAGE = "report";
 
 /**
+ * "My Reports" (stage 1): the Reports tab of a care home page shows the overseer's own weekly report instead of the old placeholder.
+ * Only the overseer, and only while page_open.my_reports is 'true' (the shipped value is "false"). Deliberately NOT in
+ * OVERSEER_SWITCHED_TAB_PAGES: it is not a tab of its own, it replaces the body of the existing "reports" tab.
+ */
+export const MY_REPORTS_PAGE = "my_reports";
+
+/**
  * Is the page switch on? `rules` is the `rules` object of overseer_rules_public(). True only for the boolean true or the string
  * "true" (the shipped value is "false"). A missing rules object, a missing key or any other value is closed. Both the flat key
  * ("page_open.mar_check") and a nested object ({ page_open: { mar_check } }) are read.
@@ -117,6 +124,11 @@ export function canSeeOverseerTabs(access) {
 
 export function isOverseerRole(role) {
   return role === OVERSEER_ROLE;
+}
+
+/** Does this person see My Reports inside the Reports tab? `rules` is the `rules` object of overseer_rules_public(); null keeps it closed. */
+export function canSeeMyReports({ role = null, rules = null } = {}) {
+  return isOverseerRole(role) && pageOpen(rules, MY_REPORTS_PAGE);
 }
 
 /** Does this person get the leadership Scorecards tab? `rules` is the `rules` object of overseer_rules_public(); null keeps it closed. */
