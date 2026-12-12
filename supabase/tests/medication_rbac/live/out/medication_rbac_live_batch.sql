@@ -64,7 +64,7 @@ insert into rbac_texts values ('mine', 1, 'ddl', $rbac_t$-- Medication RBAC (PR 
 -- the restrictive policy *_overseer_home_lock on both tables (ANDed with the policies below) and the MAR audit triggers. It must be applied AFTER
 -- them, and refuses to run otherwise (precondition below). It does not edit any of those files.
 --
--- ROLLBACK: supabase/rollbacks/20261209160059_rollback_medication_rbac_policies.sql
+-- ROLLBACK: supabase/rollbacks/20261212120200_rollback_medication_rbac_policies.sql
 -- PROOF: scripts/verify-medication-rbac-sql.sh (throwaway cluster) and supabase/tests/medication_rbac/ (rolled-back live batch).
 
 do $pre$
@@ -271,14 +271,14 @@ grant select, insert, update, delete on public.medication to authenticated;
 grant select, insert, update, delete on public.medication_log to authenticated;
 
 notify pgrst, 'reload schema';
-$rbac_t$, '19cf4603d97e45954630f51ae5dda579', '22f138e46c7a501ebcb15417757e0f43b039d2bfe0561ec3b337260048d61c40');
+$rbac_t$, '0a16ca4854c081f91f00283757cee949', 'b3ff6b92adff84ba87f1035927cb6157086e0cd32b5c8ad27d976d4f7ed41a84');
 insert into rbac_texts values ('preflight', 2, 'harness', $rbac_t$-- LIVE DRY RUN, part 1 of 4: pre-flight. READ-ONLY. Every failure here is a planned STOP that happens before any write.
 -- Every message that starts "MEDICATION-RBAC STOP:" means the batch refused to go on and changed nothing.
 -- This batch is for the state AFTER the overseer portal (PR A, PR B and B2) is applied: it checks that state, then runs ONLY the medication RBAC migration.
 do $pf$
 declare
   rec record; v_md5 text; v_sha text; bad text := ''; n bigint; v_max text; v_obj text; v_role text; v_pool int; v_homes int;
-  c_my_stamp constant text := '20261209160059';
+  c_my_stamp constant text := '20261212120200';
   c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000', '20261203155000', '20261203155500', '20261203172000'];   -- overseer portal A, B, B2 and the later lock fixes
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
@@ -369,7 +369,7 @@ begin
   insert into pf_echo (k, v) values ('real homes with an active resident', v_homes::text);
   if v_homes < 2 then raise exception 'MEDICATION-RBAC STOP: only % real home(s) with an active resident; need 2', v_homes; end if;
 end $pf$;
-$rbac_t$, 'e5a83e72ed602488f85cbb955b510014', '2db043467bd74a6901955c1817626af2ded6ad96629d1bb17c3720345fac2bbd');
+$rbac_t$, '784950548edb528ac764cebb37d8f790', '60b6b77d8c1a4242159dff1b1e61b9611a054a63cf5319c15dd04080627af614');
 insert into rbac_texts values ('scaffold', 3, 'harness', $rbac_t$-- LIVE DRY RUN, part 2 of 4: scaffolding. Creates ONLY new objects in a new schema (rbac_t); rolled back with everything else.
 -- Same battery as supabase/tests/medication_rbac/20_battery.sql (cases 1-25; 26-27 need a resident who has left and run only on the throwaway cluster),
 -- but every id comes from rbac_t.meta, so it acts on REAL residents. The functions marked "shared" are copied from the local proof files by

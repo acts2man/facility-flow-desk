@@ -148,8 +148,8 @@ neg "N5d an extra policy exists on medication"; q -c "create policy zz_extra on 
 run "$B" | cut -c1-260; q -c "drop policy zz_extra on public.medication" >/dev/null; chk
 neg "N5e overseer_lock_applies() is the OLD (fail-open) version"; q -c "create or replace function public.overseer_lock_applies() returns boolean language sql stable security definer set search_path = public as 'select public.overseer__is_overseer()'" >/dev/null
 run "$B" | cut -c1-260; awk '/^create or replace function public\.overseer_lock_applies\(\)/{p=1} p{print}' "$REPO"/supabase/migrations/*_overseer_lock_fail_closed.sql | q -q -f - >/dev/null; chk
-neg "N6 ledger already holds a later version"; q -c "insert into supabase_migrations.schema_migrations values ('20261209999999','later',null)" >/dev/null
-run "$B" | cut -c1-260; q -c "delete from supabase_migrations.schema_migrations where version = '20261209999999'" >/dev/null; chk
+neg "N6 ledger already holds a later version"; q -c "insert into supabase_migrations.schema_migrations values ('20261212999999','later',null)" >/dev/null
+run "$B" | cut -c1-260; q -c "delete from supabase_migrations.schema_migrations where version = '20261212999999'" >/dev/null; chk
 neg "N6b an overseer portal version (B2) is missing from the ledger"; q -c "delete from supabase_migrations.schema_migrations where version = '20261203150000'" >/dev/null
 run "$B" | cut -c1-260; q -c "insert into supabase_migrations.schema_migrations values ('20261203150000','overseer_b2',null)" >/dev/null; chk
 # N7 the planned final error is MISSING from the (unhashed) bootstrap: the batch runs to the end and then tries to commit. Must NOT commit.

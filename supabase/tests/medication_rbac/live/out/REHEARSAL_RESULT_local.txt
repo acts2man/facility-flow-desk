@@ -1,15 +1,15 @@
-baseline state hash: 643eb82d62288e6c09b5be1e3e7f83a1
+baseline state hash: 93013ea73a7dee89565b3d3901540a4c
 
 === 1. THE REAL BATCH, run as one simple query (how the Supabase tool sends it)
    FINISHED CORRECTLY lines: 1   END OF REPORT lines: 1   ERROR lines: 1
-   state hash after the run: 643eb82d62288e6c09b5be1e3e7f83a1  (UNCHANGED)
-   file md5 a882a02a72b7604d398eb15543b148d3
-   delivered WHOLE : 79968 chars, md5 a882a02a72b7604d398eb15543b148d3
-   delivered CORE  : 79968 chars, md5 a882a02a72b7604d398eb15543b148d3
+   state hash after the run: 93013ea73a7dee89565b3d3901540a4c  (UNCHANGED)
+   file md5 9a07b933201c13291000421bcc871e6f
+   delivered WHOLE : 79968 chars, md5 9a07b933201c13291000421bcc871e6f
+   delivered CORE  : 79968 chars, md5 9a07b933201c13291000421bcc871e6f
    chars before/after the core: 0 /  // 0 / 
    part-0 span md5 : b3b988827190909792945447f1372563 (file b3b988827190909792945447f1372563)
    bootstrap span  : 141215fe0b74988dc9eaeb31e2d1be8d (file 141215fe0b74988dc9eaeb31e2d1be8d)
-   elapsed (the batch's own clock): 1.2 s
+   elapsed (the batch's own clock): 0.8 s
    the report is 8419 bytes; everything the tool would return (all notices, message, context) is 9734 bytes; lines after END OF REPORT: 2
 
 === 2. every matrix cell vs the local proof (live S0 = local S1_overseer_only, live S2 = local S2_with_pr_c; shared seats x cases 1-25, case 22 counts every log row and depends on the data)
@@ -86,7 +86,7 @@ r1  X   ok  X   n0  n1  n0  n0  n0  n1  r1  X   ok  ok  X   n0  n1  n0  n0  n0  
 X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X    <= anon
 
 == 7. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT
-texts hashed (md5 + sha256 both compared in full, ok): mine 18257 B md5 19cf4603 ; preflight 10999 B md5 e5a83e72 ; scaffold 26344 B md5 64bedc6e ; run 19642 B md5 a9020ea1
+texts hashed (md5 + sha256 both compared in full, ok): mine 18257 B md5 0a16ca48 ; preflight 10999 B md5 78495054 ; scaffold 26344 B md5 64bedc6e ; run 19642 B md5 a9020ea1
 current_user / session_user: postgres / postgres
 other sessions holding or waiting for locks on medication, medication_log, functional_assignment, user_facility_access: 0
 policies on the two tables: medication:authenticated_all:*:P medication:medication_overseer_home_lock:*:R medication_log:authenticated_all:*:P medication_log:medication_log_overseer_home_lock:*:R
@@ -94,7 +94,7 @@ triggers on the two tables: trg_medication_audit_write trg_medication_log_audit_
 authenticated TRUNCATE / REFERENCES / TRIGGER on medication (the migration revokes these): true / true / true
 medication rows: 0
 medication_log rows: 1
-ledger max / my stamp: 20261203172000 / 20261209160059
+ledger max / my stamp: 20261203172000 / 20261212120200
 borrowable logins (pool): 8
 real homes with an active resident: 5
 pool size / login seats / passes: 8 / 21 / 3
@@ -104,9 +104,9 @@ REAL functional_assignment rows of the borrowed logins, before any change (remov
 REAL user_facility_access rows of the borrowed logins, before any change: 1
 user_profile rows written: 0 (never touched)
 executed mine: hash re-checked, ok
-elapsed seconds since the batch started: 1.2
-delivered WHOLE: 79968 chars, md5 a882a02a72b7604d398eb15543b148d3
-delivered CORE (first marker .. end of bootstrap): 79968 chars, md5 a882a02a72b7604d398eb15543b148d3
+elapsed seconds since the batch started: 0.8
+delivered WHOLE: 79968 chars, md5 9a07b933201c13291000421bcc871e6f
+delivered CORE (first marker .. end of bootstrap): 79968 chars, md5 9a07b933201c13291000421bcc871e6f
 delivered chars BEFORE the core / first 100: 0 / 
 delivered chars AFTER the core / first 100: 0 / 
 delivered PART 0 md5 (= 00_guard.sql): b3b988827190909792945447f1372563
@@ -148,7 +148,7 @@ ERROR:  MEDICATION-RBAC STOP: the policies on medication / medication_log are no
 ERROR:  MEDICATION-RBAC STOP: public.overseer_lock_applies() is not the fail-closed version (migration 20261203155500)
    -> state: UNCHANGED
 [N6 ledger already holds a later version]
-ERROR:  MEDICATION-RBAC STOP: the ledger max 20261209999999 is not earlier than my stamp 20261209160059
+ERROR:  MEDICATION-RBAC STOP: the ledger max 20261212999999 is not earlier than my stamp 20261212120200
    -> state: UNCHANGED
 [N6b an overseer portal version (B2) is missing from the ledger]
 ERROR:  MEDICATION-RBAC STOP: these overseer portal versions are not in the ledger: 20261203150000
@@ -179,7 +179,7 @@ ERROR:  MEDICATION-RBAC STOP: statement_timeout is 2min, expected 50s
 ERROR:  MEDICATION-RBAC STOP: the commit guard is not in force
    -> state: UNCHANGED
 [N11 soft deadline reached (variant with a 0 s limit)]
-ERROR:  MEDICATION-RBAC STOP: deadline - 0.2 s elapsed at "after S0 pass 1" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)
+ERROR:  MEDICATION-RBAC STOP: deadline - 0.1 s elapsed at "after S0 pass 1" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)
    -> state: UNCHANGED
 [N12 statement_timeout semantics on this server: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)]
 three 0.6 s statements = 1.8 s finished under a 1 s statement_timeout
