@@ -7,8 +7,8 @@ for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; do
 export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/resend_webhook_replay"
-M="$REPO/supabase/migrations/20261212191000_resend_webhook_replay_ledger.sql"
-R="$REPO/supabase/rollbacks/20261212191000_rollback_resend_webhook_replay_ledger.sql"
+M="$REPO/supabase/migrations/20261212191200_resend_webhook_replay_ledger.sql"
+R="$REPO/supabase/rollbacks/20261212191200_rollback_resend_webhook_replay_ledger.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55441}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 initdb -U postgres -A trust -D "$WORK/data" >/dev/null
