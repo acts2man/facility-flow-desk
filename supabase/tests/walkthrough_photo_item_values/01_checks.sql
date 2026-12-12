@@ -1,4 +1,4 @@
--- Checks for 20261211143000_walkthrough_photo_item_values. Run as ONE batch right after the real seed migration, the P21
+-- Checks for 20261212060200_walkthrough_photo_item_values. Run as ONE batch right after the real seed migration, the P21
 -- hot water migration, the required_if_problem migration and this migration's own text. Always rolled back by the caller.
 -- :phase is 'before' (the seed only) or 'after' (the item-values migration applied).
 begin;

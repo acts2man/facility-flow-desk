@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Prove 20261211143000_walkthrough_photo_item_values on a throwaway PostgreSQL cluster. Nothing here touches live.
+# Prove 20261212060200_walkthrough_photo_item_values on a throwaway PostgreSQL cluster. Nothing here touches live.
 #
 #   bash supabase/tests/walkthrough_photo_item_values/run_local_proof.sh
 #
 # Order: base (the REAL committed migrations, including the real 64-row seed and the P21 hot-water migration)
 #   -> checks "before" (64 items, every one optional - what live holds, read 2026-12-11)
-#   -> 20261211141500 (the third setting; this migration needs it)
+#   -> 20261212060000 (the third setting; this migration needs it)
 #   -> snapshot of all 64 rows, every column
 #   -> this migration, TWICE (a clean re-run)
 #   -> checks "after" (exactly 7 rows changed, the right 7, P14 and P19 still optional)
@@ -20,9 +20,9 @@ fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 M="$REPO/supabase/migrations"
-ABILITY="$M/20261211141500_walkthrough_photo_required_if_problem.sql"
-MIG="${MIGRATION_FILE:-$M/20261211143000_walkthrough_photo_item_values.sql}"
-ROLLBACK="$REPO/supabase/rollbacks/20261211143000_rollback_walkthrough_photo_item_values.sql"
+ABILITY="$M/20261212060000_walkthrough_photo_required_if_problem.sql"
+MIG="${MIGRATION_FILE:-$M/20261212060200_walkthrough_photo_item_values.sql}"
+ROLLBACK="$REPO/supabase/rollbacks/20261212060200_rollback_walkthrough_photo_item_values.sql"
 # shellcheck source=/dev/null
 source "$REPO/supabase/tests/walkthrough_interruption/build_base.sh"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55477}"
@@ -46,7 +46,7 @@ grep -E '^(PASS|FAIL|SUMMARY)' "$WORK/before.out" || true
 grep -qE '^SUMMARY\(before\): [0-9]+ pass, 0 fail' "$WORK/before.out" || { say "FAIL|the before checks did not pass"; cat "$WORK/before.out"; }
 grep -q '^FAIL' "$WORK/before.out" && fail=1 || true
 
-echo "→ the third setting (20261211141500), which this migration needs"
+echo "→ the third setting (20261212060000), which this migration needs"
 wi_psql base -q -f "$ABILITY" >/dev/null
 snap > "$WORK/before.snap"
 say "PASS|snapshot of all $(wc -l < "$WORK/before.snap") items, every column, taken before the change"
@@ -100,10 +100,10 @@ fi
 echo "→ without the third setting it cannot run at all (merge order)"
 wi_psql base -q -c "drop database if exists order_check;" >/dev/null 2>&1 || true
 psql -h "$WORK/run" -p "$PORT" -U postgres -d postgres -q -c 'create database order_check template base' >/dev/null
-wi_psql order_check -q -f "$REPO/supabase/rollbacks/20261211141500_rollback_walkthrough_photo_required_if_problem.sql" >/dev/null
+wi_psql order_check -q -f "$REPO/supabase/rollbacks/20261212060000_rollback_walkthrough_photo_required_if_problem.sql" >/dev/null
 wi_psql order_check -q -c "insert into public.walkthrough_item (code, section, section_label, sort, label, category, bucket) values ('P39','physical_plant','Physical plant',139,'Has the landscaper been onsite within the last week?','maintenance','other');" >/dev/null
 if wi_psql order_check -q -f "$MIG" >/dev/null 2>"$WORK/e3"; then say "FAIL|it ran without the third setting in the CHECK"; else
-  grep -qE 'walkthrough_item_photo_requirement_check|check constraint' "$WORK/e3" && say "PASS|without 20261211141500 the CHECK refuses it, so the merge order cannot be got wrong silently" || { say "FAIL|refused for the wrong reason"; cat "$WORK/e3"; }
+  grep -qE 'walkthrough_item_photo_requirement_check|check constraint' "$WORK/e3" && say "PASS|without 20261212060000 the CHECK refuses it, so the merge order cannot be got wrong silently" || { say "FAIL|refused for the wrong reason"; cat "$WORK/e3"; }
 fi
 
 echo

@@ -1,5 +1,5 @@
 -- Walkthrough photos: which items need one. DATA ONLY - seven rows of public.walkthrough_item, one column.
--- Owner decision (Troy, 2026-12-11). Needs the third setting from 20261211141500_walkthrough_photo_required_if_problem,
+-- Owner decision (Troy, 2026-12-11). Needs the third setting from 20261212060000_walkthrough_photo_required_if_problem,
 -- so that migration must be applied first (its CHECK is what allows 'required_if_problem' at all).
 --
 -- ALWAYS a photo ('required' - every answer but N/A):

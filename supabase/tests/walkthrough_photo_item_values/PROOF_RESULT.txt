@@ -7,7 +7,7 @@ psql "... does not exist, skipping" notices from the real migrations are filtere
 PASS|before: 64 items, as live has (64)
 PASS|before: every item is optional, as live has
 SUMMARY(before): 2 pass, 0 fail
-→ the third setting (20261211141500), which this migration needs
+→ the third setting (20261212060000), which this migration needs
 PASS|snapshot of all 64 items, every column, taken before the change
 → this migration
 → the same migration a second time (a clean re-run)
@@ -44,6 +44,6 @@ PASS|the refused run wrote nothing
 PASS|a missing code stops the migration and the message names it
 PASS|that refused run wrote nothing either
 → without the third setting it cannot run at all (merge order)
-PASS|without 20261211141500 the CHECK refuses it, so the merge order cannot be got wrong silently
+PASS|without 20261212060000 the CHECK refuses it, so the merge order cannot be got wrong silently
 
 ALL CHECKS PASSED
