@@ -439,6 +439,47 @@ export function approvalRecipients({ users, roleFor, requestedApproverId, reques
   return execApprovers(users, roleFor).filter(notRequester);
 }
 
+/**
+ * The toast shown after an approval request is saved, built from what really happened.
+ *
+ * Who gets alerted is decided by the database (task_approval_notify_executives), so this only reports the outcome:
+ *   • notifyFailed  — the alert could not be sent at all (the server call failed AND this screen could not build a list).
+ *   • execCount 0   — the server ran and found nobody to alert: no other active executive_director, or the requester named herself.
+ *   • otherwise     — says how many were alerted, or who, when a named approver was chosen.
+ * The old text blamed a missing executive_director OR app_manager role; app_manager is not in the routing tier (see execApprovers),
+ * and an overseer's screen could not see the roles at all, so that sentence was often untrue.
+ *
+ * @returns {{title:string, description:string, variant?:string}} props for toast()
+ */
+export function approvalNotifyOutcome({ execCount, targetedName, notifyFailed } = {}) {
+  if (notifyFailed) {
+    return {
+      title: "Approval request saved — executives were NOT alerted",
+      description:
+        "The request is on the Approvals tab, but the alert to the executives could not be sent. Ask an executive to open the Approvals tab.",
+      variant: "destructive",
+    };
+  }
+  if (!execCount) {
+    return {
+      title: "Approval request saved — no one to alert",
+      description:
+        "No other active executive_director could be alerted (you are the only one, or you named yourself as the approver). The request is on the Approvals tab.",
+      variant: "destructive",
+    };
+  }
+  if (targetedName) {
+    return {
+      title: "Approval request sent",
+      description: `${targetedName} was notified — any executive can still action it, so it won't stall.`,
+    };
+  }
+  return {
+    title: "Approval request sent",
+    description: `${execCount} executive${execCount === 1 ? "" : "s"} notified — the first decision closes it.`,
+  };
+}
+
 // ── CLAIM (compare-and-set) ─────────────────────────────────────────────────
 //
 // Two execs can open the Approvals tab and hit Approve on the same row within
