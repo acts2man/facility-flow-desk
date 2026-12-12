@@ -1,4 +1,4 @@
--- Rollback for 20261212167000_walkthrough_task_rules. Outside supabase/migrations on purpose.
+-- Rollback for 20261212190600_walkthrough_task_rules. Outside supabase/migrations on purpose.
 -- Restores the four replaced functions to their exact #1450 / reassign-and-ask text, drops the new functions, removes the switch row and the
 -- inactive cron job, and closes any open alert the sweep raised (it never deletes one). Re-runnable.
 

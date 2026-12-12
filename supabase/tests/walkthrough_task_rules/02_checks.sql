@@ -1,4 +1,4 @@
--- Portable checks for 20261212167000_walkthrough_task_rules. Runs on the throwaway cluster AND (unchanged) inside the rolled-back batch on live.
+-- Portable checks for 20261212190600_walkthrough_task_rules. Runs on the throwaway cluster AND (unchanged) inside the rolled-back batch on live.
 -- Every id comes from public.pid(name); every line is PASS or FAIL with what was observed. One transaction, ends in ROLLBACK (or RAISE on live).
 -- The caller has already: applied the migration, loaded public.proof_ids, and created chk / as_user / try / js / cnt / expect.
 -- Dates: 2026-12-10 is the Thursday that has passed; Friday 2026-12-11 is work day 1 after it; Monday 2026-12-14 is work day 2.

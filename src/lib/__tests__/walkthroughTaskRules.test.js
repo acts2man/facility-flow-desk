@@ -10,7 +10,7 @@ import { repairReviewUrl, parseRepairReviewParams, TODAY_TAB_ID } from "@/lib/re
 const root = join(__dirname, "..", "..", "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
 // SQL comments are stripped: the tests pin what the migration DOES, not what its header says it avoids.
-const MIG = read("supabase/migrations/20261212167000_walkthrough_task_rules.sql").split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+const MIG = read("supabase/migrations/20261212190600_walkthrough_task_rules.sql").split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
 const CORE = read("supabase/migrations/20261203040000_overseer_portal_core.sql");
 const WORKFLOW = read(".github/workflows/verify-migrations.yml");
 
@@ -136,7 +136,7 @@ describe("the proof is part of the automatic check", () => {
 
 describe("hygiene", () => {
   it("no name of a real person in the migration, the rollback or the tests", () => {
-    for (const p of ["supabase/migrations/20261212167000_walkthrough_task_rules.sql", "supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql",
+    for (const p of ["supabase/migrations/20261212190600_walkthrough_task_rules.sql", "supabase/rollbacks/20261212190600_rollback_walkthrough_task_rules.sql",
       "supabase/tests/walkthrough_task_rules/02_checks.sql", "supabase/tests/walkthrough_task_rules/01_seed_local.sql"]) {
       expect(read(p)).not.toMatch(/Troy\s+Johnson/i);
     }
@@ -164,7 +164,7 @@ describe("the alert-closing job cannot cancel a walkthrough task", () => {
     expect(MIG).not.toMatch(/grant execute on function public\.resolve_alert_tasks/);
   });
   it("the rollback puts the live text back", () => {
-    const rb = read("supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql");
+    const rb = read("supabase/rollbacks/20261212190600_rollback_walkthrough_task_rules.sql");
     expect(rb).toMatch(/create or replace function public\.resolve_alert_tasks\(\)/);
     expect(rb.slice(rb.indexOf("public.resolve_alert_tasks()"))).not.toMatch(/'walkthrough_item'/);
   });

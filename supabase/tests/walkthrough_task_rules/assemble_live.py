@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Builds the one batch that proves 20261212167000 on LIVE and rolls itself back: helpers + the migration text + 05_live_body.sql + a final DO
+"""Builds the one batch that proves 20261212190600 on LIVE and rolls itself back: helpers + the migration text + 05_live_body.sql + a final DO
 that ALWAYS raises, carrying the report in its message. Nothing is kept. Usage: python3 assemble_live.py > batch.sql
 Run it through any SQL runner that sends it as ONE call (one implicit transaction). Read the error message: it is the report."""
 import os
 here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.abspath(os.path.join(here, "..", "..", ".."))
-mig = open(os.path.join(repo, "supabase/migrations/20261212167000_walkthrough_task_rules.sql")).read()
+mig = open(os.path.join(repo, "supabase/migrations/20261212190600_walkthrough_task_rules.sql")).read()
 body = open(os.path.join(here, "05_live_body.sql")).read()
 pre = r"""
 create table public.pf_res (n serial, name text, ok boolean, detail text);

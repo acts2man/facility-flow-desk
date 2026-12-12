@@ -1,6 +1,6 @@
 # Walkthrough task rules (cancel, escalation, review link, review scope)
 
-Migration `20261212167000_walkthrough_task_rules.sql`, rollback `supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql`.
+Migration `20261212190600_walkthrough_task_rules.sql`, rollback `supabase/rollbacks/20261212190600_rollback_walkthrough_task_rules.sql`.
 Draft; not live until merged. The escalation switch ships OFF and its cron job ships INACTIVE.
 
 ## 1. Cancel: leadership only

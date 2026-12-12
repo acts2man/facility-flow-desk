@@ -1,4 +1,4 @@
-Live rolled-back proof for 20261212167000_walkthrough_task_rules (run 2026-12-12 on project ntkmjjfjlipdqxkykrtw, Saturday).
+Live rolled-back proof for 20261212190600_walkthrough_task_rules (run 2026-12-12 on project ntkmjjfjlipdqxkykrtw, Saturday).
 Batch = `python3 assemble_live.py` output with comment lines stripped, sent as ONE call; it always ends in RAISE EXCEPTION, so nothing was kept.
 Result: 81 pass, 0 fail. (An earlier run the same day gave 78 pass / 3 fail: the three were check wording - a seat that cannot see a task
 gets an UPDATE that matches 0 rows with no error; the helper now reports that as 'no rows'. The earlier run also hit walkthrough_practice_ck:
@@ -34,3 +34,13 @@ ADDED after the independent review (2026-12-12): resolve_alert_tasks() hole.
    NEW function text from the migration: rows closed = 1, walkthrough task = pending, ordinary task = cancelled
  Before the change, live had 0 alerts linked to a walkthrough_item task (so no existing behaviour is lost). Fix = one more condition (skip walkthrough_item, as recurring_task
  is already skipped); proven locally by 3 new checks (107 new checks in all) and a mutation; the rollback restores the live text (md5-compared locally).
+
+----------------------------------------------------------------------
+RE-STAMP NOTE (2026-12-12): the live rolled-back batches above were run when this
+migration carried the stamp 20261212167000. After #1477, #1489 and #1492 merged and
+the live ledger max read 20261212190500, the migration and rollback were re-stamped to
+20261212190600 (file names and every reference). The SQL text is otherwise unchanged.
+After the rebase and re-stamp these were re-run: the three migration lints, the #1450
+proof (116 pass), the new throwaway-cluster proof (107 + 20 pass, rollback check) and
+the mutation run. The whole live batch was NOT re-run as one; only the read-only
+overseer_duty_engine dry run for 2026-12-14 was run on live (rolled back).

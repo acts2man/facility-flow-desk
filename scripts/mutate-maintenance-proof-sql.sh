@@ -11,7 +11,7 @@ import os, subprocess, sys, tempfile
 
 repo = os.environ["REPO"]
 base_path = f"{repo}/supabase/migrations/20261212124700_maintenance_proof_photos.sql"
-new_path = f"{repo}/supabase/migrations/20261212167000_walkthrough_task_rules.sql"
+new_path = f"{repo}/supabase/migrations/20261212190600_walkthrough_task_rules.sql"
 base_src = open(base_path).read(); new_src = open(new_path).read()
 verify = f"{repo}/scripts/verify-walkthrough-task-rules-sql.sh"
 

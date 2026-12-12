@@ -1,4 +1,4 @@
--- Switch-ON flow for 20261212167000_walkthrough_task_rules: the repair-proof alert link and the review queue. Throwaway cluster only:
+-- Switch-ON flow for 20261212190600_walkthrough_task_rules: the repair-proof alert link and the review queue. Throwaway cluster only:
 -- the live batch never turns maintenance_proof_enabled on (it must stay OFF), so this part is proven here and nowhere else.
 -- Caller has applied both migrations and the seed, created chk / as_user / try / js / expect, and opened a transaction.
 reset role;

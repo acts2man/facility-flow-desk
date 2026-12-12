@@ -1,4 +1,4 @@
--- Extra fixture for 20261212167000_walkthrough_task_rules (throwaway cluster only; never run against live).
+-- Extra fixture for 20261212190600_walkthrough_task_rules (throwaway cluster only; never run against live).
 -- Added on top of supabase/tests/maintenance_proof/01_fixture.sql. The functions under test AND the live helpers they call are cut out of the
 -- REAL migrations by scripts/verify-maintenance-proof-sql.sh. Stand-ins here: the tables those helpers read, and empty copies of the
 -- tables that could carry an e-mail (so "no e-mail row was written" is a count, not a promise). Names are made up; emails are example.com.
@@ -31,7 +31,7 @@ create or replace function public.expect(p_name text, p_got text, p_want text) r
 $$ select public.chk(p_name, p_got is not distinct from p_want, 'got ' || coalesce(p_got, 'null') || ', want ' || coalesce(p_want, 'null')) $$;
 grant execute on function public.expect(text, text, text) to public;
 
--- the live resolve_alert_tasks() as it is before 20261212167000 (read from live 2026-12-12; md5 of prosrc c104359760f20612d7677e098d49113a)
+-- the live resolve_alert_tasks() as it is before 20261212190600 (read from live 2026-12-12; md5 of prosrc c104359760f20612d7677e098d49113a)
 alter table public.task add column if not exists closed_at timestamptz;
 alter table public.task add column if not exists review_note text;
 alter table public.task add column if not exists last_activity_at timestamptz;

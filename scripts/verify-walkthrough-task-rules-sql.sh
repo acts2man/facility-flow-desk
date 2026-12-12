@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261212167000_walkthrough_task_rules on a THROWAWAY PostgreSQL cluster, ON TOP OF the #1450 migration. Nothing here touches the live database.
+# Prove 20261212190600_walkthrough_task_rules on a THROWAWAY PostgreSQL cluster, ON TOP OF the #1450 migration. Nothing here touches the live database.
 #   bash scripts/verify-walkthrough-task-rules-sql.sh
 # Order: #1450 fixture + the REAL functions cut from their migrations -> #1450 migration -> the five functions this PR replaces are fingerprinted ->
 # new migration (twice) -> every #1450 check again (the rules must still hold) -> seed -> the new checks (one transaction, ROLLBACK) ->
@@ -13,8 +13,8 @@ T1="$REPO/supabase/tests/maintenance_proof"
 T="$REPO/supabase/tests/walkthrough_task_rules"
 M="$REPO/supabase/migrations"
 BASE="${BASE_MIGRATION_FILE:-$M/20261212124700_maintenance_proof_photos.sql}"
-MIG="${MIGRATION_FILE:-$M/20261212167000_walkthrough_task_rules.sql}"
-RB="$REPO/supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql"
+MIG="${MIGRATION_FILE:-$M/20261212190600_walkthrough_task_rules.sql}"
+RB="$REPO/supabase/rollbacks/20261212190600_rollback_walkthrough_task_rules.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55452}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 if [ "$(id -u)" = 0 ]; then chown postgres "$WORK"; PGRUN="runuser -u postgres --"; else PGRUN=""; fi

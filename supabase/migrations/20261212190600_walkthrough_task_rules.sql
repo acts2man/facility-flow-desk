@@ -28,7 +28,7 @@
 -- everyone signed in, by the guard); reopen; the make-up task type.
 --
 -- No billing, payment, payout or resident object is touched. No table or policy is created or changed. No privilege is widened.
--- Rollback: supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql
+-- Rollback: supabase/rollbacks/20261212190600_rollback_walkthrough_task_rules.sql
 
 -- ── 1. the switch (OFF) ─────────────────────────────────────────────────────────────────────────────
 insert into public.overseer_rule (key, value, note) values

@@ -1,4 +1,4 @@
--- LIVE rolled-back checks for 20261212167000_walkthrough_task_rules. assemble_live.sh puts: helpers + the migration text + this file + a final DO that ALWAYS raises.
+-- LIVE rolled-back checks for 20261212190600_walkthrough_task_rules. assemble_live.sh puts: helpers + the migration text + this file + a final DO that ALWAYS raises.
 -- Nothing is kept. Real seat-holders are named by id only (no names or e-mail addresses are read or printed). Synthetic rows are inserted INSIDE the batch.
 -- maintenance_proof_enabled is never changed (the switch-ON flow is proven on the throwaway cluster only).
 insert into public.pf_ids (k, v) values

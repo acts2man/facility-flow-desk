@@ -1,5 +1,5 @@
 // The link a "repair waiting for approval" alert opens, and how the care-home page reads it back.
-// The database builds the same text (public.repair_review_url, migration 20261212167000); repairReview.test.js fails if the two differ.
+// The database builds the same text (public.repair_review_url, migration 20261212190600); repairReview.test.js fails if the two differ.
 // Plain functions, no imports: the page and the tests both use them.
 
 export const REPAIR_REVIEW_PATH = "/care-home";
