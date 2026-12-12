@@ -1,5 +1,5 @@
 -- Overseer "My Reports": ROLLED-BACK proof for the LIVE database.
--- Run as ONE batch DIRECTLY AFTER the text of supabase/migrations/20261212165000_overseer_my_reports.sql (same call; assemble.sh builds it).
+-- Run as ONE batch DIRECTLY AFTER the text of supabase/migrations/20261212190800_overseer_my_reports.sql (same call; assemble.sh builds it).
 -- It always ends in RAISE EXCEPTION, so nothing persists. Never apply_migration, never commit. The report is the exception text.
 --
 -- THIS IS PROVEN WHEN every line below is PASS:
@@ -270,6 +270,17 @@ begin
     and jj->'tasks'->>'note' like 'My Reports starts from the week of %' and jsonb_array_length(jj->'tasks'->'rows') = 0 and jsonb_array_length(jj->'visits_over'->'rows') = 0, 'not_tracked shape differs');
   j := proof_m.call_as(uA, 'authenticated', public.overseer__week_start(today) + 7); jj := case when j like 'err:%' then null else j::jsonb end;
   perform proof_m.ok('next week: not_tracked, "has not started yet", no rows', jj->'tasks'->>'state' = 'not_tracked' and jj->'tasks'->>'note' = 'This week has not started yet.' and jsonb_array_length(jj->'tasks'->'rows') = 0, 'next-week shape differs');
+  j := proof_m.call_as(uA, 'authenticated', 'infinity'::date); jj := case when j like 'err:%' then null else j::jsonb end;
+  perform proof_m.ok('week = infinity: all three sections not_tracked ("has not started yet"), real dates, no rows, never "none"',
+    jj->'tasks'->>'state' = 'not_tracked' and jj->'visits_over'->>'state' = 'not_tracked' and jj->'visit_minutes'->>'state' = 'not_tracked'
+    and jj->'tasks'->>'note' = 'This week has not started yet.' and jj->>'week_start' is not null
+    and jsonb_array_length(jj->'tasks'->'rows') = 0 and jsonb_array_length(jj->'visits_over'->'rows') = 0 and (jj->'visit_minutes'->>'visits_counted')::int = 0, coalesce(j, 'null'));
+  j := proof_m.call_as(uA, 'authenticated', '-infinity'::date); jj := case when j like 'err:%' then null else j::jsonb end;
+  perform proof_m.ok('week = -infinity: all three sections not_tracked ("starts from the week of"), real dates, no rows, never "none"',
+    jj->'tasks'->>'state' = 'not_tracked' and jj->'visits_over'->>'state' = 'not_tracked' and jj->'visit_minutes'->>'state' = 'not_tracked'
+    and jj->'tasks'->>'note' like 'My Reports starts from the week of %' and jj->>'week_start' is not null
+    and jsonb_array_length(jj->'tasks'->'rows') = 0 and jsonb_array_length(jj->'visits_over'->'rows') = 0 and (jj->'visit_minutes'->>'visits_counted')::int = 0, coalesce(j, 'null'));
+  j := proof_m.call_as(uB, 'authenticated', 'infinity'::date, (select id from proof_m.f where hn = '9101')); perform proof_m.ok('infinity with a home that is not hers is still refused 42501 (the scope check comes first)', j = 'err:42501', j);
   j := proof_m.call_as(uA, 'authenticated', ws + 3); jj := case when j like 'err:%' then null else j::jsonb end;
   perform proof_m.ok('a mid-week date reads the whole Monday week', jj->>'week_start' = ws::text and jj->'tasks'->>'state' = 'rows', jj->>'week_start');
 

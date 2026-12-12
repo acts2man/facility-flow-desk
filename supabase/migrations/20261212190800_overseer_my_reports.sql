@@ -2,7 +2,7 @@
 --
 -- ONE new read-only function, public.overseer_my_reports(week, home, include_test), and ONE new rule row, my_reports_start_week.
 -- It writes nothing, adds no table, column, policy, trigger or cron job, and does not touch scorecards, walkthrough_submit, any task
--- logic or the page switch (page_open.my_reports stays "false"). Rollback: supabase/rollbacks/20261212165000_rollback_overseer_my_reports.sql.
+-- logic or the page switch (page_open.my_reports stays "false"). Rollback: supabase/rollbacks/20261212190800_rollback_overseer_my_reports.sql.
 -- Proof: supabase/tests/overseer_my_reports/ (one live batch that always ends in RAISE EXCEPTION).
 --
 -- WHAT IT ANSWERS. For the signed-in overseer, for one Monday-based Pacific week, over HER homes only:
@@ -73,7 +73,15 @@ begin
   end if;
 
   v_floor := (public.overseer__rule('my_reports_start_week') #>> '{}')::date;
-  v_week  := public.overseer__week_start(coalesce(p_week_start, v_today));
+  -- 'infinity' / '-infinity' are valid dates but have no Monday week. Treat them as a week that is not tracked (far future / far past),
+  -- so the answer is "not tracked" with a reason and real dates, never "none" (which would read as "nothing was late").
+  if p_week_start = 'infinity'::date then
+    v_week := v_cur + 7;                                         -- later than the current week: "has not started yet"
+  elsif p_week_start = '-infinity'::date then
+    v_week := public.overseer__week_start(v_floor) - 7;          -- earlier than the start week: "starts from the week of ..."
+  else
+    v_week := public.overseer__week_start(coalesce(p_week_start, v_today));
+  end if;
   v_end   := v_week + 6;
 
   -- her homes, minus the test home unless asked for

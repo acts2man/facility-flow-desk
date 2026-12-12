@@ -10,7 +10,7 @@ import { REPORT_FUNCTIONS } from "@/lib/overseerReportApi";
 import { ALL_HOMES, facilityArg, fmtMinutes, homeLabel, myReportsWeekOptions, sectionOf, weekRangeText } from "@/lib/myReports";
 
 const read = (f) => fs.readFileSync(f, "utf8");
-const MIGRATION = "supabase/migrations/20261212165000_overseer_my_reports.sql";
+const MIGRATION = "supabase/migrations/20261212190800_overseer_my_reports.sql";
 const CLIENT_FILES = [
   "src/lib/myReports.js", "src/lib/myReportsApi.js", "src/components/overseer/MyReportsMount.jsx",
   "src/components/overseer/myreports/MyReports.jsx",
@@ -18,7 +18,7 @@ const CLIENT_FILES = [
 const OWNED = [
   "src/lib/myReports.js", "src/lib/myReportsApi.js", "src/components/overseer/MyReportsMount.jsx",
   "src/components/overseer/myreports/MyReports.jsx", MIGRATION,
-  "supabase/rollbacks/20261212165000_rollback_overseer_my_reports.sql",
+  "supabase/rollbacks/20261212190800_rollback_overseer_my_reports.sql",
   "src/lib/__tests__/myReports.test.js", "src/lib/__tests__/myReports.dom.test.jsx",
 ];
 
@@ -130,11 +130,31 @@ describe("static: the files this feature owns", () => {
     expect(m).toMatch(/overseer__is_overseer\(\)/);
     expect(m).toMatch(/overseer__my_homes\(\)/);
   });
+  it("an infinite week date answers 'not tracked' with real dates, never 'none' (+infinity = not started yet, -infinity = before the start week)", () => {
+    const m = read(MIGRATION);
+    const code = m.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    // both infinite dates are handled BEFORE the normal Monday-week computation, which has no answer for them
+    const iPlus = code.indexOf("p_week_start = 'infinity'::date");
+    const iMinus = code.indexOf("p_week_start = '-infinity'::date");
+    const iNormal = code.indexOf("overseer__week_start(coalesce(p_week_start, v_today))");
+    expect(iPlus).toBeGreaterThan(-1);
+    expect(iMinus).toBeGreaterThan(iPlus);
+    expect(iNormal).toBeGreaterThan(iMinus);
+    // +infinity lands after the current week, -infinity before the start week, so the two existing not_tracked notes apply
+    expect(code).toMatch(/p_week_start = 'infinity'::date then\s+v_week := v_cur \+ 7;/);
+    expect(code).toMatch(/p_week_start = '-infinity'::date then\s+v_week := public\.overseer__week_start\(v_floor\) - 7;/);
+    expect(code).toMatch(/if v_week < public\.overseer__week_start\(v_floor\) then/);
+    expect(code).toMatch(/elsif v_week > v_cur then/);
+    // and the live proof carries both cases
+    const proof = read("supabase/tests/overseer_my_reports/01_live_rolled_back_proof.sql");
+    expect(proof).toMatch(/'infinity'::date/);
+    expect(proof).toMatch(/'-infinity'::date/);
+  });
   it("the migration never names a scorecard table or scoring function (scorecards are read only through the existing function)", () => {
     expect(read(MIGRATION)).not.toMatch(/\bfrom\s+public\.scorecard|\bjoin\s+public\.scorecard|scorecard_(save|submit|start|carry)/i);
   });
   it("the rollback drops the function and the rule row, and leaves the page switch alone", () => {
-    const r = read("supabase/rollbacks/20261212165000_rollback_overseer_my_reports.sql");
+    const r = read("supabase/rollbacks/20261212190800_rollback_overseer_my_reports.sql");
     expect(r).toMatch(/drop function if exists public\.overseer_my_reports\(date, uuid, boolean\)/);
     expect(r).toMatch(/delete from public\.overseer_rule where key = 'my_reports_start_week'/);
     expect(r.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n")).not.toMatch(/page_open/);

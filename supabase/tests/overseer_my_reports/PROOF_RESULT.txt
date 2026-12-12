@@ -5,33 +5,41 @@ What was run
   bash supabase/tests/overseer_my_reports/assemble.sh <outfile>   (migration text + proof in ONE batch, ends in RAISE EXCEPTION)
   Sent through the Supabase MCP execute_sql tool. Nothing was kept.
 
-Result of the last full run (REPORTED by the batch's own final message): 53 PASS, 0 FAIL.
+Result of the last full run (REPORTED by the batch's own final message): 56 PASS, 0 FAIL (2026-12-12, after the re-stamp to 20261212190800 and the infinity fix).
   - A's all-homes view, A's one-home view: only her homes' rows, expected counts (late tasks, over-time visits, minutes counted / not counted).
   - Home 5 hidden by default, shown only with the test flag.
   - Overseer B asking for A's home: 42501. Overseer C (one shared home): sees only that home's rows. Every home named in an answer is in the caller's own list.
   - Refused with 42501: a caregiver, an executive, a signed-out caller, a login with no role.
   - Range: a week before the start week and next week answer "not tracked" with the plain sentence; a mid-week date is the same week.
+  - 'infinity' answers "not tracked" (has not started yet) and '-infinity' answers "not tracked" (starts from the week of ...), both with real dates; infinity with a home that is not hers is still 42501.
   - Visit guide off: both visit sections answer "not tracked", never zero.
   - Scorecards: read through the existing per-home scorecard function only (A ok, C ok on a shared home, B refused 42501).
   - Function shape: stable, owner-rights, search_path pinned, EXECUTE for authenticated + service_role only, never writes, never names a scorecard table.
   - page_open.my_reports still "false"; the new rule row my_reports_start_week exists inside the run.
-  - Row counts of 9 tables identical before / after, inside the batch.
+  - Row counts of 9 tables identical before / after, inside the batch. Outside the batch (separate read-only selects) the 11 tables listed below were identical before and after.
 
 After the run (VERIFIED by separate read-only selects, before vs after, identical):
   task 1463, walkthrough 17, walkthrough_visit 15, walkthrough_answer 947, scorecard 0, facility 48, user_facility_access 115,
   functional_assignment 24, user_profile 25, overseer_rule 31, system_alert 5239, migration ledger rows 614.
   page_open.my_reports = "false"; overseer_my_reports function: 0 rows; my_reports_start_week rule row: 0; schema proof_m: 0; made-up homes 9101-9106: 0.
-  Ledger max read 2026-12-12: 20261212153500 (this file's stamp 20261212165000 sorts later; re-check right before merge).
+  Ledger max read 2026-12-12: 20261212190600 (this file's stamp 20261212190800 sorts later; re-check right before merge).
 
 History of the run
   Run 1: 47 PASS, 4 FAIL. Cause was the PROOF, not the function: the borrowed real logins hold real late tasks with no home, which the function
   correctly returned, and the proof counted them. The proof now filters to its own made-up tasks and checks "every named home is in her list".
   Failure details no longer echo task titles (they can hold real people's names).
-  Run 2: 53 PASS, 0 FAIL (the run above).
+  Run 2: 53 PASS, 0 FAIL.
+  Run 3 (2026-12-12): 53 PASS, 0 FAIL on the committed files as assembled by assemble.sh (sha256 30aa4540...), before the infinity change.
+  Run 4 (2026-12-12): 56 PASS, 0 FAIL, after the re-stamp and the infinity fix (assembled batch sha256 830ab801...f3f, 571 lines). Before the run I
+  found my own new checks had put the mid-week call after the infinity calls (it would have read the wrong answer); I moved that one line and
+  assembled again before running. Counts before and after, read by separate selects: task 1463, walkthrough 17, walkthrough_visit 15,
+  walkthrough_answer 947, scorecard 0, facility 48, user_facility_access 115, functional_assignment 24, user_profile 25, overseer_rule 33,
+  system_alert 5239, migration ledger 622 (max 20261212190600). page_open.my_reports still "false"; function, rule row, proof_m schema and
+  91xx homes absent afterwards.
 
 What this does NOT show
-  - The batch was pasted into the MCP tool by hand (a direct API attempt with curl returned 401 and was not retried). The committed files were synced to the
-    pasted text, but the bytes sent are a transcription: the file hash cannot prove them, and the final committed assembly was not re-executed byte for byte.
+  - Every run was sent through the MCP execute_sql tool, which takes the SQL as text from the session, so the bytes sent are a transcription of the
+    assembled file (a direct API attempt with curl returned 401 and was not retried). The file hash cannot prove the transcription.
   - The proof borrows five real active logins INSIDE the transaction (roles and homes replaced, rolled back). It ran once.
   - Concurrency, real pg_cron, a real overseer's phone, and the scorecard section with real scorecard rows (live has 0 scorecards) were not tested.
   - A separate reviewer's own queries have not been run.
