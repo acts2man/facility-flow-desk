@@ -1,0 +1,74 @@
+verify-appointment-overseer-tasks-sql.sh on a throwaway PostgreSQL 16 cluster, 2026-12-10T15:24:11Z
+RESULT: 54 pass, 0 fail
+
+APPOINTMENT TASK PROOF (always rolled back)
+PASS (A1) no appointment task exists before the migration
+PASS (A2) the engine does not exist before the migration
+PASS (B1) the switch is seeded false
+PASS (B2) overseer_rule holds the switch row, false
+PASS (B3) a signed-in login can still save an appointment with the switch off
+PASS (B4) switch off: no task was created
+PASS (B5) the sync says the switch is off
+PASS (B6) the switch turns on
+PASS (C1) turning the switch on backfills nothing
+PASS (D1) a new appointment makes exactly two tasks
+PASS (D2) the two types are appointment_prep and appointment_followup
+PASS (D3) the day-before task: due the day before, the home's overseer, reviewer = assignee
+PASS (D4) the day-after task: due the day after, same overseer
+PASS (D5) the owner's two task names are used
+PASS (D6) resident, home and destination are in the description
+PASS (D7) one created event per task
+PASS (E1) three more edits still leave exactly two tasks
+PASS (E2) the unique index refuses a second task of the same kind for one appointment
+PASS (F0) the live due-date guard DOES stamp original_due_date on an overseer's task
+PASS (F1) a reschedule makes no third task
+PASS (F2) both due dates moved with the appointment
+PASS (F3) original_due_date is cleared, so lateness counts from the current date
+PASS (F4) the reschedule is in the task history
+PASS (G1) cancel closes the day-before task and leaves the day-after task open
+PASS (G2) the close says why
+PASS (G3) the day-after task now says the appointment was cancelled
+PASS (G4) re-booking reopens the day-before task on the right date
+PASS (G5) a task the overseer closed herself is never reopened
+PASS (H1) recording the appointment completed closes the day-after task
+PASS (H2) the close is stamped, so the report does not read it as never done
+PASS (I1) a home with NO overseer makes no task, and says so
+PASS (I2) a home with TWO overseers makes no task (never guessed)
+PASS (I3) home 5 (the pilot test home) makes no task
+PASS (I4) a bed-lease home makes no task
+PASS (I5) a resident with no active placement makes no task
+PASS (I6) an appointment with no date makes no task
+PASS (J1) a resident who leaves the home closes both open tasks, with the reason
+PASS (K1) home 11's appointment makes its pair too
+PASS (K2) deleting the appointment deletes no task
+PASS (K3) deleting the appointment closes both tasks, with the reason
+PASS (L1) a Monday appointment puts get-ready on the SUNDAY (no weekend rule)
+PASS (L2) a Friday appointment puts record-the-outcome on the SATURDAY
+PASS (M1) not one system_alert was written
+PASS (M2) no invoice, payment, contractor payment or check row was touched
+PASS (M3) resident_transportation gained no column
+PASS (M4) every appointment task points at a resident_appointment
+PASS (N1) the appointment still saved while the engine was broken, and made no task
+PASS (O1) the home's own overseer can read her two tasks
+PASS (O2) another home's overseer sees none of them
+PASS (O3) a caregiver sees none of them
+PASS (O4) a signed-in login cannot run the engine
+PASS (O5) anon cannot read the switch
+PASS (O6) a signed-in login cannot change the switch
+PASS (P1) Mark done closes an appointment task straight to approved
+SUMMARY: 54 pass, 0 fail
+
+WHAT THIS PROOF DOES NOT SHOW
+- It ran on a THROWAWAY PostgreSQL 16 cluster, not on live. The same DO block, assembled by assemble.sh, has NOT been
+  run against the live database.
+- The fixture is the shapes this engine reads, not the whole schema: the real committed bodies of overseer_lock_applies,
+  overseer__my_homes, recurring_task_platform_owner, task_assignee_is_overseer, task_due_date_guard and
+  task_sync_completed_flag are cut out of their own migrations (so a change to any of them is tested), but normalize_role,
+  overseer__role, overseer__is_overseer, is_exec_or_home_director and can_see_task are copies of what was read from live
+  on 2026-12-10, and live's other task triggers (legal / permit / licensing / overseer-delete) are not loaded.
+- No email was sent or simulated. The task-reminder-sweep change (v55, which adds these two task types to its skip set)
+  is a hand-deployed edge function: it is NOT exercised here, and nothing proves the live sweep ignores these tasks until
+  v55 is deployed.
+- pg_cron is not installed in the fixture. This engine registers no cron job, so there was nothing to run.
+- Concurrency is not tested: two people saving the same appointment at the same instant.
+- The 15 live homes with no Administrator Overseer are a reported count, not something this proof can decide.

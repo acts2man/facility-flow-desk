@@ -576,7 +576,9 @@ describe('dry run', () => {
 
 describe('source pins', () => {
   it('keeps the earlier skips and recurring rules, and only walkthrough_item is summarised', () => {
-    expect(SWEEP).toContain('const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up"]);');
+    // The skip set grows as new silent task types are added (the two appointment types joined it on 2026-12-10, v55);
+    // what matters here is that the earlier two are still in it and still first.
+    expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"(?:, "[a-z_]+")*\]\);/);
     expect(SWEEP).toContain('const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);');
     expect(SWEEP).toContain('const WALKTHROUGH_TASK_TYPE = "walkthrough_item";');
     expect((SWEEP.match(/WALKTHROUGH_TASK_TYPE/g) || []).length).toBeGreaterThan(2);
