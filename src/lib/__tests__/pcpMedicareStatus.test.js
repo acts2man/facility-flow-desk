@@ -204,3 +204,40 @@ describe("helpers and displays", () => {
     expect(crmPcpText({ crm_pcp_status: "medicare_no_pcp", crm_pcp_name: null })).toBe("No PCP needed (Medicare)");
   });
 });
+
+describe("Medicare PCP notes (pcp_notes)", () => {
+  const form = { current_pcp_name: "", current_pcp_phone: "", pcp_address: "", pcp_notes: "  prior PCP was Dr. Lee  " };
+
+  it("saves the trimmed note when the column exists", () => {
+    expect(medicarePcpUpdates(form, { hasNotesColumn: true }).pcp_notes).toBe("prior PCP was Dr. Lee");
+  });
+
+  it("saves a blank note as null, so clearing removes it", () => {
+    expect(medicarePcpUpdates({ ...form, pcp_notes: "   " }, { hasNotesColumn: true }).pcp_notes).toBeNull();
+  });
+
+  it("omits the key when the column is missing", () => {
+    expect("pcp_notes" in medicarePcpUpdates(form)).toBe(false);
+    expect("pcp_notes" in medicarePcpUpdates(form, { hasNotesColumn: false })).toBe(false);
+  });
+
+  it("dialog save writes the note only when the resident row has the column", async () => {
+    const pcpForm = { pcp_status: PCP_STATUS_MEDICARE, ...form };
+    const withCol = await dialogPcpUpdates(fakeClient(), { ...resident, pcp_notes: null }, pcpForm);
+    expect(withCol.pcp_notes).toBe("prior PCP was Dr. Lee");
+    const without = await dialogPcpUpdates(fakeClient(), resident, pcpForm);
+    expect("pcp_notes" in without).toBe(false);
+  });
+
+  it("other statuses never write pcp_notes", async () => {
+    for (const s of ["cheema", "existing", "override"]) {
+      const u = await dialogPcpUpdates(fakeClient(), { ...resident, pcp_notes: "keep" }, { pcp_status: s, ...form });
+      expect("pcp_notes" in u).toBe(false);
+    }
+  });
+
+  it("wizard builder writes the note for Medicare when the column exists", () => {
+    const u = wizardPcpResidentUpdates({ pcp_choice: PCP_STATUS_MEDICARE, ...form }, { ...resident, pcp_notes: null });
+    expect(u.pcp_notes).toBe("prior PCP was Dr. Lee");
+  });
+});
