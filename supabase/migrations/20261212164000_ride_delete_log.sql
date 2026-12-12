@@ -29,7 +29,7 @@
 --           SECURITY DEFINER trigger function below. UPDATE and DELETE are also refused by trigger for everyone, owner included.
 --   An Administrator Overseer, a caregiver and every other seat read zero rows.
 --
--- No existing object is altered. Rollback: supabase/rollbacks/20261212164000_rollback_resident_transportation_delete_log.sql
+-- No existing object is altered. Rollback: supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql
 -- (it drops the log table, so it destroys the log).
 
 create table if not exists public.resident_transportation_delete_log (

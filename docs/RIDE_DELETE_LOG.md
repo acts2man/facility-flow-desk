@@ -2,8 +2,8 @@
 
 Draft, pending owner approval. Not live until merged and the migration is applied by the merge deploy.
 
-Files: migration `supabase/migrations/20261212164000_resident_transportation_delete_log.sql`, rollback
-`supabase/rollbacks/20261212164000_rollback_resident_transportation_delete_log.sql`, rolled-back live proof
+Files: migration `supabase/migrations/20261212164000_ride_delete_log.sql`, rollback
+`supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql`, rolled-back live proof
 `supabase/tests/ride_delete_log/` (`bash assemble.sh` builds the one batch; it always ends in RAISE EXCEPTION), tests
 `src/lib/__tests__/rideDeleteConfirm.test.js` and `src/components/residents/__tests__/deleteRideConfirm.dom.test.jsx`.
 

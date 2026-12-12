@@ -567,7 +567,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### Ride delete confirm and delete log
 
-> **Added 2026-12-12 (draft PR; pending owner approval; not live until merged and the migration is applied by the merge deploy).** Migration `20261212164000_resident_transportation_delete_log.sql`, rollback `supabase/rollbacks/20261212164000_rollback_resident_transportation_delete_log.sql`, doc [`docs/RIDE_DELETE_LOG.md`](docs/RIDE_DELETE_LOG.md), rolled-back live proof `supabase/tests/ride_delete_log/` (`bash assemble.sh`), tests `rideDeleteConfirm.test.js` and `deleteRideConfirm.dom.test.jsx`.
+> **Added 2026-12-12 (draft PR; pending owner approval; not live until merged and the migration is applied by the merge deploy).** Migration `20261212164000_ride_delete_log.sql`, rollback `supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql`, doc [`docs/RIDE_DELETE_LOG.md`](docs/RIDE_DELETE_LOG.md), rolled-back live proof `supabase/tests/ride_delete_log/` (`bash assemble.sh`), tests `rideDeleteConfirm.test.js` and `deleteRideConfirm.dom.test.jsx`.
 >
 > - The trash icon on a ride (`TransportationTab`, also inside the overseer's resident view) opens "Delete this ride?" naming resident, date and time; only "Delete ride" deletes. A screen rule: a direct API delete skips it.
 > - `resident_transportation_delete_log`: one row per deleted ride (who, when, ride, home, resident), written by an AFTER DELETE trigger, **fail closed** (a log fault fails the delete). Read: `executive_director` / `app_manager` only, via `can_view_resident_transportation_delete_log()`; no signed-in write; append-only. "Who" uses `effective_actor_uuid`, `System` when nobody is signed in.

@@ -1,4 +1,4 @@
--- Proof for 20261212164000_resident_transportation_delete_log.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
+-- Proof for 20261212164000_ride_delete_log.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
 -- migration and every test write are rolled back and nothing persists. Built by assemble.sh, which embeds the migration text at the
 -- marked spot. The answer is the exception text: every line starts PASS, FAIL or SKIP.
 -- It makes its own synthetic rides (dated 20+ days ahead) for real residents inside the transaction and deletes them again; no
