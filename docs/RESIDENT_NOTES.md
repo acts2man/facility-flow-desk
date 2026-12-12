@@ -150,8 +150,9 @@ Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
 - **Option B is NOT built:** the follow-up functions do not require the caller to be the assignee. Whether to add
   that is Troy's later decision (today any login whose role may see the note type can complete or snooze its
   follow-ups, as before).
-- **Known gaps left as they were (not part of this change):** INSERT is still `with check (true)` on all three
-  tables, so a login can insert a note with a forged `author_user_id` or an out-of-matrix type; nothing sets
+- **Known gaps left as they were (not part of this change):** (INSERT on `resident_note` and `note_follow_up` is
+  closed separately, see "Direct INSERT is stamped" below; `care_note` INSERT is still open and the table has no
+  rows); nothing sets
   `manager_approval_granted`, so the snooze ladder dead-ends at the fifth snooze; the override list compares
   `user_profile.role` (platform role), see below.
 - Proof: `bash scripts/verify-notes-close-direct-update-sql.sh` (throwaway Postgres; runs the proof once BEFORE the
@@ -264,3 +265,30 @@ The note card shows **Open approval request** (`/tasks?task=<id>`); the task
 dialog shows **View in resident Notes** (`/residents/:id?tab=notes&note=<id>`).
 Migration: `20261001170620_approval_questions_resident_notes.sql`. Questions and
 the "Question pending" badge: `src/lib/approvalQuestions.js`.
+
+
+### Direct INSERT is stamped (owner decision 2026-12-12; migration `20261212115000_notes_insert_stamp.sql`)
+`resident_note` and `note_follow_up` INSERT policies are still `with check (true)`, but a BEFORE INSERT trigger on each
+now overwrites what a browser could forge. It acts **only** on a direct insert from a signed-in browser
+(`current_user = 'authenticated'`, `auth.uid()` set, one call frame: the same test as `task_stamp_created_by()`).
+Inserts from a SECURITY DEFINER function (`resident_note_sync_approval_task`, `note_duplicate_override_resident`),
+from any other function, from the service role, cron, imports and the table owner pass through unchanged.
+
+- **`resident_note`:** `author_user_id` = the REAL login (`auth.uid()`, not `effective_actor_uuid`, so Troy stays Troy);
+  `author_role` = the caller's own functional role (`note_actor_role()`, reached through the bridge
+  `note_insert_author_role(text)`, which is the only new function a browser may call). A note type the role may not add
+  (`note_type_allowed`) is refused with 42501, and so is a login with no functional role. `deleted_at`, `edited_at`,
+  `edited_by_user_id`, `source_task_id` are NULL, `edit_history` and `thread` are `[]`, `created_at` / `updated_at`
+  are now. `pinned`, `body`, `attachments`, `llc_id` are kept as sent.
+- **`note_follow_up`:** `assigned_by_user_id` = the real login; `status` 'open', no completion, `snooze_count` 0,
+  `snooze_history` `[]`, `manager_approval_granted`, `approval_requested`, `escalation_notified` false, and (beyond the
+  first list) `deleted_at` / `cancelled_reason` NULL and `created_at` / `updated_at` now. The note must exist (as the
+  caller sees it), its `resident_id` must equal the follow-up's, and an assignee user must be active (23514).
+  Assigning to someone other than the caller, or to a role, is allowed; `llc_id` is not enforced (460 of 557 live
+  notes already differ from the resident's).
+- **Not changed:** `care_note`, every policy and grant, UPDATE and DELETE. Existing rows (26 with no author) are untouched.
+  The two restrictive overseer policies still decide an overseer's insert after the trigger (an overseer's follow-up
+  can only attach to a note she can see, because the note lookup runs as her).
+- Proof: `bash scripts/verify-notes-insert-stamp-sql.sh` (throwaway Postgres, 44 checks, run before and after as a
+  negative control) and the rolled-back live batches built by `supabase/tests/notes_insert_stamp/assemble.py`
+  (results in `PROOF_RESULT.txt`). Pinned by `src/lib/__tests__/notesInsertStamp.test.js`.
