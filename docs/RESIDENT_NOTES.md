@@ -98,7 +98,7 @@ back to executive_director.
 | `softDeleteNote` | 1h author window / app_manager, executive_director, admin override (accounting_manager removed 2026-12-11); cancel open follow-ups |
 | `listAssignableNoteUsers` | Active users + functional role for the assignee dropdown |
 
-### Delete / edit / restore rules (delete and restore changed by owner decision 2026-12-11)
+### Delete / edit / restore rules (changed by owner decisions 2026-12-11 and 2026-12-12)
 
 Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
 `note_soft_delete` / `note_edit` / `note_restore` functions.
@@ -106,12 +106,20 @@ Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
 | Action | Author | Override roles (any note, any time) |
 |---|---|---|
 | Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin |
-| Edit body | within 24 hours of creation (never a deleted note) | app_manager, executive_director, admin, accounting_manager |
+| Edit body | within 24 hours of creation (never a deleted note) | app_manager, executive_director, admin |
 | Restore | any time | app_manager, executive_director, admin |
 
-- **Accounting Manager can no longer delete or restore other people's notes** (owner decision 2026-12-11,
-  restating 2026-10-20). Her PR #296 override survives only for **editing** a note's body; the owner decision
-  did not cover edit, so `note_edit` / `canEditNote` are unchanged.
+- **Accounting Manager can no longer delete, restore or edit other people's notes** (delete / restore: owner
+  decision 2026-12-11, restating 2026-10-20; edit: owner decision 2026-12-12, migration
+  `20261212052500_note_edit_remove_accounting_manager.sql`, which removes the one word from `note_edit` and
+  `canEditNote`). She keeps the author rights on her OWN notes (edit within 24 hours, delete within 1 hour).
+  The three actions now carry the same override list (`NOTE_DELETE_RESTORE_OVERRIDE_ROLES`).
+- **Known gap (read on live 2026-12-12, NOT closed by that change):** the functions are the rule, not a lock.
+  `resident_note_update_authenticated` is `FOR UPDATE TO authenticated USING (true) WITH CHECK (true)`, `authenticated`
+  holds table UPDATE, and `resident_note` has no triggers, so any signed-in login can change another person's note
+  body (and `author_user_id`, `deleted_at`, `edit_history`) with a direct API UPDATE and leave no edit trail. Same
+  for `care_note` and `note_follow_up`. Closing it is an owner decision (route every body edit through `note_edit`
+  and stop direct UPDATE of those columns); see the PR description.
 - **Nobody can permanently delete a note.** Soft delete (`deleted_at`) and `note_restore` are the only ways a
   note leaves or returns to the feed. `resident_note`, `care_note` and `note_follow_up` have SELECT / INSERT /
   UPDATE policies for signed-in logins and **no DELETE policy** (migration

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   visibleNoteTypes, writableNoteTypes, hasAnyNoteAccess,
-  usersWithReadAccess, canSoftDeleteNote, canRestoreNote, NOTE_DELETE_RESTORE_OVERRIDE_ROLES,
+  usersWithReadAccess, canSoftDeleteNote, canRestoreNote, canEditNote, NOTE_DELETE_RESTORE_OVERRIDE_ROLES,
 } from "@/lib/notesAccess";
 
 describe("visible / writable note types", () => {
@@ -153,5 +153,67 @@ describe("delete / restore override list matches the database", () => {
     expect(sql).not.toMatch(/for delete/i);
     expect(sql).not.toMatch(/for all/i);
     expect(sql).toMatch(/notify pgrst, 'reload schema';/);
+  });
+});
+
+describe("canEditNote — only App Manager / Executive Director / admin edit someone else's note", () => {
+  const now = new Date("2026-12-12T12:00:00Z").getTime();
+  const freshNote = { author_user_id: "author1", created_date: "2026-12-12T10:00:00Z", deleted_at: null }; // 2 h old
+  const oldNote = { author_user_id: "author1", created_date: "2026-12-10T12:00:00Z", deleted_at: null };   // 48 h old
+
+  it("the author may edit within 24 hours, not after", () => {
+    expect(canEditNote("caregiver", freshNote, "author1", now)).toBe(true);
+    expect(canEditNote("caregiver", oldNote, "author1", now)).toBe(false);
+  });
+
+  it("app_manager, executive_director and admin may edit anyone's note at any age", () => {
+    for (const r of ["app_manager", "executive_director", "admin"]) {
+      expect(canEditNote(r, oldNote, "someone_else", now)).toBe(true);
+      expect(canEditNote(r, freshNote, "someone_else", now)).toBe(true);
+    }
+  });
+
+  it("accounting_manager may NOT edit someone else's note (owner decision 2026-12-12)", () => {
+    expect(canEditNote("accounting_manager", oldNote, "someone_else", now)).toBe(false);
+    expect(canEditNote("accounting_manager", freshNote, "someone_else", now)).toBe(false);
+    // her own note, inside the author window, is still hers to edit
+    expect(canEditNote("accounting_manager", freshNote, "author1", now)).toBe(true);
+    expect(canEditNote("accounting_manager", oldNote, "author1", now)).toBe(false);
+  });
+
+  it("no other role edits someone else's note; a deleted note is never editable", () => {
+    for (const r of ["compliance_manager", "home_director", "home_admin", "office_manager", "placement_agent",
+      "resident_services_coordinator", "it_department", "caregiver", "home_overseer", undefined]) {
+      expect(canEditNote(r, oldNote, "someone_else", now)).toBe(false);
+    }
+    expect(canEditNote("app_manager", { ...oldNote, deleted_at: "2026-12-11T00:00:00Z" }, "x", now)).toBe(false);
+    expect(canEditNote("app_manager", null, "x", now)).toBe(false);
+  });
+});
+
+describe("note_edit override list matches the database", () => {
+  const sqlWithComments = fs.readFileSync(
+    path.resolve(__dirname, "../../../supabase/migrations/20261212052500_note_edit_remove_accounting_manager.sql"),
+    "utf8",
+  );
+  const sql = sqlWithComments.replace(/^\s*--.*$/gm, "");
+  const lists = [...sql.matchAll(/v_role in \(([^)]*)\)/g)].map((m) => m[1].match(/'([a-z_]+)'/g).map((x) => x.replace(/'/g, "")));
+
+  it("note_edit carries exactly the same three roles as delete / restore, and not accounting_manager", () => {
+    expect(lists).toHaveLength(1);
+    expect([...lists[0]].sort()).toEqual([...NOTE_DELETE_RESTORE_OVERRIDE_ROLES].sort());
+    expect(sql).not.toMatch(/accounting_manager/);
+  });
+
+  it("keeps the author's 24-hour window and the edit_history append, and ends with the schema reload", () => {
+    expect(sql).toMatch(/n\.author_user_id = v_uid and now\(\) - n\.created_at <= interval '24 hours'/);
+    expect(sql).toMatch(/edit_history = coalesce\(edit_history,'\[\]'::jsonb\) \|\|/);
+    expect(sql).toMatch(/notify pgrst, 'reload schema';\s*$/);
+  });
+
+  it("touches nothing but note_edit (no policy, table, grant or other function)", () => {
+    expect(sql.match(/create or replace function/gi)).toHaveLength(1);
+    expect(sql).toMatch(/create or replace function public\.note_edit\(/);
+    expect(sql).not.toMatch(/\b(create|alter|drop)\s+(policy|table|trigger)\b|\bgrant\b|\brevoke\b/i);
   });
 });
