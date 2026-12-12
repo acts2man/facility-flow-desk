@@ -9,6 +9,7 @@ Draft; not live until merged. The escalation switch ships OFF and its cron job s
   `office_manager` is NOT included. The JS list is `WALKTHROUGH_CANCEL_ROLES` in `src/lib/walkthroughTaskCancel.js`; a test fails if it drifts from the SQL.
 - `task_walkthrough_item_guard` now refuses (42501) any signed-in write of `status = 'cancelled'` on such a task, for everybody, including the assignee. Definer functions and cron are not signed-in writers and pass.
 - A reason of at least 3 characters is required. One `task_event` is written ("Cancelled by leadership: ..."), `closed_at` is stamped, open alerts about the task are resolved.
+- `public.resolve_alert_tasks()` (the cron job that cancels a task whose alert was resolved) now skips `walkthrough_item`, as it already skips `recurring_task`. Found by the independent review: any signed-in login can write a resolved `system_alert` row, so without this an assignee could get her own task cancelled by that route. Live had 0 alerts linked to a walkthrough task, so nothing existing changes.
 - Changes: the Tasks page "Cancel task" button is hidden for the overseer; leadership's cancel now calls the function. Delete, other task types and make-up tasks are unchanged.
 
 ## 2. Escalation (in-app only, no e-mail)

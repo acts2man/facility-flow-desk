@@ -128,6 +128,34 @@ end $$;
 update public.system_alert set resolved_at = now(), resolved_by = 'rollback_walkthrough_task_rules', resolved_notes = 'The escalation sweep was rolled back.', updated_at = now()
  where resolved_at is null and triggered_by_action = 'walkthrough_task_escalation_sweep';
 
+create or replace function public.resolve_alert_tasks()
+returns integer
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled')
+     and t.task_type is distinct from 'recurring_task';
+
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;
+
 drop function if exists public.walkthrough_task_escalation_sweep(boolean, date);
 drop function if exists public.walkthrough_task_cancel(uuid, text);
 drop function if exists public.maintenance_review_scope_ok(uuid);

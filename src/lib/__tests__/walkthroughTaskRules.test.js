@@ -147,3 +147,25 @@ describe("hygiene", () => {
     }
   });
 });
+
+describe("the alert-closing job cannot cancel a walkthrough task", () => {
+  const fn = MIG.slice(MIG.indexOf("create or replace function public.resolve_alert_tasks()"));
+  const body = fn.slice(0, fn.indexOf("$function$;", fn.indexOf("as $function$") + 10));
+  it("resolve_alert_tasks skips walkthrough_item as it already skips recurring_task", () => {
+    expect(body).toMatch(/t\.task_type is distinct from 'recurring_task'/);
+    expect(body).toMatch(/t\.task_type is distinct from 'walkthrough_item'/);
+  });
+  it("is still the cancel-on-resolved-alert job for everything else (nothing else was changed)", () => {
+    expect(body).toMatch(/set status\s+= 'cancelled'/);
+    expect(body).toMatch(/a\.resolved_at is not null/);
+  });
+  it("is not made callable by anyone signed in", () => {
+    expect(MIG).toMatch(/revoke all on function public\.resolve_alert_tasks\(\) from public, anon, authenticated;/);
+    expect(MIG).not.toMatch(/grant execute on function public\.resolve_alert_tasks/);
+  });
+  it("the rollback puts the live text back", () => {
+    const rb = read("supabase/rollbacks/20261212167000_rollback_walkthrough_task_rules.sql");
+    expect(rb).toMatch(/create or replace function public\.resolve_alert_tasks\(\)/);
+    expect(rb.slice(rb.indexOf("public.resolve_alert_tasks()"))).not.toMatch(/'walkthrough_item'/);
+  });
+});

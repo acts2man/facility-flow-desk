@@ -398,6 +398,43 @@ end;
 $$;
 
 -- ── 8. privileges (nothing widened) ─────────────────────────────────────────────────────────────────
+-- ── 4b. the same rule must hold for the alert-closing job ───────────────────────────────────────────
+-- resolve_alert_tasks() (run by the promote-alerts-to-tasks cron job, as postgres, so the guard above lets it through) cancels any open task whose
+-- alert has a resolved_at. Any signed-in login can write a system_alert row (authenticated_all), so an assignee could have got her own walkthrough
+-- task cancelled by writing a resolved alert that points at it. Found by the independent review. It already skips recurring_task; it now skips
+-- walkthrough_item too. Live text read 2026-12-12 (md5 of prosrc c104359760f20612d7677e098d49113a) plus exactly that one condition.
+create or replace function public.resolve_alert_tasks()
+returns integer
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled')
+     and t.task_type is distinct from 'recurring_task'
+     -- walkthrough tasks are cancelled by leadership only (walkthrough_task_cancel); a resolved alert row, which any signed-in login can write, must not do it
+     and t.task_type is distinct from 'walkthrough_item';
+
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;
+
+revoke all on function public.resolve_alert_tasks() from public, anon, authenticated;
+
 revoke all on function public.walkthrough_escalation__on() from public, anon, authenticated, service_role;
 revoke all on function public.repair_review_url(uuid, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.maintenance_review_scope_ok(uuid) from public, anon, authenticated, service_role;

@@ -223,3 +223,15 @@ select public.expect('KEEP: the assignee still cannot change the title (the exis
 reset role;
 select public.expect('KEEP: a writer that is not a signed-in login (a scheduled job, a definer function) can still cancel', public.try(format($q$update public.task set status = 'cancelled' where id = %L$q$, public.pid('t_c5'))), 'ok');
 select public.expect('KEEP: ...and the task is cancelled', public.proof_status('t_c5'), 'cancelled');
+
+-- ============================================================ the alert-closing job must not cancel a walkthrough task either
+-- Any signed-in login can write a system_alert row. An overseer writes a RESOLVED alert that points at her own task; the cron job then runs
+-- resolve_alert_tasks() as the table owner (the guard lets owners through). It must leave a walkthrough task alone and still close any other.
+reset role;
+insert into public.system_alert (alert_type, alert_domain, severity, context_key, title, task_id, resolved_at)
+  select 'seed_resolved', 'walkthrough', 'info', 'seed:resolved-wt', 'seed', public.pid('t_self'), now();
+insert into public.system_alert (alert_type, alert_domain, severity, context_key, title, task_id, resolved_at)
+  select 'seed_resolved', 'walkthrough', 'info', 'seed:resolved-manual', 'seed', public.pid('t_manual'), now();
+select public.expect('RESOLVE: the alert-closing job leaves a walkthrough task whose alert was resolved alone', (select public.resolve_alert_tasks() >= 1)::text, 'true');
+select public.expect('RESOLVE: ...the walkthrough task is still open', public.proof_status('t_self'), 'pending');
+select public.expect('RESOLVE: ...and it still closes an ordinary task as before', public.proof_status('t_manual'), 'cancelled');

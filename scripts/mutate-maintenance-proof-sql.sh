@@ -22,6 +22,7 @@ M = [
  ("cancel: the function lets any signed-in login cancel", "N", "if auth.uid() is null or not public.overseer__is_leadership() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;\n  if v_reason is null", "if auth.uid() is null then raise exception 'You do not have access to this.' using errcode = '42501'; end if;\n  if v_reason is null"),
  ("cancel: the reason is no longer recorded on the event", "N", "'Cancelled by leadership: ' || v_reason", "'Cancelled'"),
  ("cancel: the task's open alerts stay open", "N", "where source_entity_type = 'task' and source_entity_id = p_task_id::text and resolved_at is null;\n", "where false;\n"),
+ ("cancel: the alert-closing job cancels a walkthrough task again", "N", "     and t.task_type is distinct from 'walkthrough_item';", "     ;"),
  # ---- this PR: the alert link ----
  ("link: the review URL loses the Today tab", "N", "|| p_facility::text || '&tab=today&repair=' || p_task::text end", "|| p_facility::text || '&repair=' || p_task::text end"),
  ("link: the submitted-repair alert points at /tasks again", "N", "public.repair_review_url(t.facility_id, p_task_id), 'task', p_task_id::text, 'maintenance_proof_submit'", "'/tasks?task=' || p_task_id::text, 'task', p_task_id::text, 'maintenance_proof_submit'"),

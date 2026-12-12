@@ -30,3 +30,36 @@ grant execute on function public.pid(text) to public;
 create or replace function public.expect(p_name text, p_got text, p_want text) returns void language sql as
 $$ select public.chk(p_name, p_got is not distinct from p_want, 'got ' || coalesce(p_got, 'null') || ', want ' || coalesce(p_want, 'null')) $$;
 grant execute on function public.expect(text, text, text) to public;
+
+-- the live resolve_alert_tasks() as it is before 20261212167000 (read from live 2026-12-12; md5 of prosrc c104359760f20612d7677e098d49113a)
+alter table public.task add column if not exists closed_at timestamptz;
+alter table public.task add column if not exists review_note text;
+alter table public.task add column if not exists last_activity_at timestamptz;
+alter table public.task add column if not exists updated_at timestamptz;
+create or replace function public.resolve_alert_tasks()
+returns integer
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled')
+     and t.task_type is distinct from 'recurring_task';
+
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;

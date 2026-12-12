@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Prove 20261212167000_walkthrough_task_rules on a THROWAWAY PostgreSQL cluster, ON TOP OF the #1450 migration. Nothing here touches the live database.
 #   bash scripts/verify-walkthrough-task-rules-sql.sh
-# Order: #1450 fixture + the REAL functions cut from their migrations -> #1450 migration -> the four functions this PR replaces are fingerprinted ->
+# Order: #1450 fixture + the REAL functions cut from their migrations -> #1450 migration -> the five functions this PR replaces are fingerprinted ->
 # new migration (twice) -> every #1450 check again (the rules must still hold) -> seed -> the new checks (one transaction, ROLLBACK) ->
-# the switch-ON flow checks -> rollback file (the four functions must have exactly their old text, new objects gone) -> migration again -> checks again.
+# the switch-ON flow checks -> rollback file (the five functions must have exactly their old text, new objects gone) -> migration again -> checks again.
 # MIGRATION_FILE / BASE_MIGRATION_FILE let scripts/mutate-maintenance-proof-sql.sh feed a deliberately broken copy: the proof MUST then fail.
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -57,13 +57,13 @@ run -q -c "revoke all on function public.overseer__is_overseer(), public.oversee
 run -q -c "grant execute on function public.maintenance_repair_list(text) to authenticated" >/dev/null
 run -q -f "$T1/02_seed.sql" >/dev/null
 echo "→ #1450 migration"; run -q -f "$BASE" >/dev/null 2>"$WORK/b.err" || { cat "$WORK/b.err" >&2; exit 1; }
-fp() { run -qAt -c "select p.proname || ' ' || md5(p.prosrc) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('task_walkthrough_item_guard','maintenance_proof_submit','maintenance_proof_review_queue','maintenance_repair_list') order by 1"; }
+fp() { run -qAt -c "select p.proname || ' ' || md5(p.prosrc) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('task_walkthrough_item_guard','maintenance_proof_submit','maintenance_proof_review_queue','maintenance_repair_list','resolve_alert_tasks') order by 1"; }
 fp > "$WORK/fp_before.txt"; echo "   fingerprinted $(wc -l < "$WORK/fp_before.txt") functions before"
 
 echo "→ this PR's migration"; run -q -f "$MIG" >/dev/null 2>"$WORK/m1.err" || { cat "$WORK/m1.err" >&2; exit 1; }
 echo "→ the same migration a second time (must be a clean re-run)"; run -q -f "$MIG" >/dev/null 2>"$WORK/m2.err" || { cat "$WORK/m2.err" >&2; echo "re-run failed" >&2; exit 1; }
 fp > "$WORK/fp_after.txt"
-if diff -q "$WORK/fp_before.txt" "$WORK/fp_after.txt" >/dev/null; then echo "FAIL  the migration did not change the four functions"; fail=1; else echo "PASS  the four functions changed (as intended)"; fi
+if diff -q "$WORK/fp_before.txt" "$WORK/fp_after.txt" >/dev/null; then echo "FAIL  the migration did not change the five functions"; fail=1; else echo "PASS  the five functions changed (as intended)"; fi
 
 echo "→ every #1450 check, again, with this PR's migration applied"
 run -q -f "$T1/04_checks.sql" | tee "$WORK/c1450.txt" | grep -E '^ *(FAIL|[0-9]+ \| *[0-9]+)' || true
@@ -90,7 +90,7 @@ if grep -q '^ *FAIL' "$WORK/new2.txt"; then fail=1; fi
 
 echo "→ rollback file"; run -q -f "$RB" >/dev/null 2>"$WORK/rb.err" || { cat "$WORK/rb.err" >&2; exit 1; }
 fp > "$WORK/fp_rb.txt"
-if diff -u "$WORK/fp_before.txt" "$WORK/fp_rb.txt"; then echo "PASS  after rollback the four functions have exactly their old text"; else echo "FAIL  rollback does not restore the four functions"; fail=1; fi
+if diff -u "$WORK/fp_before.txt" "$WORK/fp_rb.txt"; then echo "PASS  after rollback the five functions have exactly their old text"; else echo "FAIL  rollback does not restore the five functions"; fail=1; fi
 left="$(run -qAt -c "select count(*) from pg_proc where proname in ('repair_review_url','maintenance_review_scope_ok','walkthrough_task_cancel','walkthrough_task_escalation_sweep','walkthrough_escalation__on')") $(run -qAt -c "select count(*) from public.overseer_rule where key = 'walkthrough_escalation_enabled'")"
 if [ "$left" = "0 0" ]; then echo "PASS  rollback leaves no new function and no switch row"; else echo "FAIL  rollback left objects: $left"; fail=1; fi
 echo "→ migration again after the rollback, checks again"

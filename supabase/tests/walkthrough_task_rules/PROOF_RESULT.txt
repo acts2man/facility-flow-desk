@@ -25,3 +25,12 @@ Dry-run rows shown (Friday 2026-12-11, day 1 = Team Lead (compliance_manager)): 
 review row: home 18 (a synthetic waiting repair made inside the batch). Monday 2026-12-14 shows the same 14 + 1 as day 2 = Home Director (home_director).
 
 NOT shown by this run: the real cron firing, the sweep run for real on live (switch stays false), any e-mail send path, concurrency.
+
+ADDED after the independent review (2026-12-12): resolve_alert_tasks() hole.
+ The reviewer found that a signed-in overseer can write a RESOLVED system_alert row pointing at her own walkthrough task (system_alert is authenticated_all);
+ the promote-alerts-to-tasks cron job then runs resolve_alert_tasks() as the owner, which the guard lets through, and the task was cancelled.
+ Second live rolled-back batch (live function md5 c104359760f20612d7677e098d49113a, read first):
+   OLD live function: rows closed = 2, walkthrough task = cancelled, ordinary task = cancelled   <- the hole
+   NEW function text from the migration: rows closed = 1, walkthrough task = pending, ordinary task = cancelled
+ Before the change, live had 0 alerts linked to a walkthrough_item task (so no existing behaviour is lost). Fix = one more condition (skip walkthrough_item, as recurring_task
+ is already skipped); proven locally by 3 new checks (107 new checks in all) and a mutation; the rollback restores the live text (md5-compared locally).
