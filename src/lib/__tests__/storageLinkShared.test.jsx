@@ -102,7 +102,6 @@ describe("buckets still public after the code PRs (later stages pin their own li
   // One line per bucket so each later stage deletes exactly its own line.
   const NOT_FLIPPED_YET = [
     "care-home-files",
-    "communication-attachments",
     "resident-photos",
   ];
   for (const b of NOT_FLIPPED_YET) {

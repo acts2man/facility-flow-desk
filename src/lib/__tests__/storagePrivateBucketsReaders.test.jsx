@@ -38,7 +38,7 @@ const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public"
 const RETIRED = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public";
 const BUCKETS = ["communication-attachments", "care-home-files", "resident-photos", "discharge-paperwork"];
 // Buckets whose migration PR has landed on this branch: they are in the REAL SIGN_ON_READ_BUCKETS and these tests must not remove them.
-const FLIPPED = new Set(["discharge-paperwork"]);
+const FLIPPED = new Set(["discharge-paperwork", "communication-attachments"]);
 const NOT_FLIPPED = BUCKETS.filter((b) => !FLIPPED.has(b));
 
 // Real stored shapes read from live on 2026-12-12.
@@ -244,5 +244,13 @@ describe("private buckets policy migration: overseer + home director rules", () 
       const body = sql.split(`create or replace function public.${fn}()`)[1].split("$$;")[0];
       expect(body).not.toMatch(/home_director/);
     }
+  });
+});
+
+describe("crm-send-messages attachment filename from a SIGNED link (function unchanged)", () => {
+  const filename = (u) => decodeURIComponent((String(u).split("/").pop()?.split("?")[0] || "attachment").replace(/^\d+-/, ""));
+  it("strips the token and the timestamp prefix, decodes the name", () => {
+    const signed = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/sign/communication-attachments/attachments/1782233568834-My%20Report%20(1).pdf?token=eyJhbGciOi.x.y";
+    expect(filename(signed)).toBe("My Report (1).pdf");
   });
 });
