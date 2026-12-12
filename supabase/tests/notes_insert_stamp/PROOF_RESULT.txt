@@ -1,0 +1,35 @@
+notes_insert_stamp proof, 2026-12-12 (nothing persisted anywhere)
+
+LOCAL (throwaway PG16, bash scripts/verify-notes-insert-stamp-sql.sh)
+  before migration (negative control): TOTAL=44 PASS=24 FAIL=20
+  after migration:                     TOTAL=44 PASS=44 FAIL=0
+  second apply (idempotent):           TOTAL=44 PASS=44 FAIL=0
+  after rollback file:                 TOTAL=44 PASS=24 FAIL=20 (same as before)
+
+LIVE (project ntkmjjfjlipdqxkykrtw, ledger max 20261212060600; every batch applied the migration text and ended in
+a RAISE or an expected error, so it rolled back; real login ids, `set local role authenticated`)
+  S1  8/8 PASS   (a) forged author_user_id/author_role -> real login; (b) forged thread, deleted_at, edit_history,
+                  source_task_id, created_at, edited_* -> reset; (d) forged status, snooze_count,
+                  manager_approval_granted, flags, completed_*, assigned_by -> reset, by = real login;
+                  (e) follow-up to another active user and to a role works
+  S2  7/8 PASS   (f) REAL resident_note_sync_approval_task fired by a login who is not the requester: note keeps the
+                  requester as author, source_task_id, thread of 11; (g) REAL note_duplicate_override_resident still
+                  writes its note with its own author, no role; (h) service role (no login, and with a sub claim) and
+                  the owner unchanged. The one FAIL was my check text ('legacy_null_author>=26' matched literally
+                  against 'legacy_null_author=27'); the value is 27 >= 26. Fixed in assemble.py.
+  S3  13/14 PASS (i) every browser insert shape works (ResidentNotesTab, follow-ups, ResidentAlertsTab no-author
+                  shape now gets a byline and role, quick note, LimitedResidentView, OverseerResidentView,
+                  CreditMemo/InvoiceList auto-note, care_note untouched); (j) overseer follow-up on a visible note
+                  works; a DO-block insert by a signed-in login passes through unchanged. The one FAIL: the trigger
+                  function showed EXECUTE for authenticated (Supabase default privileges). Harmless (checked only when a
+                  trigger is created) but the migration now revokes it explicitly.
+  GRANTS re-run after that fix: author=pa role=placement_agent thread=0 (trigger still fires),
+                  trigger fn EXECUTE for authenticated=false, bridge authenticated=true, bridge anon=false
+  R1  (c) caregiver adds billing_general        -> 42501 "Your role (caregiver) cannot add billing_general notes."
+  R2  (e) follow-up assigned to inactive user   -> 23514 "That person is not an active user, so a follow-up cannot be assigned to them."
+  R3  (e) follow-up with another resident's id  -> 23514 "That follow-up is for a different resident than its note."
+  R4  (j) overseer care note, uncovered resident -> 42501 RLS violation, policy resident_note_overseer_home_lock
+  After: no new functions/triggers, no proof schema, no ZZ rows, ledger max unchanged.
+
+NOT run on live (covered by the local proof only): follow-up with no note_id, role-less login refused,
+it_department refused, the overseer's follow-up on a note she cannot see.
