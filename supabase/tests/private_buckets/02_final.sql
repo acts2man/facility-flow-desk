@@ -12,7 +12,7 @@ declare
   SF text[] := array['executive_director','app_manager','office_manager','compliance_manager','accounting_manager','resident_services_coordinator',
                      'home_director','it_department','placement_agent+Workforce','caregiver+platform_admin'];          -- the staff-files lock's list (can_use_staff_files)
   C text[];
-  pol int; pub text; cnt text; lock_before text; lock_after text; lockpol int; baserole text;
+  rr record; pol int; pub text; cnt text; lock_before text; lock_after text; lockpol int; baserole text;
 begin
   C := D || array['it_department'];
   foreach r in array roles loop
@@ -66,6 +66,9 @@ begin
   select count(*) into lockpol from pg_policy where polrelid = 'storage.objects'::regclass and polname = 'care_home_files_staff_folder_lock' and not polpermissive;
   nchk := nchk + 2; if lock_before is distinct from lock_after then nfail := nfail + 1; end if; if lockpol <> 1 then nfail := nfail + 1; end if;
   out := out || format('staff-files lock unchanged by the migration: %s (functions + both policies md5 equal); restrictive lock policy present: %s (WANT 1)' || E'\n', (lock_before = lock_after), lockpol);
+  select * into rr from pg_temp.zz_real();
+  nchk := nchk + rr.nchecks; nfail := nfail + rr.nbad;
+  out := out || E'REAL OVERSEER LOGINS (read-only, every login holding a home_overseer row):\n' || rr.report;
   out := out || 'fixture rows touched (all rolled back): functional_assignment[1 row, role cycled], user_profile[1 row], user_facility_access[+1 link], task[3 rows: assigned_to x2, facility_id x1], storage.objects[zz_proof test inserts]' || E'\n';
   raise exception E'DRYRUN RESULT: % checks, % failed\n%', nchk, nfail, out;
 end $final$;

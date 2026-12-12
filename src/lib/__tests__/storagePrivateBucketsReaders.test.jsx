@@ -222,7 +222,24 @@ describe("private buckets policy migration: overseer + home director rules", () 
     expect(sql).toMatch(/when p_bucket = 'care-home-files' then public\.overseer_can_read_task_file\(p_name\)/);
     expect(sql).toMatch(/not public\.storage_is_staff_document\(p_name\)/);
     expect(sql).toMatch(/t\.assigned_to, t\.assigned_by, t\.reviewer_id, t\.requested_approver_id, t\.escalated_to/);
-    expect(sql).toMatch(/public\.overseer__home_ok\(t\.facility_id\)/);
+    // her homes are read once per call, not once per task
+    expect(sql).toMatch(/r\.facility_id = any \(array\(select public\.overseer__my_homes\(\)\)\)/);
+  });
+  it("overseer task-file rule is the fast shape: non-empty attachments only, name equality, no whole-column decode, no per-task home call", () => {
+    const body = sql.split("create or replace function public.overseer_can_read_task_file(p_name text)")[1].split("revoke all on function public.overseer_can_read_task_file")[0];
+    expect(body).toMatch(/language plpgsql stable security definer/);
+    expect(body).toMatch(/t\.attachments <> '\[\]'::jsonb/);
+    expect(body).toMatch(/c\.attachments <> '\[\]'::jsonb/);
+    expect(body).toMatch(/public\.overseer_care_home_file_ref_name\(a ->> 'url'\) = p_name/);
+    expect(body).not.toMatch(/overseer_url_decode\(/);   // the whole-column decode was the ~640 ms per object
+    expect(body).not.toMatch(/overseer__home_ok/);        // one home call per task was the second cost
+    expect(body).not.toMatch(/strpos\(/);
+    // the two partial indexes it relies on, and a name helper that skips the per-character decode when the link has no '%'
+    expect(sql).toMatch(/create index if not exists task_attachments_nonempty_idx on public\.task \(id\) where attachments <> '\[\]'::jsonb;/);
+    expect(sql).toMatch(/create index if not exists task_comment_attachments_nonempty_idx on public\.task_comment \(task_id\) where attachments <> '\[\]'::jsonb;/);
+    const helper = sql.split("create or replace function public.overseer_care_home_file_ref_name(p_url text)")[1].split("$$;")[0];
+    expect(helper).toMatch(/strpos\(raw, '%'\) = 0 then raw else public\.overseer_url_decode\(raw\)/);
+    expect(sql).toMatch(/revoke all on function public\.overseer_care_home_file_ref_name\(text\) from public, anon;/);
   });
   it("overseer still cannot read discharge papers; resident photos stay behind the home check; changed definer functions revoke anon", () => {
     expect(sql).toMatch(/when p_bucket = 'discharge-paperwork' then false/);
@@ -252,6 +269,9 @@ describe("private buckets policy migration: overseer + home director rules", () 
   it("the rollback drops the new helper and says to roll PR A back before the staff-files lock", () => {
     const rb = fsMig.readFileSync("supabase/rollbacks/20261212194700_rollback_private_buckets_storage_policies.sql", "utf8");
     expect(rb).toMatch(/drop function if exists public\.storage_can_change_care_home_file\(text\);/);
+    expect(rb).toMatch(/drop function if exists public\.overseer_care_home_file_ref_name\(text\);/);
+    expect(rb).toMatch(/drop index if exists public\.task_attachments_nonempty_idx;/);
+    expect(rb).toMatch(/drop index if exists public\.task_comment_attachments_nonempty_idx;/);
     expect(rb).toMatch(/roll THIS file back FIRST/);
     expect(rb).not.toMatch(/staff_folder_lock|can_use_staff_files\(\)\s*;/);
   });
