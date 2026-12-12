@@ -849,7 +849,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### Approval requests: the database alerts the executives (draft)
 
-> **Added 2026-12-12 (draft; pending owner approval; not live until merged and the migration is applied).** Migration `20261212162000_approval_request_notify_executives.sql` (re-stamp at merge), rollback `supabase/rollbacks/20261212162000_rollback_approval_request_notify_executives.sql`, live rolled-back proof `supabase/tests/approval_notify_executives/` (`assemble.sh`, `counts.sql`), tests `src/lib/__tests__/approvalNotifyExecutives.test.js`.
+> **Added 2026-12-12 (draft; pending owner approval; not live until merged and the migration is applied).** Migration `20261212190000_approval_request_notify_executives.sql` (re-stamp at merge), rollback `supabase/rollbacks/20261212190000_rollback_approval_request_notify_executives.sql`, live rolled-back proof `supabase/tests/approval_notify_executives/` (`assemble.sh`, `counts.sql`), tests `src/lib/__tests__/approvalNotifyExecutives.test.js`.
 >
 > **The defect.** The Tasks page worked out "who are the executives" from `functional_assignment`, which an Administrator Overseer cannot read (`functional_assignment_overseer_home_lock`), so her screen found none, wrote no alert and showed the red toast "Approval request saved - nobody notified". Live, 2026-12-12: 19 approval requests ever, 2 with no `task_approval_requested` alert, both raised by the overseer login on Dec 9 (a $0.01 test and the $2,000 PET-scan loan, approved Dec 10 with no executive ever alerted).
 >

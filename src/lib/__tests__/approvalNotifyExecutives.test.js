@@ -109,7 +109,7 @@ describe("migration — safety properties", () => {
     expect(MIG).not.toMatch(/communication_|net\.http|crmSendMessage|update public\.|delete from/i);
   });
   it("stamp is in the lane, and the rollback only drops the function", () => {
-    expect(Number(MIG_FILE.slice(0, 14))).toBeGreaterThanOrEqual(20261212162000);
+    expect(Number(MIG_FILE.slice(0, 14))).toBeGreaterThanOrEqual(20261212190000);
     expect(ROLLBACK.replace(/--.*$/gm, "").trim()).toBe("drop function if exists public.task_approval_notify_executives(uuid);");
   });
   it("its category labels equal the screen's list (no drift)", () => {
