@@ -36,9 +36,19 @@
 //    before deploying, or inbound email stops routing. It is already configured
 //    in production; verify it before publishing.
 //
-// The signature algorithm itself (verifySvix) is untouched.
+// The signature algorithm itself (HMAC-SHA256 over id.timestamp.body) is unchanged.
+//
+// 3. HARDENING (sec-B, 2026-12-12) - see docs/security/SEC_B_RESEND_INBOUND.md
+//    - the signature is compared in CONSTANT TIME, and a request whose timestamp is more than 5 minutes from now (either
+//      direction) is refused, so a captured request cannot be replayed later;
+//    - each svix-id is CLAIMED in public.resend_webhook_seen before processing; a second claim is a replay and is
+//      acknowledged (200) without being processed again; a failed attempt releases its claim so Svix's own retry works;
+//    - the From address of an inbound email is attacker-controlled. It is no longer interpolated into a PostgREST `.or()`
+//      filter (commas / parentheses added filter terms) and is escaped wherever it is an ILIKE pattern (`%` / `_`).
+//    The routing, thread matching, attachment and log code below is otherwise unchanged.
 // ============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { escapeLike, isPlainEmail, REPLAY_RETENTION_HOURS, verifySvixSignature } from "../_shared/resendWebhook.ts";
 
 const DEPT_BY_INBOX: Record<string, string> = {
   "billing@inbox.sacseniorcarecrm.com": "billing",
@@ -74,17 +84,6 @@ const toPreview = (text: string | null, html: string | null, subject: string) =>
   return String(subject || "").slice(0, 140);
 };
 
-async function verifySvix(secret: string, headers: Headers, rawBody: string): Promise<boolean> {
-  const id = headers.get("svix-id"), ts = headers.get("svix-timestamp"), sigHeader = headers.get("svix-signature");
-  if (!id || !ts || !sigHeader) return false;
-  const b64 = secret.startsWith("whsec_") ? secret.slice(6) : secret;
-  const keyBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${id}.${ts}.${rawBody}`));
-  const expected = btoa(String.fromCharCode(...new Uint8Array(sigBuf)));
-  return sigHeader.split(" ").some((part) => part.split(",")[1] === expected);
-}
-
 // Resend timestamps are ISO strings; anything unparseable falls back to null so
 // the RPC stamps its own now() rather than storing a bogus instant.
 const isoOrNull = (v: unknown): string | null => {
@@ -112,10 +111,44 @@ Deno.serve(async (req) => {
       { status: 503, headers: { "Content-Type": "application/json" } },
     );
   }
-  if (!(await verifySvix(WEBHOOK_SECRET, req.headers, rawBody))) return deny();
+  const sig = await verifySvixSignature({
+    secret: WEBHOOK_SECRET,
+    id: req.headers.get("svix-id"),
+    timestamp: req.headers.get("svix-timestamp"),
+    signatureHeader: req.headers.get("svix-signature"),
+    rawBody,
+  });
+  if (!sig.ok) return deny();
 
   let payload: any = null;
   try { payload = JSON.parse(rawBody); } catch { return ok({ ok: false, error: "bad_json" }); }
+
+  // ── Replay protection ──────────────────────────────────────────────────────
+  // Only the event types this function acts on are claimed; anything else is ignored below exactly as before.
+  const svixMsgId = req.headers.get("svix-id")!; // present: the signature check above required it
+  const actsOn = OUTBOUND_EVENTS.has(payload?.type) || payload?.type === "email.received";
+  let claimed = false;
+  const releaseClaim = async () => {
+    if (!claimed) return;
+    claimed = false;
+    try { await supabase.from("resend_webhook_seen").delete().eq("svix_id", svixMsgId); } catch (_) { /* Svix retries; logged by the platform */ }
+  };
+  if (actsOn) {
+    const { error: claimErr } = await supabase.from("resend_webhook_seen").insert({ svix_id: svixMsgId, event_type: payload.type });
+    if (claimErr) {
+      if ((claimErr as any).code === "23505") return ok({ ok: true, duplicate: true, event: payload.type });
+      // Fail closed: never process something we could not claim. 503 makes Svix retry once the ledger is back.
+      return new Response(JSON.stringify({ ok: false, error: "replay_ledger_unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } });
+    }
+    claimed = true;
+    // Prune old claims now and then. Anything older than the timestamp tolerance is refused before it reaches here.
+    if (Math.random() < 0.05) {
+      try {
+        await supabase.from("resend_webhook_seen").delete()
+          .lt("first_seen_at", new Date(Date.now() - REPLAY_RETENTION_HOURS * 3600 * 1000).toISOString());
+      } catch (_) { /* best effort */ }
+    }
+  }
 
   // ── OUTBOUND DELIVERY EVENTS ───────────────────────────────────────────────
   // Handled before the email.received gate. All classification (what counts as a
@@ -153,6 +186,7 @@ Deno.serve(async (req) => {
       // A failed RPC returns non-2xx so Svix retries; the RPC is idempotent, so a
       // retry after a partial multi-recipient run is safe.
       if (error) {
+        await releaseClaim(); // Svix will retry this id; the RPC is idempotent per recipient
         return new Response(
           JSON.stringify({ ok: false, error: "record_failed", detail: error.message }),
           { status: 500, headers: { "Content-Type": "application/json" } },
@@ -200,7 +234,8 @@ Deno.serve(async (req) => {
 
     if (!matched) {
       for (const addr of toList) {
-        const { data: sender } = await supabase.from("llc_sender").select("llc_id").ilike("from_address", addr).maybeSingle();
+        if (!isPlainEmail(addr)) continue; // an address with filter syntax or spaces can match nothing real
+        const { data: sender } = await supabase.from("llc_sender").select("llc_id").ilike("from_address", escapeLike(addr)).maybeSingle();
         if (sender?.llc_id) {
           inboxType = "team"; departmentKey = WORKFORCE_DEPT; deptInboxId = sender.llc_id;
           routedTo = addr; matched = true; break;
@@ -210,7 +245,8 @@ Deno.serve(async (req) => {
 
     if (!matched) {
       for (const addr of toList) {
-        const { data: u } = await supabase.from("user_profile").select("id").ilike("inbox_email", addr).maybeSingle();
+        if (!isPlainEmail(addr)) continue;
+        const { data: u } = await supabase.from("user_profile").select("id").ilike("inbox_email", escapeLike(addr)).maybeSingle();
         if (u?.id) { inboxType = "personal"; departmentKey = "personal"; assignedTo = u.id; routedTo = addr; matched = true; break; }
       }
     }
@@ -223,12 +259,23 @@ Deno.serve(async (req) => {
     // whatever the reply subject says. Everything else matches on subject as before.
     let existing: { id: string; message_count: number | null } | null = null;
     if (deptInboxId) {
-      const { data } = await supabase.from("communication_thread")
-        .select("id, message_count")
-        .eq("department_key", WORKFORCE_DEPT).eq("department_inbox_id", deptInboxId)
-        .or(`contact_email.ilike.${fromEmail},from_email.ilike.${fromEmail}`)
-        .order("last_message_at", { ascending: false }).limit(1).maybeSingle();
-      existing = data ?? null;
+      // One query per column, each with a literal (escaped) pattern, then the newest wins. The address is attacker-
+      // controlled, so it is never pasted into an `.or()` filter string and `%` / `_` never act as wildcards.
+      if (isPlainEmail(fromEmail)) {
+        const pattern = escapeLike(fromEmail);
+        const base = () => supabase.from("communication_thread")
+          .select("id, message_count, last_message_at")
+          .eq("department_key", WORKFORCE_DEPT).eq("department_inbox_id", deptInboxId);
+        const [byContact, byFrom] = await Promise.all([
+          base().ilike("contact_email", pattern).order("last_message_at", { ascending: false }).limit(1).maybeSingle(),
+          base().ilike("from_email", pattern).order("last_message_at", { ascending: false }).limit(1).maybeSingle(),
+        ]);
+        const cands = [byContact.data, byFrom.data].filter(Boolean) as { id: string; message_count: number | null; last_message_at: string | null }[];
+        cands.sort((x, y) => String(y.last_message_at ?? "").localeCompare(String(x.last_message_at ?? "")));
+        existing = cands[0] ? { id: cands[0].id, message_count: cands[0].message_count } : null;
+      } else {
+        existing = null;
+      }
     } else {
       let find = supabase.from("communication_thread").select("id, message_count")
         .eq("normalized_subject", norm).eq("from_email", fromEmail).eq("inbox_type", inboxType);
