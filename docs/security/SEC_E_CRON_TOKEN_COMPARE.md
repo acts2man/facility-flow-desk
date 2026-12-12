@@ -53,7 +53,11 @@ the inline body with the shared one character for character, so the two cannot d
    the compare changed and a SOURCE NOTE added to the header comment. Diff it against live before deploying (ignore the header note
    and the new import). Its other import, `../_shared/resolveStripeKey.ts`, is byte-identical to the repo's copy of that file
    (checked). It talks to Stripe with per-LLC secrets; this PR does not touch them.
-3. The other three import `../_shared/cronToken.ts`, so the deploy must bundle `_shared/` (the deploys that already import
+3. **Diff all five against live before deploying, not just the two above.** `send-alert-task-emails` (live v20), `send-timesheet-reminders`
+   (live v58) and `send-period-recaps` (live v55) are hand-deployed too, and live and `main` drift (CLAUDE.md section 11). I did not
+   compare their live source with the repo copies (independent review confirmed the gap). Download each live source first and diff it
+   against the repo file; if they differ, re-apply only the compare change to live's text.
+   The other three import `../_shared/cronToken.ts`, so the deploy must bundle `_shared/` (the deploys that already import
    `../_shared/caregiverEmails.ts` do). Deploy with JWT verification **OFF** (`--no-verify-jwt`), as live has them; a default deploy
    would lock the cron jobs out. Verify with `list_edge_functions` that `verify_jwt` is still false.
 4. After each deploy, confirm the next scheduled run returned 200 (not 401) in the function logs. Each job retries on its next tick;
