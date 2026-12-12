@@ -1,0 +1,11 @@
+Proof of 20261212060500_notes_close_direct_update.sql  (2026-12-12)
+
+1) LIVE, rolled back (project ntkmjjfjlipdqxkykrtw), sections ABCDEFGHIM, migration text applied inside the same transaction:
+   TOTAL=283 PASS=283 FAIL=0. The batch ends in RAISE EXCEPTION; read back afterwards on live: note_set_pinned does not exist,
+   the three *_update_authenticated policies are still present, no ZZProof residents, ledger unchanged.
+   Seats: app_manager, executive_director, accounting_manager, compliance_manager, home_director, placement_agent, home_overseer = real logins;
+   caregiver = a second placement agent relabelled inside the transaction; it_department = a second team lead relabelled inside the transaction
+   (no such logins exist on live). Note: the MCP tool returned the head and tail of the report; the middle (parts of A-F) was cut off by the
+   tool's output limit, but the TOTAL / FAIL counts cover every row. The same rows are listed in full by the local run below.
+2) LOCAL throwaway cluster (bash scripts/verify-notes-close-direct-update-sql.sh): before the migration (negative control) TOTAL=257 PASS=119 FAIL=138;
+   after the migration TOTAL=279 PASS=279 FAIL=0 (section H needs live-only task / approval objects and runs on live only).

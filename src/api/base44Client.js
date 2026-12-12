@@ -999,11 +999,23 @@ const FUNCTION_ROUTES = {
       p_follow_up_id: p.follow_up_id,
     }),
   },
+  // Reassign to a user OR a role (exactly one; the other column is NULLed by the function, which also writes the
+  // 'reassigned' snooze_history entry). Returns { success:true } | { error:'...' } (not_authorized / assignee_not_found / ...).
   reassignFollowUp: {
     rpc: 'note_reassign_follow_up',
     args: (p = {}) => ({
       p_follow_up_id: p.follow_up_id,
-      p_new_assignee_user_id: p.new_assignee_user_id,
+      p_new_assignee_user_id: p.new_assignee_user_id ?? null,
+      p_new_assignee_role: p.new_assignee_role ?? null,
+    }),
+  },
+  // Pin / unpin. Same gate as editNote (author within 24h, or app_manager / executive_director / admin).
+  // Returns { success:true } | { error:'...' }. Replaces the old direct update of resident_note.pinned.
+  pinNote: {
+    rpc: 'note_set_pinned',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+      p_pinned: p.pinned,
     }),
   },
   softDeleteNote: {
