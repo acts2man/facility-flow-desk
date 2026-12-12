@@ -1,0 +1,49 @@
+Result of: bash supabase/tests/walkthrough_photo_item_values/run_local_proof.sh
+Run 2026-12-11 on a throwaway PostgreSQL 16 cluster in the session container. Nothing touched the live database.
+psql "... does not exist, skipping" notices from the real migrations are filtered out below.
+
+→ base: the real committed migrations, including the real 64-row seed
+→ checks: before
+PASS|before: 64 items, as live has (64)
+PASS|before: every item is optional, as live has
+SUMMARY(before): 2 pass, 0 fail
+→ the third setting (20261212060000), which this migration needs
+PASS|snapshot of all 64 items, every column, taken before the change
+→ this migration
+→ the same migration a second time (a clean re-run)
+→ checks: after
+PASS|exactly 7 rows changed (found 7)
+PASS|required = P21,P22,P39 (found P21,P22,P39)
+PASS|required_if_problem = P18,P33,P34,P40 (found P18,P33,P34,P40)
+PASS|P14 (home phone) and P19 (door chimes) stay optional (found P14=optional,P19=optional)
+PASS|the other 57 items are untouched and still optional (found 57)
+PASS|still 64 items: none added, none removed
+PASS|all seven are still active
+PASS|force_urgent is still exactly P21,R06,R07 (found P21,R06,R07)
+PASS|per_resident is still exactly F01,F02,R01,R02,R03,R04,R06
+PASS|ask_urgent is still on exactly 21
+PASS|every item still has a bucket
+PASS|P21 keeps the hot-water hint from its own migration
+SUMMARY(after): 12 pass, 0 fail
+→ the snapshot: what actually moved
+PASS|exactly 7 of the 64 rows differ from the snapshot
+PASS|with photo_requirement blanked out the two snapshots are identical: no other column of any item moved
+  changed: P18|required_if_problem
+  changed: P21|required
+  changed: P22|required
+  changed: P33|required_if_problem
+  changed: P34|required_if_problem
+  changed: P39|required
+  changed: P40|required_if_problem
+→ the rollback
+PASS|after the rollback all 64 rows are byte-identical to the snapshot
+PASS|after the rollback no item is non-optional
+→ the refusals
+PASS|a renamed label stops the migration and the message names the item
+PASS|the refused run wrote nothing
+PASS|a missing code stops the migration and the message names it
+PASS|that refused run wrote nothing either
+→ without the third setting it cannot run at all (merge order)
+PASS|without 20261212060000 the CHECK refuses it, so the merge order cannot be got wrong silently
+
+ALL CHECKS PASSED
