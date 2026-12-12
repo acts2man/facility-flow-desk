@@ -1,0 +1,234 @@
+-- Proof for 20261212164000_resident_transportation_delete_log.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
+-- migration and every test write are rolled back and nothing persists. Built by assemble.sh, which embeds the migration text at the
+-- marked spot. The answer is the exception text: every line starts PASS, FAIL or SKIP.
+-- It makes its own synthetic rides (dated 20+ days ahead) for real residents inside the transaction and deletes them again; no
+-- existing ride is touched. It reads no name into its output.
+do $proof$
+declare
+  v_res uuid; v_home uuid; v_over uuid; v_other_res uuid; v_acct uuid; v_cp uuid;
+  v_nina uuid := '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0';
+  v_owner uuid := '41e48971-5109-4b7f-b81c-02177f6cf06a';
+  d date := (now() at time zone 'America/Los_Angeles')::date + 20;
+  r1 uuid; r2 uuid; r3 uuid; r4 uuid; r5 uuid; r6 uuid; r7 uuid; r8 uuid; r9 uuid; r10 uuid;
+  n bigint; s text; s2 text; v text;
+  fn_task_before text; fn_sync_before text; trg_before text; trg_after text;
+  rec record;  -- not %rowtype: the log table does not exist until the migration text below has run
+  npass int; nfail int;
+begin
+  create temp table pr (ok boolean, line text) on commit drop;
+  create or replace function pg_temp.ck(p_label text, p_ok boolean, p_detail text default '') returns void
+  language plpgsql as $f$
+  begin insert into pg_temp.pr values (coalesce(p_ok, false), p_label || case when p_detail <> '' then ' [' || p_detail || ']' else '' end); end $f$;
+  create or replace function pg_temp.as_role(p_role text, p_uid uuid, p_sql text) returns text
+  language plpgsql as $f$
+  declare out text;
+  begin
+    perform set_config('request.jwt.claims',
+      case when p_uid is null then '' else json_build_object('sub', p_uid::text, 'role', p_role)::text end, true);
+    execute format('set local role %I', p_role);
+    begin
+      execute p_sql into out;
+      if out is null then out := 'ok'; end if;
+    exception when others then out := 'ERR:' || sqlstate;
+    end;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+    return out;
+  end $f$;
+
+  -- ===== data: a resident at a home with exactly one overseer, her login, a resident at another home =====
+  select a.resident_id, public.appointment_task_home(a.resident_id) into v_res, v_home
+    from public.assignment a join public.resident r on r.id = a.resident_id
+   where a.status = 'active' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false
+     and public.appointment_task_home(a.resident_id) is not null
+     and public.appointment_task_overseer(public.appointment_task_home(a.resident_id)) is not null
+   limit 1;
+  v_over := public.appointment_task_overseer(v_home);
+  perform pg_temp.ck('(setup) a resident, a home and ONE overseer were found', v_res is not null and v_home is not null and v_over is not null);
+
+  select a.resident_id into v_other_res
+    from public.assignment a join public.resident r on r.id = a.resident_id
+    join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
+   where a.status = 'active' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false
+     and rm.facility_id <> v_home
+     and public.appointment_task_overseer(rm.facility_id) is distinct from v_over
+   limit 1;
+  perform pg_temp.ck('(setup) a resident at ANOTHER overseer''s / no overseer''s home was found', v_other_res is not null);
+
+  select up.id into v_acct
+    from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where coalesce(up.is_active, false) and public.normalize_role(fa.assigned_role) = 'accounting_manager'
+   limit 1;
+
+  -- ===== BEFORE the migration =====
+  perform pg_temp.ck('(A1) the delete log does not exist before the migration',
+    to_regclass('public.resident_transportation_delete_log') is null);
+  fn_task_before := md5(pg_get_functiondef('public.appointment_task_from_appointment()'::regprocedure));
+  fn_sync_before := md5(pg_get_functiondef('public.appointment_task_sync(uuid, boolean)'::regprocedure));
+  select string_agg(tgname || ':' || tgenabled::text, ',' order by tgname) into trg_before
+    from pg_trigger where tgrelid = 'public.resident_transportation'::regclass and not tgisinternal;
+
+  -- ===== APPLY the migration (this whole block rolls back) =====
+  execute $mig$
+@@MIGRATION@@
+  $mig$;
+
+  -- ===== (B) shape and lock =====
+  perform pg_temp.ck('(B1) row security is ON for the log',
+    (select relrowsecurity from pg_class where oid = 'public.resident_transportation_delete_log'::regclass));
+  select count(*) into n from pg_policy where polrelid = 'public.resident_transportation_delete_log'::regclass;
+  perform pg_temp.ck('(B2) exactly ONE policy, and it is a select policy', n = 1 and
+    (select polcmd from pg_policy where polrelid = 'public.resident_transportation_delete_log'::regclass) = 'r');
+  select count(*) into n from information_schema.role_table_grants
+   where table_schema = 'public' and table_name = 'resident_transportation_delete_log'
+     and grantee in ('anon', 'PUBLIC', 'authenticated') and privilege_type <> 'SELECT';
+  perform pg_temp.ck('(B3) anon / PUBLIC / authenticated hold no privilege except select (authenticated)', n = 0, 'extra privileges=' || n);
+  select count(*) into n from information_schema.role_table_grants
+   where table_schema = 'public' and table_name = 'resident_transportation_delete_log' and grantee in ('anon', 'PUBLIC');
+  perform pg_temp.ck('(B4) anon and PUBLIC hold nothing at all', n = 0);
+  perform pg_temp.ck('(B5) the writer is not executable by anon / PUBLIC / authenticated',
+    not has_function_privilege('anon', 'public.log_resident_transportation_delete()', 'execute')
+    and not has_function_privilege('authenticated', 'public.log_resident_transportation_delete()', 'execute'));
+  perform pg_temp.ck('(B9) the read gate is executable by authenticated and not by anon / PUBLIC',
+    has_function_privilege('authenticated', 'public.can_view_resident_transportation_delete_log()', 'execute')
+    and not has_function_privilege('anon', 'public.can_view_resident_transportation_delete_log()', 'execute')
+    and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                     where p.oid = 'public.can_view_resident_transportation_delete_log()'::regprocedure and a.grantee = 0));
+  select string_agg(tgname || ':' || tgenabled::text, ',' order by tgname) into trg_after
+    from pg_trigger where tgrelid = 'public.resident_transportation'::regclass and not tgisinternal;
+  perform pg_temp.ck('(B6) the ONLY change to the ride table''s triggers is the one new trigger',
+    replace(trg_after, ',trg_resident_transportation_delete_log:O', '') = trg_before and trg_after like '%trg_resident_transportation_delete_log:O%');
+  perform pg_temp.ck('(B7) the task trigger function and the task engine are byte-identical before and after',
+    md5(pg_get_functiondef('public.appointment_task_from_appointment()'::regprocedure)) = fn_task_before
+    and md5(pg_get_functiondef('public.appointment_task_sync(uuid, boolean)'::regprocedure)) = fn_sync_before);
+  perform pg_temp.ck('(B8) the log has no foreign key',
+    not exists (select 1 from pg_constraint where conrelid = 'public.resident_transportation_delete_log'::regclass and contype = 'f'));
+
+  -- ===== (C) an overseer deletes a ride at HER home =====
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '10:00', 'scheduled') returning id into r1;
+  select count(*) into n from public.task where source_entity_id = r1 and status = 'pending';
+  perform pg_temp.ck('(C0) the ride made its two tasks while the switch is on (precondition)', n = 2, 'open tasks=' || n);
+  s := pg_temp.as_role('authenticated', v_over, format('with x as (delete from public.resident_transportation where id = %L returning 1) select count(*)::text from x', r1));
+  perform pg_temp.ck('(C1) the overseer CAN still delete her ride (1 row)', s = '1', 'got ' || s);
+  select count(*) into n from public.resident_transportation_delete_log where ride_id = r1;
+  perform pg_temp.ck('(C2) that delete wrote EXACTLY ONE log row', n = 1, 'rows=' || n);
+  select * into rec from public.resident_transportation_delete_log where ride_id = r1;
+  perform pg_temp.ck('(C3) who = the overseer''s id and a real name', rec.deleted_by = v_over and rec.deleted_by_name not in ('System', 'A CRM user') and length(rec.deleted_by_name) > 2);
+  perform pg_temp.ck('(C4) which home = the resident''s home, with a label', rec.facility_id = v_home and rec.home_label is not null and rec.home_label <> '');
+  perform pg_temp.ck('(C5) which resident = id and a name', rec.resident_id = v_res and rec.resident_name is not null);
+  perform pg_temp.ck('(C6) which ride = id, date, time and status as they were', rec.ride_id = r1 and rec.appointment_date = d and rec.appointment_time = '10:00' and rec.ride_status = 'scheduled');
+  perform pg_temp.ck('(C7) when = now (inside this transaction)', rec.deleted_at is not null and rec.deleted_at >= now() - interval '1 minute');
+  select string_agg(task_type || '=' || status, ',' order by task_type) into s from public.task where source_entity_id = r1;
+  perform pg_temp.ck('(C8) TASK BEHAVIOUR UNCHANGED: both tasks closed cancelled, exactly as before the migration', s = 'appointment_followup=cancelled,appointment_prep=cancelled', s);
+
+  -- ===== (D) the owner login (mapped), an executive seat, system, and a records seat =====
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '11:00', 'scheduled') returning id into r2;
+  s := pg_temp.as_role('authenticated', v_nina, format('with x as (delete from public.resident_transportation where id = %L returning 1) select count(*)::text from x', r2));
+  select * into rec from public.resident_transportation_delete_log where ride_id = r2;
+  perform pg_temp.ck('(D1) an executive seat deletes (1 row) and one log row names that seat',
+    s = '1' and (select count(*) from public.resident_transportation_delete_log where ride_id = r2) = 1 and rec.deleted_by = v_nina and rec.deleted_by_name = 'Nina Johnson', 'delete=' || s);
+
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '11:30', 'scheduled') returning id into r3;
+  s := pg_temp.as_role('authenticated', v_owner, format('with x as (delete from public.resident_transportation where id = %L returning 1) select count(*)::text from x', r3));
+  if s = '1' then
+    select * into rec from public.resident_transportation_delete_log where ride_id = r3;
+    perform pg_temp.ck('(D2) the owner login deletes; the log names the Executive Director seat, never the owner''s own name',
+      rec.deleted_by = v_nina and rec.deleted_by_name = 'Nina Johnson' and rec.deleted_by_name not ilike '%troy%');
+  else
+    perform pg_temp.ck('(D2) SKIP-AS-FAIL: the owner login could not delete in this proof, so the mapping was not exercised', false, 'delete=' || s);
+  end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '12:00', 'scheduled') returning id into r4;
+  delete from public.resident_transportation where id = r4;  -- no signed-in login: the system
+  select * into rec from public.resident_transportation_delete_log where ride_id = r4;
+  perform pg_temp.ck('(D3) a delete with no signed-in login is logged as System with no user id', rec.deleted_by is null and rec.deleted_by_name = 'System');
+
+  if v_acct is not null then
+    insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+      values (v_res, d, '12:30', 'scheduled') returning id into r5;
+    s := pg_temp.as_role('authenticated', v_acct, format('with x as (delete from public.resident_transportation where id = %L returning 1) select count(*)::text from x', r5));
+    perform pg_temp.ck('(D4) a records seat that is not an executive still deletes (1 row) and is logged',
+      s = '1' and (select count(*) from public.resident_transportation_delete_log where ride_id = r5 and deleted_by = v_acct) = 1, 'delete=' || s);
+  else
+    perform pg_temp.ck('(D4) SKIP-AS-FAIL: no accounting seat found', false);
+  end if;
+
+  -- ===== (E) nobody gained or lost the ability to delete; a refused delete logs nothing =====
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_other_res, d, '13:00', 'scheduled') returning id into r6;
+  s := pg_temp.as_role('authenticated', v_over, format('with x as (delete from public.resident_transportation where id = %L returning 1) select count(*)::text from x', r6));
+  select count(*) into n from public.resident_transportation_delete_log where ride_id = r6;
+  perform pg_temp.ck('(E1) an overseer still CANNOT delete a ride at a home that is not hers (0 rows) and nothing is logged',
+    s = '0' and n = 0 and exists (select 1 from public.resident_transportation where id = r6), 'delete=' || s || ' logged=' || n);
+
+  select id into v_cp from public.contractor_payment limit 1;
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '14:00', 'scheduled') returning id into r7;
+  begin
+    -- a ride is linked to a payout only with this flag on (tg_transport_ride_payout_guard); the real payout code sets it the same way
+    perform set_config('app.transport_payout_link', 'on', true);
+    update public.resident_transportation set contractor_payment_id = v_cp where id = r7;
+    perform set_config('app.transport_payout_link', '', true);
+    s2 := 'linked';
+  exception when others then s2 := 'setup-failed:' || sqlstate; end;
+  if s2 = 'linked' then
+    begin
+      delete from public.resident_transportation where id = r7;
+      s := 'deleted';
+    exception when others then s := 'ERR:' || sqlstate; end;
+    select count(*) into n from public.resident_transportation_delete_log where ride_id = r7;
+    perform pg_temp.ck('(E2) a delete the database REFUSES (driver payout recorded) writes no log row',
+      s = 'ERR:23514' and n = 0 and exists (select 1 from public.resident_transportation where id = r7), 'delete=' || s || ' logged=' || n);
+  else
+    perform pg_temp.ck('(E2) SKIP-AS-FAIL: could not link a payout to a test ride (' || s2 || ')', false);
+  end if;
+
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '15:00', 'scheduled') returning id into r8;
+  insert into public.resident_transportation (resident_id, appointment_date, appointment_time, status)
+    values (v_res, d, '15:30', 'scheduled') returning id into r9;
+  delete from public.resident_transportation where id in (r8, r9);
+  select count(*) into n from public.resident_transportation_delete_log where ride_id in (r8, r9);
+  perform pg_temp.ck('(E3) one statement deleting two rides writes exactly two log rows', n = 2, 'rows=' || n);
+
+  -- ===== (F) who can read / write the log, with real roles =====
+  select count(*)::text into s from public.resident_transportation_delete_log where ride_id in (r1, r2, r3, r4, r5, r8, r9);
+  s2 := pg_temp.as_role('authenticated', v_nina, format('select count(*)::text from public.resident_transportation_delete_log where ride_id in (%L, %L, %L, %L, %L, %L, %L)', r1, r2, r3, r4, r5, r8, r9));
+  perform pg_temp.ck('(F1) an executive seat reads every test row', s2 = s and s::int >= 6, 'seen=' || s2 || ' of ' || s);
+  s2 := pg_temp.as_role('authenticated', v_over, 'select count(*)::text from public.resident_transportation_delete_log');
+  perform pg_temp.ck('(F2) an Administrator Overseer reads ZERO rows', s2 = '0', 'seen=' || s2);
+  if v_acct is not null then
+    s2 := pg_temp.as_role('authenticated', v_acct, 'select count(*)::text from public.resident_transportation_delete_log');
+    perform pg_temp.ck('(F3) a non-executive records seat reads ZERO rows', s2 = '0', 'seen=' || s2);
+  end if;
+  s2 := pg_temp.as_role('anon', null, 'select count(*)::text from public.resident_transportation_delete_log');
+  perform pg_temp.ck('(F4) anon cannot read the log (42501)', s2 = 'ERR:42501', s2);
+  s2 := pg_temp.as_role('authenticated', v_nina, format($q$insert into public.resident_transportation_delete_log (deleted_by_name, ride_id) values ('x', %L) returning 'ok'$q$, gen_random_uuid()));
+  perform pg_temp.ck('(F5) an executive seat cannot INSERT a log row (42501)', s2 = 'ERR:42501', s2);
+  s2 := pg_temp.as_role('authenticated', v_nina, format('update public.resident_transportation_delete_log set deleted_by_name = %L returning %L', 'x', 'ok'));
+  perform pg_temp.ck('(F6) an executive seat cannot UPDATE a log row (42501)', s2 = 'ERR:42501', s2);
+  s2 := pg_temp.as_role('authenticated', v_nina, 'delete from public.resident_transportation_delete_log returning 1');
+  perform pg_temp.ck('(F7) an executive seat cannot DELETE a log row (42501)', s2 = 'ERR:42501', s2);
+  begin
+    update public.resident_transportation_delete_log set deleted_by_name = 'x' where ride_id = r1; s2 := 'updated';
+  exception when others then s2 := 'ERR:' || sqlstate; end;
+  perform pg_temp.ck('(F8) even the table owner cannot UPDATE a log row (trigger, 42501)', s2 = 'ERR:42501', s2);
+  begin
+    delete from public.resident_transportation_delete_log where ride_id = r1; s2 := 'deleted';
+  exception when others then s2 := 'ERR:' || sqlstate; end;
+  perform pg_temp.ck('(F9) even the table owner cannot DELETE a log row (trigger, 42501)', s2 = 'ERR:42501', s2);
+
+  -- ===== (G) the owner's own name is nowhere in the log =====
+  select count(*) into n from public.resident_transportation_delete_log
+   where deleted_by_name ilike '%troy%' or coalesce(home_label, '') ilike '%troy%';
+  perform pg_temp.ck('(G1) no log row carries the owner''s name', n = 0, 'rows=' || n);
+
+  select count(*) filter (where ok), count(*) filter (where not ok) into npass, nfail from pg_temp.pr;
+  select string_agg((case when ok then 'PASS ' else 'FAIL ' end) || line, E'\n') into v from pg_temp.pr;
+  raise exception E'DRY RUN, ROLLED BACK. pass=% fail=%\n%', npass, nfail, v;
+end
+$proof$;
