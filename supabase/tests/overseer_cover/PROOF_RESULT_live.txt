@@ -1,0 +1,38 @@
+OVERSEER COVER: rolled-back LIVE proof (project ntkmjjfjlipdqxkykrtw), run 2026-12-12 through the Supabase MCP execute_sql tool.
+Batch = supabase/tests/overseer_cover/assemble_live.sh (live/10..50, 90 + the migration text). It ends in a planned error (SQLSTATE P0777)
+and a deferred trigger refuses COMMIT, so nothing persists. A first run stopped at a PL/pgSQL name clash (v) before any check; a second
+attempt through the Supabase REST API was blocked and not retried. The run below is the third.
+
+OVERSEER-COVER LIVE PROOF FINISHED (rolled back, nothing persisted): 72 PASS, 0 FAIL
+ledger max 20261212190800 (stamp of the migration 20261212191000); user postgres
+the five live function bodies match the md5 the migration was written from
+seats found: A=bfbe687a acct=115f6bc1 B=afda7cd9 C=ee98cddc exec=7c46209b HD=56e8c703 office=4e2c7f9b placement=cef8117f RSC=2d118e7e TL=00e331ef
+A homes 4, B homes 3 (disjoint); C present
+task view of A (tasks_of_A): TL 0 -> 111, HD 111 -> 111, B 0 -> 111 (HD sees all tasks already)
+
+Checks that passed (names only; the batch printed no probe values):
+ - after the migration with no cover row, every probe for every seat (10 seats) equals the baseline; the four task makers (dry runs) give identical output and did answer
+ - medication_access_level, can_see_task, overseer__is_overseer, overseer__my_homes, overseer_lock_applies, overseer__role, overseer__is_leadership: body + grants + owner unchanged
+ - user_facility_access unchanged (md5 + count)
+ - the five edited functions: with the one substitution reversed the body equals the live body read before; none executable by anon/public
+ - helpers not executable by authenticated or anon; the two RPCs executable by authenticated, not anon; overseer_cover RLS on, select only
+ - cover set refused (42501) for all nine non-executive seats; 31 days, no end date, start in the past, self-cover, non-overseer covered, overlap: refused; dry runs wrote nothing
+ - executive sets A -> B: one overseer_cover row + one linked user_coverage row; no seat other than B changes in any probe; task makers identical (nothing doubles)
+ - B resident rows = B before + A before; B schedule homes = A homes + B homes; B's walkthrough list, overseer_today(home), medication rows, medication insert and medication delete
+   answers equal what A gets / what B got before (delete: no new right); level unchanged; invoice rows unchanged; C cannot open A's home
+ - A also covered by a Team Lead and a Home Director: only the task view changes; nothing else for anyone
+ - executive ends all three; every probe equals the baseline again; the covering overseer cannot end cover (42501); ending twice is refused
+ - starts tomorrow: nothing today; ended yesterday: nothing; ends today: works; covered person without the overseer role row: nothing
+
+Read afterwards (read-only select): public.overseer_cover absent, overseer__work_homes() absent, user_coverage 0 rows, overseer_today md5 b820e063... and
+overseer__home_ok md5 337b1c90... unchanged, ledger max still 20261212190800.
+
+WHAT THIS RUN DOES NOT SHOW
+ - The text sent to the server was typed in by hand from the assembled batch: comments were left out, and the unused helper exp_res() and the unused
+   row-count snapshot were not sent. The SQL statements of the migration were copied statement for statement; the file was not sent byte for byte
+   (no md5 of the delivered text was taken). The migration file itself was not applied anywhere.
+ - It compares B's answers with A's own answers and with the baseline; the values were not printed. A probe that fails the same way for both would pass.
+   The quantitative checks (resident row counts, schedule homes) show the cover widened B's reach by exactly A's homes. Whether walkthrough_list_for_home,
+   medication insert and overseer_today returned ok or an error was not read out.
+ - No mutation check on live (the 21 mutants ran on the throwaway cluster only). Clock-edge timing and concurrency were not run.
+ - The task makers' output was compared as an md5 of their dry run; with the seat data on 2026-12-12 it may have been empty.
