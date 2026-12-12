@@ -1,6 +1,6 @@
 -- facility_lease: replace the open policy (any signed-in login, every command) with a role gate.
 -- Proof (throwaway PostgreSQL 16, nothing touches live): bash scripts/verify-facility-lease-role-gate-sql.sh
--- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261203140000_rollback_facility_lease_role_gate.sql
+-- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261212191500_rollback_facility_lease_role_gate.sql
 --
 -- BEFORE (read from live 2026-12-02, selects only): RLS on, ONE policy `facility_lease_authenticated_all`, FOR ALL TO authenticated,
 -- USING (true) WITH CHECK (true). `authenticated` holds SELECT/INSERT/UPDATE/DELETE (arwd); anon and PUBLIC hold nothing; no TRUNCATE,
@@ -54,10 +54,9 @@
 -- INDEPENDENT REVIEWER: this is money and landlord data; an independent second-agent review of this file and of its rolled-back proof is
 -- requested before merge.
 --
--- Ledger (re-read 2026-12-02 after the review fix): 20261203140000 is later than the live ledger max (20261202100000), later than the
--- newest file on main (20261202100000_ai_dev_talk_to_reporter.sql) and later than the migration version in every other open PR
--- (highest 20261203120100, #1290), and it is unique. It was re-stamped once during review (an earlier pick, 20261203130000, was taken by
--- another open PR). The ledger and main move every day: re-check before merge (CLAUDE.md 0A rule 3).
+-- Ledger (re-read 2026-12-12): 20261212191500 is later than the live ledger max (20261212191000) and unique among main and every open PR's
+-- migration versions; it is below the bucket stack (20261212194700). Earlier stamps (20261203130000, 20261203140000) fell behind the ledger. The
+-- ledger and main move every day: re-check before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: functions are create-or-replace, every policy is dropped if present and recreated, so a re-run (or a re-apply after the
 -- rollback) ends in the same state.
 

@@ -989,7 +989,7 @@ export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensin
 
 // Facility leases (facility_lease: landlord contact, rent, deposit, portal login). By PRIMARY functional role.
 // Client twins of public.can_write_facility_lease() / public.can_read_facility_lease() (migration
-// 20261203140000_facility_lease_role_gate.sql), which the table's row-security policies call - hiding a button is not the gate.
+// 20261212191500_facility_lease_role_gate.sql), which the table's row-security policies call - hiding a button is not the gate.
 //   WRITE: the three payout seats (public.can_run_payout()).
 //   READ:  those three plus accounting_manager and resident_services_coordinator.
 // The database ALSO lets a login through whose ADDITIONAL roles hold one of the three write seats (can_run_payout() counts

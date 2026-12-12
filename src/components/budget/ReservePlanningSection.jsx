@@ -21,7 +21,7 @@ import { canViewFacilityLease } from "@/lib/permissions";
 // that would read as "this home costs nothing."
 //
 // ROLE: get_reserve_targets is SECURITY INVOKER and reads facility_lease, which is limited to the owner / executive /
-// office seats plus accounting and resident services (migration 20261203140000_facility_lease_role_gate.sql). Measured
+// office seats plus accounting and resident services (migration 20261212191500_facility_lease_role_gate.sql). Measured
 // on live with a rolled-back dry run (2026-12-02): for a role that cannot read leases the function does not just lose
 // the rent figure, it loses the homes - a compliance_manager got 29 homes before the lock (each listed only because its
 // lease row exists) and 1 home after. Any list such a role gets back is partial, so for that role this component shows

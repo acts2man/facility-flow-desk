@@ -1,4 +1,4 @@
-// Operations -> Lease, by role (migration 20261203140000_facility_lease_role_gate). Server-rendered against a synthetic lease list.
+// Operations -> Lease, by role (migration 20261212191500_facility_lease_role_gate). Server-rendered against a synthetic lease list.
 //   write seats           -> Add / Edit shown
 //   read-only seats       -> the same cards and history, a "View only" line, NO Add / Edit, and a truthful "No lease on file" with no button
 //   every other seat      -> a notice, no query at all, never "No lease on file" / "Add lease"

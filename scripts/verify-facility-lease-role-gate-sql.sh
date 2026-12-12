@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261203140000_facility_lease_role_gate (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
+# Prove 20261212191500_facility_lease_role_gate (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
 #   ./scripts/verify-facility-lease-role-gate-sql.sh     (as root it re-runs itself as `nobody`: PostgreSQL refuses root)
 # Then it proves the PROOF has teeth: seven deliberately broken copies of the migration (built from the committed file at run time, so they
 # cannot go stale) must each make the proof fail. MIG / RB may be set to prove a different file; MUTATIONS=0 skips the broken-copy runs.
@@ -12,8 +12,8 @@ fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
 export PATH
 T="$REPO/supabase/tests/facility_lease_role_gate"
-MIGF="${MIG:-$REPO/supabase/migrations/20261203140000_facility_lease_role_gate.sql}"
-RBF="${RB:-$REPO/supabase/rollbacks/20261203140000_rollback_facility_lease_role_gate.sql}"
+MIGF="${MIG:-$REPO/supabase/migrations/20261212191500_facility_lease_role_gate.sql}"
+RBF="${RB:-$REPO/supabase/rollbacks/20261212191500_rollback_facility_lease_role_gate.sql}"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55559}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 initdb -U postgres -A trust -D "$WORK/data" >/dev/null

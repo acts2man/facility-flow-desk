@@ -1,4 +1,4 @@
--- Throwaway model of public.facility_lease exactly as live stands BEFORE 20261203140000 (read from live 2026-12-02, read-only selects):
+-- Throwaway model of public.facility_lease exactly as live stands BEFORE 20261212191500 (read from live 2026-12-02, read-only selects):
 --   26 columns with their live types / defaults / NOT NULLs, PK, FK to facility ON DELETE CASCADE, the two live indexes, the BEFORE UPDATE
 --   set_updated_at trigger (stub body: the real one just stamps updated_at), CHECKs status / payment_method, RLS on, ONE policy
 --   facility_lease_authenticated_all (FOR ALL TO authenticated, true / true), grants authenticated=arwd, service_role=arwdDxtm, anon/PUBLIC none.

@@ -4,7 +4,7 @@
  * One current lease (any row not yet marked 'ended') renders as a card with an
  * Edit dialog; every ended lease drops into a read-only history list below it.
  *
- * Access follows the database (migration 20261203140000_facility_lease_role_gate.sql), by primary functional role:
+ * Access follows the database (migration 20261212191500_facility_lease_role_gate.sql), by primary functional role:
  *   - can WRITE (app_manager, executive_director, office_manager): everything below.
  *   - can READ only (accounting_manager, resident_services_coordinator): the same cards and history, no Add / Edit.
  *   - anyone else: the tab is hidden (OperationsTab), and if this component is ever reached it shows a notice and never queries,

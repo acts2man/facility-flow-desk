@@ -52,7 +52,7 @@ const llcs = ["LLC-0001", "LLC-0002", "LLC-0003"].map((id) => ({
 }));
 
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn() } }));
-// The seat looking at the page. Lease records are limited to five roles (migration 20261203140000); the first describes run as a seat that can read them,
+// The seat looking at the page. Lease records are limited to five roles (migration 20261212191500); the first describes run as a seat that can read them,
 // exactly as before the change.
 const seat = vi.hoisted(() => ({ functionalRole: "executive_director" }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: seat.functionalRole }) }));
