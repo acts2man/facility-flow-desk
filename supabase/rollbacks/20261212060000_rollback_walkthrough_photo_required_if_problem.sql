@@ -1,4 +1,4 @@
--- Rollback for 20261211141500_walkthrough_photo_required_if_problem.
+-- Rollback for 20261212060000_walkthrough_photo_required_if_problem.
 -- Kept OUTSIDE supabase/migrations on purpose: it is never applied by a deploy.
 --
 -- It puts public.walkthrough_submit back to the body that is live today (md5(prosrc) = b2a232600c882c1702ebab2a41d1bfe5,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261211141500_walkthrough_photo_required_if_problem on a throwaway PostgreSQL cluster. Nothing here touches live.
+# Prove 20261212060000_walkthrough_photo_required_if_problem on a throwaway PostgreSQL cluster. Nothing here touches live.
 #
 #   bash supabase/tests/walkthrough_photo_rule/run_local_proof.sh
 #
@@ -22,8 +22,8 @@ fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 M="$REPO/supabase/migrations"
-MIG="${MIGRATION_FILE:-$M/20261211141500_walkthrough_photo_required_if_problem.sql}"
-ROLLBACK="$REPO/supabase/rollbacks/20261211141500_rollback_walkthrough_photo_required_if_problem.sql"
+MIG="${MIGRATION_FILE:-$M/20261212060000_walkthrough_photo_required_if_problem.sql}"
+ROLLBACK="$REPO/supabase/rollbacks/20261212060000_rollback_walkthrough_photo_required_if_problem.sql"
 LIVE_MD5=b2a232600c882c1702ebab2a41d1bfe5   # public.walkthrough_submit on live, read 2026-12-11
 # shellcheck source=/dev/null
 source "$REPO/supabase/tests/walkthrough_interruption/build_base.sh"
