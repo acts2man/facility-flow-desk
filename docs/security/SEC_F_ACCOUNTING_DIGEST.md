@@ -45,7 +45,21 @@ hand deploy, and **the secrets below must be set BEFORE the deploy**. `verify_jw
 ## Rollback
 Redeploy the previous live source (download it first). Nothing else depends on this change.
 
+## Read this before setting the secrets: the sandbox switch is OFF on live
+`app_config.email_sandbox` read `'off'` on 2026-12-12 (an independent review read it; this PR never writes it). `force_real` only
+mattered while the sandbox was ARMED. With the switch off, every real run already goes to the production recipient, so after
+deploying and setting `ACCOUNTING_EXCEPTIONS_DIGEST_TO` **a manual non-dry-run by any leadership login (`executive_director`,
+`app_manager`, `it_department`, `compliance_manager`) emails the real recipient and persists scan rows**, with no throttle or
+confirmation. That is unchanged behaviour, not a regression, but this PR does not make it safer. Deciding whether manual real sends
+should be restricted (for example to the cron token) is an owner decision. Cron job 44 stays inactive.
+
 ## Not fixed here (reported)
+- This function's sandbox is `app_config.email_sandbox` only. `send-mastercare-report` and `crm-send-messages` also honour the
+  `SANDBOX_MODE` / `SANDBOX_REDIRECT_EMAIL` env vars; this one ignores `SANDBOX_MODE` (as before). `SANDBOX_REDIRECT_EMAIL` is
+  shared with `crm-send-messages`, which uses the raw string: if it holds a display-name form (`Name <a@b>`) or `;`,
+  `parseAddressList` returns null and the digest answers 503 (fails closed) until it is a plain address list.
+- `send_failed: ${String(e)}` returns Resend's error text to the caller; not verified that it never echoes an address.
+- The dry run still calls `accounting_exceptions_scan` even when the routing is invalid; whether that RPC is read-only was not verified.
 - `send-payout-check-list` has the same shape (`SANDBOX_INBOX` of personal addresses in source, a `force_real` honoured from the
   request, called from `src/lib/payoutCheckList.js`). It was not in the task list and a browser screen depends on it, so it is a
   separate decision.

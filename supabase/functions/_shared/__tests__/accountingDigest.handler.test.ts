@@ -145,3 +145,13 @@ describe("auth", () => {
     expect(sent[0].to).toEqual([SBX]);
   });
 });
+
+import { readFileSync } from "node:fs";
+describe("source pins", () => {
+  const src = readFileSync("supabase/functions/send-accounting-exceptions-digest/index.ts", "utf8");
+  it("compares the scheduler token with cronTokenMatches, never === / !==", () => {
+    expect(src).toContain("cronTokenMatches(");
+    expect(src).not.toMatch(/cron_token\s*[!=]==/);
+    expect(src).not.toMatch(/[!=]==\s*CRON_TOKEN/);
+  });
+});
