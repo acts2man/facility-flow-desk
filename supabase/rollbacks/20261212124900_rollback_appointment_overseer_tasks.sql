@@ -1,4 +1,4 @@
--- Rollback for 20261212120300_appointment_overseer_tasks.sql.
+-- Rollback for 20261212124900_appointment_overseer_tasks.sql.
 -- NOT a migration: it lives outside supabase/migrations on purpose and is never applied by a deploy. Run it by hand only.
 --
 -- It takes away the trigger, the five functions and the unique index, and it takes the switch row out of overseer_rule.
