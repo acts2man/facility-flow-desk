@@ -29,6 +29,15 @@ begin
   insert into public.user_facility_access (user_id, user_email, facility_id) values (uid, em, homeA);
   insert into zz_fx values ('uid', uid::text), ('em', em), ('homeA', homeA::text), ('photoA', photoA), ('photoB', photoB);
   insert into zz_fx select 'staff_obj', o.name from storage.objects o where o.bucket_id = 'care-home-files' and exists (select 1 from public.care_home_file c where c.storage_path = o.name) limit 1;
+  insert into zz_fx select 'staff_folder', split_part(v, '/', 1) from zz_fx where k = 'staff_obj';
+  insert into zz_fx select 'prole', role from public.user_profile where id = uid;
+  -- the staff-files lock (20261212190400) must be byte-identical before and after this migration: its three functions and its policy
+  insert into zz_fx select 'lock_md5', md5(
+      (select string_agg(p.proname || ':' || md5(p.prosrc), ',' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname in ('can_use_staff_files','is_staff_file_object','staff_files_role_allowed'))
+      || '|' || (select string_agg(pol.polname || ':' || pol.polpermissive::text || ':' || pg_get_expr(pol.polqual, pol.polrelid) || ':' || coalesce(pg_get_expr(pol.polwithcheck, pol.polrelid), ''), ',' order by pol.polname)
+                   from pg_policy pol where pol.polrelid in ('storage.objects'::regclass, 'public.care_home_file'::regclass)
+                    and pol.polname in ('care_home_files_staff_folder_lock','care_home_file_staff_lock')));
   insert into zz_fx select 'dis_obj', name from storage.objects where bucket_id = 'discharge-paperwork' limit 1;
   insert into zz_fx select 'comm_obj', name from storage.objects where bucket_id = 'communication-attachments' limit 1;
 end $fx1$;
@@ -82,14 +91,18 @@ declare
   uid uuid := (select v from zz_fx where k = 'uid')::uuid;
   em text := (select v from zz_fx where k = 'em');
   roles text[] := array['executive_director','app_manager','office_manager','compliance_manager','accounting_manager','resident_services_coordinator',
-                        'placement_agent','home_director','home_admin','caregiver','it_department','home_overseer','inactive_executive_director'];
-  ks text[] := array['photoA','photoB','photoW','disR','disW','commR','commW','chfStaffR','chfPlainR','chfTaskPartyR','chfTaskHomeR','chfTaskOtherR','chfCommentPartyR','chfW','chfU'];
+                        'placement_agent','home_director','home_admin','caregiver','it_department','home_overseer','inactive_executive_director',
+                        'placement_agent+Workforce','placement_agent+Workforce:scheduling','caregiver+platform_admin'];
+  ks text[] := array['photoA','photoB','photoW','disR','disW','commR','commW','chfStaffR','chfPlainR','chfTaskPartyR','chfTaskHomeR','chfTaskOtherR','chfCommentPartyR','chfW','chfU','chfStaffW','chfStaffD','chfPlainU'];
   fx jsonb := (select jsonb_object_agg(k, v) from zz_fx);   -- read before the role switch: `authenticated` cannot read temp tables
   r text; kk text; res jsonb; got boolean; rc int; obj text; bkt text;
 begin
   foreach r in array roles loop
-    update public.functional_assignment set assigned_role = case when r like 'inactive_%' then substr(r, 10) else r end, additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
-    update public.user_profile set tab_access = '[]'::jsonb, is_active = (r not like 'inactive_%') where id = uid;
+    -- r is a role, 'inactive_<role>', or '<role>+<extra>' where extra is a tab grant ('Workforce', 'Workforce:scheduling') or 'platform_admin'
+    update public.functional_assignment set assigned_role = case when r like 'inactive_%' then substr(r, 10) else split_part(r, '+', 1) end, additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
+    update public.user_profile set tab_access = case when split_part(r, '+', 2) like 'Workforce%' then to_jsonb(array[split_part(r, '+', 2)]) else '[]'::jsonb end,
+           role = case when split_part(r, '+', 2) = 'platform_admin' then 'admin' else fx->>'prole' end,
+           is_active = (r not like 'inactive_%') where id = uid;
     res := '{}'::jsonb;
     execute 'set local role authenticated';
     perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
@@ -102,14 +115,23 @@ begin
                  when 'chfStaffR' then 'staff_obj' when 'chfPlainR' then 'plain_obj' when 'chfTaskPartyR' then 'o1' when 'chfTaskHomeR' then 'o3'
                  when 'chfTaskOtherR' then 'o2' else 'o4' end);
         execute format('select exists(select 1 from storage.objects where bucket_id=%L and name=%L)', bkt, obj) into got;
-      elsif kk = 'chfU' then
-        update storage.objects set metadata = metadata where bucket_id = 'care-home-files' and name = fx->>'staff_obj';
+      elsif kk in ('chfU', 'chfPlainU') then
+        update storage.objects set metadata = metadata where bucket_id = 'care-home-files' and name = fx->>(case kk when 'chfU' then 'staff_obj' else 'plain_obj' end);
         get diagnostics rc = row_count; got := rc > 0;
+      elsif kk = 'chfStaffD' then
+        -- delete the staff document inside a sub-transaction that is always undone, so later roles still find it
+        begin
+          perform set_config('storage.allow_delete_query', 'true', true);
+          delete from storage.objects where bucket_id = 'care-home-files' and name = fx->>'staff_obj';
+          get diagnostics rc = row_count; got := rc > 0;
+          raise exception 'zz_undo';
+        exception when others then null; end;
       else
         begin
           insert into storage.objects (bucket_id, name, owner, owner_id)
           values (case kk when 'photoW' then 'resident-photos' when 'disW' then 'discharge-paperwork' when 'commW' then 'communication-attachments' else 'care-home-files' end,
-                  'zz_proof/' || gen_random_uuid() || '/1-proof.txt', uid, uid::text);
+                  case kk when 'chfStaffW' then (fx->>'staff_folder') || '/zz_proof/' || gen_random_uuid() || '/1-proof.txt'
+                  else 'zz_proof/' || gen_random_uuid() || '/1-proof.txt' end, uid, uid::text);
           got := true;
         exception when others then got := false; end;
       end if;
@@ -120,7 +142,7 @@ begin
   end loop;
   -- Operations-token seat: adds a correction copy to care-home-files
   update public.functional_assignment set assigned_role = 'accounting_manager', additional_roles = '["operations"]'::jsonb where lower(user_email) = lower(em);
-  update public.user_profile set is_active = true where id = uid;
+  update public.user_profile set is_active = true, role = fx->>'prole', tab_access = '[]'::jsonb where id = uid;
   execute 'set local role authenticated';
   perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
   perform set_config('request.jwt.claim.sub', uid::text, true);
@@ -140,5 +162,5 @@ begin
   execute 'reset role';
   insert into zz_m values (p_phase, 'authenticated_no_login', 'seen_objects', rc);
   update public.functional_assignment set assigned_role = 'placement_agent', additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
-  update public.user_profile set is_active = true where id = uid;
+  update public.user_profile set is_active = true, role = fx->>'prole', tab_access = '[]'::jsonb where id = uid;
 end $f$;
