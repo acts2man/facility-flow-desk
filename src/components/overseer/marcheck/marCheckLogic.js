@@ -26,6 +26,14 @@ export const MEDICATION_MAX = 100;
 export const ROW_NOTE_MAX = 300;
 export const DAYS_CODE = "MAR5";
 
+/** The note put on a medication row when a ticked "Order it now" notice row is moved under the problems, so the tick is not lost silently. */
+export const ORDER_TICK_NOTE = "Order it now was ticked.";
+
+/** "1 day", "0 days", "14 days". The screen never says "1 days". */
+export function daysWord(n) {
+  return `${n} ${Number(n) === 1 ? "day" : "days"}`;
+}
+
 /** A whole number from 0 to 3650 from what was typed, else null (blank, letters, decimals, negatives, too big). */
 export function parseDays(raw) {
   const t = String(raw ?? "").trim();
@@ -89,10 +97,19 @@ export function noticeProblem(n) {
   if (raw === "") return "";
   const d = parseDays(n.days);
   if (d === null) return DAYS_ERROR;
-  if (d < DAYS_MET_AT) return `${d} days is a problem, not a notice. Put it under the problems above.`;
+  if (d < DAYS_MET_AT) return `${daysWord(d)} is a problem, not a notice. Tap Move to problems.`;
   if (d > NOTICE_MAX) return `A notice is for ${DAYS_MET_AT} to ${NOTICE_MAX} days of supply. ${NOTICE_MAX + 1} or more days needs nothing.`;
   return "";
 }
+/**
+ * True when a notice row carries a whole number of days below 15: it is a problem, not a notice, and belongs under the
+ * problems. A blank, a non-number and 22 or more are NOT this (they are fixed or removed on the row itself).
+ */
+export function noticeIsProblem(n) {
+  const d = parseDays(n?.days);
+  return d !== null && d < DAYS_MET_AT;
+}
+
 /** A new empty medication row (days of supply). The key is only for React; it is never sent. */
 export function newMed(seed = {}) {
   rowCounter += 1;
@@ -158,6 +175,36 @@ export function removeMed(residents, id, key) {
   return patchResident(residents, id, (r) => ({ ...r, meds: r.meds.filter((m) => m.key !== key) }));
 }
 
+/**
+ * True when the "Move to problems" button is offered on this notice row: the row is a problem (below 15 days) and the
+ * resident is not already carrying the most medication rows a resident may have. THE ONE PLACE that rule lives.
+ */
+export function canMoveNotice(r, n) {
+  return noticeIsProblem(n) && (r?.meds || []).length < ISSUE_MAX;
+}
+
+/**
+ * Move one notice row under the problems. One tap: the resident becomes Needs attention unless she is already flagged
+ * (a No stays a No), a medication row is created with the SAME medication name and the SAME days, and the notice row
+ * goes. Nothing is saved and nothing is submitted; nothing already typed is touched (her note, her ticks, her other
+ * rows and her other residents all stay as they are). A ticked "Order it now" is carried into the new row's note,
+ * which she can read and edit, because a problem row has no tick of its own.
+ * Refuses (returns the residents unchanged) when the row is not a problem row or she is at the medication-row limit.
+ */
+export function moveNoticeToProblem(residents, id, key) {
+  return patchResident(residents, id, (r) => {
+    const n = (r.notices || []).find((x) => x.key === key);
+    if (!n || !canMoveNotice(r, n)) return r;
+    const med = newMed({ medication_name: n.medication_name, days: n.days, note: n.order_now ? ORDER_TICK_NOTE : "" });
+    return {
+      ...r,
+      status: isFlagged(r.status) ? r.status : "needs_attention",
+      meds: [...(r.meds || []), med],
+      notices: (r.notices || []).filter((x) => x.key !== key),
+    };
+  });
+}
+
 /** How many problems one resident carries on the screen (ticks plus complete medication rows). */
 export function problemCount(r) {
   return Object.entries(r.ticks || {}).filter(([code, on]) => on && !(r.na_codes || []).includes(code)).length + (r.meds || []).filter(medComplete).length;
@@ -211,6 +258,38 @@ export function missingIssues(residents) { return active(residents).filter((r) =
 export function hasIncompleteMed(residents) {
   return active(residents).some((r) => (isFlagged(r.status) && (r.meds || []).some((m) => !medComplete(m))) || (r.notices || []).some((n) => !noticeComplete(n)));
 }
+/**
+ * EVERY row on the screen that is started but not complete, in the order she reads them: who it belongs to, which row
+ * it is, and what she must do about it. The bottom of the page names these, so no row is ever a dead end. The set is
+ * the same one hasIncompleteMed answers yes to, so the list is never empty while Submit waits, and never names a row
+ * that is not blocking (a test pins that).
+ *   action "move" -> the Move to problems button is on the row;  action "fix" -> finish it or remove it on the row.
+ */
+export function incompleteRows(residents) {
+  const out = [];
+  for (const r of active(residents)) {
+    if (isFlagged(r.status)) {
+      (r.meds || []).forEach((m, idx) => {
+        if (medComplete(m)) return;
+        out.push({ resident_id: r.resident_id, resident_name: r.resident_name, kind: "med", key: m.key,
+          label: `Medication ${idx + 1}`, medication_name: String(m.medication_name || "").trim(), action: "fix" });
+      });
+    }
+    (r.notices || []).forEach((n, idx) => {
+      if (noticeComplete(n)) return;
+      out.push({ resident_id: r.resident_id, resident_name: r.resident_name, kind: "notice", key: n.key,
+        label: `Running low row ${idx + 1}`, medication_name: String(n.medication_name || "").trim(),
+        action: canMoveNotice(r, n) ? "move" : "fix" });
+    });
+  }
+  return out;
+}
+/** The one sentence the bottom of the page shows for one row of incompleteRows(). */
+export function incompleteRowSentence(row) {
+  const what = row.medication_name || row.label;
+  return `${row.resident_name} - ${what}: ${row.action === "move" ? "Tap Move to problems." : "Finish it or remove it."}`;
+}
+
 export function canSubmit(residents) {
   const a = active(residents);
   // a home with no residents has nothing to check: the database re-reads the roster at submit, so an empty list can be submitted

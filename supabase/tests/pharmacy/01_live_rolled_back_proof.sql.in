@@ -1,0 +1,253 @@
+-- Proof for 20261209044500_resident_pharmacy.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so everything it does
+-- (the migration, every test write) is rolled back and nothing persists. Built by assemble.sh, which embeds the migration
+-- text at the marked spot below. It runs the checks as real roles (SET LOCAL ROLE anon / authenticated with a JWT sub),
+-- not as the table owner. The result is the exception text: every line starts PASS, FAIL or SKIP.
+-- Works on the throwaway cluster (scripts/verify-pharmacy-sql.sh) and, unchanged, on live as a rolled-back dry run.
+do $proof$
+declare
+  res text := '';
+  npass int := 0;
+  nfail int := 0;
+  nskip int := 0;
+  v text;
+  u_editor uuid; u_exec uuid; u_caregiver uuid; u_acct uuid; u_overseer uuid; u_admin_nofa uuid; u_inactive uuid;
+  v_res uuid;
+  v_new uuid;
+  h_before text; h_after text; med_before bigint; med_after bigint; res_before bigint; res_after bigint;
+begin
+  -- ===== helper: run ONE statement as a real role (+ JWT sub), return its first column, or ERR:<sqlstate> =====
+  create or replace function pg_temp.as_role(p_role text, p_uid uuid, p_sql text) returns text
+  language plpgsql as $f$
+  declare out text;
+  begin
+    perform set_config('request.jwt.claims',
+      case when p_uid is null then '' else json_build_object('sub', p_uid::text, 'role', p_role)::text end, true);
+    execute format('set local role %I', p_role);
+    begin
+      if p_sql ~* '^\s*truncate' then execute p_sql; out := 'ok';
+      else execute p_sql into out; end if;
+    exception when others then
+      out := 'ERR:' || sqlstate;
+    end;
+    reset role;
+    return out;
+  end $f$;
+
+  -- ===== snapshot BEFORE the migration: residents (minus the new columns) and medications must not move =====
+  select md5(coalesce(string_agg((to_jsonb(r) - array['pharmacy_id','pharmacy_other_name','pharmacy_other_address','pharmacy_other_phone','pharmacy_other_fax','pharmacy_other_email'])::text, '|' order by r.id::text), ''))
+    into h_before from public.resident r;
+  select count(*) into med_before from public.medication;
+  select count(*) into res_before from public.resident;
+
+  -- ===== seats: one real login per role (live: first active one found; a missing seat is SKIP, never a silent pass) =====
+  select up.id into u_editor from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where up.is_active and fa.assigned_role = 'home_director' order by up.id limit 1;
+  select up.id into u_exec from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where up.is_active and fa.assigned_role = 'executive_director' order by up.id limit 1;
+  select up.id into u_caregiver from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where up.is_active and fa.assigned_role = 'caregiver' order by up.id limit 1;
+  select up.id into u_acct from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where up.is_active and fa.assigned_role = 'accounting_manager' order by up.id limit 1;
+  select up.id into u_overseer from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where up.is_active and fa.assigned_role = 'home_overseer' order by up.id limit 1;
+  select up.id into u_admin_nofa from public.user_profile up
+    where up.is_active and up.role = 'admin' and not exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email)) order by up.id limit 1;
+  select up.id into u_inactive from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+    where not coalesce(up.is_active, false) and fa.assigned_role = 'home_director' order by up.id limit 1;
+  select id into v_res from public.resident order by id limit 1;
+
+  -- ===== the migration, executed here and rolled back with everything else =====
+  execute $mig$@@MIGRATION@@$mig$;
+
+  -- ===== shape =====
+  if to_regclass('public.pharmacy') is not null and (select relrowsecurity from pg_class where oid = 'public.pharmacy'::regclass)
+    then npass := npass + 1; res := res || E'\nPASS  pharmacy exists and row security is ON';
+    else nfail := nfail + 1; res := res || E'\nFAIL  pharmacy missing or row security off'; end if;
+
+  if not has_table_privilege('anon', 'public.pharmacy', 'select,insert,update,delete,truncate,references,trigger')
+     and not exists (select 1 from pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x where c.oid = 'public.pharmacy'::regclass and x.grantee = 0)
+    then npass := npass + 1; res := res || E'\nPASS  anon and PUBLIC hold no privilege on pharmacy (catalogue)';
+    else nfail := nfail + 1; res := res || E'\nFAIL  anon or PUBLIC holds a privilege on pharmacy'; end if;
+
+  if has_table_privilege('authenticated', 'public.pharmacy', 'select') and has_table_privilege('authenticated', 'public.pharmacy', 'insert')
+     and has_table_privilege('authenticated', 'public.pharmacy', 'update')
+     and not has_table_privilege('authenticated', 'public.pharmacy', 'delete')
+     and not has_table_privilege('authenticated', 'public.pharmacy', 'truncate')
+     and not has_table_privilege('authenticated', 'public.pharmacy', 'references')
+     and not has_table_privilege('authenticated', 'public.pharmacy', 'trigger')
+    then npass := npass + 1; res := res || E'\nPASS  authenticated: select/insert/update only, NO delete / truncate / references / trigger';
+    else nfail := nfail + 1; res := res || E'\nFAIL  authenticated privileges are not select+insert+update only'; end if;
+
+  if (select count(*) from pg_policy where polrelid = 'public.pharmacy'::regclass) = 3
+     and (select count(*) from pg_policy where polrelid = 'public.pharmacy'::regclass and polcmd = 'r') = 1
+     and (select count(*) from pg_policy where polrelid = 'public.pharmacy'::regclass and polcmd = 'a') = 1
+     and (select count(*) from pg_policy where polrelid = 'public.pharmacy'::regclass and polcmd = 'w') = 1
+     and not exists (select 1 from pg_policy where polrelid = 'public.pharmacy'::regclass and polcmd in ('*', 'd'))
+    then npass := npass + 1; res := res || E'\nPASS  exactly three policies: one select, one insert, one update; no FOR ALL, no delete policy';
+    else nfail := nfail + 1; res := res || E'\nFAIL  policy set is not select + insert + update'; end if;
+
+  if not has_function_privilege('anon', 'public.can_manage_sensitive_resident_data()', 'execute')
+     and not exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x where p.oid = 'public.can_manage_sensitive_resident_data()'::regprocedure and x.grantee = 0)
+     and has_function_privilege('authenticated', 'public.can_manage_sensitive_resident_data()', 'execute')
+    then npass := npass + 1; res := res || E'\nPASS  gate function: PUBLIC and anon cannot execute; authenticated can';
+    else nfail := nfail + 1; res := res || E'\nFAIL  gate function grants wrong'; end if;
+
+  -- ===== seed: exactly five, contacts empty =====
+  if (select count(*) from public.pharmacy) = 5
+     and (select array_agg(name order by sort_order) from public.pharmacy) = array['Kaiser','VA','Waterfront Pharmacy','Galt Pharmacy','Folsom Pharmacy']
+     and not exists (select 1 from public.pharmacy where address is not null or phone is not null or fax is not null or email is not null)
+     and not exists (select 1 from public.pharmacy where not is_active)
+    then npass := npass + 1; res := res || E'\nPASS  seeded exactly Kaiser, VA, Waterfront, Galt, Folsom - active, contact columns all empty';
+    else nfail := nfail + 1; res := res || E'\nFAIL  seed rows wrong'; end if;
+
+  -- ===== the gate function, as real seats =====
+  if u_editor is not null then
+    v := pg_temp.as_role('authenticated', u_editor, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'true' then npass := npass + 1; res := res || E'\nPASS  gate: home_director -> true'; else nfail := nfail + 1; res := res || E'\nFAIL  gate home_director = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active home_director on this database'; end if;
+  if u_exec is not null then
+    v := pg_temp.as_role('authenticated', u_exec, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'true' then npass := npass + 1; res := res || E'\nPASS  gate: executive_director -> true'; else nfail := nfail + 1; res := res || E'\nFAIL  gate executive_director = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active executive_director'; end if;
+  if u_caregiver is not null then
+    v := pg_temp.as_role('authenticated', u_caregiver, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'false' then npass := npass + 1; res := res || E'\nPASS  gate: caregiver -> false'; else nfail := nfail + 1; res := res || E'\nFAIL  gate caregiver = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active caregiver'; end if;
+  if u_acct is not null then
+    v := pg_temp.as_role('authenticated', u_acct, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'false' then npass := npass + 1; res := res || E'\nPASS  gate: accounting_manager -> false'; else nfail := nfail + 1; res := res || E'\nFAIL  gate accounting_manager = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active accounting_manager'; end if;
+  if u_overseer is not null then
+    v := pg_temp.as_role('authenticated', u_overseer, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'false' then npass := npass + 1; res := res || E'\nPASS  gate: home_overseer -> false'; else nfail := nfail + 1; res := res || E'\nFAIL  gate home_overseer = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active home_overseer'; end if;
+  if u_admin_nofa is not null then
+    v := pg_temp.as_role('authenticated', u_admin_nofa, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'true' then npass := npass + 1; res := res || E'\nPASS  gate: platform admin with NO functional role -> true'; else nfail := nfail + 1; res := res || E'\nFAIL  gate platform admin (no role) = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no active platform admin without a functional role'; end if;
+  if u_inactive is not null then
+    v := pg_temp.as_role('authenticated', u_inactive, 'select public.can_manage_sensitive_resident_data()::text');
+    if v = 'false' then npass := npass + 1; res := res || E'\nPASS  gate: INACTIVE home_director -> false'; else nfail := nfail + 1; res := res || E'\nFAIL  gate inactive = ' || v; end if;
+  else nskip := nskip + 1; res := res || E'\nSKIP  no inactive home_director'; end if;
+  v := pg_temp.as_role('anon', null, 'select public.can_manage_sensitive_resident_data()::text');
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  gate: anon refused (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  gate anon = ' || v; end if;
+
+  -- ===== anon gets nothing =====
+  v := pg_temp.as_role('anon', null, 'select count(*)::text from public.pharmacy');
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  anon SELECT refused (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  anon select = ' || v; end if;
+  v := pg_temp.as_role('anon', null, $q$with x as (insert into public.pharmacy (name) values ('Anon Rx') returning 1) select count(*)::text from x$q$);
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  anon INSERT refused (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  anon insert = ' || v; end if;
+  v := pg_temp.as_role('anon', null, $q$with x as (update public.pharmacy set phone = '1' returning 1) select count(*)::text from x$q$);
+  if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  anon UPDATE refused (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  anon update = ' || v; end if;
+
+  -- ===== a normal signed-in user: reads, cannot write =====
+  if u_caregiver is not null then
+    v := pg_temp.as_role('authenticated', u_caregiver, 'select count(*)::text from public.pharmacy');
+    if v = '5' then npass := npass + 1; res := res || E'\nPASS  caregiver can READ all 5 pharmacies'; else nfail := nfail + 1; res := res || E'\nFAIL  caregiver read = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_caregiver, $q$with x as (insert into public.pharmacy (name) values ('Caregiver Rx') returning 1) select count(*)::text from x$q$);
+    if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  caregiver INSERT refused by row security (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  caregiver insert = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_caregiver, $q$with x as (update public.pharmacy set phone = 'hack' returning 1) select count(*)::text from x$q$);
+    if v = '0' then npass := npass + 1; res := res || E'\nPASS  caregiver UPDATE changes 0 rows'; else nfail := nfail + 1; res := res || E'\nFAIL  caregiver update = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_caregiver, $q$with x as (delete from public.pharmacy returning 1) select count(*)::text from x$q$);
+    if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  caregiver DELETE refused (no grant, 42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  caregiver delete = ' || v; end if;
+  end if;
+  if u_overseer is not null then
+    v := pg_temp.as_role('authenticated', u_overseer, 'select count(*)::text from public.pharmacy');
+    if v = '5' then npass := npass + 1; res := res || E'\nPASS  overseer can READ the list'; else nfail := nfail + 1; res := res || E'\nFAIL  overseer read = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_overseer, $q$with x as (update public.pharmacy set phone = 'hack' returning 1) select count(*)::text from x$q$);
+    if v = '0' then npass := npass + 1; res := res || E'\nPASS  overseer UPDATE changes 0 rows'; else nfail := nfail + 1; res := res || E'\nFAIL  overseer update = ' || v; end if;
+  end if;
+  if u_acct is not null then
+    v := pg_temp.as_role('authenticated', u_acct, $q$with x as (insert into public.pharmacy (name) values ('Acct Rx') returning 1) select count(*)::text from x$q$);
+    if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  accounting_manager INSERT refused (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  accounting insert = ' || v; end if;
+  end if;
+  if u_inactive is not null then
+    v := pg_temp.as_role('authenticated', u_inactive, $q$with x as (update public.pharmacy set phone = 'hack' returning 1) select count(*)::text from x$q$);
+    if v = '0' then npass := npass + 1; res := res || E'\nPASS  inactive home_director UPDATE changes 0 rows'; else nfail := nfail + 1; res := res || E'\nFAIL  inactive update = ' || v; end if;
+  end if;
+
+  -- ===== an editor: can write, cannot delete =====
+  if u_editor is not null then
+    v := pg_temp.as_role('authenticated', u_editor, $q$with x as (update public.pharmacy set address = '1 Rx Way', phone = '916-555-0100', fax = '916-555-0101', email = 'rx@kaiser.example' where name = 'Kaiser' returning 1) select count(*)::text from x$q$);
+    if v = '1' then npass := npass + 1; res := res || E'\nPASS  home_director UPDATE of the contact boxes succeeds (1 row)'; else nfail := nfail + 1; res := res || E'\nFAIL  editor update = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_caregiver, $q$select phone from public.pharmacy where name = 'Kaiser'$q$);
+    if u_caregiver is null then null;
+    elsif v = '916-555-0100' then npass := npass + 1; res := res || E'\nPASS  the edit is visible to every other signed-in reader';
+    else nfail := nfail + 1; res := res || E'\nFAIL  other reader sees ' || coalesce(v, 'null'); end if;
+    v := pg_temp.as_role('authenticated', u_editor, $q$with x as (insert into public.pharmacy (name, sort_order) values ('Test Pharmacy', 60) returning 1) select count(*)::text from x$q$);
+    if v = '1' then npass := npass + 1; res := res || E'\nPASS  home_director INSERT of a new pharmacy succeeds'; else nfail := nfail + 1; res := res || E'\nFAIL  editor insert = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_editor, $q$with x as (update public.pharmacy set is_active = false where name = 'Test Pharmacy' returning 1) select count(*)::text from x$q$);
+    if v = '1' then npass := npass + 1; res := res || E'\nPASS  retiring a pharmacy (is_active = false) works'; else nfail := nfail + 1; res := res || E'\nFAIL  retire = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_editor, $q$with x as (delete from public.pharmacy where name = 'Test Pharmacy' returning 1) select count(*)::text from x$q$);
+    if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  even an editor cannot DELETE (42501): use is_active = false'; else nfail := nfail + 1; res := res || E'\nFAIL  editor delete = ' || v; end if;
+    v := pg_temp.as_role('authenticated', u_editor, 'truncate public.pharmacy');
+    if v = 'ERR:42501' then npass := npass + 1; res := res || E'\nPASS  even an editor cannot TRUNCATE (42501)'; else nfail := nfail + 1; res := res || E'\nFAIL  editor truncate = ' || v; end if;
+    -- updated_at moves on an edit (now() is frozen inside one transaction, so back-date a row on INSERT, then edit it)
+    insert into public.pharmacy (name, sort_order, created_at, updated_at) values ('Backdated Rx', 70, '2000-01-01', '2000-01-01');
+    update public.pharmacy set phone = '1' where name = 'Backdated Rx';
+    if (select updated_at > '2000-01-02'::timestamptz and created_at = '2000-01-01'::timestamptz from public.pharmacy where name = 'Backdated Rx')
+      then npass := npass + 1; res := res || E'\nPASS  updated_at moves when the row is edited (created_at does not)';
+      else nfail := nfail + 1; res := res || E'\nFAIL  updated_at did not move'; end if;
+  end if;
+
+  -- ===== table rules =====
+  begin insert into public.pharmacy (name) values ('  kaiser '); nfail := nfail + 1; res := res || E'\nFAIL  duplicate name (case/space) was accepted';
+  exception when unique_violation then npass := npass + 1; res := res || E'\nPASS  duplicate name refused ignoring case and spaces (23505)'; end;
+  begin insert into public.pharmacy (name) values ('   '); nfail := nfail + 1; res := res || E'\nFAIL  blank name accepted';
+  exception when check_violation then npass := npass + 1; res := res || E'\nPASS  blank name refused (23514)'; end;
+  begin insert into public.pharmacy (name) values ('Other'); nfail := nfail + 1; res := res || E'\nFAIL  a pharmacy called Other accepted';
+  exception when check_violation then npass := npass + 1; res := res || E'\nPASS  a pharmacy named "Other" refused (it is the write-in choice) (23514)'; end;
+
+  -- ===== resident columns: nothing rewritten, and the CHECK =====
+  select md5(coalesce(string_agg((to_jsonb(r) - array['pharmacy_id','pharmacy_other_name','pharmacy_other_address','pharmacy_other_phone','pharmacy_other_fax','pharmacy_other_email'])::text, '|' order by r.id::text), ''))
+    into h_after from public.resident r;
+  if h_before = h_after and not exists (select 1 from public.resident where pharmacy_id is not null or pharmacy_other_name is not null or pharmacy_other_address is not null or pharmacy_other_phone is not null or pharmacy_other_fax is not null or pharmacy_other_email is not null)
+    then npass := npass + 1; res := res || E'\nPASS  no existing resident row changed; all six new columns are NULL on every resident';
+    else nfail := nfail + 1; res := res || E'\nFAIL  a resident row changed'; end if;
+  if (select count(*) = 6 and bool_and(is_nullable = 'YES') and bool_and(column_default is null) from information_schema.columns
+        where table_schema = 'public' and table_name = 'resident' and column_name in ('pharmacy_id','pharmacy_other_name','pharmacy_other_address','pharmacy_other_phone','pharmacy_other_fax','pharmacy_other_email'))
+    then npass := npass + 1; res := res || E'\nPASS  six new resident columns, all nullable, no default';
+    else nfail := nfail + 1; res := res || E'\nFAIL  resident columns wrong'; end if;
+
+  if v_res is null then
+    nskip := nskip + 1; res := res || E'\nSKIP  no resident row to test the CHECK on';
+  else
+    select id into v_new from public.pharmacy where name = 'VA';
+    begin update public.resident set pharmacy_id = v_new, pharmacy_other_name = 'Corner Drug' where id = v_res;
+      nfail := nfail + 1; res := res || E'\nFAIL  pharmacy_id AND a write-in name were both accepted';
+    exception when check_violation then npass := npass + 1; res := res || E'\nPASS  write-in name together with a pharmacy_id refused (23514)'; end;
+    begin update public.resident set pharmacy_id = v_new, pharmacy_other_phone = '1' where id = v_res;
+      nfail := nfail + 1; res := res || E'\nFAIL  pharmacy_id AND a write-in phone were both accepted';
+    exception when check_violation then npass := npass + 1; res := res || E'\nPASS  write-in contact boxes together with a pharmacy_id refused (23514)'; end;
+    begin update public.resident set pharmacy_other_name = '   ' where id = v_res;
+      nfail := nfail + 1; res := res || E'\nFAIL  blank write-in name accepted';
+    exception when check_violation then npass := npass + 1; res := res || E'\nPASS  blank write-in name refused (23514)'; end;
+    begin update public.resident set pharmacy_id = gen_random_uuid() where id = v_res;
+      nfail := nfail + 1; res := res || E'\nFAIL  a pharmacy_id that is not in the list accepted';
+    exception when foreign_key_violation then npass := npass + 1; res := res || E'\nPASS  pharmacy_id must be a real pharmacy (23503)'; end;
+    update public.resident set pharmacy_id = v_new where id = v_res;
+    if (select pharmacy_id from public.resident where id = v_res) = v_new then npass := npass + 1; res := res || E'\nPASS  a resident can be put on a listed pharmacy';
+    else nfail := nfail + 1; res := res || E'\nFAIL  listed pharmacy not saved'; end if;
+    update public.resident set pharmacy_id = null, pharmacy_other_name = 'Corner Drug', pharmacy_other_address = '2 Main', pharmacy_other_phone = '916', pharmacy_other_fax = '917', pharmacy_other_email = 'a@b.co' where id = v_res;
+    if (select pharmacy_other_name from public.resident where id = v_res) = 'Corner Drug' then npass := npass + 1; res := res || E'\nPASS  a resident can use a write-in "Other" pharmacy with its four boxes';
+    else nfail := nfail + 1; res := res || E'\nFAIL  write-in not saved'; end if;
+    -- the shared edit reaches every resident on the pharmacy: two residents on the same row read the same new value
+    update public.resident set pharmacy_id = null, pharmacy_other_name = null, pharmacy_other_address = null, pharmacy_other_phone = null, pharmacy_other_fax = null, pharmacy_other_email = null where id = v_res;
+    update public.resident set pharmacy_id = v_new where id in (select id from public.resident order by id limit 2);
+    update public.pharmacy set address = 'Shared Address' where id = v_new;
+    if (select count(distinct p.address) = 1 and min(p.address) = 'Shared Address' and count(*) >= 1
+          from public.resident r join public.pharmacy p on p.id = r.pharmacy_id where r.pharmacy_id = v_new)
+      then npass := npass + 1; res := res || E'\nPASS  one edit of the pharmacy row is what every resident on it reads';
+      else nfail := nfail + 1; res := res || E'\nFAIL  shared edit not seen by residents'; end if;
+  end if;
+
+  -- ===== nothing else was touched =====
+  select count(*) into med_after from public.medication;
+  select count(*) into res_after from public.resident;
+  if med_before = med_after and res_before = res_after
+    then npass := npass + 1; res := res || E'\nPASS  medication and resident row counts unchanged';
+    else nfail := nfail + 1; res := res || E'\nFAIL  row counts moved'; end if;
+
+  raise exception E'PHARMACY PROOF (always rolled back): % pass, % fail, % skip%', npass, nfail, nskip, res;
+end
+$proof$;

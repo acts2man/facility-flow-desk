@@ -54,10 +54,14 @@ Read and write are identical. Explicit whitelist — **no admin/ED fallthrough**
 | executive_director | ✓ | ✓ | ✓ | ✓ | ✓ |
 | app_manager | ✓ | ✓ | ✓ | ✓ | ✓ |
 | resident_services_coordinator | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **compliance_manager** | ✗ | ✗ | ✗ | ✗ | ✗ (explicitly excluded) |
+| compliance_manager (Team Lead; owner decision 2026-12-10) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| home_overseer (Administrator Overseer) | ✓ | ✗ | ✗ | ✗ | ✗ (and only her own homes) |
 
 The composer chips (write), feed/filter (read), and assignee dropdown (read)
 all consult this helper. Backends inline-copy the matrix (Deno no-cross-import).
+The database has its own copy, `public.note_type_allowed(role, note_type)` (migration
+`20261212060500_notes_close_direct_update.sql`), which the follow-up functions use;
+`src/lib/__tests__/notesCloseDirectUpdate.test.js` fails if the two lists differ.
 
 ---
 
@@ -95,21 +99,73 @@ back to executive_director.
 | `resolveSnoozeApproval` | Manager grant/deny; on grant set `manager_approval_granted`; notify requester (alert) |
 | `syncFollowUpAlerts` | **Scheduled daily (PT)** — raise `ResidentAlert` on due date only; idempotent |
 | `migrateCareNotesToResidentNotes` | One-time, idempotent (`source_care_note_id`) |
-| `softDeleteNote` | 1h author window / app_manager, executive_director, admin, accounting_manager override; cancel open follow-ups |
+| `softDeleteNote` | 1h author window / app_manager, executive_director, admin override (accounting_manager removed 2026-12-11); cancel open follow-ups |
 | `listAssignableNoteUsers` | Active users + functional role for the assignee dropdown |
 
-### Delete / edit / restore rules (owner-confirmed 2026-11-01)
+### Delete / edit / restore rules (changed by owner decisions 2026-12-11 and 2026-12-12)
 
 Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
 `note_soft_delete` / `note_edit` / `note_restore` functions.
 
 | Action | Author | Override roles (any note, any time) |
 |---|---|---|
-| Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin, accounting_manager |
-| Edit body | within 24 hours of creation (never a deleted note) | same four |
-| Restore | any time | same four |
+| Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin |
+| Edit body | within 24 hours of creation (never a deleted note) | app_manager, executive_director, admin |
+| Restore | any time | app_manager, executive_director, admin |
 
-The accounting manager override was added in PR #296 and is intended.
+- **Accounting Manager can no longer delete, restore or edit other people's notes** (delete / restore: owner
+  decision 2026-12-11, restating 2026-10-20; edit: owner decision 2026-12-12, migration
+  `20261212052500_note_edit_remove_accounting_manager.sql`, which removes the one word from `note_edit` and
+  `canEditNote`). She keeps the author rights on her OWN notes (edit within 24 hours, delete within 1 hour).
+  The three actions now carry the same override list (`NOTE_DELETE_RESTORE_OVERRIDE_ROLES`).
+- **Direct UPDATE is closed (owner decision 2026-12-12, "Option A", migration
+  `20261212060500_notes_close_direct_update.sql`).** `resident_note_update_authenticated`,
+  `care_note_update_authenticated` and `note_follow_up_update_authenticated` are dropped and table UPDATE is revoked
+  from `authenticated` (and anon / PUBLIC), so a direct API write of a note body, `author_user_id`, `deleted_at`,
+  `edit_history`, `pinned` or a follow-up's assignee / status / due date matches **zero rows or is refused (42501)**.
+  The functions below are now the only way to change these tables. INSERT and SELECT policies, the INSERT grant and
+  the two restrictive overseer policies on `resident_note` are unchanged. service_role keeps BYPASSRLS.
+  Do not add an UPDATE policy back; add or change a function instead.
+
+### The eight write functions (all SECURITY DEFINER, `search_path = public`, EXECUTE for `authenticated` only)
+
+| Function | Rule (Option A: same people as before, now enforced) |
+|---|---|
+| `note_edit(note, body)` | author within 24 h, or app_manager / executive_director / admin; never a deleted note; empty body refused; unchanged body = success, nothing written |
+| `note_set_pinned(note, pinned)` (new) | same gate as `note_edit`; replaces the screen's direct `pinned` update |
+| `note_soft_delete(note)` | author within 1 h, or the override roles; cancels the note's open follow-ups |
+| `note_restore(note)` | author any time, or the override roles; re-opens follow-ups cancelled by the delete |
+| `note_complete_follow_up(follow_up, reply)` | caller's PRIMARY functional role may access the note's type (`note_type_allowed`); follow-up must be open; appends the completion to the note thread |
+| `note_snooze_follow_up(follow_up, date, reason_code, reason_text)` | same gate; must be open; the 5-snooze ladder is unchanged |
+| `note_request_snooze_approval(follow_up)` | same gate |
+| `note_reassign_follow_up(follow_up, user, role)` (rewritten) | same gate; exactly ONE of user / role (the other column is NULLed); the user must be an active login, the role must be held by someone; writes the `reassigned` `snooze_history` entry |
+
+- **The overseer rule is rebuilt inside every function.** A definer function ignores row security (FORCE RLS is off),
+  so `note_overseer_ok()` repeats the two restrictive policies: a login flagged by `overseer_lock_applies()` may only
+  touch a care note of a resident she covers (`overseer_can_access_resident`). Everyone else is unaffected.
+- **Never a silent success.** Every UPDATE is followed by `GET DIAGNOSTICS`; a primary UPDATE that touches no row
+  returns `{error:'update_failed'}`, and a later step that touches no row raises, which rolls the whole call back.
+  The screen reads `{error}` through `src/lib/noteRpcResult.js` (`unwrapNoteRpc`), so a refusal can never show as
+  "saved".
+- **Option B is NOT built:** the follow-up functions do not require the caller to be the assignee. Whether to add
+  that is Troy's later decision (today any login whose role may see the note type can complete or snooze its
+  follow-ups, as before).
+- **Known gaps left as they were (not part of this change):** INSERT is still `with check (true)` on all three
+  tables, so a login can insert a note with a forged `author_user_id` or an out-of-matrix type; nothing sets
+  `manager_approval_granted`, so the snooze ladder dead-ends at the fifth snooze; the override list compares
+  `user_profile.role` (platform role), see below.
+- Proof: `bash scripts/verify-notes-close-direct-update-sql.sh` (throwaway Postgres; runs the proof once BEFORE the
+  migration as a negative control and once after) and the rolled-back live batch built by
+  `supabase/tests/notes_close_direct_update/assemble.sh`.
+- **Nobody can permanently delete a note.** Soft delete (`deleted_at`) and `note_restore` are the only ways a
+  note leaves or returns to the feed. `resident_note`, `care_note` and `note_follow_up` have SELECT / INSERT /
+  UPDATE policies for signed-in logins and **no DELETE policy** (migration
+  `20261211140500_notes_delete_gate_and_close_delete_policy.sql`), so a direct DELETE through the API matches
+  zero rows. The only hard removal is the cascade when the resident row itself is deleted (Purge Test Resident),
+  which the database runs as the table owner.
+- The functions read `user_profile.role` (the platform role), not the functional role. On live that is the same
+  four logins as the App Manager / Executive Director seats (all hold platform `admin`), but a person who holds
+  one of those functional roles WITHOUT platform `admin` would see the buttons and be refused by the database.
 `src/lib/__tests__/notesAccess.test.js` pins the delete rule.
 
 **Known gaps (open, not fixed):**
@@ -117,9 +173,7 @@ The accounting manager override was added in PR #296 and is intended.
   which holds only `admin` / `user`. So on the server only platform admins get
   the override. An accounting manager who is not a platform admin sees the
   Delete button on any note, but the database refuses the delete.
-- `resident_note` and `note_follow_up` have one open policy for every
-  signed-in user (`authenticated_all`). A direct table write skips all of the
-  rules above.
+- (Closed 2026-12-12: direct UPDATE of the three tables is no longer possible, see above.)
 
 ### Notification policy
 - 3→4 author escalation: **SystemAlert + email**

@@ -999,11 +999,23 @@ const FUNCTION_ROUTES = {
       p_follow_up_id: p.follow_up_id,
     }),
   },
+  // Reassign to a user OR a role (exactly one; the other column is NULLed by the function, which also writes the
+  // 'reassigned' snooze_history entry). Returns { success:true } | { error:'...' } (not_authorized / assignee_not_found / ...).
   reassignFollowUp: {
     rpc: 'note_reassign_follow_up',
     args: (p = {}) => ({
       p_follow_up_id: p.follow_up_id,
-      p_new_assignee_user_id: p.new_assignee_user_id,
+      p_new_assignee_user_id: p.new_assignee_user_id ?? null,
+      p_new_assignee_role: p.new_assignee_role ?? null,
+    }),
+  },
+  // Pin / unpin. Same gate as editNote (author within 24h, or app_manager / executive_director / admin).
+  // Returns { success:true } | { error:'...' }. Replaces the old direct update of resident_note.pinned.
+  pinNote: {
+    rpc: 'note_set_pinned',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+      p_pinned: p.pinned,
     }),
   },
   softDeleteNote: {
@@ -1025,7 +1037,7 @@ const FUNCTION_ROUTES = {
   // Undo a soft-delete. note_restore returns jsonb: { success:true } |
   // { error:'...' } (not_authorized / note_not_found) | { success:true,
   // already_active:true }. RBAC (author OR app_manager/executive_director/
-  // admin/accounting_manager, no time window) is re-checked server-side; the
+  // admin, no time window; accounting_manager removed 2026-12-11) is re-checked server-side; the
   // business { error } is read off r.data.error. Reopens ONLY the follow-ups
   // this delete cancelled (cancelled_reason='note_deleted').
   restoreNote: {

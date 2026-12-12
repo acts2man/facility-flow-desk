@@ -325,6 +325,8 @@ const KNOWN_TABLES = new Set([
   "system_alert",
   "medication",
   "medication_log",
+  // Shared pharmacy list for the MAR tab (migration 20261209044500).
+  "pharmacy",
   "assessment_schedule",
   "placement_decision",
   "pre_assessment",

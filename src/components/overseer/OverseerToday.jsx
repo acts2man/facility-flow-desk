@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-react";
-import WalkthroughForm from "./WalkthroughForm";
+import WalkthroughEntry from "./WalkthroughEntry";
 import PracticeBanner from "./PracticeBanner";
 import TodayRhythmSection from "./TodayRhythmSection";
 import { overseerToday } from "@/lib/overseerPortalApi";
@@ -25,7 +25,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   useEffect(() => { load(); }, [load]);
 
   if (form) {
-    return <WalkthroughForm facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
+    return <WalkthroughEntry facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
   }
   if (!data) return <div className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
 

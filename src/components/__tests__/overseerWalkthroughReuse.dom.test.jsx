@@ -19,6 +19,9 @@ const ANSWER_EXPORTS = [
   "normLabel", "cleanLabel", "isPerPerson", "rowKey", "newRowId", "rowsOf", "visibleRows", "addBlankRow", "changeRow", "answerRow", "commitName",
   "commitAllNames", "removeRow", "answersToArray", "clearSent", "markSaved", "orphanTombstones", "itemBlocker", "rowBlocker",
   "missingRequiredPhoto", "reviewCounts", "itemDone", "sectionProgress", "groupSections",
+  // the photo rule (owner rule 2026-12-11): three settings, and the label/blocker helpers built on them
+  "PHOTO_OPTIONAL", "PHOTO_REQUIRED", "PHOTO_REQUIRED_IF_PROBLEM", "PHOTO_REQUIREMENTS", "PROBLEM_STATUSES",
+  "PHOTO_BLOCKER_MESSAGE", "photoRequired", "photoMissing", "photoButtonLabel",
 ];
 
 describe("importable by name from their own files", () => {

@@ -23,6 +23,7 @@ export const REPORT_TYPES = [
   // Financial
   { id: "pl",                   label: "P&L (Income Summary)",     group: "Financial" },
   // Resident Data
+  { id: "residents_by_llc",     label: "Residents by LLC",         group: "Resident Data" },
   { id: "insurance_policies",   label: "Insurance Policies",       group: "Resident Data" },
   { id: "transportation",       label: "Transportation",           group: "Resident Data" },
   { id: "lic_602_compliance",   label: "602s Compliance",          group: "Resident Data" },

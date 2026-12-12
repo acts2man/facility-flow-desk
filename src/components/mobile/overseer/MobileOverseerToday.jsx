@@ -14,7 +14,7 @@ import { holdingMessage, overseerHomeLinks } from "@/lib/overseerAccess";
 import { PRACTICE_HOME_LABEL, PRACTICE_HOME_PATH } from "@/lib/myHomesNav";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
-import WalkthroughForm from "@/components/overseer/WalkthroughForm";
+import WalkthroughEntry from "@/components/overseer/WalkthroughEntry";
 import TodayRhythmSection from "@/components/overseer/TodayRhythmSection";
 import OverseerLinkCard from "./OverseerLinkCard";
 
@@ -63,7 +63,7 @@ function OpenToday({ access }) {
   if (form) {
     // Same as the desktop Today: the form is left by finishing it (onDone). No extra "back" button, because the
     // walkthrough's answers that have not reached the server are lost when the form closes.
-    return <WalkthroughForm facilityId={form.facilityId} isPractice={false} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
+    return <WalkthroughEntry facilityId={form.facilityId} isPractice={false} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
   }
   if (!data) return <Spinner />;
 

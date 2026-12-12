@@ -56,7 +56,9 @@ import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
+import { uploadTaskAttachment, attachFilesToCreatedTask } from "@/lib/taskAttachmentUpload";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { resolveStorageUrl } from "@/lib/storageUrls";
 import {
   createTaskAlert,
   resolveTaskAlerts,
@@ -106,6 +108,7 @@ import CoveragePanel from "@/components/tasks/CoveragePanel";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
+import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
@@ -136,6 +139,7 @@ import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions"
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
+  TASK_TYPE_MAINTENANCE,
   TASK_TYPE_OPTIONS,
   TASK_TYPE_FILTER_OPTIONS,
   isErrorFound,
@@ -219,11 +223,11 @@ import {
   errorTypeLabel,
   canEditErrorType,
   errorTypeEditPatch,
-  taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
+import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
 import {
   CORRECTION_NEEDED_LABEL,
   ALREADY_DECIDED_MESSAGE,
@@ -772,13 +776,24 @@ export default function Tasks() {
     mutationFn: async (form) => {
       const isApproval = form.task_type === TASK_TYPE_APPROVAL;
       const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+      const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE;
+
+      // A MAINTENANCE task goes to the Maintenance Primary. The database names
+      // that person (maintenance_request_owner); the picker is hidden, and
+      // whatever is left in form.assigned_to is ignored. Asked BEFORE anything is
+      // uploaded or written, so when nobody is found nothing is created.
+      let maintenanceOwnerId = null;
+      if (isMaintenance) {
+        maintenanceOwnerId = await getMaintenanceRequestOwner();
+        if (!maintenanceOwnerId) throw new Error(MAINTENANCE_NO_OWNER_MESSAGE);
+      }
 
       // A DEPARTMENT task resolves to that department's default assignee HERE,
       // at creation — it is a normal assigned task from its first second, and
       // task.department records how it arrived. See src/lib/taskDepartments.js.
       // With no configured (active) default it goes to the platform owner and
       // the event log + toast + System Health all say so; it is never dropped.
-      const departmentKey = !isApproval && !isError ? parseDepartmentValue(form.assigned_to) : null;
+      const departmentKey = !isApproval && !isError && !isMaintenance ? parseDepartmentValue(form.assigned_to) : null;
       const departmentRoute = departmentKey ? departmentPreview(departmentKey) : null;
       if (departmentKey && !departmentRoute?.user) {
         throw new Error(
@@ -787,26 +802,17 @@ export default function Tasks() {
       }
       const assigneeId = isApproval || isError
         ? user?.id || null
-        : departmentKey
+        : isMaintenance
+          ? maintenanceOwnerId
+          : departmentKey
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Any task (not approval requests): photos, video, files / files picked on the form. They
-      // are uploaded BEFORE the insert (there is no task id yet, so they go in
-      // a fresh folder of the same bucket) and land on the row in the same
-      // write, in the same { name, url, uploaded_at, uploaded_by } shape the
-      // card "Attach" button uses. A failed upload stops the save, so a report
-      // is never filed silently missing a file its author attached.
+      // Files picked on the form (photos, video, files). They are uploaded AFTER the task is created, into the task's own folder
+      // (task-attachments/{task id}/...): the storage rule only lets a login write or read under a task she can see, and there is no
+      // staging folder. Today only an Error Found report keeps them on the row (unchanged from before this change). See the block
+      // right after the insert for what happens when an upload fails.
       const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
-      const attachments = [];
-      if (attachmentFiles.length > 0) {
-        const folder = crypto.randomUUID();
-        for (const file of attachmentFiles) {
-          const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: folder });
-          if (!res.success) throw new Error(`Upload failed for ${file.name}: ${res.error || "unknown error"}`);
-          attachments.push(taskAttachmentEntry(res, { uploadedBy: user?.email, nowIso: new Date().toISOString() }));
-        }
-      }
 
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
@@ -855,10 +861,24 @@ export default function Tasks() {
                 // Optional category. The review outcome is never set at
                 // creation — NULL reads as "needs review".
                 ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
-                ...(attachments.length > 0 ? { attachments } : {}),
               }
-            : { task_type: TASK_TYPE_TASK }),
+            : { task_type: isMaintenance ? TASK_TYPE_MAINTENANCE : TASK_TYPE_TASK }),
       });
+
+      // The task exists now, so its files can go into its own folder. A failure here must NOT read as "the report was not filed" (a retry
+      // would file it twice): the report stays, the files that did upload are saved on it, and the failed ones are named to the person.
+      let attachmentFailures = [];
+      if (isError && attachmentFiles.length > 0) {
+        const saved = await attachFilesToCreatedTask({
+          task: created,
+          files: attachmentFiles,
+          uploadedBy: user?.email,
+          nowIso: new Date().toISOString(),
+          update: (id, patch) => base44.entities.Task.update(id, patch),
+        });
+        attachmentFailures = saved.failed;
+        if (saved.attachments.length > 0) created.attachments = saved.attachments;
+      }
 
       if (isError) {
         // Who to alert — every holder of the Operations role token, resolved
@@ -912,7 +932,7 @@ export default function Tasks() {
             detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
           });
         }
-        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason };
+        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason, attachmentFailures };
       }
 
       if (isApproval) {
@@ -969,9 +989,11 @@ export default function Tasks() {
         actorId: user?.id,
         // The routing is part of the record: WHICH department, and WHO it
         // resolved to at the time — the seat may change hands later.
-        detail: departmentKey
-          ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
-          : null,
+        detail: isMaintenance
+          ? `maintenance request → ${nameFor(assigneeId)} (Maintenance Primary)`
+          : departmentKey
+            ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
+            : null,
       });
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
@@ -992,6 +1014,7 @@ export default function Tasks() {
       return {
         created,
         isApproval,
+        isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
         assigneeName: nameFor(assigneeId),
@@ -1019,6 +1042,18 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
+        if (res.attachmentFailures?.length) {
+          toast({
+            title: "Report filed, but not every file was attached",
+            description: `Could not attach: ${res.attachmentFailures.map((f) => f.name).join(", ")}. Open the report and use Attach to add ${res.attachmentFailures.length === 1 ? "it" : "them"} again.`,
+            variant: "destructive",
+          });
+        }
+      } else if (res?.isMaintenance) {
+        toast({
+          title: "Maintenance task created",
+          description: `Assigned to ${res.assigneeName}, the Maintenance Primary.`,
+        });
       } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
@@ -1627,10 +1662,13 @@ export default function Tasks() {
       if (!mayCloseErrors) throw new Error("Only Operations can confirm a possible correction.");
       // Copy ticked files to a NEW folder under neutral names BEFORE the call;
       // only the copies are passed (never the report's own URLs, never uploaded_by).
+      // The copies stay where the live RPC error_correction_attachments() requires them: care-home-files/<uuid>/<n>-attachment-<n>.<ext>
+      // (it rejects any other URL). Operations does this, never an overseer, so the overseer storage lock does not apply.
       const copies = await copyAttachmentsForCorrection({
         selected,
         fetchBlob: async (url) => {
-          const r = await fetch(url);
+          // An old attachment is a public link (returned unchanged); a new one lives in a private bucket and must be signed first.
+          const r = await fetch(await resolveStorageUrl(url));
           if (!r.ok) throw new Error("An attachment could not be read.");
           return r.blob();
         },
@@ -2100,9 +2138,7 @@ export default function Tasks() {
     mutationFn: async ({ task, file }) => {
       const problem = taskAttachmentProblem(file);
       if (problem) throw new Error(problem);
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
-        primary_entity_id: task.id,
-      });
+      const res = await uploadTaskAttachment(file, { folder: task.id });
       if (!res.success) throw new Error(res.error || "Upload failed");
       const next = [
         ...(Array.isArray(task.attachments) ? task.attachments : []),
@@ -3981,15 +4017,13 @@ function AttachmentsRow({ task }) {
   return (
     <div className="flex flex-wrap gap-2 mt-2">
       {files.map((f, i) => (
-        <a
+        <TaskAttachmentLink
           key={i}
-          href={f.url}
-          target="_blank"
-          rel="noreferrer"
+          file={f}
           className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
         >
           <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-        </a>
+        </TaskAttachmentLink>
       ))}
     </div>
   );
@@ -4093,7 +4127,9 @@ function LegalQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4125,7 +4161,9 @@ function PermitQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -4149,7 +4187,7 @@ function LicensingQueueCard({ task, focused, onOpen }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
-              <Badge variant="secondary">Licensing · shared</Badge>
+              <Badge variant="secondary">{task.assigned_to ? "Licensing · assigned" : "Licensing · shared"}</Badge>
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -4157,7 +4195,9 @@ function LicensingQueueCard({ task, focused, onOpen }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Next review {task.due_date || "—"} · any one update moves it for everyone
+              {task.assigned_to
+                ? `Due ${task.due_date || "—"} · worked from the Licensing page`
+                : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
@@ -5594,8 +5634,13 @@ const EMPTY_TASK_FORM = {
 // Sentinel for the Reviewer select's "No reviewer" choice (stored as "").
 const NO_REVIEWER = "__no_reviewer__";
 
-const taskFormValid = (form) => {
+//   • maintenance_request → nothing more: no assignee is asked for, because the
+//                         database names the Maintenance Primary at save time
+//                         (maintenance_request_owner). Only the CREATE dialog can
+//                         hold this type; an existing one is edited as a task.
+export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
+  if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!form.assigned_to;
@@ -5720,7 +5765,7 @@ function StaffCombobox({ users, value, onChange, nameFor = displayName, disabled
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
 // request (or stop being one) after it was created, because its routing and
 // alerts have already gone out to a different audience.
-function TaskFormFields({
+export function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
   routingWarning = null,
@@ -5741,6 +5786,9 @@ function TaskFormFields({
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
   const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+  // Create only: the edit dialog locks the type and always seeds an existing
+  // maintenance task as an ordinary task, so its assignee select stays.
+  const isMaintenance = form.task_type === TASK_TYPE_MAINTENANCE && !lockTaskType;
   const chosenDepartment = allowDepartments ? parseDepartmentValue(form.assigned_to) : null;
   const departmentRoute = chosenDepartment && departmentPreview ? departmentPreview(chosenDepartment) : null;
   // Two categories (policy exception, other) routinely have no dollar figure, so
@@ -5814,11 +5862,15 @@ function TaskFormFields({
         {isError && routingWarning && (
           <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
         )}
+        {isMaintenance && (
+          <p className="text-xs text-muted-foreground mt-1">Goes to the Maintenance Primary</p>
+        )}
       </div>
 
       {/* Assign to (required) — hidden for an approval request or an error
-          report, neither of which is handed to one person. */}
-      {!isApproval && !isError && (
+          report, neither of which is handed to one person, and for a
+          Maintenance task, which always goes to the Maintenance Primary. */}
+      {!isApproval && !isError && !isMaintenance && (
         <div>
           <Label>Assign to <span className="text-red-500">*</span></Label>
           <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)} disabled={assigneeLocked}>
@@ -7302,15 +7354,13 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
           {files.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-1.5">
               {files.map((f, i) => (
-                <a
+                <TaskAttachmentLink
                   key={i}
-                  href={f.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  file={f}
                   className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
                 >
                   <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-                </a>
+                </TaskAttachmentLink>
               ))}
             </div>
           )}
@@ -7361,7 +7411,7 @@ function TaskComposer({
     if (!file) return;
     setUploading(true);
     try {
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: taskId });
+      const res = await uploadTaskAttachment(file, { folder: taskId });
       if (!res.success) throw new Error(res.error || "Upload failed");
       setAttachments((prev) => [
         ...prev,

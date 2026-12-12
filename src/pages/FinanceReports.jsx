@@ -46,6 +46,7 @@ import LIC602Report from "@/components/finance/LIC602Report.jsx";
 import LIC603Report from "@/components/finance/LIC603Report.jsx";
 import LIC625Report from "@/components/finance/LIC625Report.jsx";
 import ResidentsByBillingContact from "@/components/finance/ResidentsByBillingContact";
+import ResidentsByLlcReport from "@/components/finance/ResidentsByLlcReport.jsx";
 import CollectionsReviewReport from "@/components/finance/CollectionsReviewReport";
 import ReportSmartFilter from "@/components/finance/ReportSmartFilter";
 import ReportDateFilter, { getReportDateMode } from "@/components/finance/ReportDateFilter";
@@ -752,19 +753,20 @@ function FinanceReportsInner() {
   const isRevenueAtRisk      = reportType === "revenue_at_risk";
   const isARReport           = ["ar_aging","ar_detail"].includes(reportType);
   const isBadDebtReport      = reportType === "bad_debt";
+  const isResidentsByLlc     = reportType === "residents_by_llc";
   const isInsuranceReport    = reportType === "insurance_policies";
   const isTransportationReport = reportType === "transportation";
   const isLIC602Report       = reportType === "lic_602_compliance";
   const isLIC603Report       = reportType === "lic_603_compliance";
   const isLIC625Report       = reportType === "lic_625_compliance";
   // Reports whose component narrows its rows by the typed `search` text.
-  const isResidentSearchReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isLIC602Report || isLIC603Report || isLIC625Report;
-  const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport;
+  const isResidentSearchReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isLIC602Report || isLIC603Report || isLIC625Report;
+  const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport || isResidentsByLlc;
   // LIC compliance reports take the Status filter.
   const isLICComplianceReport = isLIC602Report || isLIC603Report || isLIC625Report;
   // Reports that render one row per resident and accept an external home filter.
   // (Residents by Billing Contact is excluded — it ships its own Facility select.)
-  const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isLICComplianceReport;
+  const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isLICComplianceReport;
   // Reports rendered as a plain invoice table (mirrors the render gate below) —
   // where "Open only" applies. Excludes bad debt (already write-offs, not opens).
   const isInvoiceTableReport = !!reportType && !isPLReport && !isPaymentSummary && !isResidentsByPayerType
@@ -1138,6 +1140,19 @@ function FinanceReportsInner() {
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <ResidentsByBillingContact scopeLLCIds={scopeLLCIds} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Resident Data — Residents by LLC */}
+      {isResidentsByLlc && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Residents by LLC</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">Every resident grouped under the LLC that owns them, with a count per LLC and a grand total</p>
+          </CardHeader>
+          <CardContent className="p-0 pb-2">
+            <ResidentsByLlcReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}

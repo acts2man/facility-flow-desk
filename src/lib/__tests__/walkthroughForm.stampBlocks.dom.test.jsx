@@ -282,11 +282,11 @@ describe("#1421's over-time reason survives in the guided form", () => {
     await act(async () => { radio.click(); });
     const ta = host.querySelector("#over-reason-text");
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), "value").set;
-    await act(async () => { setter.call(ta, "x".repeat(20)); ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { setter.call(ta, "abcd".repeat(5)); ta.dispatchEvent(new Event("input", { bubbles: true })); });
     expect(button("Record departure").disabled).toBe(false);
     await click("Record departure");
     expect(api.order).toEqual(["reason", "stamp"]);
-    expect(api.setReason).toHaveBeenCalledWith("wt-1", "staff_shortage", "x".repeat(20));
+    expect(api.setReason).toHaveBeenCalledWith("wt-1", "staff_shortage", "abcd".repeat(5));
   });
 });
 
