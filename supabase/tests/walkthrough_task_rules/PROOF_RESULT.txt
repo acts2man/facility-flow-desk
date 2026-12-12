@@ -37,7 +37,7 @@ ADDED after the independent review (2026-12-12): resolve_alert_tasks() hole.
 
 ----------------------------------------------------------------------
 RE-STAMP NOTE (2026-12-12): the live rolled-back batches above were run when this
-migration carried the stamp 20261212167000. After #1477, #1489 and #1492 merged and
+migration carried an earlier, lower stamp. After #1477, #1489 and #1492 merged and
 the live ledger max read 20261212190500, the migration and rollback were re-stamped to
 20261212190600 (file names and every reference). The SQL text is otherwise unchanged.
 After the rebase and re-stamp these were re-run: the three migration lints, the #1450
