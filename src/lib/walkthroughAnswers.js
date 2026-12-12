@@ -180,12 +180,47 @@ export function orphanTombstones(snapshot, currentMap) {
   return out;
 }
 
+// ── The photo rule (owner rule, 2026-12-11) ───────────────────────────────────────────────────────────────────────────
+// Three settings on the item, the SQL twin of public.walkthrough_item.photo_requirement and of the one condition in
+// walkthrough_submit:
+//   "optional"             a photo is never needed.
+//   "required"             a photo is needed on every answer EXCEPT N/A (owner decision 2026-12-11: N/A with no photo is
+//                          allowed, exactly as the server has always allowed it at Submit). An item that has not been
+//                          answered yet still owes its photo, as it always has.
+//   "required_if_problem"  a photo is needed only while the answer is Needs attention or Not met. Met and N/A are
+//                          exempt, so changing a problem answer to Met lifts the requirement - photos already taken are
+//                          kept, because nothing here removes a path from photo_paths.
+export const PHOTO_OPTIONAL = "optional";
+export const PHOTO_REQUIRED = "required";
+export const PHOTO_REQUIRED_IF_PROBLEM = "required_if_problem";
+export const PHOTO_REQUIREMENTS = [PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM];
+/** The two answers that count as a problem. Same pair as walkthrough_submit and the force_urgent trigger. */
+export const PROBLEM_STATUSES = ["needs_attention", "not_met"];
+/** The stored value of the N/A answer. The server skips every photo check for it. */
+export const NOT_APPLICABLE = "na";
+// Says what to DO, not only what is wrong: a photo that failed to upload or could not be shrunk leaves this item with no photo, and
+// this is the line that shows beside Submit while it does (PhotoCapture shows the reason next to the photo itself).
+export const PHOTO_BLOCKER_MESSAGE = "This item needs a photo before you can move on. Tap Take photo on it; if the last photo showed an error, tap \"Take or choose another photo\".";
+
+/** Does this item need a photo for the answer it carries right now? */
+export function photoRequired(item, answer) {
+  const req = item?.photo_requirement;
+  if (req === PHOTO_REQUIRED) return answer?.status !== NOT_APPLICABLE;
+  if (req === PHOTO_REQUIRED_IF_PROBLEM) return PROBLEM_STATUSES.includes(answer?.status);
+  return false;
+}
+/** The same, and no photo has been taken: this is what blocks. */
+export function photoMissing(item, answer) {
+  return photoRequired(item, answer) && !(answer?.photo_paths && answer.photo_paths.length);
+}
+/** The label on the camera button: "(required)" only while a photo is actually needed for the current answer. */
+export const photoButtonLabel = (item, answer) =>
+  photoRequired(item, answer) ? "Take photo (required)" : "Take photo (optional)";
+
 /** What stops someone moving on from this item, or null. */
 export function itemBlocker(item, answer) {
   if (!answer || !answer.status) return null;
-  if (item.photo_requirement === "required" && !(answer.photo_paths && answer.photo_paths.length)) {
-    return "This item needs a photo before you can move on.";
-  }
+  if (photoMissing(item, answer)) return PHOTO_BLOCKER_MESSAGE;
   if (showsRouteChoice(item, answer) && !pickedRoute(answer)) return ROUTE_MISSING_MESSAGE;
   return null;
 }
@@ -212,9 +247,12 @@ export function firstBlocker(items, map) {
   }
   return null;
 }
-/** Required-photo items that are not answered at all also block, since a photo is mandatory. */
+/**
+ * Items that still owe a photo, the unanswered ones included. A "required" item owes one even with no answer yet (that is
+ * how it has always behaved); a "required_if_problem" item owes one only once the answer is a problem.
+ */
 export function missingRequiredPhoto(items, map) {
-  return (items || []).filter((it) => it.photo_requirement === "required" && !((map || {})[it.id]?.photo_paths || []).length);
+  return (items || []).filter((it) => photoMissing(it, (map || {})[it.id]));
 }
 
 /** Counts per answer. A person row counts as one answer each; a person item with nobody listed counts as one unanswered item. */

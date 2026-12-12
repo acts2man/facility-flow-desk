@@ -24,11 +24,13 @@ const LARGE_ICON_BUTTON = "inline-flex min-h-11 min-w-11 items-center justify-ce
 export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false, note = NO_RESIDENT_PHOTO_NOTE, size = "default" }) {
   const large = size === "large";
   const inputRef = useRef(null);
+  const anotherRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [thumbs, setThumbs] = useState({});
   const replaceIndex = useRef(null);
-  // { file, replaceAt, autoRetried } for the one photo whose upload failed, or null.
+  // { file, replaceAt, autoRetried, error, needsNew } for the one photo whose upload failed, or null.
+  // needsNew = the photo itself is the problem (could not be read, or too big even after shrinking): Retry would only fail the same way.
   const [failed, setFailed] = useState(null);
   const failedRef = useRef(null);
   useEffect(() => { failedRef.current = failed; }, [failed]);
@@ -51,7 +53,7 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
     try { r = await uploadWalkthroughPhoto(walkthroughId, file); } catch (err) { r = { ok: false, error: err?.message }; }
     setBusy(false);
     if (!r?.ok) {
-      setFailed({ file, replaceAt, autoRetried, error: r?.error || "" });
+      setFailed({ file, replaceAt, autoRetried, error: r?.error || "", needsNew: !!r?.needsNewPhoto });
       return;
     }
     setFailed(null);
@@ -76,7 +78,7 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
   useEffect(() => {
     function onOnline() {
       const f = failedRef.current;
-      if (!f || f.autoRetried) return;
+      if (!f || f.autoRetried || f.needsNew) return; // a photo that could not be shrunk fails the same way again; only a new one helps
       upload(f.file, f.replaceAt, true);
     }
     window.addEventListener("online", onOnline);
@@ -84,6 +86,9 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
   }, [walkthroughId, paths.join("|"), multiple]);
 
   function pick(idx = null) { replaceIndex.current = idx; inputRef.current?.click(); }
+  // "Take or choose another photo": the SAME slot (replaceAt) but a different file. This input has no `capture`, so the phone offers
+  // its camera AND the photo library; the main input forces the camera.
+  function pickAnother() { replaceIndex.current = failed ? failed.replaceAt : null; anotherRef.current?.click(); }
 
   return (
     <div className="space-y-1">
@@ -120,7 +125,24 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
         )}
         <input ref={inputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} />
       </div>
-      {failed && (
+      {failed && failed.needsNew && (
+        <div data-testid="photo-needs-another" className="rounded border border-red-300 bg-red-50 p-2 space-y-2">
+          <p role="alert" className="text-sm text-red-700 flex items-start gap-1">
+            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" /> <span>{failed.error}</span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" className="min-h-[44px]" disabled={busy} onClick={pickAnother}>
+              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Camera className="h-4 w-4 mr-1" />}
+              {busy ? "Uploading..." : "Take or choose another photo"}
+            </Button>
+            <Button type="button" variant="outline" className="min-h-[44px]" disabled={busy} onClick={removeFailed}>
+              <X className="h-4 w-4 mr-1" /> Remove
+            </Button>
+          </div>
+          <input ref={anotherRef} type="file" accept="image/*" className="hidden" onChange={onFile} data-testid="photo-another-input" />
+        </div>
+      )}
+      {failed && !failed.needsNew && (
         <div data-testid="photo-upload-failed" className="rounded border border-red-300 bg-red-50 p-2 space-y-2">
           <p role="alert" className="text-sm text-red-700 flex items-center gap-1">
             <AlertTriangle className="h-4 w-4" /> Upload failed. The photo is kept on this screen until you retry or remove it.

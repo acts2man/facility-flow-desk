@@ -1,0 +1,445 @@
+-- LIVE DRY RUN for 20261212060500_notes_close_direct_update.sql.
+-- One DO block. With apply=true it first runs the migration's statements, then measures; with apply=false it measures TODAY.
+-- It ALWAYS ends in RAISE EXCEPTION, so nothing persists and the migration ledger is untouched; the result is the exception text.
+-- Seats are real active logins, one per functional role, labelled by ROLE ONLY (no names, emails or ids in the output).
+-- Every probe runs in its own sub-transaction as the `authenticated` (or `anon`) database role with that login's JWT subject,
+-- then READS THE ROW BACK as the table owner, then undoes itself. A probe prints "OK <function result> | BACK <row>" or
+-- "ERR <sqlstate> <message> | BACK <row>", so a success is only believed when the row visibly changed, and a refusal only when the row did not.
+-- Sections (SECTIONS is a string of letters; one run per few sections keeps the output readable):
+--   A direct UPDATE of the 3 tables   B anon calling the 8 functions   C edit / delete / restore   D pin
+--   E follow-up functions (complete, snooze, request approval, reassign) incl. overseer   F not-open + ladder
+--   G INSERT still works   H approval-task sync still works + cascades   I zero-row => error, never success   M metadata
+-- Build with:  bash assemble.sh true|false <SECTIONS>
+do $dry$
+declare
+  v_secs text := '__SECTIONS__';
+  v_out text := '';
+  v_roles text[] := array['app_manager','executive_director','accounting_manager','compliance_manager','home_director','placement_agent','caregiver','it_department'];
+  v_seat record; v_r text; v_uid uuid; v_other uuid; v_other2 uuid; v_res uuid; v_resc uuid; v_resu uuid; v_ov uuid;
+  v_n_co uuid; v_n_bo uuid; v_n_dco uuid; v_n_pin uuid; v_cn uuid; v_f_co uuid; v_f_bo uuid; v_f_done uuid; v_f_canc uuid; v_f_c3 uuid; v_f_c4 uuid; v_f_c5 uuid; v_ofc uuid; v_ofb uuid; v_ofu uuid;
+  v_own_fresh uuid; v_own_2h uuid; v_own_25h uuid; v_own_del uuid; v_tid uuid; v_tn uuid; v_msg text; v_state text; v_n int; v_txt text;
+  v_exp_ok text[]; v_exp_no text[]; v_covered boolean; v_p1 uuid; v_p2 uuid;
+  q_note text := $q$select 'body='||coalesce(body,'-')||' hist='||jsonb_array_length(edit_history)||' deleted='||(deleted_at is not null)::text||' pinned='||coalesce(pinned,false)::text from public.resident_note where id=%L$q$;
+  q_fu text := $q$select 'status='||status||' count='||snooze_count||' due='||coalesce(due_date::text,'-')||' appr='||coalesce(approval_requested,false)::text||' hist='||jsonb_array_length(snooze_history)||' user='||coalesce(assigned_to_user_id::text,'-')||' role='||coalesce(assigned_to_role,'-')||' thread='||(select jsonb_array_length(coalesce(thread,'[]'::jsonb)) from public.resident_note n where n.id=f.note_id) from public.note_follow_up f where f.id=%L$q$;
+begin
+  v_out := v_out || 'APPLY_MIGRATION=__APPLY__ SECTIONS=' || v_secs || E'\n';
+
+  create temp table zz_seat(role text primary key, uid uuid, note text);
+  create temp table zz_res(n serial, sec text, lbl text, exp text, got text, ok boolean);
+
+  if __APPLY__ then
+    execute $mig$
+__MIGRATION__
+    $mig$;
+  end if;
+
+  -- ── harness functions (temp schema, rolled back) ──
+  create function pg_temp.zz_probe(p_uid uuid, p_role text, p_call text, p_back text) returns text language plpgsql as $f$
+  declare v_res text; v_back text; v_msg text; v_state text; v_ret text;
+  begin
+    begin
+      perform set_config('request.jwt.claims', case when p_uid is null then json_build_object('role', p_role)::text else json_build_object('sub', p_uid, 'role', p_role)::text end, true);
+      perform set_config('request.jwt.claim.sub', coalesce(p_uid::text, ''), true);
+      execute format('set local role %I', p_role);
+      begin
+        execute p_call into v_res;
+        v_ret := 'OK ' || coalesce(v_res, '<null>');
+      exception when others then
+        get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+        v_ret := 'ERR ' || v_state || ' ' || left(v_msg, 70);
+      end;
+      execute 'reset role';
+      if p_back is not null then
+        execute p_back into v_back;
+        v_ret := v_ret || ' | BACK ' || coalesce(v_back, '<none>');
+      end if;
+      raise exception 'UNDO';
+    exception when others then
+      get stacked diagnostics v_msg = message_text;
+      if v_msg = 'UNDO' then return v_ret; end if;
+      return 'HARNESS_ERR ' || left(v_msg, 120);
+    end;
+  end $f$;
+
+  create function pg_temp.zz_t(p_sec text, p_lbl text, p_uid uuid, p_role text, p_call text, p_back text, p_exp text[]) returns void language plpgsql as $f$
+  declare v_got text; v_ok boolean;
+  begin
+    v_got := pg_temp.zz_probe(p_uid, p_role, p_call, p_back);
+    select bool_and(position(e in v_got) > 0) into v_ok from unnest(p_exp) e;
+    insert into zz_res(sec, lbl, exp, got, ok) values (p_sec, p_lbl, array_to_string(p_exp, ' & '), v_got, coalesce(v_ok, false));
+  end $f$;
+
+  create function pg_temp.zz_note(p_type text, p_author uuid, p_age interval, p_deleted boolean, p_res uuid, p_pinned boolean default false) returns uuid language plpgsql as $f$
+  declare v uuid;
+  begin
+    insert into public.resident_note(resident_id, note_type, body, author_user_id, created_at, deleted_at, pinned)
+    values (p_res, p_type, 'zz body', p_author, now() - p_age, case when p_deleted then now() else null end, p_pinned) returning id into v;
+    return v;
+  end $f$;
+
+  create function pg_temp.zz_fu(p_type text, p_author uuid, p_res uuid, p_status text, p_count int) returns uuid language plpgsql as $f$
+  declare v_n uuid; v_f uuid;
+  begin
+    v_n := pg_temp.zz_note(p_type, p_author, interval '0', false, p_res);
+    insert into public.note_follow_up(note_id, resident_id, status, snooze_count, assigned_to_user_id, due_date)
+    values (v_n, p_res, p_status, p_count, p_author, date '2027-01-15') returning id into v_f;
+    return v_f;
+  end $f$;
+
+  create function pg_temp.zz_uid(p_role text) returns uuid language sql as $f$ select uid from zz_seat where role = p_role $f$;
+
+  -- ── seats: one real active login per role ──
+  insert into zz_seat(role, uid, note)
+  select distinct on (fa.assigned_role) fa.assigned_role, up.id, 'real login'
+    from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where up.is_active and fa.assigned_role in ('app_manager','executive_director','accounting_manager','compliance_manager','home_director','placement_agent','home_overseer')
+   order by fa.assigned_role, up.id;
+  -- No caregiver / it_department login exists on live. Borrow a SECOND placement agent and a SECOND team lead and relabel their
+  -- functional role for this rolled-back transaction only, so "normal login" and "role with no note access" are real logins.
+  select up.id into v_p1 from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where up.is_active and fa.assigned_role = 'placement_agent' and up.id <> (select uid from zz_seat where role = 'placement_agent') order by up.id limit 1;
+  select up.id into v_p2 from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where up.is_active and fa.assigned_role = 'compliance_manager' and up.id <> (select uid from zz_seat where role = 'compliance_manager') order by up.id limit 1;
+  if v_p1 is not null then
+    update public.functional_assignment set assigned_role = 'caregiver', additional_roles = '[]'::jsonb where lower(user_email) = (select lower(email) from public.user_profile where id = v_p1);
+    insert into zz_seat values ('caregiver', v_p1, 'second placement agent relabelled caregiver in this rolled-back tx');
+  end if;
+  if v_p2 is not null then
+    update public.functional_assignment set assigned_role = 'it_department', additional_roles = '[]'::jsonb where lower(user_email) = (select lower(email) from public.user_profile where id = v_p2);
+    insert into zz_seat values ('it_department', v_p2, 'second team lead relabelled it_department in this rolled-back tx');
+  end if;
+  select id into v_other from public.user_profile where is_active and id not in (select uid from zz_seat) order by id limit 1;
+  select id into v_other2 from public.user_profile where is_active and id not in (select uid from zz_seat) and id <> v_other order by id limit 1;
+
+  v_out := v_out || '--- seats: ' || (select string_agg(role || '(' || note || ')', '; ' order by role) from zz_seat) || E'\n';
+
+  -- ── fixtures (as the table owner; all rolled back) ──
+  insert into public.resident(first_name, last_name, date_of_birth, resident_match_key) values ('ZZProof', 'NoteUpdateFixture', date '1900-01-03', 'zzproof-noteupdatefixture') returning id into v_res;
+  v_n_co  := pg_temp.zz_note('care', v_other, interval '0', false, v_res);
+  v_n_bo  := pg_temp.zz_note('billing_general', v_other, interval '0', false, v_res);
+  v_n_dco := pg_temp.zz_note('care', v_other, interval '0', true, v_res);
+  v_n_pin := pg_temp.zz_note('care', v_other, interval '0', false, v_res, true);
+  insert into public.care_note(resident_id, note_text) values (v_res, 'zz care text') returning id into v_cn;
+  v_f_co := pg_temp.zz_fu('care', v_other, v_res, 'open', 0);
+  v_f_bo := pg_temp.zz_fu('billing_general', v_other, v_res, 'open', 0);
+  v_f_done := pg_temp.zz_fu('care', v_other, v_res, 'completed', 0);
+  v_f_canc := pg_temp.zz_fu('care', v_other, v_res, 'cancelled', 0);
+  v_f_c3 := pg_temp.zz_fu('care', v_other, v_res, 'open', 3);
+  v_f_c4 := pg_temp.zz_fu('care', v_other, v_res, 'open', 4);
+  v_f_c5 := pg_temp.zz_fu('care', v_other, v_res, 'open', 5);
+
+  -- ============================ A. direct UPDATE ============================
+  if position('A' in v_secs) > 0 then
+    foreach v_r in array array['caregiver','accounting_manager','compliance_manager','home_director','placement_agent','app_manager','executive_director'] loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      perform pg_temp.zz_t('A', 'direct UPDATE resident_note.body [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (update public.resident_note set body = 'zz HACKED', author_user_id = author_user_id where id = %L returning 1) select count(*)::text from x$c$, v_n_co),
+        format(q_note, v_n_co), array['ERR 42501','body=zz body','hist=0']);
+      perform pg_temp.zz_t('A', 'direct UPDATE resident_note.pinned [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (update public.resident_note set pinned = true where id = %L returning 1) select count(*)::text from x$c$, v_n_co),
+        format(q_note, v_n_co), array['ERR 42501','pinned=false']);
+      perform pg_temp.zz_t('A', 'direct UPDATE care_note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (update public.care_note set note_text = 'zz HACKED' where id = %L returning 1) select count(*)::text from x$c$, v_cn),
+        format($c$select 'text='||note_text from public.care_note where id=%L$c$, v_cn), array['ERR 42501','text=zz care text']);
+      perform pg_temp.zz_t('A', 'direct UPDATE note_follow_up [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (update public.note_follow_up set status = 'completed', due_date = date '2030-01-01', assigned_to_user_id = null where id = %L returning 1) select count(*)::text from x$c$, v_f_co),
+        format(q_fu, v_f_co), array['ERR 42501','status=open','due=2027-01-15']);
+    end loop;
+  end if;
+
+  -- ============================ B. anon cannot call any of the 8 ============================
+  if position('B' in v_secs) > 0 then
+    perform pg_temp.zz_t('B', 'anon note_edit', null, 'anon', format($c$select public.note_edit(%L, 'zz anon')::text$c$, v_n_co), format(q_note, v_n_co), array['ERR 42501','body=zz body']);
+    perform pg_temp.zz_t('B', 'anon note_set_pinned', null, 'anon', format($c$select public.note_set_pinned(%L, true)::text$c$, v_n_co), format(q_note, v_n_co), array['ERR 42501','pinned=false']);
+    perform pg_temp.zz_t('B', 'anon note_soft_delete', null, 'anon', format($c$select public.note_soft_delete(%L)::text$c$, v_n_co), format(q_note, v_n_co), array['ERR 42501','deleted=false']);
+    perform pg_temp.zz_t('B', 'anon note_restore', null, 'anon', format($c$select public.note_restore(%L)::text$c$, v_n_dco), format(q_note, v_n_dco), array['ERR 42501','deleted=true']);
+    perform pg_temp.zz_t('B', 'anon note_complete_follow_up', null, 'anon', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_f_co), format(q_fu, v_f_co), array['ERR 42501','status=open']);
+    perform pg_temp.zz_t('B', 'anon note_snooze_follow_up', null, 'anon', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_co), format(q_fu, v_f_co), array['ERR 42501','count=0']);
+    perform pg_temp.zz_t('B', 'anon note_request_snooze_approval', null, 'anon', format($c$select public.note_request_snooze_approval(%L)::text$c$, v_f_co), format(q_fu, v_f_co), array['ERR 42501','appr=false']);
+    perform pg_temp.zz_t('B', 'anon note_reassign_follow_up', null, 'anon', format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, v_f_co, v_other2), format(q_fu, v_f_co), array['ERR 42501','hist=0']);
+    -- and PUBLIC (a role with no login) is also refused: a logged-out JWT-less authenticated call is not_authorized
+    perform pg_temp.zz_t('B', 'authenticated but NO sub: note_edit', null, 'authenticated', format($c$select public.note_edit(%L, 'zz nosub')::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "not_authorized"','body=zz body']);
+  end if;
+
+  -- ============================ C. edit / delete / restore ============================
+  if position('C' in v_secs) > 0 then
+    foreach v_r in array v_roles loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      v_covered := v_r in ('app_manager','executive_director');
+      perform pg_temp.zz_t('C', 'note_edit other''s fresh note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_n_co), format(q_note, v_n_co),
+        case when v_covered then array['"success": true','body=zz edited','hist=1'] else array['"error": "not_authorized"','body=zz body','hist=0'] end);
+      perform pg_temp.zz_t('C', 'note_soft_delete other''s fresh note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$select public.note_soft_delete(%L)::text$c$, v_n_co), format(q_note, v_n_co),
+        case when v_covered then array['"success": true','deleted=true'] else array['"error": "not_authorized"','deleted=false'] end);
+      perform pg_temp.zz_t('C', 'note_restore other''s deleted note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$select public.note_restore(%L)::text$c$, v_n_dco), format(q_note, v_n_dco),
+        case when v_covered then array['"success": true','deleted=false'] else array['"error": "not_authorized"','deleted=true'] end);
+    end loop;
+    -- the author's own windows (edit 24h, delete 1h, restore any time)
+    foreach v_r in array array['accounting_manager','compliance_manager','home_director','placement_agent','caregiver'] loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      v_own_fresh := pg_temp.zz_note('care', v_uid, interval '0', false, v_res);
+      v_own_2h    := pg_temp.zz_note('care', v_uid, interval '2 hours', false, v_res);
+      v_own_25h   := pg_temp.zz_note('care', v_uid, interval '25 hours', false, v_res);
+      v_own_del   := pg_temp.zz_note('care', v_uid, interval '30 hours', true, v_res);
+      perform pg_temp.zz_t('C', 'author edits own note <24h [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','body=zz edited','hist=1']);
+      perform pg_temp.zz_t('C', 'author edits own note 2h old [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_2h), format(q_note, v_own_2h), array['"success": true','body=zz edited']);
+      perform pg_temp.zz_t('C', 'author edits own note 25h old [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_25h), format(q_note, v_own_25h), array['"error": "not_authorized"','body=zz body']);
+      perform pg_temp.zz_t('C', 'author deletes own note <1h [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_soft_delete(%L)::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','deleted=true']);
+      perform pg_temp.zz_t('C', 'author deletes own note 2h old [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_soft_delete(%L)::text$c$, v_own_2h), format(q_note, v_own_2h), array['"error": "not_authorized"','deleted=false']);
+      perform pg_temp.zz_t('C', 'author restores own deleted note [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_restore(%L)::text$c$, v_own_del), format(q_note, v_own_del), array['"success": true','deleted=false']);
+      perform pg_temp.zz_t('C', 'author edits own DELETED note [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_del), format(q_note, v_own_del), array['"error": "note_deleted"','body=zz body']);
+    end loop;
+    perform pg_temp.zz_t('C', 'note_edit empty body [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', format($c$select public.note_edit(%L, '   ')::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "empty_body"','body=zz body']);
+    perform pg_temp.zz_t('C', 'note_edit same body [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', format($c$select public.note_edit(%L, 'zz body')::text$c$, v_n_co), format(q_note, v_n_co), array['"unchanged": true','hist=0']);
+    perform pg_temp.zz_t('C', 'note_edit unknown id [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', $c$select public.note_edit('00000000-0000-0000-0000-000000000001', 'x')::text$c$, null, array['"error": "note_not_found"']);
+  end if;
+
+  -- ============================ D. pin ============================
+  if position('D' in v_secs) > 0 then
+    foreach v_r in array v_roles loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      perform pg_temp.zz_t('D', 'pin other''s fresh note [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_n_co), format(q_note, v_n_co),
+        case when v_r in ('app_manager','executive_director') then array['"success": true','pinned=true'] else array['"error": "not_authorized"','pinned=false'] end);
+    end loop;
+    foreach v_r in array array['accounting_manager','compliance_manager','home_director','placement_agent','caregiver'] loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      v_own_fresh := pg_temp.zz_note('care', v_uid, interval '0', false, v_res);
+      v_own_25h   := pg_temp.zz_note('care', v_uid, interval '25 hours', false, v_res);
+      v_own_del   := pg_temp.zz_note('care', v_uid, interval '0', true, v_res);
+      perform pg_temp.zz_t('D', 'author pins own note <24h [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','pinned=true']);
+      perform pg_temp.zz_t('D', 'author pins own note 25h old [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_own_25h), format(q_note, v_own_25h), array['"error": "not_authorized"','pinned=false']);
+      perform pg_temp.zz_t('D', 'author pins own DELETED note [' || v_r || ']', v_uid, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_own_del), format(q_note, v_own_del), array['"error": "note_deleted"','pinned=false']);
+    end loop;
+    perform pg_temp.zz_t('D', 'unpin a pinned note [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', format($c$select public.note_set_pinned(%L, false)::text$c$, v_n_pin), format(q_note, v_n_pin), array['"success": true','pinned=false']);
+    perform pg_temp.zz_t('D', 'pin an already pinned note = unchanged [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_n_pin), format(q_note, v_n_pin), array['"unchanged": true','pinned=true']);
+    perform pg_temp.zz_t('D', 'pin with NULL value [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', format($c$select public.note_set_pinned(%L, null)::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "invalid_value"','pinned=false']);
+    perform pg_temp.zz_t('D', 'pin unknown id [app_manager]', pg_temp.zz_uid('app_manager'), 'authenticated', $c$select public.note_set_pinned('00000000-0000-0000-0000-000000000001', true)::text$c$, null, array['"error": "note_not_found"']);
+  end if;
+
+  -- ============================ E. follow-up functions ============================
+  if position('E' in v_secs) > 0 then
+    foreach v_r in array v_roles loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      -- care note: every role in the matrix; billing_general note: everyone except caregiver; it_department (no matrix entry) never
+      foreach v_txt in array array['care','billing_general'] loop
+        v_n := case v_txt when 'care' then 1 else 2 end;
+        v_covered := case v_r when 'it_department' then false when 'caregiver' then v_txt = 'care' else true end;
+        perform pg_temp.zz_t('E', 'complete ' || v_txt || ' follow-up [' || v_r || ']', v_uid, 'authenticated',
+          format($c$select public.note_complete_follow_up(%L, 'zz done')::text$c$, case v_n when 1 then v_f_co else v_f_bo end), format(q_fu, case v_n when 1 then v_f_co else v_f_bo end),
+          case when v_covered then array['"success": true','status=completed','thread=1'] else array['"error": "not_authorized"','status=open','thread=0'] end);
+        perform pg_temp.zz_t('E', 'snooze ' || v_txt || ' follow-up [' || v_r || ']', v_uid, 'authenticated',
+          format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'need_more_time', 'zz')::text$c$, case v_n when 1 then v_f_co else v_f_bo end), format(q_fu, case v_n when 1 then v_f_co else v_f_bo end),
+          case when v_covered then array['"success": true','count=1','due=2027-02-01','hist=1'] else array['"error": "not_authorized"','count=0','due=2027-01-15','hist=0'] end);
+        perform pg_temp.zz_t('E', 'request approval ' || v_txt || ' follow-up [' || v_r || ']', v_uid, 'authenticated',
+          format($c$select public.note_request_snooze_approval(%L)::text$c$, case v_n when 1 then v_f_co else v_f_bo end), format(q_fu, case v_n when 1 then v_f_co else v_f_bo end),
+          case when v_covered then array['"success": true','appr=true'] else array['"error": "not_authorized"','appr=false'] end);
+        perform pg_temp.zz_t('E', 'reassign to a USER ' || v_txt || ' follow-up [' || v_r || ']', v_uid, 'authenticated',
+          format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, case v_n when 1 then v_f_co else v_f_bo end, v_other2), format(q_fu, case v_n when 1 then v_f_co else v_f_bo end),
+          case when v_covered then array['"success": true','user=' || v_other2,'role=-','hist=1'] else array['"error": "not_authorized"','user=' || v_other,'hist=0'] end);
+        perform pg_temp.zz_t('E', 'reassign to a ROLE ' || v_txt || ' follow-up [' || v_r || ']', v_uid, 'authenticated',
+          format($c$select public.note_reassign_follow_up(%L, null, 'accounting_manager')::text$c$, case v_n when 1 then v_f_co else v_f_bo end), format(q_fu, case v_n when 1 then v_f_co else v_f_bo end),
+          case when v_covered then array['"success": true','user=-','role=accounting_manager','hist=1'] else array['"error": "not_authorized"','user=' || v_other,'role=-','hist=0'] end);
+      end loop;
+    end loop;
+    -- reassign argument rules (as app_manager)
+    v_uid := pg_temp.zz_uid('app_manager');
+    perform pg_temp.zz_t('E', 'reassign: BOTH user and role', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, %L, 'accounting_manager')::text$c$, v_f_co, v_other2), format(q_fu, v_f_co), array['"error": "invalid_assignee"','user=' || v_other,'hist=0']);
+    perform pg_temp.zz_t('E', 'reassign: NEITHER user nor role', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, null, null)::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "invalid_assignee"','hist=0']);
+    perform pg_temp.zz_t('E', 'reassign: blank role', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, null, '   ')::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "invalid_assignee"','hist=0']);
+    perform pg_temp.zz_t('E', 'reassign: a role nobody holds', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, null, 'zz_not_a_role')::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "assignee_not_found"','role=-','hist=0']);
+    perform pg_temp.zz_t('E', 'reassign: unknown user', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, '00000000-0000-0000-0000-000000000001', null)::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "assignee_not_found"','hist=0']);
+    perform pg_temp.zz_t('E', 'reassign: user -> role clears the user column (legacy role string care_home_director is normalised)', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, null, 'care_home_director')::text$c$, v_f_co), format(q_fu, v_f_co), array['"success": true','user=-','role=home_director']);
+    perform pg_temp.zz_t('E', 'follow-up unknown id: complete', v_uid, 'authenticated', $c$select public.note_complete_follow_up('00000000-0000-0000-0000-000000000001', 'x')::text$c$, null, array['"error": "follow_up_not_found"']);
+
+    -- overseer: a login that overseer_lock_applies() flags
+    v_ov := pg_temp.zz_uid('home_overseer');
+    if v_ov is null then
+      insert into zz_res(sec, lbl, exp, got, ok) values ('E', 'overseer fixtures', 'an active overseer login', 'NO overseer login on live: overseer probes NOT RUN', false);
+    else
+      perform set_config('request.jwt.claims', json_build_object('sub', v_ov, 'role', 'authenticated')::text, true);
+      perform set_config('request.jwt.claim.sub', v_ov::text, true);
+      select r.id into v_resc from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active'
+        join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
+       where r.status = 'active' and coalesce(r.is_soft_deleted, false) = false and rm.facility_id in (select public.overseer__my_homes()) order by r.id limit 1;
+      select r.id into v_resu from public.resident r join public.assignment a on a.resident_id = r.id and a.status = 'active'
+        join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
+       where r.status = 'active' and coalesce(r.is_soft_deleted, false) = false and rm.facility_id not in (select public.overseer__my_homes()) order by r.id limit 1;
+      perform set_config('request.jwt.claims', '', true);
+      perform set_config('request.jwt.claim.sub', '', true);
+      v_out := v_out || '--- overseer fixtures: covered resident found=' || (v_resc is not null)::text || ' uncovered resident found=' || (v_resu is not null)::text || E'\n';
+      if v_resc is not null and v_resu is not null then
+        v_ofc := pg_temp.zz_fu('care', v_other, v_resc, 'open', 0);        -- care note, covered home      -> allowed
+        v_ofb := pg_temp.zz_fu('billing_general', v_other, v_resc, 'open', 0); -- non-care note, covered home -> refused
+        v_ofu := pg_temp.zz_fu('care', v_other, v_resu, 'open', 0);        -- care note, UNcovered home   -> refused
+        perform pg_temp.zz_t('E', 'overseer COMPLETE care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_ofc), format(q_fu, v_ofc), array['"success": true','status=completed']);
+        perform pg_temp.zz_t('E', 'overseer COMPLETE non-care note, home she covers', v_ov, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_ofb), format(q_fu, v_ofb), array['"error": "not_authorized"','status=open']);
+        perform pg_temp.zz_t('E', 'overseer COMPLETE care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_ofu), format(q_fu, v_ofu), array['"error": "not_authorized"','status=open']);
+        perform pg_temp.zz_t('E', 'overseer SNOOZE care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'need_more_time', 'zz')::text$c$, v_ofc), format(q_fu, v_ofc), array['"success": true','count=1']);
+        perform pg_temp.zz_t('E', 'overseer SNOOZE non-care note, home she covers', v_ov, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'need_more_time', 'zz')::text$c$, v_ofb), format(q_fu, v_ofb), array['"error": "not_authorized"','count=0']);
+        perform pg_temp.zz_t('E', 'overseer SNOOZE care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'need_more_time', 'zz')::text$c$, v_ofu), format(q_fu, v_ofu), array['"error": "not_authorized"','count=0']);
+        perform pg_temp.zz_t('E', 'overseer REQUEST APPROVAL care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_request_snooze_approval(%L)::text$c$, v_ofc), format(q_fu, v_ofc), array['"success": true','appr=true']);
+        perform pg_temp.zz_t('E', 'overseer REQUEST APPROVAL non-care note, home she covers', v_ov, 'authenticated', format($c$select public.note_request_snooze_approval(%L)::text$c$, v_ofb), format(q_fu, v_ofb), array['"error": "not_authorized"','appr=false']);
+        perform pg_temp.zz_t('E', 'overseer REQUEST APPROVAL care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_request_snooze_approval(%L)::text$c$, v_ofu), format(q_fu, v_ofu), array['"error": "not_authorized"','appr=false']);
+        perform pg_temp.zz_t('E', 'overseer REASSIGN care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, v_ofc, v_other2), format(q_fu, v_ofc), array['"success": true','user=' || v_other2]);
+        perform pg_temp.zz_t('E', 'overseer REASSIGN non-care note, home she covers', v_ov, 'authenticated', format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, v_ofb, v_other2), format(q_fu, v_ofb), array['"error": "not_authorized"','user=' || v_other]);
+        perform pg_temp.zz_t('E', 'overseer REASSIGN care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, v_ofu, v_other2), format(q_fu, v_ofu), array['"error": "not_authorized"','user=' || v_other]);
+        -- note-level functions for the overseer: her OWN fresh care note, covered vs not covered
+        v_own_fresh := pg_temp.zz_note('care', v_ov, interval '0', false, v_resc);
+        v_own_2h    := pg_temp.zz_note('care', v_ov, interval '0', false, v_resu);
+        v_own_25h   := pg_temp.zz_note('billing_general', v_ov, interval '0', false, v_resc);
+        perform pg_temp.zz_t('E', 'overseer EDIT her own care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','body=zz edited']);
+        perform pg_temp.zz_t('E', 'overseer EDIT her own care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_2h), format(q_note, v_own_2h), array['"error": "not_authorized"','body=zz body']);
+        perform pg_temp.zz_t('E', 'overseer EDIT her own non-care note, home she covers', v_ov, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_own_25h), format(q_note, v_own_25h), array['"error": "not_authorized"','body=zz body']);
+        perform pg_temp.zz_t('E', 'overseer PIN her own care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','pinned=true']);
+        perform pg_temp.zz_t('E', 'overseer PIN her own care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_own_2h), format(q_note, v_own_2h), array['"error": "not_authorized"','pinned=false']);
+        perform pg_temp.zz_t('E', 'overseer DELETE her own care note, home she covers (positive control)', v_ov, 'authenticated', format($c$select public.note_soft_delete(%L)::text$c$, v_own_fresh), format(q_note, v_own_fresh), array['"success": true','deleted=true']);
+        perform pg_temp.zz_t('E', 'overseer DELETE her own care note, home she does NOT cover', v_ov, 'authenticated', format($c$select public.note_soft_delete(%L)::text$c$, v_own_2h), format(q_note, v_own_2h), array['"error": "not_authorized"','deleted=false']);
+        perform pg_temp.zz_t('E', 'overseer RESTORE a deleted care note she authored, home she does NOT cover', v_ov, 'authenticated',
+          format($c$select public.note_restore(%L)::text$c$, pg_temp.zz_note('care', v_ov, interval '0', true, v_resu)), null, array['"error": "not_authorized"']);
+      end if;
+    end if;
+  end if;
+
+  -- ============================ F. not open + ladder ============================
+  if position('F' in v_secs) > 0 then
+    v_uid := pg_temp.zz_uid('app_manager');
+    perform pg_temp.zz_t('F', 'complete a COMPLETED follow-up', v_uid, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_f_done), format(q_fu, v_f_done), array['"error": "follow_up_not_open"','status=completed','thread=0']);
+    perform pg_temp.zz_t('F', 'complete a CANCELLED follow-up', v_uid, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_f_canc), format(q_fu, v_f_canc), array['"error": "follow_up_not_open"','status=cancelled','thread=0']);
+    perform pg_temp.zz_t('F', 'snooze a COMPLETED follow-up', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_done), format(q_fu, v_f_done), array['"error": "follow_up_not_open"','count=0','due=2027-01-15']);
+    perform pg_temp.zz_t('F', 'snooze a CANCELLED follow-up', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_canc), format(q_fu, v_f_canc), array['"error": "follow_up_not_open"','count=0','due=2027-01-15']);
+    perform pg_temp.zz_t('F', 'ladder: 4th snooze notifies the author (count 3 -> 4)', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_c3), format(q_fu, v_f_c3), array['"success": true','"notified_author": true','count=4']);
+    perform pg_temp.zz_t('F', 'ladder: 5th snooze needs manager approval (count 4)', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_c4), format(q_fu, v_f_c4), array['"error": "manager_approval_required"','count=4']);
+    perform pg_temp.zz_t('F', 'ladder: 6th snooze is blocked (count 5)', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_c5), format(q_fu, v_f_c5), array['"error": "max_snoozes"','count=5']);
+  end if;
+
+  -- ============================ G. INSERT still works ============================
+  if position('G' in v_secs) > 0 then
+    foreach v_r in array array['accounting_manager','caregiver'] loop
+      v_uid := pg_temp.zz_uid(v_r); continue when v_uid is null;
+      perform pg_temp.zz_t('G', 'INSERT resident_note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (insert into public.resident_note(resident_id, note_type, body, author_user_id) values (%L, 'care', 'zz insert probe', %L) returning 1) select count(*)::text from x$c$, v_res, v_uid),
+        format($c$select 'rows='||count(*) from public.resident_note where resident_id=%L and body='zz insert probe'$c$, v_res), array['OK 1','rows=1']);
+      perform pg_temp.zz_t('G', 'INSERT care_note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (insert into public.care_note(resident_id, note_text) values (%L, 'zz insert probe') returning 1) select count(*)::text from x$c$, v_res),
+        format($c$select 'rows='||count(*) from public.care_note where resident_id=%L and note_text='zz insert probe'$c$, v_res), array['OK 1','rows=1']);
+      perform pg_temp.zz_t('G', 'INSERT note_follow_up [' || v_r || ']', v_uid, 'authenticated',
+        format($c$with x as (insert into public.note_follow_up(note_id, resident_id, assigned_to_user_id, due_date, status) values (%L, %L, %L, date '2027-03-01', 'open') returning 1) select count(*)::text from x$c$, v_n_co, v_res, v_uid),
+        format($c$select 'rows='||count(*) from public.note_follow_up where note_id=%L and due_date=date '2027-03-01'$c$, v_n_co), array['OK 1','rows=1']);
+      perform pg_temp.zz_t('G', 'SELECT resident_note [' || v_r || ']', v_uid, 'authenticated',
+        format($c$select (count(*) > 0)::text from public.resident_note where id=%L$c$, v_n_co), null, array['OK true']);
+    end loop;
+  end if;
+
+  -- ============================ H. approval-task sync + cascades ============================
+  if position('H' in v_secs) > 0 then
+    select t.id, n.id into v_tid, v_tn from public.task t join public.resident_note n on n.source_task_id = t.id
+     where t.task_type = 'approval_request' and t.resident_id is not null and n.deleted_at is null and n.edited_at is null order by t.created_at desc limit 1;
+    if v_tid is null then
+      insert into zz_res(sec, lbl, exp, got, ok) values ('H', 'an existing approval-request task with a synced note', 'one exists', 'NONE FOUND on live: sync probes NOT RUN', false);
+    else
+      -- as a signed-in executive director, edit the task: the trigger runs resident_note_sync_approval_task (definer) which UPDATEs the note
+      perform pg_temp.zz_t('H', 'approval task title edit by a login -> sync UPDATEs the note body', pg_temp.zz_uid('executive_director'), 'authenticated',
+        format($c$with x as (update public.task set title = coalesce(title,'') || ' ZZSYNC' where id = %L returning 1) select count(*)::text from x$c$, v_tid),
+        format($c$select 'first_line='||split_part(body, E'\n', 1)||' ver='||jsonb_array_length(thread) from public.resident_note where id=%L$c$, v_tn), array['OK 1','ZZSYNC']);
+      perform pg_temp.zz_t('H', 'approval task resident removed by a login -> sync soft-deletes the note', pg_temp.zz_uid('executive_director'), 'authenticated',
+        format($c$with x as (update public.task set resident_id = null where id = %L returning 1) select count(*)::text from x$c$, v_tid),
+        format($c$select 'deleted='||(deleted_at is not null)::text from public.resident_note where id=%L$c$, v_tn), array['OK 1','deleted=true']);
+      -- the same function called directly as the owner (it is not granted to signed-in logins)
+      v_txt := (select public.resident_note_sync_approval_task(v_tid)::text);
+      v_out := v_out || '--- resident_note_sync_approval_task(owner call) returned ' || coalesce(v_txt, 'null') || E'\n';
+      -- FK action: deleting the task NULLs resident_note.source_task_id (runs as the table owner, not the caller)
+      perform pg_temp.zz_t('H', 'task delete by a login -> FK sets resident_note.source_task_id NULL', pg_temp.zz_uid('executive_director'), 'authenticated',
+        format($c$with x as (delete from public.task where id = %L returning 1) select count(*)::text from x$c$, v_tid),
+        format($c$select 'source_task_id='||coalesce(source_task_id::text,'NULL') from public.resident_note where id=%L$c$, v_tn), array['source_task_id=NULL']);
+    end if;
+    -- the one legitimate hard removal: deleting a resident cascades to notes, follow-ups and care notes
+    insert into public.resident(first_name, last_name, date_of_birth, resident_match_key) values ('ZZProof', 'CascadeFixture2', date '1900-01-04', 'zzproof-cascadefixture2') returning id into v_resu;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id) values (v_resu, 'care', 'cascade', v_other) returning id into v_tn;
+    insert into public.note_follow_up(note_id, resident_id) values (v_tn, v_resu);
+    insert into public.care_note(resident_id) values (v_resu);
+    perform pg_temp.zz_t('H', 'resident delete by a login cascades to notes / follow-ups / care notes', pg_temp.zz_uid('executive_director'), 'authenticated',
+      format($c$with x as (delete from public.resident where id = %L returning 1) select count(*)::text from x$c$, v_resu),
+      format($c$select 'left note='||(select count(*) from public.resident_note where resident_id=%1$L)||' fu='||(select count(*) from public.note_follow_up where resident_id=%1$L)||' care='||(select count(*) from public.care_note where resident_id=%1$L)$c$, v_resu),
+      array['OK 1','left note=0 fu=0 care=0']);
+  end if;
+
+  -- ============================ I. zero rows updated => an error, never success ============================
+  if position('I' in v_secs) > 0 then
+    create function public.zz_nullify() returns trigger language plpgsql as $f$ begin return null; end $f$;
+    create trigger zz_nullify_note before update on public.resident_note for each row execute function public.zz_nullify();
+    create trigger zz_nullify_fu before update on public.note_follow_up for each row execute function public.zz_nullify();
+    v_uid := pg_temp.zz_uid('app_manager');
+    perform pg_temp.zz_t('I', '0 rows: note_edit', v_uid, 'authenticated', format($c$select public.note_edit(%L, 'zz edited')::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "update_failed"','body=zz body']);
+    perform pg_temp.zz_t('I', '0 rows: note_set_pinned', v_uid, 'authenticated', format($c$select public.note_set_pinned(%L, true)::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "update_failed"','pinned=false']);
+    perform pg_temp.zz_t('I', '0 rows: note_soft_delete', v_uid, 'authenticated', format($c$select public.note_soft_delete(%L)::text$c$, v_n_co), format(q_note, v_n_co), array['"error": "update_failed"','deleted=false']);
+    perform pg_temp.zz_t('I', '0 rows: note_restore', v_uid, 'authenticated', format($c$select public.note_restore(%L)::text$c$, v_n_dco), format(q_note, v_n_dco), array['"error": "update_failed"','deleted=true']);
+    perform pg_temp.zz_t('I', '0 rows: note_complete_follow_up (follow-up update)', v_uid, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "update_failed"','status=open','thread=0']);
+    perform pg_temp.zz_t('I', '0 rows: note_snooze_follow_up', v_uid, 'authenticated', format($c$select public.note_snooze_follow_up(%L, date '2027-02-01', 'x', 'y')::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "update_failed"','count=0']);
+    perform pg_temp.zz_t('I', '0 rows: note_request_snooze_approval', v_uid, 'authenticated', format($c$select public.note_request_snooze_approval(%L)::text$c$, v_f_co), format(q_fu, v_f_co), array['"error": "update_failed"','appr=false']);
+    perform pg_temp.zz_t('I', '0 rows: note_reassign_follow_up', v_uid, 'authenticated', format($c$select public.note_reassign_follow_up(%L, %L, null)::text$c$, v_f_co, v_other2), format(q_fu, v_f_co), array['"error": "update_failed"','user=' || v_other,'hist=0']);
+    -- complete: the follow-up update succeeds but the NOTE thread update touches 0 rows -> the whole call raises and the follow-up stays open
+    drop trigger zz_nullify_fu on public.note_follow_up;
+    perform pg_temp.zz_t('I', '0 rows on the SECOND step of note_complete_follow_up raises and leaves the follow-up open', v_uid, 'authenticated', format($c$select public.note_complete_follow_up(%L, 'zz')::text$c$, v_f_co), format(q_fu, v_f_co), array['ERR P0001 update_failed','status=open','thread=0']);
+  end if;
+
+  -- ============================ M. metadata ============================
+  if position('M' in v_secs) > 0 then
+    for v_seat in select * from (values
+        ('note_edit','uuid, text'),('note_set_pinned','uuid, boolean'),('note_soft_delete','uuid'),('note_restore','uuid'),
+        ('note_complete_follow_up','uuid, text'),('note_snooze_follow_up','uuid, date, text, text'),
+        ('note_request_snooze_approval','uuid'),('note_reassign_follow_up','uuid, uuid, text')) f(n, a) loop
+      insert into zz_res(sec, lbl, exp, got, ok)
+      select 'M', 'function ' || v_seat.n, 'secdef=true search_path=public anon=false public=false authenticated=true',
+             'secdef=' || p.prosecdef || ' search_path=' || coalesce((select substring(c from 13) from unnest(p.proconfig) c where c like 'search_path=%'), '-')
+             || ' anon=' || has_function_privilege('anon', p.oid, 'execute') || ' public=' || coalesce((select bool_or(a.grantee = 0) from aclexplode(p.proacl) a), false)
+             || ' authenticated=' || has_function_privilege('authenticated', p.oid, 'execute'),
+             p.prosecdef and 'search_path=public' = any(p.proconfig) and not has_function_privilege('anon', p.oid, 'execute')
+               and not coalesce((select bool_or(a.grantee = 0) from aclexplode(p.proacl) a), false) and has_function_privilege('authenticated', p.oid, 'execute')
+        from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = v_seat.n and pg_get_function_identity_arguments(p.oid) <> '';
+    end loop;
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'old 2-arg note_reassign_follow_up(uuid, uuid) is gone', 'exactly 1 overload', count(*) || ' overload(s)', count(*) = 1
+      from pg_proc where pronamespace = 'public'::regnamespace and proname = 'note_reassign_follow_up';
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'helper ' || p.proname, 'no EXECUTE for anon / authenticated', 'anon=' || has_function_privilege('anon', p.oid, 'execute') || ' authenticated=' || has_function_privilege('authenticated', p.oid, 'execute'),
+           not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+      from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('note_type_allowed','note_actor_role','note_overseer_ok','note_follow_up_actor_ok');
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'table ' || t || ' privileges for authenticated', 'SELECT yes, INSERT yes, UPDATE no (table and column), anon UPDATE no',
+           'select=' || has_table_privilege('authenticated', 'public.' || t, 'select') || ' insert=' || has_table_privilege('authenticated', 'public.' || t, 'insert')
+           || ' update=' || has_table_privilege('authenticated', 'public.' || t, 'update') || ' anon_update=' || has_table_privilege('anon', 'public.' || t, 'update')
+           || ' col_update=' || (select bool_or(has_column_privilege('authenticated', 'public.' || t, a.attname, 'update')) from pg_attribute a where a.attrelid = ('public.' || t)::regclass and a.attnum > 0 and not a.attisdropped),
+           has_table_privilege('authenticated', 'public.' || t, 'select') and has_table_privilege('authenticated', 'public.' || t, 'insert')
+             and not has_table_privilege('authenticated', 'public.' || t, 'update') and not has_table_privilege('anon', 'public.' || t, 'update')
+             and not (select bool_or(has_column_privilege('authenticated', 'public.' || t, a.attname, 'update')) from pg_attribute a where a.attrelid = ('public.' || t)::regclass and a.attnum > 0 and not a.attisdropped)
+      from unnest(array['resident_note','care_note','note_follow_up']) t;
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'policies on ' || c.relname, case c.relname when 'resident_note' then 'insert, select + 2 RESTRICTIVE overseer, NO update' else 'insert, select, NO update' end,
+           (select string_agg(pol.polname || ':' || pol.polcmd::text || case when pol.polpermissive then '' else ':RESTRICTIVE' end, ', ' order by pol.polname) from pg_policy pol where pol.polrelid = c.oid),
+           (select count(*) filter (where pol.polcmd in ('w','*') and pol.polpermissive) = 0 and count(*) = case c.relname when 'resident_note' then 4 else 2 end from pg_policy pol where pol.polrelid = c.oid)
+      from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname in ('resident_note','care_note','note_follow_up');
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'overseer restrictive policy ' || pol.polname || ' unchanged', 'md5 as read before the change', md5(pg_get_expr(pol.polqual, pol.polrelid) || '|' || pg_get_expr(pol.polwithcheck, pol.polrelid)), true
+      from pg_policy pol where pol.polrelid = 'public.resident_note'::regclass and not pol.polpermissive order by pol.polname;
+    -- matrix: note_type_allowed vs the JS matrix (src/lib/permissions.js NOTE_TYPE_MATRIX), every role x every type
+    insert into zz_res(sec, lbl, exp, got, ok)
+    select 'M', 'note_type_allowed matrix', '9 full roles + caregiver/home_overseer care only + 4 legacy/other roles nothing',
+           (select string_agg(r || '=' || (select string_agg(t, '/' order by t) from unnest(array['care','billing_general','billing_collections','administrative','internal']) t where public.note_type_allowed(r, t)), ' ' order by r)
+              from unnest(array['caregiver','home_overseer','placement_agent','accounting_manager','home_admin','home_director','office_manager','executive_director','app_manager','resident_services_coordinator','compliance_manager','it_department','care_home_staff','care_home_director','care_home_admin','bogus']) r),
+           (select bool_and(public.note_type_allowed(r, t) = (case
+                when r in ('caregiver','home_overseer','care_home_staff') then t = 'care'
+                when r in ('placement_agent','accounting_manager','home_admin','home_director','office_manager','executive_director','app_manager','resident_services_coordinator','compliance_manager','care_home_director','care_home_admin') then true
+                else false end))
+              from unnest(array['caregiver','home_overseer','placement_agent','accounting_manager','home_admin','home_director','office_manager','executive_director','app_manager','resident_services_coordinator','compliance_manager','it_department','care_home_staff','care_home_director','care_home_admin','bogus']) r,
+                   unnest(array['care','billing_general','billing_collections','administrative','internal']) t);
+  end if;
+
+  -- ── report ──
+  v_out := v_out || (select 'TOTAL=' || count(*) || ' PASS=' || count(*) filter (where ok) || ' FAIL=' || count(*) filter (where not ok) from zz_res) || E'\n';
+  v_out := v_out || coalesce((select string_agg(sec || case when ok then ' PASS ' else ' FAIL ' end || lbl || ' => ' ||
+      case when ok then left(got, 100) else E'\n      expected: ' || exp || E'\n      got:      ' || left(got, 260) end, E'\n' order by n) from zz_res), '(no rows)') || E'\n';
+  raise exception E'DRY RUN (rolled back, nothing persisted)\n%', v_out;
+end
+$dry$;

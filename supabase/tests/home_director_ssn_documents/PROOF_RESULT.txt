@@ -1,0 +1,107 @@
+Live proof of 20261211133000_can_access_ssn_add_home_director.sql
+=================================================================
+Run on LIVE (Supabase project ntkmjjfjlipdqxkykrtw) on 2026-12-11 via the
+Supabase MCP, as three short transactions built by assemble.sh. Each ended in
+RAISE EXCEPTION, so each aborted and nothing persisted. 15 seats, each measured
+BEFORE (live's current _can_access_ssn()) and AFTER (the migration's own
+CREATE OR REPLACE, applied inside the same rolled-back transaction).
+
+Seats are named by ROLE and user id only. No personal names and no e-mail
+addresses are recorded here.
+
+Probes per seat
+  _can_access_ssn()                  called directly as role `authenticated`
+  can_open_pin_locked_doc(t)         for t = social_security_card,
+                                     cheema_packet, w9, ach, ach_cc_form
+  verify_ssn_pin('999999', ...)      definer-context cross-check: it is SECURITY
+                                     DEFINER and gated on _can_access_ssn()
+                                     alone. The PIN is deliberately WRONG, so
+                                     nothing is unlocked; only the refusal
+                                     reason is kept. `not_authorized` = the gate
+                                     said no. `PIN_NOT_SET` / `INVALID_PIN` =
+                                     the gate said yes and the PIN check ran.
+
+FUNCTION UNDER TEST, before and after on live
+  public._can_access_ssn()  md5(prosrc) 5c51feb34bd9d26805325674b436c948, 395 B
+  (identical before the first batch and after the last; see "nothing persisted")
+
+
+GROUP 1 - ssn_seats                                         THE ONE SEAT MOVED
+-------------------------------------------------------------------------------
+home_director        BEFORE  _can_access_ssn=no  | social_security_card=no   cheema_packet=no   w9=no   ach=no  ach_cc_form=no  | verify_ssn_pin=not_authorized
+home_director        AFTER   _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES  ach=no  ach_cc_form=no  | verify_ssn_pin=PIN_NOT_SET
+compliance_manager 1 BEFORE  _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES  ach=no  ach_cc_form=no  | verify_ssn_pin=PIN_NOT_SET
+compliance_manager 1 AFTER   _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES  ach=no  ach_cc_form=no  | verify_ssn_pin=PIN_NOT_SET
+compliance_manager 2 BEFORE  _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES  ach=no  ach_cc_form=no  | verify_ssn_pin=PIN_NOT_SET
+compliance_manager 2 AFTER   _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES  ach=no  ach_cc_form=no  | verify_ssn_pin=PIN_NOT_SET
+
+  Home Director lands on exactly the Team Lead answer: YES / YES / YES on the
+  three SSN-bearing documents, and still `no` on BOTH bank / card types.
+  Both Team Leads are byte-identical before and after.
+
+
+GROUP 2 - docs_seats (the document allow-list)                      UNCHANGED
+-------------------------------------------------------------------------------
+Each of the seven, BEFORE and AFTER, identical:
+  _can_access_ssn=YES | social_security_card=YES  cheema_packet=YES  w9=YES
+                        ach=YES  ach_cc_form=YES
+  resident_svcs_coord    verify_ssn_pin=PIN_NOT_SET
+  office_manager         verify_ssn_pin=INVALID_PIN
+  executive_director 1   verify_ssn_pin=PIN_NOT_SET
+  executive_director 2   verify_ssn_pin=PIN_NOT_SET
+  executive_director 3   verify_ssn_pin=INVALID_PIN
+  app_manager            verify_ssn_pin=PIN_NOT_SET
+  accounting_manager     verify_ssn_pin=INVALID_PIN
+
+  (it_department is the eighth seat in the allow-list; the only live
+  it_department login is INACTIVE, so it is not probed here. The gate does not
+  read is_active, so its answer follows the same role arm.)
+
+
+GROUP 3 - non_seats                                                 UNCHANGED
+-------------------------------------------------------------------------------
+Each of the six, BEFORE and AFTER, identical:
+  _can_access_ssn=no  | social_security_card=no  cheema_packet=no  w9=no
+                        ach=no  ach_cc_form=no | verify_ssn_pin=not_authorized
+  placement_agent 1, placement_agent 2, home_admin,
+  home_overseer 1, home_overseer 2, caregiver
+
+
+RESULT: 15 seats x 6 probes x 2 phases = 180 observations, all as expected.
+  Home Director + 2 Team Leads : YES YES YES / no no
+  7 document-gate seats        : YES to all five
+  6 other seats                : no to all five
+  Nothing but the home_director row changed between BEFORE and AFTER.
+
+
+NOTHING PERSISTED (re-read on live after the three batches)
+-------------------------------------------------------------------------------
+  public._can_access_ssn() md5(prosrc) = 5c51feb34bd9d26805325674b436c948 (395 B)
+      - the pre-change value; `prosrc like '%home_director%'` = false
+  rows in supabase_migrations.schema_migrations with version > 20261211130500 = 0
+  leftover proof_seat / proof_obs tables                                    = 0
+  sensitive_doc_pin: locked_until in the future = 0, failed_attempts > 0 = 0,
+      newest updated_at = 2026-12-01 (before today) - no PIN was set, cleared
+      or left locked by the wrong-PIN probes
+  ssn_access_log rows in the last 30 minutes              = 0
+  sensitive_doc_access_log rows in the last 30 minutes    = 0
+
+
+LIMITS OF THIS PROOF (stated, not hidden)
+-------------------------------------------------------------------------------
+* There is NO staff W-9 row on live (the group-1 batch reported
+  StaffW9=false). So can_open_pin_locked_doc('w9') was measured at the TYPE
+  level, which is the gate, but verify_sensitive_doc_pin()'s
+  type-from-document-id lookup was not exercised for a real W-9 row. That lookup
+  is #1455's code and is not touched by this migration; it is covered by
+  supabase/tests/team_lead_ssn_documents, which inserts a probe W-9 row.
+* The screens were not driven in a browser as a Home Director. The client gate
+  canAccessSSN() and the server gate are pinned against each other by
+  src/lib/__tests__/ssnTeamLeadAccess.test.js instead.
+* The facility-credential and credential-access-log surfaces that ride on
+  _can_access_ssn() (reveal_/save_facility_credential, credential_access_log_read)
+  were not probed per seat; they are listed in the migration header as the known,
+  accepted consequence of reusing this one gate, the same consequence the Team
+  Lead change of 2026-12-10 accepted.
+* pg_cron, the edge functions and service_role paths are unaffected (they run as
+  the table owner or service_role) and were not re-measured.

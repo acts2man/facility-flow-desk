@@ -2,10 +2,13 @@ import React from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, ArrowUp } from "lucide-react";
 import {
-  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, NOTICE_MAX, NOTICE_TEXT, capitalizeFirst, medProblem, noticeProblem, problemCount,
+  STATUS_ORDER, STATUS_LABELS, NOTE_MAX, MEDICATION_MAX, ROW_NOTE_MAX, DAYS_CODE, DAYS_MET_AT, DAYS_URGENT_MAX, NOTICE_MAX, NOTICE_TEXT, capitalizeFirst, medProblem, noticeProblem, problemCount, canMoveNotice,
 } from "./marCheckLogic";
+
+/** The DOM id of one typed row, so the bottom of the page can jump straight to it. */
+export const rowDomId = (residentId, rowKey) => `mar-row-${residentId}-${rowKey}`;
 
 const STATUS_STYLE = {
   met: "bg-green-600 hover:bg-green-700 text-white",
@@ -18,7 +21,7 @@ const STATUS_STYLE = {
  * The days-of-supply check is typed per medication. Each tick or medication row becomes its own task when the check is submitted.
  * Props: residents (screen state), items (the 11 checks), disabled, and the change callbacks.
  */
-export default function ResidentList({ residents, items, disabled, onStatus, onNote, onTick, onAddMed, onMed, onRemoveMed, onAddNotice, onNotice, onRemoveNotice }) {
+export default function ResidentList({ residents, items, disabled, onStatus, onNote, onTick, onAddMed, onMed, onRemoveMed, onAddNotice, onNotice, onRemoveNotice, onMoveNotice }) {
   const ticks = items.filter((i) => i.code !== DAYS_CODE);
   const daysItem = items.find((i) => i.code === DAYS_CODE);
   return (
@@ -58,7 +61,7 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                     {r.meds.map((m, idx) => {
                       const bad = medProblem(m);
                       return (
-                        <div key={m.key} className="space-y-2 rounded-md border bg-muted/30 p-2" data-testid="mar-med">
+                        <div key={m.key} id={rowDomId(r.resident_id, m.key)} data-row-key={m.key} className="space-y-2 rounded-md border bg-muted/30 p-2" data-testid="mar-med">
                           <Input type="text" value={m.medication_name} disabled={disabled} maxLength={MEDICATION_MAX} placeholder="Medication"
                             aria-label={`Medication ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
                             onChange={(e) => onMed(r.resident_id, m.key, { medication_name: e.target.value })} />
@@ -88,7 +91,7 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                 {(r.notices || []).map((n, idx) => {
                   const bad = noticeProblem(n);
                   return (
-                    <div key={n.key} className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-2 text-foreground" data-testid="mar-notice">
+                    <div key={n.key} id={rowDomId(r.resident_id, n.key)} data-row-key={n.key} className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-2 text-foreground" data-testid="mar-notice">
                       <p className="text-xs text-sky-900" data-testid="notice-text">{NOTICE_TEXT}</p>
                       <Input type="text" value={n.medication_name} disabled={disabled} maxLength={MEDICATION_MAX} placeholder="Medication"
                         aria-label={`Notice medication ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
@@ -97,6 +100,13 @@ export default function ResidentList({ residents, items, disabled, onStatus, onN
                         aria-label={`Notice days ${idx + 1}, ${r.resident_name}`} className="h-11 text-base"
                         onChange={(e) => onNotice(r.resident_id, n.key, { days: e.target.value })} />
                       {bad && <p role="alert" className="text-xs text-red-700" data-testid="notice-error">{bad}</p>}
+                      {canMoveNotice(r, n) && (
+                        <Button type="button" variant="outline" size="sm" disabled={disabled} data-testid="move-to-problems"
+                          aria-label={`Move to problems, ${n.medication_name || `running low row ${idx + 1}`}, ${r.resident_name}`}
+                          onClick={() => onMoveNotice(r.resident_id, n.key)}>
+                          <ArrowUp className="mr-1 h-4 w-4" /> Move to problems
+                        </Button>
+                      )}
                       <label className="flex items-center gap-2 text-sm">
                         <input type="checkbox" className="h-5 w-5" disabled={disabled} checked={!!n.order_now} aria-label={`Order it now ${idx + 1}, ${r.resident_name}`}
                           onChange={(e) => onNotice(r.resident_id, n.key, { order_now: e.target.checked })} />

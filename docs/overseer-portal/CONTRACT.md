@@ -89,7 +89,16 @@ Who sees the new tabs (client rule, `canSeeOverseerTabs(access)` in `src/lib/ove
 - `section` is one of: `physical_plant`, `forms`, `resident_care`, `resident_check`, `room_sheet`.
 - `per_resident` true = the answer carries a typed `resident_label` (a first name or room label chosen by the
   overseer; the UI warns: "No full names. Use first name or room.").
-- `photo_requirement` is `optional` or `required`. Today every item is `optional`; the UI must honor `required`.
+- `photo_requirement` is `optional`, `required` or `required_if_problem` (the third value added 2026-12-11, owner
+  rule: some items need a photo always, some only when the answer is a problem, some never).
+  * `optional` - a photo is never needed.
+  * `required` - a photo is needed on every answer except `na`. The screen agrees with the server on N/A (owner decision
+    2026-12-11: N/A with no photo is allowed); an item not yet answered still shows its photo as owed.
+  * `required_if_problem` - a photo is needed only while the answer is `needs_attention` or `not_met`; `met` and
+    `na` are exempt, and changing a problem answer to `met` lifts the requirement (photos already taken are kept).
+  The UI must honour all three, and the camera button must read "Take photo (required)" only while a photo is
+  actually needed for the answer on screen, otherwise "Take photo (optional)". `walkthrough_submit` enforces the
+  same rule server-side. Which items carry which value is a data decision (see the item-values migration).
 - Status labels on screen: **Met / Needs attention / Not met** (plus **N/A**). Stored values: `met`,
   `needs_attention`, `not_met`, `na`.
 
@@ -193,9 +202,18 @@ to the Maintenance Primary only when the overseer picked "Forward to leadership"
 - Private bucket `walkthrough-photos`. Object path: `<walkthrough_id>/<random-uuid>.jpg`.
 - Client uploads with the normal storage client; the storage policy allows an upload only into a walkthrough the
   caller owns and only to images (jpeg/webp/png) under 1 MB.
-- The client shrinks every photo to about 200 KB before upload (long edge about 1600 px, quality stepped down), and
-  keeps thermometer displays and printed receipt or tag text readable. Shrink logic lives in
+- The client shrinks every photo to about 200 KB before upload (long edge about 1600 px, JPEG quality stepped from 0.85
+  down to 0.50), and keeps thermometer displays and printed receipt or tag text readable. Shrink logic lives in
   `src/lib/photoShrink.js` (owned by the walkthrough builder) with a test.
+- If that is still over the bucket's 1 MB (the bucket limit is NOT changed), the client walks a fallback ladder from the
+  original picture: 1200 px at quality 0.80 / 0.65 / 0.50, 900 px at 0.80 / 0.65 / 0.50 / 0.40, then 700 px at 0.65 / 0.50 /
+  0.40 / 0.35 (the smallest and lowest), and uploads the first result under 1 MB. A photo that fits at the normal pass is
+  encoded exactly as before.
+- A photo that still cannot get under 1 MB, or cannot be read, is never "retried" (the same file would fail again):
+  `uploadWalkthroughPhoto` answers `{ok:false, error, needsNewPhoto:true}` and `PhotoCapture` shows the plain message, a
+  "Take or choose another photo" button (a file input without `capture`, so the phone offers camera and library) and Remove.
+  The blocker beside Submit then reads "This item needs a photo ... if the last photo showed an error, tap Take or choose
+  another photo". A network failure keeps Retry / Remove as before.
 - To show a photo: `walkthrough_photo_url(p_path text)` -> `{ok, url, expires_in}` (signed, short-lived).
 
 ## 7. File ownership (so builders do not collide)
