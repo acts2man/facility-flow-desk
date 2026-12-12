@@ -5,7 +5,7 @@ import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const ROOTS = ["src", "supabase", "scripts", ".github"];
+const ROOTS = ["src", "supabase", "scripts", ".github", "docs"];
 const SKIP_DIR = new Set(["node_modules", ".git"]);
 // The files that discuss the function on purpose.
 const ALLOWED = new Set([

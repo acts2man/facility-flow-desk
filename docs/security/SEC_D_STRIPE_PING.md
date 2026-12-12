@@ -10,14 +10,17 @@ key authenticates and whether it is a LIVE or TEST key. It has no source in this
 handling. Anyone on the internet who knows the project URL can call it.
 
 What a stranger learns / can do: whether a global Stripe key is configured, whether it is valid, whether it is LIVE or TEST, and Stripe's
-own error text on failure. It cannot move money (balance read only) and returns no balance figures. It is still an unauthenticated
-probe of a payment credential, and each call spends a Stripe API request.
+own error text on failure (`d?.error?.message || d`: when Stripe's reply has no `error.message` the WHOLE reply body is returned).
+Stripe's "invalid API key" message normally quotes only a redacted key fragment, but that was not verified here, and the fall-through
+returns whatever Stripe sends. It cannot move money (balance read only) and returns no balance figures. It is still an unauthenticated
+probe of a payment credential, each call spends a Stripe API request, and it does not catch a failed `fetch` or a non-JSON reply (it
+throws, so a caller sees a platform error page).
 
 ## Is anything calling it? (checked 2026-12-12, all read-only)
 
 | Check | Result |
 |---|---|
-| repo: `rg stripe-ping` over `src/`, `supabase/`, `scripts/`, `docs/`, `.github/` (all file types) | 0 hits outside this PR |
+| repo: `rg stripe-ping` over `src/`, `supabase/`, `scripts/`, `docs/`, `.github/` (all file types) | 0 hits outside this PR (the pinning test searches `src`, `supabase`, `scripts`, `.github` and `docs`) |
 | pg_cron: any `cron.job.command` containing `stripe-ping` | 0 of all jobs |
 | database functions: any `public` function body containing `stripe-ping` | 0 |
 | triggers: any trigger definition containing `stripe-ping` | 0 |
@@ -39,6 +42,9 @@ only answers "STRIPE_SECRET_KEY not found".
 1. Re-check the last days' logs for `stripe-ping` in the Supabase dashboard (the window here was 24 h).
 2. `supabase functions delete stripe-ping --project-ref <ref>` or Dashboard -> Edge Functions -> stripe-ping -> Delete.
 3. Verify `list_edge_functions` no longer shows it.
+4. If a global `STRIPE_SECRET_KEY` secret exists and nothing else reads it (the per-LLC code does not), consider removing it too, so a
+   forgotten copy of this probe cannot use it. Secrets cannot be listed from here; check in the dashboard. Do not remove it before
+   confirming no live function (hand-deployed ones included) reads `STRIPE_SECRET_KEY`.
 
 ### Rollback
 Redeploy the archived source with `verify_jwt` as it was (OFF): copy `stripe-ping.live-v72.index.ts.txt` to
@@ -46,13 +52,25 @@ Redeploy the archived source with `verify_jwt` as it was (OFF): copy `stripe-pin
 `verify_jwt` ON.)
 
 ### If the owner would rather KEEP it, lock it
-Redeploy with `verify_jwt` ON (default) and, inside, require a signed-in active administrator before reading the secret. Minimal form:
-check `Authorization` is a user token (not the anon key) and that `user_profile.role = 'admin'` or primary functional role
-`app_manager`, using the same `looksLikeUserSessionJwt` + `auth.getUser` + profile pattern as `_shared/receiptAccess.ts`. Changing
-`verify_jwt` is a deploy-time setting, so it is NOT done in this PR.
+**`verify_jwt` ON alone does NOT lock it.** The public anon key is a valid JWT, and anyone can read it from the website's bundle, so
+the platform check passes for the whole internet. The lock has to be inside the function: require a signed-in, active administrator
+(`Authorization` is a user session token, not the anon key, and `user_profile.role = 'admin'` or primary functional role
+`app_manager`) before reading the secret, using the same `looksLikeUserSessionJwt` + `auth.getUser` + profile pattern as
+`_shared/receiptAccess.ts`; wrap the Stripe call so a failure returns a fixed message, never Stripe's body. Both the code and the
+deploy are hand actions, so neither is done in this PR.
+
+## Found while checking: `stripe-key-audit` has the same weakness, and reports more (NOT changed here; owner decision)
+
+Read from the live source (v20, `verify_jwt` ON, no source in this repo) on 2026-12-12: `stripe-key-audit` has **no check of who
+is calling inside the function**. `verify_jwt` ON only requires a valid JWT, and the public anon key is one. So anyone holding the
+anon key (it ships in the site's JavaScript) can call it and receive, for every LLC, the LLC name, the Stripe account id (`acct_...`),
+the key type and whether each secret key is accepted and LIVE or TEST. It moves no money and returns no key, but it is a roster of
+the organisation's Stripe accounts. It needs the same decision as `stripe-ping`: delete it if unused, or add an in-function
+administrator check. `stripe-pi-diagnostic` and `stripe-radar-diagnostic` (also `verify_jwt` ON, no source in the repo) were not read
+and should be checked for the same pattern. Their live source has to be read before anything is claimed about them.
 
 ## Not tested / limits
 
 Nothing was executed against Stripe or the live function (calling it would itself probe the key). The proof here is the search
-evidence above, pinned by `src/lib/__tests__/stripePingNoCaller.test.js` (fails if a caller appears in the repo, or if a source
+evidence above, pinned by `src/lib/__tests__/stripePingNoCaller.test.js` (fails if a caller appears in the repo or in `docs/`, or if a source
 file named `stripe-ping` is added without this decision being revisited).
