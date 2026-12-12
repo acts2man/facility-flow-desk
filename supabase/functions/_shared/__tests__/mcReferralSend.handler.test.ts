@@ -635,8 +635,8 @@ describe("review 2a: one send at a time per lead", () => {
 
 describe("review 2b: a retry produces ONE email (Idempotency-Key)", () => {
   const key = (n = 0) => resend.st.headers[n]["Idempotency-Key"];
-  const expectedKey = (sendId = SEND, leadId = LEAD, docs = [DOC], part = 1) =>
-    sendIdempotencyKey({ leadId, documentIds: docs, sendGroup: sendId, partNo: part });
+  const expectedKey = (sendId = SEND, leadId = LEAD, docs = [DOC], part = 1, testMode = false, to = [ALIAS_EMAIL], cc: string[] = [...REFERRAL_CC]) =>
+    sendIdempotencyKey({ leadId, documentIds: docs, sendGroup: sendId, partNo: part, testMode, to, cc });
 
   it("every email carries an Idempotency-Key built from the lead, the document, the send id and the email number", async () => {
     live();
@@ -710,6 +710,43 @@ describe("review 2b: a retry produces ONE email (Idempotency-Key)", () => {
     expect(json.error).toMatch(/still being processed/);
     expect(real()).toHaveLength(0);
     expect(rpcState.locks.size).toBe(0);
+  });
+
+  it("REVIEW OF #1289: an owner TEST send that Resend accepted but the CRM could not record, then LIVE from the same dialog, is a NEW email to MasterCare - never read as 'already sent'", async () => {
+    live();
+    resend.st.varyTokens = true;
+    rpcState.realError = { message: "connection lost" };       // the test email is delivered to the owner; the record fails
+    const test = await call({ ...base, test_mode: true }, owner());
+    expect(test.json.success).toBe(true);
+    expect(test.json.record_error).toBeDefined();
+    expect(resend.st.delivered).toHaveLength(1);
+    expect(resend.st.delivered[0].body.to).toEqual(["troy@example.com"]);
+
+    rpcState.realError = null;                                  // the owner un-ticks the box; the dialog keeps the SAME send id
+    rpcState.calls.length = 0;
+    const liveSend = await call(base, owner());
+    expect(liveSend.json.success).toBe(true);
+    // The live email really went to MasterCare, with the two CCs, under its OWN key...
+    expect(resend.st.delivered).toHaveLength(2);
+    expect(resend.st.delivered[1].body.to).toEqual([ALIAS_EMAIL]);
+    expect(resend.st.delivered[1].body.cc).toEqual([...REFERRAL_CC]);
+    expect(resend.st.headers[1]["Idempotency-Key"]).not.toBe(resend.st.headers[0]["Idempotency-Key"]);
+    expect(resend.st.headers[0]["Idempotency-Key"]).toBe(await expectedKey(SEND, LEAD, [DOC], 1, true, ["troy@example.com"], []));
+    expect(resend.st.headers[1]["Idempotency-Key"]).toBe(await expectedKey());
+    // ...and only then was the live send recorded (and the track stamped), with the id Resend handed out.
+    expect(real()).toHaveLength(1);
+    expect(real()[0].args).toMatchObject({ p_test_mode: false, p_to: ALIAS_EMAIL, p_resend_message_id: "re_2" });
+    expect(liveSend.json.resend_message_ids).toEqual(["re_2"]);
+  });
+
+  it("a 409 invalid_idempotent_request on a LIVE send is a plain success with no message id (not 'already_recorded'), and the live record is still written", async () => {
+    live();
+    resend.st.force409 = "invalid_idempotent_request";
+    const { json } = await call(base, as("placement_agent"));
+    expect(json.success).toBe(true);
+    expect(json.already_recorded).toBeUndefined();
+    expect(real()).toHaveLength(1);
+    expect(real()[0].args).toMatchObject({ p_resend_message_id: null });
   });
 
   it("a deliberate RESEND (the dialog opened again: a new send id) is a new email with a new key - the key never suppresses a real resend", async () => {

@@ -53,7 +53,7 @@ describe("isOwnLeadObject: exactly resident-documents/<this lead>/<file>", () =>
 });
 
 describe("sendIdempotencyKey", () => {
-  const args = { leadId: LEAD, documentIds: ["d1"], sendGroup: "s1", partNo: 1 };
+  const args = { leadId: LEAD, documentIds: ["d1"], sendGroup: "s1", partNo: 1, testMode: false, to: ["alias@mastercare.example"], cc: ["a@x.example", "b@x.example"] };
   it("is deterministic, hex, prefixed and far inside Resend's 256-character limit", async () => {
     const k = await sendIdempotencyKey(args);
     expect(k).toBe(await sendIdempotencyKey(args));
@@ -69,13 +69,29 @@ describe("sendIdempotencyKey", () => {
     for (const o of others) expect(o).not.toBe(k);
     expect(new Set([k, ...others]).size).toBe(5);
   });
+  it("changes with test mode and with the exact To and CC lists (review of #1289: a test email and a live email never share a key)", async () => {
+    const k = await sendIdempotencyKey(args);
+    const others = await Promise.all([
+      sendIdempotencyKey({ ...args, testMode: true }),
+      sendIdempotencyKey({ ...args, to: ["owner@example.com"] }),
+      sendIdempotencyKey({ ...args, cc: [] }),
+      sendIdempotencyKey({ ...args, cc: ["a@x.example"] }),
+      sendIdempotencyKey({ ...args, testMode: true, to: ["owner@example.com"], cc: [] }),   // what a real test email looks like
+    ]);
+    for (const o of others) expect(o).not.toBe(k);
+    expect(new Set([k, ...others]).size).toBe(6);
+  });
+  it("recipient order and letter case do not matter, and a missing flag is not a test", async () => {
+    expect(await sendIdempotencyKey({ ...args, cc: ["B@X.example", "a@x.example"] })).toBe(await sendIdempotencyKey(args));
+    expect(await sendIdempotencyKey({ ...args, to: [" ALIAS@mastercare.example "] })).toBe(await sendIdempotencyKey(args));
+  });
   it("does not depend on the order or letter case of ids, and several documents are one stable key", async () => {
     expect(await sendIdempotencyKey({ ...args, documentIds: ["B", "a"] })).toBe(await sendIdempotencyKey({ ...args, documentIds: ["A", "b"] }));
     expect(await sendIdempotencyKey({ ...args, leadId: LEAD.toUpperCase() })).toBe(await sendIdempotencyKey(args));
   });
   it("cannot be forged by moving a separator between fields", async () => {
-    const a = await sendIdempotencyKey({ leadId: "a", documentIds: ["b|c"], sendGroup: "d", partNo: 1 });
-    const b = await sendIdempotencyKey({ leadId: "a", documentIds: ["b"], sendGroup: "c|d", partNo: 1 });
+    const a = await sendIdempotencyKey({ ...args, leadId: "a", documentIds: ["b|c"], sendGroup: "d", partNo: 1 });
+    const b = await sendIdempotencyKey({ ...args, leadId: "a", documentIds: ["b"], sendGroup: "c|d", partNo: 1 });
     expect(a).not.toBe(b);
   });
 });

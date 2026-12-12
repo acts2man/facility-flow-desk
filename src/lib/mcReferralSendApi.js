@@ -41,7 +41,7 @@ export async function previewReferral({ leadId, note, testMode, documentId }) {
 
 /**
  * Send it. `resend` must be true to send again after a real send. `sendId` is the stable id of THIS send (newSendId(),
- * made once per dialog opening): the same id retried can never email twice. Resolves with the server's answer
+ * made once per dialog opening and again whenever the owner test box changes): the same id retried can never email twice. Resolves with the server's answer
  * ({ sent_to, cc, test_mode, already_recorded?, record_error? ... }); throws with the server's sentence when it refuses.
  */
 export async function sendReferral({ leadId, note, testMode, documentId, resend, sendId }) {

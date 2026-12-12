@@ -191,20 +191,30 @@ export function isOwnLeadObject(parsed: { bucket: string; path: string } | null 
 }
 
 // ── one send, one key (so a retry cannot email twice) ────────────────────────
-// Sent to Resend as Idempotency-Key. Derived from the lead, the document(s), the stable id of THIS send and the email
-// number, then hashed so it is always well inside Resend's 256-character limit. The same send retried (a timeout, a
-// second press in the same dialog) produces the same key; a deliberate Resend opens the dialog again and gets a new send
-// id, so it gets a new key.
+// Sent to Resend as Idempotency-Key. Derived from the lead, the document(s), the stable id of THIS send, the email number,
+// whether it is an owner TEST send, and the exact To and CC lists, then hashed so it is always well inside Resend's
+// 256-character limit. The same send retried (a timeout, a second press in the same dialog) produces the same key; a
+// deliberate Resend opens the dialog again and gets a new send id, so it gets a new key.
+//
+// Test mode and the recipients are part of the key on purpose (review of #1289): a TEST email (to the owner, no CC) and a
+// LIVE email (to MasterCare, with the two CCs) are different emails and must never share a key. Without them, a test that
+// Resend accepted but the CRM failed to record, followed by a live send from the same dialog, reused the key; Resend
+// answered 409 invalid_idempotent_request (different body), the handler read that as "already accepted", and a live send
+// was logged and the track stamped although nothing had reached MasterCare.
 export async function sendIdempotencyKey(args: {
   leadId: string;
   documentIds: string[];
   sendGroup: string;
   partNo: number;
+  testMode: boolean;
+  to: string[];
+  cc: string[];
 }): Promise<string> {
+  const addrs = (list: string[]) => [...list].map((a) => String(a).trim().toLowerCase()).sort();
   // JSON, not a delimiter join: a field can never run into its neighbour, whatever characters it holds.
   const material = JSON.stringify([
     "mc-referral", args.leadId.toLowerCase(), [...args.documentIds].map((d) => d.toLowerCase()).sort(),
-    args.sendGroup.toLowerCase(), args.partNo,
+    args.sendGroup.toLowerCase(), args.partNo, args.testMode === true, addrs(args.to), addrs(args.cc),
   ]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");

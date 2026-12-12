@@ -52,12 +52,14 @@
  * send log, and releases it in `finally` on every path, so two requests cannot both pass the dry run. A lock a crashed
  * run left behind expires after 10 minutes. If the lock cannot be taken or checked, nothing is sent.
  *
- * ONE SEND, ONE KEY. The dialog sends a stable `send_id` (new each time the dialog opens). It becomes the send group, and
- * each email goes to Resend with Idempotency-Key = hash(lead, document(s), send id, email number). A retry of the same
+ * ONE SEND, ONE KEY. The dialog sends a stable `send_id` (new each time the dialog opens, and again whenever the owner's
+ * test checkbox changes). It becomes the send group, and each email goes to Resend with Idempotency-Key = hash(lead,
+ * document(s), send id, email number, test mode, To, CC) - a test email and a live email never share a key. A retry of the same
  * send therefore cannot email twice: if the log already holds that send complete the answer is "already recorded" and
  * nothing is sent; if Resend already accepted that key (409 invalid_idempotent_request - our re-signed attachment link
- * differs on every attempt, and Resend does not store failed requests) the email is NOT sent again and is recorded as
- * sent without a message id; 409 concurrent_idempotent_requests means the first is still running, so we stop.
+ * differs on every attempt, and Resend does not store failed requests) the email is NOT sent again and the handler goes on
+ * to record it like any other send, with no message id (a plain success - NOT the `already_recorded` answer, which is
+ * only given when the send log already holds that send complete); 409 concurrent_idempotent_requests means the first is still running, so we stop.
  *
  * WARNING, NOT A BLOCK: when the track already says "referral sent" but the send log has no real send (an older manual
  * advance), the preview says so (referral_marked_sent). A stamp made only by an owner TEST send does not warn.
@@ -395,6 +397,7 @@ Deno.serve(async (req) => {
         const m = mails[k - 1];
         const idempotencyKey = await sendIdempotencyKey({
           leadId, documentIds: m.items.map((it) => it.id), sendGroup, partNo: k,
+          testMode: plan.test_mode, to: plan.to, cc: plan.cc,
         });
         const sendResp = await fetch("https://api.resend.com/emails", {
           method: "POST",

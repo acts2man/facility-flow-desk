@@ -375,7 +375,7 @@ describe("where the pieces are mounted", () => {
 
 
 // ══ Follow-up to #1285: attachment bound to the lead, one send at a time, one email per send ═══════════════════════════
-const HARDENING = "supabase/migrations/20261212053500_mc_lt_referral_hardening.sql";
+const HARDENING = "supabase/migrations/20261212060600_mc_lt_referral_hardening.sql";
 const hsql = read(HARDENING);
 
 describe("the send id (one per opening of the dialog)", () => {
@@ -392,6 +392,17 @@ describe("the send id (one per opening of the dialog)", () => {
     const api = read("src/lib/mcReferralSendApi.js");
     expect(api).toContain("send_id: sendId");
     expect(api.split("send_id: sendId").length - 1).toBe(1);               // sent on the send only, never on the preview
+  });
+});
+
+describe("review of #1289: a test send and a live send never share a send id", () => {
+  it("the owner's test checkbox mints a new send id every time it changes", () => {
+    const dlg = read("src/components/leads/ReferralSendDialog.jsx");
+    const at = dlg.indexOf("checked={testMode}");
+    expect(at).toBeGreaterThan(-1);
+    const handler = dlg.slice(at, dlg.indexOf("/>", at));
+    expect(handler).toContain("setTestMode(e.target.checked)");
+    expect(handler).toContain("sendIdRef.current = newSendId()");
   });
 });
 
@@ -440,7 +451,7 @@ describe("the function applies the review's fixes in the right order", () => {
   });
 });
 
-describe("migration 20261212053500: the same rules held in the database", () => {
+describe("migration 20261212060600: the same rules held in the database", () => {
   it("lead_document: an mc_referral row must sit in resident-documents under its OWN lead id (and nothing else is constrained)", () => {
     expect(hsql).toMatch(/add constraint lead_document_mc_referral_own_folder_check/);
     expect(hsql).toMatch(/document_type is distinct from 'mc_referral'\s*\n\s*or \(/);                 // every other type passes

@@ -103,7 +103,8 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
   const [testMode, setTestMode] = useState(false);
   const [resendConfirmed, setResendConfirmed] = useState(false);
   const [sendError, setSendError] = useState(null);
-  // One id per opening of the dialog, reused by every press inside it: a retry of THIS send cannot email twice.
+  // One id per opening of the dialog (and a new one whenever the test checkbox changes), reused by every press in between:
+  // a retry of THIS send cannot email twice, and a test send never shares an id with a live send.
   const sendIdRef = useRef(newSendId());
   useEffect(() => { if (open) sendIdRef.current = newSendId(); }, [open]);
 
@@ -193,7 +194,11 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
             <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
               <input
                 type="checkbox" className="mt-1" checked={testMode} disabled={sendM.isPending}
-                onChange={(e) => { setTestMode(e.target.checked); setResendConfirmed(false); }}
+                onChange={(e) => {
+                  setTestMode(e.target.checked); setResendConfirmed(false);
+                  // A test email and a live email are different sends: never let them share an id (and so a send group / key).
+                  sendIdRef.current = newSendId();
+                }}
               />
               <span>
                 <strong>Owner test send.</strong> Email goes only to your own login address, with no copies, and
