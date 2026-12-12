@@ -1,4 +1,4 @@
--- Rollback of 20261212162000_walkthrough_p23_photo_if_problem.sql: P23 goes back to optional. One row; nothing else changes.
+-- Rollback of 20261212190300_walkthrough_p23_photo_if_problem.sql: P23 goes back to optional. One row; nothing else changes.
 do $$
 declare v_n int;
 begin

@@ -3,7 +3,7 @@
 //   * A walkthrough that was STARTED (status "draft") is not the same as one that never was ("none"): it says "Finish it".
 //   * A home whose walkthrough was due on the previous work day and is still not submitted comes back from the database with
 //     carried_over = true and carried_from = that due day. It goes to the top of the list for that one day and says so.
-//     The database decides which homes are carried (overseer_today, migration 20261212161500); the screen only shows it, and
+//     The database decides which homes are carried (overseer_today, migration 20261212190200); the screen only shows it, and
 //     puts carried homes first again in case a caller hands the list over in another order; it never re-sorts the rest.
 
 export const WT_STATUS_LABEL = { none: "Not started", draft: "Started, not finished", submitted: "Submitted" };

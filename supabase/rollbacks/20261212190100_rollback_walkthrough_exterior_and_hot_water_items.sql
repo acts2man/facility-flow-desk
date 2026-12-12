@@ -1,4 +1,4 @@
--- Rollback for 20261212161000_walkthrough_exterior_and_hot_water_items.
+-- Rollback for 20261212190100_walkthrough_exterior_and_hot_water_items.
 -- Kept OUTSIDE supabase/migrations on purpose: it is never applied by a deploy.
 --
 -- Removes the 13 new items and puts the section CHECK back to its five values. It REFUSES, changing nothing, when any answer already

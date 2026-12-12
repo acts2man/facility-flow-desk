@@ -1,5 +1,5 @@
 -- Overseer Today list: a home whose walkthrough was due on the PREVIOUS work day and is still not submitted is flagged
--- carried_over, and goes to the top of the list. ONE day only. Rollback: supabase/rollbacks/20261212161500_rollback_overseer_today_carry_over.sql.
+-- carried_over, and goes to the top of the list. ONE day only. Rollback: supabase/rollbacks/20261212190200_rollback_overseer_today_carry_over.sql.
 --
 -- WHAT WAS ALREADY TRUE (read from live 2026-12-12): overseer_today() has no weekday logic. A home with no submitted walkthrough this
 -- week stays listed all week with status 'none' or 'draft', in home-number order. Nothing in it moves an unfinished home up, and when

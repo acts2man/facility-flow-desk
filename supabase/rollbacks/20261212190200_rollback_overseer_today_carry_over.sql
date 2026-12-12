@@ -1,4 +1,4 @@
--- Rollback for 20261212161500_overseer_today_carry_over.
+-- Rollback for 20261212190200_overseer_today_carry_over.
 -- Kept OUTSIDE supabase/migrations on purpose: it is never applied by a deploy.
 -- Puts public.overseer_today(uuid) back to the definition read from live on 2026-12-12 (md5(prosrc) c62fd833e93dc6eeadcd98a21245cdc1).
 -- CREATE OR REPLACE keeps the owner and the grants (authenticated, service_role, postgres; no anon).

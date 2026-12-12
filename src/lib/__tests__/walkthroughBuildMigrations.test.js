@@ -5,12 +5,12 @@ import fs from "node:fs";
 
 const read = (p) => fs.readFileSync(p, "utf8");
 const strip = (s) => s.replace(/--[^\n]*/g, "");
-const ITEMS = "supabase/migrations/20261212161000_walkthrough_exterior_and_hot_water_items.sql";
-const ITEMS_RB = "supabase/rollbacks/20261212161000_rollback_walkthrough_exterior_and_hot_water_items.sql";
-const TODAY = "supabase/migrations/20261212161500_overseer_today_carry_over.sql";
-const TODAY_RB = "supabase/rollbacks/20261212161500_rollback_overseer_today_carry_over.sql";
-const P23 = "supabase/migrations/20261212162000_walkthrough_p23_photo_if_problem.sql";
-const P23_RB = "supabase/rollbacks/20261212162000_rollback_walkthrough_p23_photo_if_problem.sql";
+const ITEMS = "supabase/migrations/20261212190100_walkthrough_exterior_and_hot_water_items.sql";
+const ITEMS_RB = "supabase/rollbacks/20261212190100_rollback_walkthrough_exterior_and_hot_water_items.sql";
+const TODAY = "supabase/migrations/20261212190200_overseer_today_carry_over.sql";
+const TODAY_RB = "supabase/rollbacks/20261212190200_rollback_overseer_today_carry_over.sql";
+const P23 = "supabase/migrations/20261212190300_walkthrough_p23_photo_if_problem.sql";
+const P23_RB = "supabase/rollbacks/20261212190300_rollback_walkthrough_p23_photo_if_problem.sql";
 
 describe("exterior and hot-water items", () => {
   const sql = strip(read(ITEMS));

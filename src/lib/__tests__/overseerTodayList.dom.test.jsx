@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // BUILD 4 (client): a started draft says "Finish it" and is not the same as never started; a home carried over from the last work day
-// goes to the top and says so. The database decides which homes are carried (migration 20261212161500); see overseerWalkthroughMigrations.test.js.
+// goes to the top and says so. The database decides which homes are carried (migration 20261212190200); see overseerWalkthroughMigrations.test.js.
 import { describe, it, expect, vi, afterEach } from "vitest";
 import React from "react";
 import fs from "node:fs";

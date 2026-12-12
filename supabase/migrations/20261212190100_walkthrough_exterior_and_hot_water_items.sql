@@ -2,7 +2,7 @@
 -- Nothing an overseer sees changes when this runs: walkthrough_items_list() lists only active items, and every existing item
 -- keeps its row, its active flag and its answers. P21 (the old single hot-water item) stays ACTIVE until the swap statement is run
 -- by hand (supabase/manual/walkthrough_hot_water_swap.sql). The Exterior items come on with supabase/manual/walkthrough_exterior_on.sql.
--- Rollback: supabase/rollbacks/20261212161000_rollback_walkthrough_exterior_and_hot_water_items.sql (outside migrations on purpose).
+-- Rollback: supabase/rollbacks/20261212190100_rollback_walkthrough_exterior_and_hot_water_items.sql (outside migrations on purpose).
 --
 -- What it changes:
 --   1. widens CHECK walkthrough_item_section_check by ONE value, 'exterior' (a wider list, so every existing row still passes).
