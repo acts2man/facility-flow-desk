@@ -183,6 +183,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-service-commitment-sql.sh
 
+      - name: repair proof photos (#1450 - switch OFF = today's behaviour, switch ON = photos + submit + Team Lead review, direct approve refused, storage locks, rollback restores the baseline) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-maintenance-proof-sql.sh
+
+      - name: walkthrough task rules (leadership-only cancel, in-app escalation ladder with no e-mail path, repair-review alert link, review scope by home, every #1450 rule re-checked with this migration on top, rollback restores the old text) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-walkthrough-task-rules-sql.sh
+
+      - name: repair proof + walkthrough task rules MUTATION check (every rule is deliberately broken one at a time; the proof above MUST fail each time)
+        if: ${{ !cancelled() }}
+        run: bash scripts/mutate-maintenance-proof-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

@@ -1,38 +1,61 @@
-Rolled-back live dry run of 20261212173500_private_buckets_storage_policies.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
-Batch = ./assemble.sh output (header comments omitted when pasted): fixture setup + probe of TODAY's live policies + the migration + probe of the NEW policies + comparison.
-Always ends in RAISE EXCEPTION. Result: 200 checks, 0 failed. Afterwards (separate read): 44 policies, no leftovers, all four buckets public.
+Rolled-back live dry run of private_buckets_storage_policies.sql (re-run 2026-12-12 ~19:50 UTC, project ntkmjjfjlipdqxkykrtw).
+The batch was run with the migration text as stamped 20261212173500; the file was then re-stamped 20261212194700 with no change to its text (the stamp appears only in the file name).
+Run AFTER 20261212190400_staff_files_lock (care_home_files_staff_folder_lock) went live: storage.objects had 45 policies, ledger max 20261212190800.
+Batch = ./assemble.sh output (comment lines stripped when pasted): fixture setup + probe of TODAY's live policies (lock included) + the migration + probe of the NEW policies + comparison.
+Always ends in RAISE EXCEPTION. Result: 296 checks, 0 failed.
+Afterwards (separate read): 45 policies, 0 leftover objects, 0 new functions, all four buckets public, ledger max unchanged.
+
+HOW THE STAFF-FILES LOCK COMBINES WITH THIS MIGRATION
+  care_home_files_staff_folder_lock is RESTRICTIVE, FOR ALL, authenticated: a staff folder of care-home-files is reachable only when the lock AND a permissive policy say yes.
+  Before this re-run, PR A's own staff-document rule (the four people_admin seats) was narrower than the lock's list, so the AND would have taken staff documents away from
+  home_director, accounting_manager, resident_services_coordinator, it_department, platform admins and Workforce-tab logins - seats the owner decision of 2026-12-12 keeps.
+  Fixed: staff documents now use public.can_use_staff_files() (the lock's own function) for read / add / replace / delete; the migration keeps no staff role list of its own.
+  Result: for staff documents NO role changes versus today (no chfStaffR / chfU / chfStaffW / chfStaffD line below), so the lock alone decides.
+  Also checked: the lock's three functions and both its policies are byte-identical before and after the migration (md5 equal); the lock policy is still restrictive.
 
 Columns (1 = allowed, run as Postgres role `authenticated` with the fixture login's id in the JWT):
 photoA   read a resident photo of a resident IN the fixture's one linked home      photoB  same for a resident in ANOTHER home      photoW  add a photo
 disR/disW discharge-paperwork read/add     commR/commW communication-attachments read/add
 chfStaffR a staff document in care-home-files   chfPlainR an object no task lists   chfTaskPartyR object on a task she is assigned
 chfTaskHomeR object on a task whose home is her linked home   chfTaskOtherR object on a task that is neither   chfCommentPartyR object on a comment of a task she is assigned
-chfW add to care-home-files   chfU replace a staff document
+chfW add a NON-staff object to care-home-files   chfU replace a staff document   chfStaffW add into a staff folder   chfStaffD delete a staff document (sub-transaction, undone)
+chfPlainU replace a NON-staff object
 
 AFTER (WANT-checked; all matched):
-executive_director/app_manager/office_manager/compliance_manager   all 1
-accounting_manager            photoA 1 photoB 1 photoW 1 disR 1 disW 1 commR 1 commW 1 chfStaffR 0 chfPlainR 1 chfTask* 1 chfW 0 chfU 0
+executive_director / app_manager / office_manager / compliance_manager   all 1
+accounting_manager            photo* 1 dis* 1 comm* 1 | staff docs R/U/W/D 1 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
 resident_services_coordinator same as accounting_manager
-placement_agent               same as accounting_manager
-home_director                 photo* 0 dis* 0 comm* 0 chfStaffR 0 chfPlainR 1 chfTask* 1 chfW 0 chfU 0
-home_admin / caregiver        photo* 1 dis* 0 comm* 0 chfStaffR 0 chfPlainR 1 chfTask* 1 chfW 0 chfU 0
-it_department                 photo* 0 dis* 0 commR 1 commW 1 chfStaffR 0 chfPlainR 1 chfTask* 1 chfW 0 chfU 0
-home_overseer                 photoA 1 photoB 0 photoW 0 | dis 0 | comm 0 | chfStaffR 0 chfPlainR 0 chfTaskPartyR 1 chfTaskHomeR 1 chfTaskOtherR 0 chfCommentPartyR 1 chfW 0 chfU 0
+placement_agent               photo* 1 dis* 1 comm* 1 | staff docs R/U/W/D 0 (the lock) | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_director                 photo* 0 dis* 0 comm* 0 | staff docs R/U/W/D 1 (the lock) | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_admin / caregiver        photo* 1 dis* 0 comm* 0 | staff docs 0 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+it_department                 photo* 0 dis* 0 commR 1 commW 1 | staff docs R/U/W/D 1 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_overseer                 photoA 1 photoB 0 photoW 0 | dis 0 | comm 0 | staff docs 0 | chfPlainR 0 chfTaskPartyR 1 chfTaskHomeR 1 chfTaskOtherR 0 chfCommentPartyR 1 | chfW 0 chfU 0 chfStaffW 0 chfStaffD 0 chfPlainU 0
 inactive login (exec seat)    everything 0
+placement_agent + Workforce tab grant        staff docs R/U/W/D 1 (the lock lets the Workforce grant in); everything else as placement_agent
+placement_agent + Workforce:scheduling grant staff docs 0 (that grant does not open staff files)
+caregiver + platform admin    staff docs R/U/W/D 1; dis* 0 comm* 0 (a platform admin with a functional role gets nothing extra from these gates)
 operations-token seat adds a correction copy to care-home-files: 1
 anon: sees 0 objects, insert refused. authenticated with no login id: sees 0 objects.
-new/changed definer functions executable by anon/PUBLIC: 0
+new/changed definer functions executable by anon/PUBLIC: 0 (storage_can_change_care_home_file included)
+policies on storage.objects: 60 after = 45 live - 1 (comm_attachments_auth_all) + 16 new
 
-CHANGED vs TODAY (storage API; per role):
+CHANGED vs TODAY (storage API; per role; "today" already includes the staff-files lock):
 executive/app/office/compliance: nothing
-accounting_manager, resident_services_coordinator, placement_agent: lose chfStaffR, chfW, chfU
-home_director: lose photoA, photoB, photoW, disR, disW, commR, commW, chfStaffR, chfW, chfU
-home_admin, caregiver: lose disR, disW, commR, commW, chfStaffR, chfW, chfU
-it_department: lose photoA, photoB, photoW, disR, disW, chfStaffR, chfW, chfU
+accounting_manager, resident_services_coordinator: lose chfW (add a non-staff object), chfPlainU (replace one)
+placement_agent (+ Workforce:scheduling): lose chfW, chfPlainU (staff documents were already closed to it by the lock)
+placement_agent + Workforce: lose chfW, chfPlainU
+home_director: lose photoA, photoB, photoW, disR, disW, commR, commW, chfW, chfPlainU   (staff documents: unchanged)
+home_admin, caregiver: lose disR, disW, commR, commW, chfW, chfPlainU   (staff documents: already closed by the lock)
+caregiver + platform admin: lose disR, disW, commR, commW, chfW, chfPlainU
+it_department: lose photoA, photoB, photoW, disR, disW, chfW, chfPlainU   (staff documents: unchanged)
 home_overseer: lose commR; GAIN chfTaskPartyR, chfTaskHomeR, chfCommentPartyR (the Storage API refused them today; only the public link worked)
 inactive login: loses everything
+NO role loses any staff-document access because of this migration (the lock is the only thing that changed staff documents, and it merged first).
 
-Rows touched (all rolled back): functional_assignment[1 row, role cycled], user_profile[1 row], user_facility_access[+1 link], task[3 rows: assigned_to x2, facility_id x1], storage.objects[zz_proof test inserts].
+Rows touched (all rolled back): functional_assignment[1 row, role cycled], user_profile[1 row: role / tab_access / is_active, restored], user_facility_access[+1 link],
+task[3 rows: assigned_to x2, facility_id x1], storage.objects[zz_proof test inserts; one delete of a staff document inside a sub-transaction that is always undone].
 Fixture: ONE real active placement-agent login, linked to one home; roles are simulated by changing its role inside the transaction.
 
-NOT TESTED: real (unmodified) logins of each role; the overseer's coverage (user_coverage) route to a task; Resend fetching a signed URL.
+NOT TESTED: real (unmodified) logins of each role; the overseer's coverage (user_coverage) route to a task; Resend fetching a signed URL; the real Storage HTTP API (SQL-level probes
+on storage.objects only; a signed-out request to a public bucket URL was not made from here, so "public links open for anyone" stays inferred from buckets.public = true);
+concurrency; the order in which this and the lock are rolled back (stated in the rollback file, not run).
