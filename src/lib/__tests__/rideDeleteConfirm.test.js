@@ -11,8 +11,8 @@ import {
 
 const root = process.cwd();
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const MIG = "supabase/migrations/20261212164000_ride_delete_log.sql";
-const ROLLBACK = "supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql";
+const MIG = "supabase/migrations/20261212190700_ride_delete_log.sql";
+const ROLLBACK = "supabase/rollbacks/20261212190700_rollback_ride_delete_log.sql";
 // Comments are not behaviour: strip them before looking for statements.
 const code = (sql) => sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
 const OWNER_FULL_NAME = ["Troy", "Johnson"].join(" ");

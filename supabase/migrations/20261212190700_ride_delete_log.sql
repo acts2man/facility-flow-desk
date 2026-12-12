@@ -30,7 +30,7 @@
 --           included. TRUNCATE is NOT blocked for the table owner or service_role (no signed-in login can run it).
 --   An Administrator Overseer, a caregiver and every other seat read zero rows.
 --
--- No existing object is altered. Rollback: supabase/rollbacks/20261212164000_rollback_ride_delete_log.sql
+-- No existing object is altered. Rollback: supabase/rollbacks/20261212190700_rollback_ride_delete_log.sql
 -- (it drops the log table, so it destroys the log).
 
 create table if not exists public.resident_transportation_delete_log (

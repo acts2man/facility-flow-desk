@@ -1,4 +1,4 @@
--- Rollback for 20261212164000_ride_delete_log.sql.
+-- Rollback for 20261212190700_ride_delete_log.sql.
 -- WARNING: this drops the log table, so every ride-delete record in it is lost. Export it first if it matters.
 -- It touches nothing else: no ride, task, policy or trigger on resident_transportation other than the one this added.
 
