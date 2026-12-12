@@ -7,8 +7,8 @@ import PracticeBanner from "./PracticeBanner";
 import TodayRhythmSection from "./TodayRhythmSection";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, facilityArg, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
+import { walkthroughStatusLabel, walkthroughAction, carriedOverLabel, orderHomes, isCarriedOver } from "@/lib/overseerTodayList";
 
-const WT_LABEL = { none: "Not started", draft: "In progress", submitted: "Submitted" };
 
 /** Props: facilityId (string|null), isPractice. */
 export default function OverseerToday({ facilityId = null, isPractice = false }) {
@@ -37,14 +37,15 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
       {facilityId == null && !isPractice && <TodayRhythmSection refreshKey={rhythmKey} />}
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
-      {homes.map((h) => (
-        <div key={h.facility_id || "practice"} className="rounded-lg border p-3 space-y-2">
+      {orderHomes(homes).map((h) => (
+        <div key={h.facility_id || "practice"} className={`rounded-lg border p-3 space-y-2 ${isCarriedOver(h) ? "border-amber-400 bg-amber-50" : ""}`} data-testid="overseer-home-row" data-carried={isCarriedOver(h) ? "true" : "false"}>
+          {isCarriedOver(h) && <div className="text-xs font-semibold text-amber-800" data-testid="carried-over">{carriedOverLabel(h)}</div>}
           <div className="font-semibold">{h.home_number ? `#${h.home_number} ` : ""}{h.name}</div>
           <div className="text-sm text-muted-foreground">
-            This week's walkthrough: {WT_LABEL[h.walkthrough?.status] || WT_LABEL.none}. Open tasks: {h.open_tasks ?? 0}. Overdue: {h.overdue_tasks ?? 0}.
+            This week's walkthrough: {walkthroughStatusLabel(h)}. Open tasks: {h.open_tasks ?? 0}. Overdue: {h.overdue_tasks ?? 0}.
           </div>
-          {h.walkthrough?.status !== "submitted" && (
-            <Button onClick={() => setForm({ facilityId: h.facility_id, home: h })}>Start this week's walkthrough</Button>
+          {walkthroughAction(h) && (
+            <Button onClick={() => setForm({ facilityId: h.facility_id, home: h })}>{walkthroughAction(h)}</Button>
           )}
         </div>
       ))}

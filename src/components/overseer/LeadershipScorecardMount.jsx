@@ -5,7 +5,7 @@ import React, { Suspense } from "react";
 
 const HomeScorecards = React.lazy(() => import("./report/HomeScorecards"));
 
-/** Props: { facilityId, homeNumber } */
-export default function LeadershipScorecardMount({ facilityId = null, homeNumber = null }) {
-  return <Suspense fallback={null}><HomeScorecards facilityId={facilityId} homeNumber={homeNumber} /></Suspense>;
+/** Props: { facilityId } */
+export default function LeadershipScorecardMount({ facilityId = null }) {
+  return <Suspense fallback={null}><HomeScorecards facilityId={facilityId} /></Suspense>;
 }

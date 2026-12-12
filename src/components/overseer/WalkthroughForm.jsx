@@ -10,6 +10,8 @@ import PracticeBanner from "./PracticeBanner";
 import StampPanel from "./StampPanel";
 import OverReasonPanel from "./OverReasonPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
+import BlockerList from "./BlockerList";
+import { scrollToBlocker } from "@/lib/blockerJump";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -22,7 +24,7 @@ import {
   reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
-  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, visibleRows,
+  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, allBlockers, visibleRows,
   saveDraft, clearDraft, submitSummary, NOT_AVAILABLE,
   weekStartOf, walkthroughDraftId, findWalkthroughDraft, resumeStep,
 } from "@/lib/overseerWalkthroughLogic";
@@ -91,7 +93,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
   } = useWalkthroughAnswers({
-    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers,
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: items ? items.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
@@ -109,6 +111,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
+  const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  // Tapping a line in the list: open that section, go to the items step if she is on the review step, then scroll once it is drawn.
+  const [jumpTo, setJumpTo] = useState(null);
+  const jumpToBlocker = (b) => {
+    setOpen((o) => ({ ...o, [b.item.section]: true }));
+    if (step !== "items") setStep("items");
+    setJumpTo(b);
+  };
+  useEffect(() => {
+    if (!jumpTo) return;
+    if (step === "items") scrollToBlocker(null, jumpTo);
+    setJumpTo(null);
+  }, [jumpTo, step]);
 
 
   // Signal back: send whatever is still waiting.
@@ -340,7 +355,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           })}
           {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
           <p className="text-xs text-muted-foreground">{saveState}</p>
-          {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
+          <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
           <Button onClick={() => { commitPendingNames(); setStep("departure"); }} disabled={!!blocker}>Continue to departure</Button>
         </div>
@@ -373,6 +388,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
             <li>Marked unsafe right now: {counts.urgent}</li>
           </ul>
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
+          <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setStep("items")} disabled={busy} className="h-12 text-base">Back to items</Button>
             <Button className="max-md:hidden h-12 text-base" onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>

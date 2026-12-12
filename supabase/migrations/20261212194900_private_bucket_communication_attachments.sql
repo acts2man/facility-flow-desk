@@ -22,7 +22,7 @@
 -- ORDER OF DEPLOY. Merge ONLY after PR A (#1475) is live and its composers were checked with real logins, and after B1. A browser tab opened before PR A
 -- keeps the old composer and would send a plain link, which Resend can no longer fetch: reload first.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261212181100_rollback_private_bucket_communication_attachments.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261212194900_rollback_private_bucket_communication_attachments.sql
 update storage.buckets
    set public = false
  where id = 'communication-attachments'

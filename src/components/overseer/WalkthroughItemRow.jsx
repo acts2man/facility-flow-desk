@@ -6,7 +6,7 @@ import PhotoCapture from "./PhotoCapture";
 import MaintenanceRoutePicker from "./MaintenanceRoutePicker";
 import PersonRows from "./PersonRows";
 import { STATUS_ORDER, STATUS_LABELS, showsHint, showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
-import { itemBlocker, rowBlocker, photoButtonLabel } from "@/lib/walkthroughAnswers";
+import { itemBlocker, rowBlocker, photoButtonLabel, rowWording } from "@/lib/walkthroughAnswers";
 
 const STATUS_STYLE = {
   met: "bg-green-600 hover:bg-green-700 text-white",
@@ -111,6 +111,7 @@ export default function WalkthroughItemRow({
         <PersonRows
           rows={list}
           disabled={disabled}
+          {...(rowWording(item) ? { addLabel: rowWording(item).addLabel, namePlaceholder: rowWording(item).namePlaceholder, emptyText: rowWording(item).emptyText, warning: rowWording(item).warning } : {})}
           onAdd={onAddRow}
           onRemove={onRemoveRow}
           onChangeName={onChangeName}

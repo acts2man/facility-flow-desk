@@ -16,6 +16,7 @@ import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -1907,8 +1908,12 @@ export function canEditTask(task, user, functionalRole) {
   return task.assigned_by === user.id || task.reviewer_id === user.id;
 }
 
-/** Cancel (soft close) carries the exact same standing as edit. */
+/**
+ * Cancel (soft close) carries the exact same standing as edit, EXCEPT a task a walkthrough made: only leadership cancels that one
+ * (owner decision 2026-12-12; the database enforces it, see src/lib/walkthroughTaskCancel.js).
+ */
 export function canCancelTask(task, user, functionalRole) {
+  if (isWalkthroughItemTask(task)) return canCancelWalkthroughTask(functionalRole);
   return canEditTask(task, user, functionalRole);
 }
 

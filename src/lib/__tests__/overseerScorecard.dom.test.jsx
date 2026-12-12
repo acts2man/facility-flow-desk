@@ -4,6 +4,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
+import { mondayOf, previousMonday } from "@/lib/overseerScorecardView";
+import { todayLA } from "@/lib/dateLA";
 import ScorecardPage from "@/components/overseer/scorecard/ScorecardPage";
 import { setScorecardTransport } from "@/lib/overseerScorecardApi";
 import { createScorecardStub, STUB_RULES } from "@/lib/__fixtures__/scorecardStub";
@@ -416,5 +418,42 @@ describe("Troy's ruling: the basis label shows only when the card has a computed
     expect(q('[data-testid="score-result"]').textContent).toContain("Computed score: 6.40");
     expect(q('[data-testid="basis-label"]').textContent).toBe("Based on Monday's answers");
     expect(q('[data-testid="no-walkthrough"]')).toBeNull();
+  });
+});
+
+describe("this week or last week (late)", () => {
+  const THIS = mondayOf(todayLA());
+  const LAST = previousMonday(THIS);
+  const startWeeks = (stub) => stub.calls.filter((c) => c.name === "scorecard_start").map((c) => c.args.p_week_start);
+  it("opens on this week and asks for this Monday only", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    expect(q('[data-testid="week-this"]').getAttribute("aria-pressed")).toBe("true");
+    expect(q('[data-testid="week-last"]').getAttribute("aria-pressed")).toBe("false");
+    expect(new Set(startWeeks(stub))).toEqual(new Set([THIS]));
+  });
+  it("Last week starts the previous Monday's scorecard (a Monday, as the server requires) and says it is late", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    expect(q('[data-testid="week-last"]').textContent).toMatch(/Last week, late/);
+    await click('[data-testid="week-last"]'); await tick(); await tick();
+    expect(q('[data-testid="week-last"]').getAttribute("aria-pressed")).toBe("true");
+    expect(startWeeks(stub)).toContain(LAST);
+    expect(new Date(`${LAST}T00:00:00Z`).getUTCDay()).toBe(1);
+    expect(qa('[data-testid^="row-"]').length).toBeGreaterThan(0);
+  });
+  it("the kind tabs stay a three-tab list; the week buttons are not tabs", async () => {
+    await mount(createScorecardStub());
+    expect(qa('[role="tab"]')).toHaveLength(3);
+    expect(qa('[data-testid="week-choice"] [role="tab"]')).toHaveLength(0);
+  });
+  it("going back to this week reuses this week's request key (nothing new is created)", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    const keyThis = stub.calls.find((c) => c.name === "scorecard_start" && c.args.p_week_start === THIS).args.p_client_key;
+    await click('[data-testid="week-last"]'); await tick(); await tick();
+    await click('[data-testid="week-this"]'); await tick(); await tick();
+    const keys = stub.calls.filter((c) => c.name === "scorecard_start" && c.args.p_week_start === THIS && c.args.p_kind === "resident").map((c) => c.args.p_client_key);
+    expect(new Set(keys)).toEqual(new Set([keyThis]));
   });
 });
