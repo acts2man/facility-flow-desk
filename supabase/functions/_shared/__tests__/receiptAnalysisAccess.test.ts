@@ -33,6 +33,12 @@ describe("boundReceiptPath: only this request's own uploads", () => {
     expect(boundReceiptPath(`receipts/${ID}x/1.jpg`, ID)).toBeNull();
     expect(boundReceiptPath(`receipts/${ID}/%E0%A4%A.jpg`, ID)).toBeNull();
   });
+  it("refuses double-encoded traversal and an encoded query or fragment (one decode only)", () => {
+    for (const p of [
+      `receipts/${ID}/%252e%252e%252fother.jpg`, `receipts/${ID}/%252e%252e/x.jpg`, `receipts/${ID}/a%2520b.jpg`,
+      `receipts/${ID}/1.jpg%3Fsig=1`, `receipts/${ID}/1.jpg%23frag`, `receipts/${ID}/1.jpg?x=1`, `receipts/${ID}/1.jpg#x`,
+    ]) expect(boundReceiptPath(p, ID), p).toBeNull();
+  });
   it("refuses when the request id is empty", () => {
     expect(boundReceiptPath(`receipts//1.jpg`, "")).toBeNull();
   });

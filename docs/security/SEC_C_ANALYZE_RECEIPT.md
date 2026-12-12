@@ -11,17 +11,29 @@ Draft, pending owner approval. `analyze-receipt` is **not** in `supabase/config.
 2. Nothing identified the caller beyond the submission token, and nothing limited how many paid Anthropic calls a login or a token
    could make.
 
+## Base of this change: the LIVE function, not `main`'s copy
+
+An independent review found `main`'s `analyze-receipt/index.ts` is OLDER than what is live (v67: its prompt folds tax / CRV into
+the product category, never suppresses coding on a mismatch, says suggested lines must sum to the RECEIPT total, `max_tokens` 2000;
+`main` says "CHARGE amount" and 1500). Deploying a file built on `main` would have silently reverted live behaviour. So
+`supabase/functions/analyze-receipt/index.ts` is now the live v67 source (read 2026-12-12) plus exactly three marked additions
+(`// sec-C 1`, `2`, `3`), and the rollback file is the unmodified live v67. `analyzeReceiptLiveParity.test.ts` fails if a live line
+disappears or if the file grows anything else. **Still diff against live right before deploying** (this was read once, by MCP).
+
 ## Changes
 
-- Caller: must present a signed-in, **active** CRM login's session token (`authorizeAnalysisCaller`). The page already needs one:
+- Caller (checked first, before the body is read): must present a signed-in, **active** CRM login's session token (`authorizeAnalysisCaller`). The page already needs one:
   `/submit-receipt` is inside the signed-in app and `receipt_submission_get` raises "sign in required" for anyone else. Refusals use
   the existing `invalid_token` 401 answer.
 - `receipt_path` must be exactly `receipts/<receipt_pending.id>/<one file>` (`boundReceiptPath`), the path `ReceiptSubmission.jsx`
   uploads to; a full public URL of that file still works. Traversal, encoded traversal, double slashes, backslashes, control
-  characters, nesting, another request's folder and any other folder are refused before a download.
+  characters, nesting, another request's folder and any other folder are refused before a download. The path is decoded ONCE; anything
+  still holding `%` (double encoding such as `%252e%252e`), `?` or `#` after that is refused, not decoded again.
 - Cost limit: `public.receipt_analysis_claim(...)` is called BEFORE each model call: 30 per login per hour, 10 per receipt request
   per day, 300 per day overall (constants in `_shared/receiptAnalysisAccess.ts`). Over the limit: 429 and no model call. Claim
   function missing or erroring: 503 and no model call (fails closed). The page treats any non-ok answer as "code it manually".
+- "Caller" means any active CRM login holding the receipt's submission token. The token is the permission to analyse that request;
+  the function does not check that the caller is the person the pending row was issued to.
 - The page sends `receipt_base64` (the bytes in memory), never `receipt_path`, so the real screen only needs the caller check
   and the claim. Verified in `src/pages/ReceiptSubmission.jsx` (`runAnalysis`).
 
@@ -44,8 +56,9 @@ rollback). The three migration lints pass.
 ## Deploy order and rollback
 
 1. Merge (migration applies on merge); verify `select to_regprocedure('public.receipt_analysis_claim(uuid,uuid,integer,integer,integer)')` is not null.
-2. Diff live `analyze-receipt` (v67 on 2026-12-12) against `main`'s previous file; deploy with `verify_jwt` unchanged (OFF).
-3. Rollback: redeploy `supabase/rollbacks/edge-functions/analyze-receipt.before-binding.index.ts.txt` first, then run
+2. Diff live `analyze-receipt` against `supabase/rollbacks/edge-functions/analyze-receipt.live-v67.index.ts.txt` (it should be identical);
+   if live has moved on, re-base the three guards on the new live source first. Deploy with `verify_jwt` unchanged (OFF).
+3. Rollback: redeploy `supabase/rollbacks/edge-functions/analyze-receipt.live-v67.index.ts.txt` first, then run
    `supabase/rollbacks/20261212180200_rollback_receipt_analysis_cost_limit.sql`.
 
 ## Not tested / limits

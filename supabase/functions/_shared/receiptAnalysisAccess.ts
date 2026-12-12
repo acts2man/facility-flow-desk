@@ -26,7 +26,9 @@ export function boundReceiptPath(normalizedPath: string, pendingId: string): str
   if (typeof normalizedPath !== "string" || typeof pendingId !== "string" || !pendingId) return null;
   let p = normalizedPath;
   try { p = decodeURIComponent(p); } catch { return null; }          // public URLs are percent-encoded
-  if (/[\u0000-\u001f\\]/.test(p) || p.includes("..") || p.includes("//")) return null;
+  // One decode only. Anything still carrying `%` (double encoding such as %252e%252e), `?` or `#` (which a decoded %3F / %23
+  // would smuggle in as a query or fragment) is refused rather than decoded again.
+  if (/[\u0000-\u001f\\%?#]/.test(p) || p.includes("..") || p.includes("//")) return null;
   const parts = p.split("/");
   if (parts.length !== 3) return null;
   const [folder, id, file] = parts;
