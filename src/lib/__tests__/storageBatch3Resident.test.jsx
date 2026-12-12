@@ -292,8 +292,8 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   it("discharge-paperwork IS signed on read (private-buckets PR B1: it joins the set together with its migration)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(true);
   });
-  it("care-home-files and resident-photos are not (other stages)", () => {
-    for (const b of ["care-home-files", "resident-photos"]) {
+  it("resident-photos is not (other stage)", () => {
+    for (const b of ["resident-photos"]) {
       expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
     }
   });
@@ -710,7 +710,7 @@ describe("fetchStoredFile", () => {
   it("a public (unsigned) bucket is one plain fetch with no signing", async () => {
     const f = vi.fn().mockResolvedValue(okRes("plain"));
     vi.stubGlobal("fetch", f);
-    const plain = `${BASE}/care-home-files/a/b.png`;
+    const plain = `${BASE}/some-unlisted-public-bucket/a/b.png`;
     const r = await fetchStoredFile(plain);
     expect(createSignedUrl).not.toHaveBeenCalled();
     expect(f).toHaveBeenCalledTimes(1);

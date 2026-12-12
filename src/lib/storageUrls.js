@@ -56,6 +56,7 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'task-attachments', // task Attach: private from day one (migration 20261211150000); older task files stay public in care-home-files
   'discharge-paperwork', // private-buckets PR B1 (migration 20261212181000)
   'communication-attachments', // private-buckets PR B2 (migration 20261212181100)
+  'care-home-files', // private-buckets PR B3 (migration 20261212181200): staff documents + the OLDER task files
 ]);
 
 /** Default lifetime of a link signed for display or a click. */

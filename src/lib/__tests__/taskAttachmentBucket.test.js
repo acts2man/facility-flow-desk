@@ -150,15 +150,15 @@ describe("opening attachments: OLD and NEW", () => {
   const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public";
   const OLD = `${BASE}/care-home-files/${TASK_ID}/1700-old.png`;
   const NEW = `${BASE}/task-attachments/${TASK_ID}/1800-new.png`;
-  it("task-attachments is on the sign-on-read list; care-home-files is not", () => {
+  it("task-attachments and care-home-files are both on the sign-on-read list (private-buckets PR B3)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("task-attachments")).toBe(true);
-    expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(false);
+    expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(true);
   });
-  it("an OLD attachment (public link, care-home-files) needs no signing and comes back unchanged", async () => {
-    expect(needsSigning(OLD)).toBe(false);
-    const signer = vi.fn();
-    expect(await resolveStorageUrl(OLD, { signer })).toBe(OLD);
-    expect(signer).not.toHaveBeenCalled();
+  it("an OLD attachment (public link, care-home-files) is now signed in its own bucket and path", async () => {
+    expect(needsSigning(OLD)).toBe(true);
+    const signer = vi.fn(async () => "https://signed.example/old?token=1");
+    expect(await resolveStorageUrl(OLD, { signer })).toBe("https://signed.example/old?token=1");
+    expect(signer.mock.calls[0].slice(0, 2)).toEqual(["care-home-files", `${TASK_ID}/1700-old.png`]);
   });
   it("a NEW attachment is signed, in the right bucket and path, even though it is stored in the public-link shape", async () => {
     expect(needsSigning(NEW)).toBe(true);
