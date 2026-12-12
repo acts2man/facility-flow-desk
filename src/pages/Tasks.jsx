@@ -183,6 +183,8 @@ import {
   reassignRecurringCopy,
 } from "@/lib/taskReassignment";
 import { isRecurringTask, RECURRING_DELETE_REFUSED } from "@/lib/recurringTasks";
+import { isWalkthroughItemTask } from "@/lib/walkthroughTaskCancel";
+import { cancelWalkthroughTask } from "@/lib/walkthroughTaskCancelApi";
 import { canOverseerDeleteTask } from "@/lib/overseerTaskDelete";
 import { taskCloseHint, reviewerLine } from "@/lib/taskCloseHint";
 import {
@@ -2494,6 +2496,13 @@ export default function Tasks() {
   // Cancel = the soft, preferred close. History is kept; no email goes out.
   const cancelMutation = useMutation({
     mutationFn: async ({ task, reason }) => {
+      // A task a walkthrough made is cancelled only by leadership, and only through the database function, which does the status, the
+      // history entry and the alerts in one step (a direct status change is refused for everyone). Nothing else is written from here.
+      if (isWalkthroughItemTask(task)) {
+        const res = await cancelWalkthroughTask(task.id, reason);
+        if (!res.ok) throw new Error(res.error);
+        return;
+      }
       const nowIso = new Date().toISOString();
       await base44.entities.Task.update(task.id, {
         status: "cancelled",
