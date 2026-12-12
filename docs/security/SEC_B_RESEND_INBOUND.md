@@ -20,7 +20,7 @@ Draft, pending owner approval. `resend-inbound` is **not** in `supabase/config.t
   constant-time byte compare; timestamp must be whole seconds within 5 minutes either way), `escapeLike`, `isPlainEmail`
   (which also rejects `*`: PostgREST treats `*` in like/ilike values as `%` and it cannot be escaped, so `*@gmail.com` would otherwise
   match other people's addresses), `isStaleUnfinishedClaim`.
-- Replay ledger `public.resend_webhook_seen` (migration `20261212180100`): the function claims each svix-id before processing
+- Replay ledger `public.resend_webhook_seen` (migration `20261212191000`): the function claims each svix-id before processing
   (`insert`; unique violation = replay, answered 200 `duplicate`, not processed). A failed attempt (outbound RPC error) deletes its
   claim so Svix's retry of the same id is processed. Ledger unavailable = 503 and nothing is processed (Svix retries). Rows older
   than 48 h are pruned by the function (5% of calls); anything older than the tolerance is already refused by the timestamp check.
@@ -54,7 +54,7 @@ repo code, cron job or database function calls it. `record_email_delivery_event`
 ## Rollback
 
 Redeploy `supabase/rollbacks/edge-functions/resend-inbound.before-hardening.index.ts.txt` FIRST, then run
-`supabase/rollbacks/20261212180100_rollback_resend_webhook_replay_ledger.sql`.
+`supabase/rollbacks/20261212191000_rollback_resend_webhook_replay_ledger.sql`.
 
 ## Not tested / limits
 
@@ -64,5 +64,5 @@ Redeploy `supabase/rollbacks/edge-functions/resend-inbound.before-hardening.inde
 - If the release after a failed attempt itself fails, the claim stays unfinished and is retaken after 3 minutes (see above) rather than lost.
 - Not run: the takeover against a real Svix retry schedule (assumes retries re-sign with a fresh timestamp and arrive after the first run ended or died).
 - A malformed `RESEND_WEBHOOK_SECRET` now answers 401 `bad_secret` rather than 503/500 (still fails closed).
-- The migration version `20261212180100` is only 100 above the live ledger max read on 2026-12-12 (`20261212180000`): re-check at merge.
+- Ledger ordering: re-stamped to `20261212191000` (live max read `20261212190800` on 2026-12-12; the first stamp `...180100` fell behind). It follows area G (`...190900`) and precedes area C (`...191100`). Re-check the ledger right before merging and re-stamp if it moved (section 0A rule 3).
 - Inbound attachment downloads and the rest of the inbound routing are unchanged and out of scope.
