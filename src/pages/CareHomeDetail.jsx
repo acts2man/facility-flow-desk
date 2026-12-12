@@ -447,7 +447,7 @@ export default function CareHomeDetail() {
         {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(false, resolvedFacilityId)}
         {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(false, resolvedFacilityId)}
         {currentTab === LEADERSHIP_SCORECARD_TAB && visibleTabIds.includes(LEADERSHIP_SCORECARD_TAB) && (
-          <LeadershipScorecardMount facilityId={resolvedFacilityId} homeNumber={facility?.home_number ?? null} />
+          <LeadershipScorecardMount facilityId={resolvedFacilityId} />
         )}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
