@@ -46,8 +46,8 @@
 --
 -- This file names billing objects (billing_profile, accounting_invoice, payer_alias via generate_invoices_for_profile): the AI
 -- release gate will hold it as FILE_PROTECTED, which is correct. A person reviews and merges it.
--- ORDERING: the version must be later than the live ledger max when merged (it was 20261212180000 on 2026-12-12). Re-check first.
--- Rollback: supabase/rollbacks/20261212180300_rollback_ungated_writers_gate.sql. Proof: bash scripts/verify-ungated-writers-gate-sql.sh
+-- ORDERING: the version must be later than the live ledger max when merged (it was 20261212190800 on 2026-12-12, re-stamped from ...180300). Re-check first.
+-- Rollback: supabase/rollbacks/20261212190900_rollback_ungated_writers_gate.sql. Proof: bash scripts/verify-ungated-writers-gate-sql.sh
 
 create or replace function public.sync_resident_billing_flags(p_resident_id uuid default null)
 returns integer

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261212180300_ungated_writers_gate.sql on a throwaway PostgreSQL cluster with real roles. Nothing touches the live database.
+# Prove 20261212190900_ungated_writers_gate.sql on a throwaway PostgreSQL cluster with real roles. Nothing touches the live database.
 #   runuser -u postgres -- bash scripts/verify-ungated-writers-gate-sql.sh      (initdb refuses to run as root)
 # Order: fixture -> BEFORE state (the rollback file = live's bodies, md5-checked against live) -> migration (twice) -> behaviour
 #        -> rollback -> md5 back to live.
@@ -8,8 +8,8 @@ for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; do
 export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/ungated_writers_gate"
-M="$REPO/supabase/migrations/20261212180300_ungated_writers_gate.sql"
-R="$REPO/supabase/rollbacks/20261212180300_rollback_ungated_writers_gate.sql"
+M="$REPO/supabase/migrations/20261212190900_ungated_writers_gate.sql"
+R="$REPO/supabase/rollbacks/20261212190900_rollback_ungated_writers_gate.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55442}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 initdb -U postgres -A trust -D "$WORK/data" >/dev/null

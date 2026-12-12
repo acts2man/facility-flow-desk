@@ -5,8 +5,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-const MIG = "supabase/migrations/20261212180300_ungated_writers_gate.sql";
-const RB = "supabase/rollbacks/20261212180300_rollback_ungated_writers_gate.sql";
+const MIG = "supabase/migrations/20261212190900_ungated_writers_gate.sql";
+const RB = "supabase/rollbacks/20261212190900_rollback_ungated_writers_gate.sql";
 const mig = readFileSync(MIG, "utf8");
 
 function* walk(dir, skip = ["node_modules", ".git", "__tests__"]) {

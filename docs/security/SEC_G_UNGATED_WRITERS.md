@@ -1,7 +1,7 @@
 # Area G: six SECURITY DEFINER writers that any signed-in login could call
 
-Draft, pending owner approval and an independent review. Migration `20261212180300_ungated_writers_gate.sql`, rollback
-`supabase/rollbacks/20261212180300_rollback_ungated_writers_gate.sql`, proof `bash scripts/verify-ungated-writers-gate-sql.sh`
+Draft, pending owner approval and an independent review. Migration `20261212190900_ungated_writers_gate.sql`, rollback
+`supabase/rollbacks/20261212190900_rollback_ungated_writers_gate.sql`, proof `bash scripts/verify-ungated-writers-gate-sql.sh`
 (`runuser -u postgres -- ...`, throwaway PostgreSQL with real `anon` / `authenticated` / `service_role` roles: 74 checks), test
 `src/lib/__tests__/ungatedWritersGate.test.js`. **This is the one area that deploys by merging** (a migration, applied by the Supabase
 integration): read the ordering note and the billing note below before merging. Nothing was applied to live; live was only read.
@@ -54,9 +54,10 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
   tab shows and is a separate decision.
 
 ## Orders and risks
-- **Ledger ordering:** the live ledger max was `20261212180000` on 2026-12-12. `20261212180300` sorts after it, after area B's `...180100`
-  and area C's `...180200` (those two PRs are separate). Re-check `select max(version) from supabase_migrations.schema_migrations` right
-  before merging (section 0A rule 3).
+- **Ledger ordering:** re-stamped to `20261212190900` (live ledger max read `20261212190800` on 2026-12-12; the first stamp, `...180300`, had
+  fallen behind it). Order of the three re-stamped PRs: this one (`...190900`), then area B (`...191000`), then area C (`...191100`).
+  A pending file older than the newest applied version is refused, so re-check `select max(version) from supabase_migrations.schema_migrations`
+  right before merging and re-stamp again if it moved (section 0A rule 3).
 - **Billing objects:** the file names billing objects, so the AI release gate holds it as `FILE_PROTECTED`. That is correct: a person
   reviews and merges it. It does not touch a table, policy, trigger, cron job or `app_config`.
 - **After the merge verify on live** (read-only): the four functions contain the guard text, `has_function_privilege('authenticated', ...)`
