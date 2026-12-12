@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 
 const SERVICE = "unit-service-key", ANON = "unit-anon-key", CRON = "unit-cron-token";
 const ACTIVE_EMAILS = ["staff@example.org", "lead1@example.org", "lead2@example.org"];
+const INACTIVE_EMAILS = ["gone@example.org"];
 
 let resendBodies: any[] = [];
 const fakeClient = () => ({
@@ -13,12 +14,22 @@ const fakeClient = () => ({
       jwt === "user-jwt" ? { data: { user: { id: "u1", banned_until: null } } } : { data: { user: null } },
   },
   from: (table: string) => {
+    const filters: Array<[string, unknown]> = [];
     const q: any = {
       select: () => q,
-      eq: () => q,
+      // Honour the filters the function relies on: the recipient list is built from .eq("is_active", true) and the caller check from
+      // .eq("id", ...). A function that drops the is_active filter now gets the INACTIVE rows too (reviewer finding: it used to be ignored).
+      eq: (col: string, val: unknown) => { filters.push([col, val]); return q; },
       limit: () => q,
       maybeSingle: async () => ({ data: table === "user_profile" ? { is_active: true } : null }),
-      then: (res: any) => res({ data: table === "user_profile" ? ACTIVE_EMAILS.map((email) => ({ email })) : [], error: null }),
+      then: (res: any) => res({
+        data: table === "user_profile"
+          ? [...ACTIVE_EMAILS.map((email) => ({ email, is_active: true })), ...INACTIVE_EMAILS.map((email) => ({ email, is_active: false }))]
+              .filter((r) => filters.every(([c, v]) => c !== "is_active" || r.is_active === v))
+              .map(({ email }) => ({ email }))
+          : [],
+        error: null,
+      }),
     };
     return q;
   },
@@ -107,6 +118,14 @@ describe("the sandbox bypass is the server's decision", () => {
     expect(j.bypass_sandbox).toBe(true);
     expect(resendBodies[0].to).toEqual(["staff@example.org"]);
     expect(resendBodies[0].subject).toBe("s");
+  });
+  it("a DEACTIVATED login's address never bypasses: task_alert and the service key's legacy flag both fall back to the sandbox", async () => {
+    const j1 = await (await call(mail({ purpose: "task_alert", to_email: "gone@example.org" }), user)).json();
+    expect(j1.sandbox).toBe(true);
+    expect(resendBodies[0].to).toEqual(["sandbox@example.org"]);
+    const j2 = await (await call(mail({ bypass_sandbox: true, to_email: "gone@example.org" }), { Authorization: `Bearer ${SERVICE}` })).json();
+    expect(j2.sandbox).toBe(true);
+    expect(resendBodies[1].to).toEqual(["sandbox@example.org"]);
   });
   it("attendance_alert to two active logins in one message", async () => {
     await call(mail({ purpose: "attendance_alert", to_email: "lead1@example.org, lead2@example.org" }), user);

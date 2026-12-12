@@ -31,14 +31,17 @@ Draft, pending owner approval. **Merging deploys nothing**: `crm-send-messages` 
 | `ComposeEmailModal`, `ThreadComposer`, `ThreadView`, `CRMInbox`, `InternalComposeModal` | signed-in user | none | unchanged |
 | `timesheetLinkResend`, `timecardReject`, `unavailabilityNotify`, `cardReceiptMatch`, `schedulerV7Data`, `invoiceSmsApi` | signed-in user | none | unchanged (sandbox applies, as before) |
 | `BackfillCardReceiptsButton` (via `cardReceiptMatch`) | signed-in user | none | unchanged |
-| anon key / no credential | none | any | **401 now** (was: sent, logged only) |
+| anon key / no credential | none | any | **401 now.** Live already enforces (the secret is `enforce`, see below), so this is not a change on deploy; it is what the code now does if the secret is ever missing |
 
 Everything in the table that sends from a browser carries a user session, so enforcing does not remove any screen. The
 only thing that stops working is a call with no valid credential.
 
 ## Rollout order (hand deploy)
 
-1. Diff live (`crm-send-messages` v86 on 2026-12-12) against `main`'s previous file; they are expected to match.
+1. **Live is OLDER than `main`.** Reviewed 2026-12-12: live v86 still has `if (p.type === "sms") return json({ error: "sms_not_enabled" })`, does not import
+   `smsProvider.ts`, and has the old `?? "log"` default; `main`'s file already carries the SMS provider branch (#1345). So deploying this
+   PR by hand ALSO ships the SMS path (it stays inert and fails closed unless the Telnyx secrets exist; I cannot read secrets to confirm they are absent).
+   **Download live v86 (index.ts and `_shared/crmSendAuth.ts`) BEFORE deploying: that, not the file in this PR's rollback folder, is the true rollback.**
 2. Deploy the new `crm-send-messages` with the **same `verify_jwt` (OFF)** (it must stay off: three database functions call it
    with no login). Do not change it.
 3. Check logs for `CRM_SEND_AUTH` lines with `ok:false` and a caller you expect; there should be none from a screen.
@@ -51,9 +54,29 @@ first: browser callers send `purpose`, so nothing changes.
 
 ## Rollback
 
-Redeploy the previous source, kept byte for byte at `supabase/rollbacks/edge-functions/crm-send-messages.before-enforce.index.ts.txt`
+Redeploy the source you downloaded from live before deploying (v86). The file kept at `supabase/rollbacks/edge-functions/crm-send-messages.before-enforce.index.ts.txt`
+is `main`'s previous file (it includes the SMS branch live does not have), NOT what live v86 runs; use it only to go back to "main without this PR". It is byte for byte
 (copy it to `supabase/functions/crm-send-messages/index.ts`, with the previous `_shared` files from `git show origin/main~:...`).
 Setting `CRM_SEND_AUTH_MODE=log` re-opens the caller check without a deploy but does NOT bring back the client bypass flag.
+
+## What the live logs showed (read-only, 2026-12-12) and behaviour changes to know about
+- `CRM_SEND_AUTH` log lines (42 recent) all say `mode: enforce`: service_key 30, signed_in_user 11, scheduler_token 1. The secret is already
+  `enforce` on live, so the new code default changes nothing today; **the real change on deploy is the bypass rule**, and every live caller
+  class authenticates (nothing in use depends on the anonymous path).
+- **A denied bypass is silent.** It returns `ok: true` with `bypass_denied`, and the mail goes to the sandbox address. No caller reads that
+  field (the two browser helpers and `task-reminder-sweep` check only `error`; the sweep then stamps the task "reminded"). Consequence:
+  `task-reminder-sweep` does not filter on `is_active`, so a reminder or escalation to a DEACTIVATED assignee, reviewer or assigner is now
+  redirected to the sandbox mailbox (subject tagged) where the old code delivered it to that person. The same happens if one of the two
+  Team Leads is deactivated or changes address. This is arguably intended (deactivated people should not be mailed), but it is a change.
+  Surfacing `bypass_denied` in the sweep's failure log is a follow-up in a hand-deployed function, not done here.
+- The sandbox flag itself (`SANDBOX_MODE`, `(value ?? "true").toLowerCase() === "true"`) fails OPEN on an empty or oddly spelled value
+  (`""`, `"TRUE "`, `"1"`, `"yes"` turn the sandbox off for all mail). That is the same class of problem as the one this PR fixes for the
+  auth mode, but it changes how a secret is interpreted, so it is reported and not changed here.
+- `CRM_SEND_AUTH_MODE` is read trimmed and case-insensitively: only `log` (any case, padded) opens the break-glass; every other value,
+  including unset and empty, enforces. The code comment says "exact value"; the test pins the trimmed form.
+- A bypassed mail is still caller-shaped beyond to/from/cc/bcc (`reply_to_email`, `from_display_name`, `attachment_urls`, `subject`,
+  `body_html`, `thread_id` are not validated), as before. Strictly narrower than before (only to active logins from the internal
+  sender), not closed.
 
 ## Not tested / limits
 
