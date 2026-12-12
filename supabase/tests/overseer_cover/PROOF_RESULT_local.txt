@@ -1,0 +1,165 @@
+=== overseer cover proof: the real migration
+A | PASS | no cover row: all 27 seats x 27 cases identical to before the migration
+A | PASS | no cover row: the medication rules' own expectations still hold
+B | PASS | B covers A: only seat overseerB changes
+B | PASS | B covers A: B gets exactly her own home + A's (read, insert, update; never delete)
+B | PASS | B covers A: the out overseer A is unchanged
+B | PASS | A covers B: only seat overseerA changes, to the same two-home set
+B2 | PASS | no cover: B is not let into A's home by the funnel, the lock helper or the schedule scope
+B2 | PASS | no cover: my_access lists only her own home
+B2 | PASS | B covers A: home_ok and the lock helper say yes for A's home and still yes for her own, and no for an unknown home
+B2 | PASS | B covers A: schedule scope holds both homes
+B2 | PASS | B covers A: my_access lists both homes
+B2 | PASS | A (out) still has only her own home on every one of those
+B2 | PASS | a Team Lead covering A gets nothing from the funnel (not an overseer); her my_access list is the leader list, same as without cover
+C | PASS | Team Lead / Home Director / executives covering A: no cell changes for any seat
+C | PASS | their cover_homes() is empty
+D | PASS | window starts tomorrow: no access today
+D | PASS | window ended yesterday: no access
+D | PASS | window starts today: access today
+D | PASS | window ends today (end date is inclusive): access today
+D | PASS | cancelled window: no access
+E | PASS | covered overseer deactivated: cover stops at once
+E | PASS | ... and returns when she is active again (nothing was written)
+E | PASS | covering overseer deactivated: no cover homes (her own home row is read exactly as before, so work_homes = her own home only)
+E | PASS | covered person no longer holds a home_overseer role row: nothing
+E | PASS | covering person no longer an overseer (now a Team Lead): the home path gives nothing
+E | PASS | her homes are read live: when A's home row moves, the cover moves with it (no copied list)
+E | PASS | restored: B again covers A's home f1
+E | PASS | the cover is NOT transitive: C covering B (who covers A) gets only B's own home
+F | PASS | unchanged by the migration: fn:medication_access_level
+F | PASS | unchanged by the migration: fn:overseer__is_overseer
+F | PASS | unchanged by the migration: fn:overseer__my_homes
+F | PASS | unchanged by the migration: fn:overseer_lock_applies
+F | PASS | unchanged by the migration: fn:overseer__role
+F | PASS | unchanged by the migration: fn:overseer__is_leadership
+F | PASS | unchanged by the migration: ufa
+F | PASS | unchanged by the migration: level:exec
+F | PASS | unchanged by the migration: level:appmgr
+F | PASS | unchanged by the migration: level:homedir
+F | PASS | unchanged by the migration: level:teamlead
+F | PASS | unchanged by the migration: level:rsc
+F | PASS | unchanged by the migration: level:office
+F | PASS | unchanged by the migration: level:overseerA
+F | PASS | unchanged by the migration: level:overseerB
+F | PASS | unchanged by the migration: level:homeadminA
+F | PASS | unchanged by the migration: level:homeadminB
+F | PASS | unchanged by the migration: level:caregiverA
+F | PASS | unchanged by the migration: level:caregiverB
+F | PASS | unchanged by the migration: level:caregiver_nohome
+F | PASS | unchanged by the migration: level:placement
+F | PASS | unchanged by the migration: level:acctmgr
+F | PASS | unchanged by the migration: level:it
+F | PASS | unchanged by the migration: level:nofunc
+F | PASS | unchanged by the migration: level:padmin
+F | PASS | unchanged by the migration: level:borrow_view
+F | PASS | unchanged by the migration: level:borrow_edit
+F | PASS | unchanged by the migration: level:mixed
+F | PASS | unchanged by the migration: level:inactive
+F | PASS | unchanged by the migration: level:legacy
+F | PASS | unchanged by the migration: level:anon
+F | PASS | unchanged by the migration: level:service_role
+F | PASS | unchanged by the migration: level:overseer_inactive
+F | PASS | unchanged by the migration: level:overseer_multi
+F | PASS | the before / after snapshots compare the same number of items
+G | PASS | overseer__own_homes_of(uid) = overseer__my_homes() for overseerA
+G | PASS | overseer__own_homes_of(uid) = overseer__my_homes() for overseerB
+G | PASS | overseer__own_homes_of(uid) = overseer__my_homes() for overseer_inactive
+G | PASS | overseer__own_homes_of(uid) = overseer__my_homes() for overseer_multi
+G | PASS | signed-in roles cannot run the three helpers
+G | PASS | overseer__home_ok is still not executable by signed-in roles
+G | PASS | set / end: authenticated yes, anon no
+G | PASS | table: authenticated may only read; anon nothing; row security on
+H | PASS | the five edited bodies are the live bodies plus the one substitution (md5 of body with work_homes put back = live md5)
+H | PASS | overseer_today now asks work_homes exactly once and my_homes nowhere
+H | PASS | set refused (42501) for exec
+H | PASS | end refused (42501) for exec
+H | PASS | set refused (42501) for appmgr
+H | PASS | end refused (42501) for appmgr
+H | PASS | set refused (42501) for homedir
+H | PASS | end refused (42501) for homedir
+H | PASS | set refused (42501) for teamlead
+H | PASS | end refused (42501) for teamlead
+H | PASS | set refused (42501) for overseerA
+H | PASS | end refused (42501) for overseerA
+H | PASS | set refused (42501) for overseerB
+H | PASS | end refused (42501) for overseerB
+H | PASS | set refused (42501) for caregiverA
+H | PASS | end refused (42501) for caregiverA
+H | PASS | set refused (42501) for placement
+H | PASS | end refused (42501) for placement
+H | PASS | set refused (42501) for acctmgr
+H | PASS | end refused (42501) for acctmgr
+H | PASS | set refused (42501) for nofunc
+H | PASS | end refused (42501) for nofunc
+H | PASS | set refused (42501) for inactive
+H | PASS | end refused (42501) for inactive
+H | PASS | set refused (42501) for anon
+H | PASS | end refused (42501) for anon
+H | PASS | set refused (42501) for service_role
+H | PASS | end refused (42501) for service_role
+H | PASS | the executive (platform admin) is allowed to ask: dry run answers ok
+H | PASS | dry run by default: says dry_run, writes no row anywhere
+H | PASS | refused as a sentence: end date missing
+H | PASS | refused as a sentence: start in the past
+H | PASS | refused as a sentence: end before start
+H | PASS | refused as a sentence: 31 days
+H | PASS | refused as a sentence: self cover
+H | PASS | refused as a sentence: covered not an overseer
+H | PASS | refused as a sentence: covered inactive
+H | PASS | refused as a sentence: covering a placement agent
+H | PASS | refused as a sentence: covering an accounting manager
+H | PASS | refused as a sentence: covering a caregiver
+H | PASS | refused as a sentence: covering a home admin
+H | PASS | refused as a sentence: covering no functional role
+H | PASS | refused as a sentence: covering inactive login
+H | PASS | refused as a sentence: note too long
+H | PASS | refused as a sentence: nobody picked
+H | PASS | nothing was written by any refusal
+H | PASS | covered overseer with no active home: refused, nothing to cover
+H | PASS | 30 days exactly: allowed, real run ok
+H | PASS | real run wrote one overseer_cover row (dates, people, note, creator) and linked one user_coverage row with the same dates
+H | PASS | an overlapping window for the same pair is refused
+H | PASS | a different covering person for the same overseer is fine (two covers may overlap)
+H | PASS | end: dry run by default, writes nothing
+H | PASS | end: row cancelled (who, when) and the task-queue window closed as of yesterday
+H | PASS | end: ending twice is refused
+H | PASS | after ending, B has no cover homes
+H | PASS | end: a window that has already run out is refused
+H | PASS | end: an unknown id is a sentence
+H | PASS | direct insert by a signed-in login is refused (even the executive)
+H | PASS | direct update / delete by a signed-in login is refused
+H | PASS | executive reads every row
+H | PASS | a person reads only rows she is in (B: 2, A: 1, teamlead: 1, caregiver: 0, placement: 0)
+H | PASS | anon cannot read
+H | PASS | table constraint: 31 days refused
+H | PASS | table constraint: end date required
+H | PASS | table constraint: no self cover
+
+REAL MIGRATION: 136 checks, 0 failed
+
+=== mutation checks: each deliberately broken copy must FAIL the proof (or not even apply)
+caught  M01_no_end_date_test   (1 checks failed; first: window ended yesterday: no access)
+caught  M02_no_start_date_test   (1 checks failed; first: window starts tomorrow: no access today)
+caught  M03_no_cancel_test   (1 checks failed; first: cancelled window: no access)
+caught  M04_not_only_overseers   (3 checks failed; first: a Team Lead covering A gets nothing from the funnel (not an overseer); her my_access list is the leader list, same as without cover)
+caught  M05_covered_may_be_inactive   (1 checks failed; first: covered overseer deactivated: cover stops at once)
+caught  M06_covered_role_not_checked   (1 checks failed; first: covered person no longer holds a home_overseer role row: nothing)
+caught  M07_window_60_days   (5 checks failed; first: refused as a sentence: 31 days)
+caught  M08_set_open_to_everyone   (18 checks failed; first: set refused (42501) for exec)
+caught  M09_end_open_to_everyone   (12 checks failed; first: end refused (42501) for exec)
+caught  M10_set_writes_by_default   (5 checks failed; first: dry run by default: says dry_run, writes no row anywhere)
+caught  M11_home_ok_not_wired   (1 checks failed; first: B covers A: home_ok and the lock helper say yes for A's home and still yes for her own, and no for an unknown home)
+caught  M12_resident_access_not_wired   (5 checks failed; first: B covers A: only seat overseerB changes)
+caught  M13_everyone_reads_rows   (1 checks failed; first: a person reads only rows she is in (B: 2, A: 1, teamlead: 1, caregiver: 0, placement: 0))
+caught  M14_clients_may_write   (2 checks failed; first: table: authenticated may only read; anon nothing; row security on)
+caught  M15_any_role_may_cover   (7 checks failed; first: refused as a sentence: covering a placement agent)
+caught  M16_helpers_to_signed_in   (1 checks failed; first: signed-in roles cannot run the three helpers)
+caught  M17_end_leaves_task_window   (1 checks failed; first: end: row cancelled (who, when) and the task-queue window closed as of yesterday)
+caught  M18_set_skips_task_window   (2 checks failed; first: real run wrote one overseer_cover row (dates, people, note, creator) and linked one user_coverage row with the same dates)
+caught  M19_no_overlap_guard   (1 checks failed; first: an overlapping window for the same pair is refused)
+caught  M20_my_homes_widened   (8 checks failed; first: B covers A: only seat overseerB changes)
+caught  M21_today_edit_missing   (1 checks failed; first: overseer_today now asks work_homes exactly once and my_homes nowhere)
+
+MUTANTS SURVIVED: 0
+OK
