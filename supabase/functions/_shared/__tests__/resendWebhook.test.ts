@@ -1,7 +1,7 @@
 // Svix signature, timestamp tolerance, constant-time compare, and LIKE-escaping, with real HMACs (no network).
 import { describe, it, expect } from "vitest";
 import { createHmac } from "node:crypto";
-import { escapeLike, isPlainEmail, SVIX_TOLERANCE_SECONDS, timingSafeEqualBytes, verifySvixSignature } from "../resendWebhook";
+import { escapeLike, isPlainEmail, isStaleUnfinishedClaim, STALE_CLAIM_SECONDS, SVIX_TOLERANCE_SECONDS, timingSafeEqualBytes, verifySvixSignature } from "../resendWebhook";
 
 const KEY_BYTES = Buffer.from("unit-test-signing-key-0123456789abcdef");
 const SECRET = "whsec_" + KEY_BYTES.toString("base64");
@@ -84,5 +84,20 @@ describe("escapeLike / isPlainEmail", () => {
     for (const e of ["", "a@b", "a b@c.org", "a@b.org,thread_id.not.is.null", "x),(id.not.is.null@b.org", "a@b.org\n", "(a)@b.org", "a@b.org;c@d.org", "x".repeat(260) + "@b.org"]) {
       expect(isPlainEmail(e), e).toBe(false);
     }
+  });
+});
+
+describe("wildcards and stale claims", () => {
+  it("an address holding `*` (an unescapable PostgREST wildcard) is not a plain email", () => {
+    for (const a of ["*@gmail.com", "a*@gmail.com", "a@b*.org"]) expect(isPlainEmail(a), a).toBe(false);
+    expect(isPlainEmail("a.b+c@example.org")).toBe(true);
+  });
+  it("only an UNFINISHED claim older than the threshold is stale", () => {
+    const now = 1_800_000_000_000, iso = (ms: number) => new Date(ms).toISOString();
+    expect(isStaleUnfinishedClaim({ first_seen_at: iso(now - (STALE_CLAIM_SECONDS + 1) * 1000), completed_at: null }, now)).toBe(true);
+    expect(isStaleUnfinishedClaim({ first_seen_at: iso(now - 10 * 1000), completed_at: null }, now)).toBe(false);
+    expect(isStaleUnfinishedClaim({ first_seen_at: iso(now - 3600 * 1000), completed_at: iso(now) }, now)).toBe(false);
+    expect(isStaleUnfinishedClaim(null, now)).toBe(false);
+    expect(isStaleUnfinishedClaim({ first_seen_at: "garbage", completed_at: null }, now)).toBe(false);
   });
 });

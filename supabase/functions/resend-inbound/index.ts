@@ -48,7 +48,7 @@
 //    The routing, thread matching, attachment and log code below is otherwise unchanged.
 // ============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { escapeLike, isPlainEmail, REPLAY_RETENTION_HOURS, verifySvixSignature } from "../_shared/resendWebhook.ts";
+import { escapeLike, isPlainEmail, isStaleUnfinishedClaim, REPLAY_RETENTION_HOURS, verifySvixSignature } from "../_shared/resendWebhook.ts";
 
 const DEPT_BY_INBOX: Record<string, string> = {
   "billing@inbox.sacseniorcarecrm.com": "billing",
@@ -133,12 +133,29 @@ Deno.serve(async (req) => {
     claimed = false;
     try { await supabase.from("resend_webhook_seen").delete().eq("svix_id", svixMsgId); } catch (_) { /* Svix retries; logged by the platform */ }
   };
+  // Marks the claim finished. An unfinished claim older than STALE_CLAIM_SECONDS can be taken over by a later delivery.
+  const markDone = async () => {
+    if (!claimed) return;
+    try { await supabase.from("resend_webhook_seen").update({ completed_at: new Date().toISOString() }).eq("svix_id", svixMsgId); } catch (_) { /* best effort */ }
+  };
   if (actsOn) {
     const { error: claimErr } = await supabase.from("resend_webhook_seen").insert({ svix_id: svixMsgId, event_type: payload.type });
     if (claimErr) {
-      if ((claimErr as any).code === "23505") return ok({ ok: true, duplicate: true, event: payload.type });
-      // Fail closed: never process something we could not claim. 503 makes Svix retry once the ledger is back.
-      return new Response(JSON.stringify({ ok: false, error: "replay_ledger_unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } });
+      let tookOver = false;
+      if ((claimErr as any).code === "23505") {
+        // Already claimed. A replay, UNLESS the first run died without finishing (claim old, never completed): then this
+        // is Svix's retry and the email must not be lost. The takeover is one conditional UPDATE, so two retries cannot both win.
+        const { data: row } = await supabase.from("resend_webhook_seen").select("first_seen_at, completed_at").eq("svix_id", svixMsgId).maybeSingle();
+        if (isStaleUnfinishedClaim(row as any, Date.now())) {
+          const { data: won } = await supabase.from("resend_webhook_seen").update({ first_seen_at: new Date().toISOString() })
+            .eq("svix_id", svixMsgId).is("completed_at", null).eq("first_seen_at", (row as any).first_seen_at).select("svix_id");
+          tookOver = Array.isArray(won) && won.length === 1;
+        }
+        if (!tookOver) return ok({ ok: true, duplicate: true, event: payload.type });
+      } else {
+        // Fail closed: never process something we could not claim. 503 makes Svix retry once the ledger is back.
+        return new Response(JSON.stringify({ ok: false, error: "replay_ledger_unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } });
+      }
     }
     claimed = true;
     // Prune old claims now and then. Anything older than the timestamp tolerance is refused before it reaches here.
@@ -195,6 +212,7 @@ Deno.serve(async (req) => {
       results.push({ recipient, ...(data ?? {}) });
     }
 
+    await markDone();
     return ok({ ok: true, event: payload.type, recipients: results.length, results });
   }
 
@@ -350,11 +368,13 @@ Deno.serve(async (req) => {
       status: threadId ? "processed" : "error",
     });
 
+    await markDone();
     return ok({ ok: true, thread_id: threadId, attachments_stored: stored, routed: { inboxType, departmentKey, deptInboxId, assignedTo } });
   } catch (e) {
     await supabase.from("resend_inbound_webhook_log").insert({
       email_id: emailId, event_type: payload?.type, from_email: fromEmail, subject, payload, status: "error", error: String(e),
     });
+    await markDone(); // handled (logged as an error row, 200 as before): not a crashed run, so not retaken
     return ok({ ok: false, error: String(e) });
   }
 });

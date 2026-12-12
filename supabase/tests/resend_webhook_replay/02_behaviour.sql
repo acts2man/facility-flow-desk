@@ -44,5 +44,18 @@ begin
   delete from public.resend_webhook_seen where first_seen_at < now() - interval '48 hours';
   select count(*) into n from public.resend_webhook_seen;
   raise notice '%: pruning removes only rows older than 48 hours (% left)', case when n=1 then 'PASS' else 'FAIL' end, n;
+  -- finish and take-over (the stale-claim path): one conditional UPDATE, only one of two racers can win
+  insert into public.resend_webhook_seen(svix_id, first_seen_at) values ('stale', now() - interval '10 minutes');
+  update public.resend_webhook_seen set first_seen_at = now() where svix_id = 'stale' and completed_at is null
+     and first_seen_at < now() - interval '3 minutes';
+  get diagnostics n = row_count;
+  raise notice '%: an unfinished old claim can be taken over', case when n=1 then 'PASS' else 'FAIL' end;
+  update public.resend_webhook_seen set first_seen_at = now() where svix_id = 'stale' and completed_at is null
+     and first_seen_at < now() - interval '3 minutes';
+  get diagnostics n = row_count;
+  raise notice '%: a second racer cannot take it over again', case when n=0 then 'PASS' else 'FAIL' end;
+  update public.resend_webhook_seen set completed_at = now() where svix_id = 'stale';
+  select count(*) into n from public.resend_webhook_seen where svix_id='stale' and completed_at is not null;
+  raise notice '%: finishing stamps completed_at', case when n=1 then 'PASS' else 'FAIL' end;
   reset role;
 end $$;

@@ -68,9 +68,26 @@ export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => "\\" + c);
 }
 
-/** A conservative single-address shape. Rejects anything with filter syntax or whitespace. */
+/**
+ * A conservative single-address shape. Rejects anything with filter syntax or whitespace, and `*`: PostgREST treats `*` in
+ * like / ilike values as an alias for `%`, and (unlike `%` and `_`) it cannot be escaped, so an address holding one could
+ * match other people's addresses. A real mailbox with `*` in it is vanishingly rare; such a sender simply opens a new thread.
+ */
 export function isPlainEmail(s: string): boolean {
-  return s.length <= 254 && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(s);
+  return s.length <= 254 && /^[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(s);
+}
+
+/**
+ * A claim is only a replay while its first processing could still be running or has finished. If the worker died (timeout, kill)
+ * the row stays claimed and unfinished; after this long a LATER delivery of the same svix-id (Svix retries with a fresh
+ * timestamp) may take it over instead of being dropped. Shorter than Svix's 5 minute retry, longer than any one run.
+ */
+export const STALE_CLAIM_SECONDS = 180;
+
+export function isStaleUnfinishedClaim(row: { completed_at?: string | null; first_seen_at?: string | null } | null | undefined, nowMs: number): boolean {
+  if (!row || row.completed_at) return false;
+  const t = Date.parse(String(row.first_seen_at ?? ""));
+  return Number.isFinite(t) && nowMs - t >= STALE_CLAIM_SECONDS * 1000;
 }
 
 /** Replay ledger retention. Any replay older than the tolerance is already refused by the timestamp check. */
