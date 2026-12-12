@@ -1,16 +1,16 @@
-# constants for the live dry-run batch (built 2026-12-12T11:57:42Z, repo commit f85552c5)
+# constants for the live dry-run batch (built 2026-12-12T12:37:19Z, repo commit 54d11eb6)
 # key | bytes | md5 | sha256
-1_mine.sql | 18257 | 0a16ca4854c081f91f00283757cee949 | b3ff6b92adff84ba87f1035927cb6157086e0cd32b5c8ad27d976d4f7ed41a84
-HARNESS 10_preflight.sql (hash-checked inside the batch) | 10999 | 784950548edb528ac764cebb37d8f790 | 60b6b77d8c1a4242159dff1b1e61b9611a054a63cf5319c15dd04080627af614
+1_mine.sql | 18257 | c670f03552dae6023c9e37ff63698a2e | 1e36aa3f19fc24c1975ab9436aca1e204543fb8f807b65fa6e517adbb705cf6b
+HARNESS 10_preflight.sql (hash-checked inside the batch) | 10999 | c4b9c2566bf33425547fe293fe4abfac | a9e9a5911aa60cc6faec75959882d2cfc844f16187528ada1c368fe98608d7c4
 HARNESS 20_scaffold.sql (hash-checked inside the batch) | 26344 | 64bedc6e96156100b86e006d22c55ff9 | 795dfe333427c6b5e56861302e6006bb87d146fc624ec8e6347988f7dff60405
 HARNESS 30_run.sql (hash-checked inside the batch) | 19642 | a9020ea13ef477e8ce49570c8e8eb8ae | 90fba716b79794b46202f4156ca5769d1446c0c26d4ba55b22d1cf5d63612e73
 NOT HASH-CHECKED INSIDE (self-checked, see README) 00_guard.sql | 1255 | b3b988827190909792945447f1372563 | deabdf163d73cdc291912280d2ebfaf244a9977c530b8048417134e3e323bcbe
 NOT HASH-CHECKED INSIDE (self-checked, see README) 05_bootstrap.sql | 2644 | 6d37131ab8dcd81dd804bf99bf7dcf1f | f7599e622d551280e099bca2bc8033c73d015ce7111c326ae7d93ecf3300746e
 BOOTSTRAP AS IT APPEARS IN THE BATCH (05_bootstrap.sql minus its last newline) | 2643 | 141215fe0b74988dc9eaeb31e2d1be8d | 566c69bfd929094e968b4baa0109ae9f5b35807e5bc745f5199eb2fede256fed
-WHOLE BATCH FILE medication_rbac_live_batch.sql | 80008 | 9a07b933201c13291000421bcc871e6f | 0043d974cdca0c884cf343ba3fc12bea8832c620592a6e8fc4a761bb8a59d7be
+WHOLE BATCH FILE medication_rbac_live_batch.sql | 80008 | a434bd714f94ed3e4ac54a04953eae52 | e600ff1f70c619ae246257cf4f8b63160e6cf5f85e47594d9909e3850abac00d
 
 # Recompute them YOURSELF (no script of mine involved). Run from the repository root:
-md5sum    supabase/migrations/20261212120200_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261212120200_medication_rbac_policies.sql     # must equal 1_mine.sql
+md5sum    supabase/migrations/20261212124800_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261212124800_medication_rbac_policies.sql     # must equal 1_mine.sql
 for f in 10_preflight 20_scaffold 30_run 00_guard 05_bootstrap; do md5sum supabase/tests/medication_rbac/live/$f.sql; sha256sum supabase/tests/medication_rbac/live/$f.sql; done     # the three HARNESS texts, and the two unhashed parts
 perl -0pe 's/\n+\z//' supabase/tests/medication_rbac/live/05_bootstrap.sql | tee /tmp/f6.sql | md5sum; sha256sum /tmp/f6.sql     # the bootstrap as it appears in the batch (minus its last newline)
 md5sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql ; sha256sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql     # the whole batch file
