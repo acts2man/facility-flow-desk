@@ -213,3 +213,27 @@ describe("no raw read of a stored value of these buckets comes back", () => {
     expect(src).toMatch(/split\("\?"\)\[0\]/);
   });
 });
+
+// ── Policy migration text (PR A, owner decisions 2026-12-12) ──────────────────────────────────────────────────────
+import fsMig from "node:fs";
+describe("private buckets policy migration: overseer + home director rules", () => {
+  const sql = fsMig.readFileSync("supabase/migrations/20261212173500_private_buckets_storage_policies.sql", "utf8");
+  it("overseer may read a care-home-files object only through the task rule, and staff documents stay refused", () => {
+    expect(sql).toMatch(/when p_bucket = 'care-home-files' then public\.overseer_can_read_task_file\(p_name\)/);
+    expect(sql).toMatch(/not public\.storage_is_staff_document\(p_name\)/);
+    expect(sql).toMatch(/t\.assigned_to, t\.assigned_by, t\.reviewer_id, t\.requested_approver_id, t\.escalated_to/);
+    expect(sql).toMatch(/public\.overseer__home_ok\(t\.facility_id\)/);
+  });
+  it("overseer still cannot read discharge papers; resident photos stay behind the home check; changed definer functions revoke anon", () => {
+    expect(sql).toMatch(/when p_bucket = 'discharge-paperwork' then false/);
+    expect(sql).toMatch(/when p_bucket = 'resident-photos' then public\.overseer_can_access_resident\(split_part\(p_name, '\/', 1\)\)/);
+    expect(sql).toMatch(/revoke all on function public\.overseer_can_read_object\(text, text\) from public, anon;/);
+    expect(sql).toMatch(/revoke all on function public\.overseer_can_read_task_file\(text\) from public, anon;/);
+  });
+  it("home_director is not in any of the three resident-facing gates (no route of hers reads these buckets)", () => {
+    for (const fn of ["storage_can_read_resident_photos", "storage_can_write_resident_photos", "storage_can_use_communications"]) {
+      const body = sql.split(`create or replace function public.${fn}()`)[1].split("$$;")[0];
+      expect(body).not.toMatch(/home_director/);
+    }
+  });
+});

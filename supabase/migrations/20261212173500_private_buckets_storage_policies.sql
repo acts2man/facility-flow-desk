@@ -43,6 +43,15 @@
 --            file under the folder of a task it can see (task_attachment_can_add: the old fallback path of task uploads).
 --            (replace / delete) people_admin seats only.
 --
+-- HOME DIRECTOR (owner question 2026-12-12): no access to photos, discharge papers or communications, deliberately unchanged. Evidence: the
+-- real canAccess() route list for home_director is /, /administrator-certificates, /attendance-alerts, /licensing, /licensing/:id, /links,
+-- /reports/birthdays, /staff-data-health, /submit-receipt/:token, /support*, /tasks, /team-hub*, /timecard-approval, /training-dashboard. None
+-- renders a resident photo, a discharge document or a communications attachment (no profile_image_url / bucket name in those pages or in
+-- HomeDirectorDashboard). /tasks is the one that touches these buckets: old task files in care-home-files, which any active login keeps.
+-- OVERSEER (owner decision 2026-12-12): read of resident-photos for residents in HER homes was already allowed by the unchanged
+-- restrictive lock (overseer_can_access_resident on the first folder = resident id); this migration's permissive policy lets her through
+-- it. Residents in another home stay refused. Old task files in care-home-files: see section 5.
+--
 -- NOT CLOSED HERE, BY DESIGN: a signed-in login still reads any resident photo (every resident-facing seat needs avatars), and any active
 -- login still reads a non-staff-document object of care-home-files. Both are named above so nobody has to discover them.
 --
@@ -217,5 +226,60 @@ create policy private_buckets_care_home_files_update on storage.objects for upda
   with check (bucket_id = 'care-home-files' and (select public.can_read_people_admin_data()));
 create policy private_buckets_care_home_files_delete on storage.objects for delete to authenticated
   using (bucket_id = 'care-home-files' and (select public.can_read_people_admin_data()));
+
+-- 5. Overseers and the OLDER task attachments in care-home-files (owner decision 2026-12-12: do not regress).
+--    The restrictive lock overseer_files_lock_select asks overseer_can_read_object(), whose care-home-files branch has been a flat
+--    `false` since 2026-12-02 (staff documents live in that bucket). Before this migration that did not matter for task files because the
+--    bucket is public and a task attachment opens by its link. After the flip it would have made every old attachment unopenable for her.
+--    New rule for HER only (every other login is unchanged): she may read a care-home-files object when it is NOT a staff document AND
+--    a task, or a comment on a task, lists it as an attachment AND that task is (a) one she is a party to (assigned to / assigned by /
+--    reviewer / requested approver / escalated to) or (b) a task whose home (task.facility_id) is one of her homes. Staff documents, the
+--    other 20 unreferenced objects and every file of a task outside both arms stay refused. She still cannot add, replace or delete
+--    in this bucket (overseer_can_add_object / overseer_can_change_object are unchanged). Not included: coverage-for arms of
+--    can_see_task (user_coverage); she is not a covering user for task files today and none is listed.
+--    The stored link is matched after URL-decoding, followed by the closing quote or a query string, so one name cannot match a longer one.
+create or replace function public.overseer_can_read_task_file(p_name text)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
+  select auth.uid() is not null
+     and coalesce(p_name, '') <> ''
+     and not public.storage_is_staff_document(p_name)
+     and (
+       exists (
+         select 1 from public.task t
+          where t.attachments is not null
+            and ( strpos(public.overseer_url_decode(t.attachments::text), '/care-home-files/' || p_name || '"') > 0
+               or strpos(public.overseer_url_decode(t.attachments::text), '/care-home-files/' || p_name || '?') > 0 )
+            and ( auth.uid() in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to)
+               or (t.facility_id is not null and public.overseer__home_ok(t.facility_id)) ))
+       or exists (
+         select 1 from public.task_comment c join public.task t on t.id = c.task_id
+          where c.attachments is not null
+            and ( strpos(public.overseer_url_decode(c.attachments::text), '/care-home-files/' || p_name || '"') > 0
+               or strpos(public.overseer_url_decode(c.attachments::text), '/care-home-files/' || p_name || '?') > 0 )
+            and ( auth.uid() in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to)
+               or (t.facility_id is not null and public.overseer__home_ok(t.facility_id)) ))
+     );
+$$;
+revoke all on function public.overseer_can_read_task_file(text) from public, anon;
+grant execute on function public.overseer_can_read_task_file(text) to authenticated, service_role;
+
+-- Live definition read 2026-12-12; the ONLY change is the care-home-files branch (was `false`).
+create or replace function public.overseer_can_read_object(p_bucket text, p_name text)
+returns boolean language sql stable security definer set search_path to 'public' as $$
+  select case
+    when p_bucket = 'resident-documents' then
+      public.overseer_can_access_resident(split_part(p_name, '/', 1))
+      and exists (select 1 from public.resident_document d
+                  where d.resident_id::text = split_part(p_name, '/', 1)
+                    and d.document_type = any (public.overseer_visible_doc_types())
+                    and public.overseer_url_decode(split_part(split_part(d.file_url, '/resident-documents/', 2), '?', 1)) = p_name)
+    when p_bucket = 'resident-photos' then public.overseer_can_access_resident(split_part(p_name, '/', 1))
+    when p_bucket = 'discharge-paperwork' then false
+    when p_bucket = 'care-home-files' then public.overseer_can_read_task_file(p_name)   -- staff documents stay refused (owner decision 2026-12-02); task files she may see are allowed
+    when p_bucket = 'task-attachments' then true   -- the permissive task_attachments_select policy decides (the task named by the first folder)
+    else true end
+$$;
+revoke all on function public.overseer_can_read_object(text, text) from public, anon;
+grant execute on function public.overseer_can_read_object(text, text) to authenticated, service_role;
 
 notify pgrst, 'reload schema';

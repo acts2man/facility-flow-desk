@@ -22,6 +22,24 @@ begin
   end loop;
 end $$;
 
+-- Section 5 of the migration: put overseer_can_read_object back to the 2026-12-12 live definition (care-home-files = false), then drop the helper.
+create or replace function public.overseer_can_read_object(p_bucket text, p_name text)
+returns boolean language sql stable security definer set search_path to 'public' as $$
+  select case
+    when p_bucket = 'resident-documents' then
+      public.overseer_can_access_resident(split_part(p_name, '/', 1))
+      and exists (select 1 from public.resident_document d
+                  where d.resident_id::text = split_part(p_name, '/', 1)
+                    and d.document_type = any (public.overseer_visible_doc_types())
+                    and public.overseer_url_decode(split_part(split_part(d.file_url, '/resident-documents/', 2), '?', 1)) = p_name)
+    when p_bucket = 'resident-photos' then public.overseer_can_access_resident(split_part(p_name, '/', 1))
+    when p_bucket = 'discharge-paperwork' then false
+    when p_bucket = 'care-home-files' then false
+    when p_bucket = 'task-attachments' then true
+    else true end
+$$;
+drop function if exists public.overseer_can_read_task_file(text);
+
 drop function if exists public.storage_can_add_care_home_file(text);
 drop function if exists public.storage_can_read_care_home_file(text);
 drop function if exists public.storage_is_staff_document(text);

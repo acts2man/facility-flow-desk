@@ -1,0 +1,144 @@
+-- Setup for the rolled-back live proof of 20261212173500 (see assemble.sh). Everything here lives in temp objects or is rolled back.
+-- Method: ONE real active login (a placement agent) is the fixture. Inside the transaction its functional role is set to each role in turn
+-- (tab grants / additional roles cleared) and every probe runs as the Postgres role `authenticated` with that login in the JWT claims, so
+-- auth.uid(), RLS and the storage policies behave as for a real session. The same probe runs BEFORE the migration (today's live policies) and
+-- AFTER it, and the two are compared. The fixture is linked (rolled back) to ONE home so the overseer cases are real: a resident photo in
+-- that home, a resident photo in another home, task files she is a party to, a task file of a task in her home, a task file of another task.
+create temp table zz_fx(k text primary key, v text);
+create temp table zz_m(phase text, role text, k text, v int);
+
+create temp table zz_photo as
+  select o.name, rm.facility_id from storage.objects o
+    join public.resident r on r.id::text = split_part(o.name, '/', 1)
+    join public.assignment a on a.resident_id = r.id and a.status = 'active'
+    join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
+    join public.facility f on f.id = rm.facility_id and f.facility_type = 'main' and f.status = 'active'
+   where o.bucket_id = 'resident-photos' and r.status = 'active' and coalesce(r.is_soft_deleted, false) = false;
+
+do $fx1$
+declare uid uuid; em text; homeA uuid; photoA text; photoB text;
+begin
+  select up.id, up.email into uid, em from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where up.is_active and fa.assigned_role = 'placement_agent' order by up.id limit 1;
+  if uid is null then raise exception 'no fixture login'; end if;
+  select facility_id into homeA from zz_photo order by name limit 1;
+  select name into photoA from zz_photo where facility_id = homeA order by name limit 1;
+  select name into photoB from zz_photo where facility_id <> homeA order by name limit 1;
+  if homeA is null or photoA is null or photoB is null then raise exception 'no photo fixtures'; end if;
+  -- the fixture becomes a member of ONE home (rolled back)
+  insert into public.user_facility_access (user_id, user_email, facility_id) values (uid, em, homeA);
+  insert into zz_fx values ('uid', uid::text), ('em', em), ('homeA', homeA::text), ('photoA', photoA), ('photoB', photoB);
+  insert into zz_fx select 'staff_obj', o.name from storage.objects o where o.bucket_id = 'care-home-files' and exists (select 1 from public.care_home_file c where c.storage_path = o.name) limit 1;
+  insert into zz_fx select 'dis_obj', name from storage.objects where bucket_id = 'discharge-paperwork' limit 1;
+  insert into zz_fx select 'comm_obj', name from storage.objects where bucket_id = 'communication-attachments' limit 1;
+end $fx1$;
+
+-- care-home-files objects listed as attachments of a task / of a comment on a task (name taken from the stored link, URL-decoded);
+-- staff documents (a care_home_file row, or a first folder that is a staff id) are left out
+create temp table zz_tf as
+  with x as (
+    select t.id tid, t.facility_id, 'task'::text src, public.overseer_url_decode(substring(e->>'url' from '/care-home-files/([^?"]+)')) nm,
+           coalesce((select v::uuid from zz_fx where k = 'uid') in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to), false) is_party
+      from public.task t, jsonb_array_elements(case when jsonb_typeof(t.attachments) = 'array' then t.attachments else '[]'::jsonb end) e
+     where e->>'url' like '%/care-home-files/%'
+    union all
+    select t.id, t.facility_id, 'comment', public.overseer_url_decode(substring(e->>'url' from '/care-home-files/([^?"]+)')),
+           coalesce((select v::uuid from zz_fx where k = 'uid') in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to), false)
+      from public.task_comment c join public.task t on t.id = c.task_id,
+           jsonb_array_elements(case when jsonb_typeof(c.attachments) = 'array' then c.attachments else '[]'::jsonb end) e
+     where e->>'url' like '%/care-home-files/%')
+  select * from x
+   where exists (select 1 from storage.objects o where o.bucket_id = 'care-home-files' and o.name = x.nm)
+     and not exists (select 1 from public.care_home_file c where c.storage_path = x.nm)
+     and not exists (select 1 from public.staff s where s.id::text = split_part(x.nm, '/', 1));
+
+do $fx2$
+declare homeA uuid := (select v from zz_fx where k = 'homeA')::uuid; uid uuid := (select v from zz_fx where k = 'uid')::uuid;
+  plain_obj text; o1 text; o2 text; o3 text; o4 text; t1 uuid; t3 uuid; t4 uuid; rc int;
+begin
+  -- an object counts for ONE task only (so one case cannot be satisfied through a second task)
+  delete from zz_tf z where exists (select 1 from zz_tf y where y.nm = z.nm and (y.tid <> z.tid or y.src <> z.src));
+  select tid, nm into t1, o1 from zz_tf where src = 'task' and not is_party and facility_id is distinct from homeA order by nm limit 1;          -- becomes: assigned to her
+  select nm into o2 from zz_tf where src = 'task' and not is_party and facility_id is distinct from homeA and tid <> t1 order by nm limit 1;      -- stays: neither party nor her home
+  select tid, nm into t3, o3 from zz_tf where src = 'task' and not is_party and facility_id is distinct from homeA and tid <> t1 and nm <> o2 order by nm limit 1;  -- becomes: in her home
+  select tid, nm into t4, o4 from zz_tf where src = 'comment' and not is_party and facility_id is distinct from homeA and tid not in (t1, t3) order by nm limit 1; -- comment on a task that becomes hers
+  select o.name into plain_obj from storage.objects o where o.bucket_id = 'care-home-files'
+     and not exists (select 1 from public.care_home_file c where c.storage_path = o.name)
+     and not exists (select 1 from public.staff s where s.id::text = split_part(o.name, '/', 1))
+     and not exists (select 1 from public.task t where t.attachments is not null and strpos(public.overseer_url_decode(t.attachments::text), '/care-home-files/' || o.name) > 0)
+     and not exists (select 1 from public.task_comment c where c.attachments is not null and strpos(public.overseer_url_decode(c.attachments::text), '/care-home-files/' || o.name) > 0)
+   limit 1;
+  if plain_obj is null or o1 is null or o2 is null or o3 is null or o4 is null or t1 is null or t3 is null or t4 is null then
+    raise exception 'missing care-home-files fixtures plain=% o1=% o2=% o3=% o4=%', plain_obj, o1, o2, o3, o4;
+  end if;
+  update public.task set assigned_to = uid where id = t1;   get diagnostics rc = row_count; if rc <> 1 then raise exception 'fixture t1'; end if;
+  update public.task set facility_id = homeA where id = t3; get diagnostics rc = row_count; if rc <> 1 then raise exception 'fixture t3'; end if;
+  update public.task set assigned_to = uid where id = t4;   get diagnostics rc = row_count; if rc <> 1 then raise exception 'fixture t4'; end if;
+  insert into zz_fx values ('plain_obj', plain_obj), ('o1', o1), ('o2', o2), ('o3', o3), ('o4', o4);
+end $fx2$;
+
+create function pg_temp.zz_probe(p_phase text) returns void language plpgsql as $f$
+declare
+  uid uuid := (select v from zz_fx where k = 'uid')::uuid;
+  em text := (select v from zz_fx where k = 'em');
+  roles text[] := array['executive_director','app_manager','office_manager','compliance_manager','accounting_manager','resident_services_coordinator',
+                        'placement_agent','home_director','home_admin','caregiver','it_department','home_overseer','inactive_executive_director'];
+  ks text[] := array['photoA','photoB','photoW','disR','disW','commR','commW','chfStaffR','chfPlainR','chfTaskPartyR','chfTaskHomeR','chfTaskOtherR','chfCommentPartyR','chfW','chfU'];
+  fx jsonb := (select jsonb_object_agg(k, v) from zz_fx);   -- read before the role switch: `authenticated` cannot read temp tables
+  r text; kk text; res jsonb; got boolean; rc int; obj text; bkt text;
+begin
+  foreach r in array roles loop
+    update public.functional_assignment set assigned_role = case when r like 'inactive_%' then substr(r, 10) else r end, additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
+    update public.user_profile set tab_access = '[]'::jsonb, is_active = (r not like 'inactive_%') where id = uid;
+    res := '{}'::jsonb;
+    execute 'set local role authenticated';
+    perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', uid::text, true);
+    foreach kk in array ks loop
+      got := false;
+      if kk in ('photoA','photoB','disR','commR','chfStaffR','chfPlainR','chfTaskPartyR','chfTaskHomeR','chfTaskOtherR','chfCommentPartyR') then
+        bkt := case when kk like 'photo%' then 'resident-photos' when kk = 'disR' then 'discharge-paperwork' when kk = 'commR' then 'communication-attachments' else 'care-home-files' end;
+        obj := fx->>(case kk when 'photoA' then 'photoA' when 'photoB' then 'photoB' when 'disR' then 'dis_obj' when 'commR' then 'comm_obj'
+                 when 'chfStaffR' then 'staff_obj' when 'chfPlainR' then 'plain_obj' when 'chfTaskPartyR' then 'o1' when 'chfTaskHomeR' then 'o3'
+                 when 'chfTaskOtherR' then 'o2' else 'o4' end);
+        execute format('select exists(select 1 from storage.objects where bucket_id=%L and name=%L)', bkt, obj) into got;
+      elsif kk = 'chfU' then
+        update storage.objects set metadata = metadata where bucket_id = 'care-home-files' and name = fx->>'staff_obj';
+        get diagnostics rc = row_count; got := rc > 0;
+      else
+        begin
+          insert into storage.objects (bucket_id, name, owner, owner_id)
+          values (case kk when 'photoW' then 'resident-photos' when 'disW' then 'discharge-paperwork' when 'commW' then 'communication-attachments' else 'care-home-files' end,
+                  'zz_proof/' || gen_random_uuid() || '/1-proof.txt', uid, uid::text);
+          got := true;
+        exception when others then got := false; end;
+      end if;
+      res := res || jsonb_build_object(kk, got::int);
+    end loop;
+    execute 'reset role';
+    insert into zz_m select p_phase, r, e.key, e.value::int from jsonb_each_text(res) e;
+  end loop;
+  -- Operations-token seat: adds a correction copy to care-home-files
+  update public.functional_assignment set assigned_role = 'accounting_manager', additional_roles = '["operations"]'::jsonb where lower(user_email) = lower(em);
+  update public.user_profile set is_active = true where id = uid;
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', uid::text, true);
+  begin insert into storage.objects (bucket_id, name, owner, owner_id) values ('care-home-files', 'zz_proof/' || gen_random_uuid() || '/1-proof.txt', uid, uid::text); got := true; exception when others then got := false; end;
+  execute 'reset role';
+  insert into zz_m values (p_phase, 'operations_token_seat', 'chfW', got::int);
+  -- anon, and an authenticated session with no login id
+  execute 'set local role anon';
+  select count(*) into rc from storage.objects where bucket_id in ('resident-photos','discharge-paperwork','communication-attachments','care-home-files');
+  begin insert into storage.objects (bucket_id, name) values ('resident-photos', 'zz_proof/anon.txt'); got := true; exception when others then got := false; end;
+  execute 'reset role';
+  insert into zz_m values (p_phase, 'anon', 'seen_objects', rc), (p_phase, 'anon', 'photoW', got::int);
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claims', json_build_object('role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  select count(*) into rc from storage.objects where bucket_id in ('resident-photos','discharge-paperwork','communication-attachments','care-home-files');
+  execute 'reset role';
+  insert into zz_m values (p_phase, 'authenticated_no_login', 'seen_objects', rc);
+  update public.functional_assignment set assigned_role = 'placement_agent', additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
+  update public.user_profile set is_active = true where id = uid;
+end $f$;
