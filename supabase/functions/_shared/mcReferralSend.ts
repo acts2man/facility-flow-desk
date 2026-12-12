@@ -161,3 +161,68 @@ export const NOT_ALLOWED_BODY = {
   success: false,
   error: "Not allowed. Your login cannot send the MasterCare Long-Term referral.",
 } as const;
+
+// ── the attachment must be THIS lead's own file (review of #1285) ────────────
+// lead_document.file_url is client-written, so a row can name any object in the bucket. A lead document is stored by
+// src/lib/supabaseStorageClient.js uploadFileToSupabase() as  resident-documents / <lead_id>/<Date.now()>-<safe name>.
+// Only exactly that shape is sent: this bucket, exactly two path segments, the first is THIS lead's id (any letter case),
+// and the second is a plain file name. The database holds the same rule in lead_document_mc_referral_own_folder_check.
+export const LEAD_DOCUMENT_BUCKET = "resident-documents";
+
+/** Plain English, and it names nothing about the file. */
+export const NOT_OWN_DOCUMENT_MESSAGE =
+  "The referral document is not stored under this lead, so it cannot be sent. Upload the document again on this lead's card.";
+
+/** @param parsed the bucket + decoded path from parseOwnStorageObject(), or null when the URL is not one of ours */
+export function isOwnLeadObject(parsed: { bucket: string; path: string } | null | undefined, leadId: string): boolean {
+  if (!parsed || typeof leadId !== "string" || leadId === "") return false;
+  if (parsed.bucket !== LEAD_DOCUMENT_BUCKET) return false;
+  const segments = String(parsed.path).split("/");
+  if (segments.length !== 2) return false;               // <lead_id>/<file>: no sub-folders, no "../" tricks
+  const [folder, file] = segments;
+  if (folder.toLowerCase() !== leadId.toLowerCase()) return false;
+  if (file === "" || file === "." || file === "..") return false;
+  // a decoded name must not smuggle in a path separator or a control character
+  for (const ch of file) {
+    const code = ch.charCodeAt(0);
+    if (ch === "\\" || ch === "/" || code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
+// ── one send, one key (so a retry cannot email twice) ────────────────────────
+// Sent to Resend as Idempotency-Key. Derived from the lead, the document(s), the stable id of THIS send, the email number,
+// whether it is an owner TEST send, and the exact To and CC lists, then hashed so it is always well inside Resend's
+// 256-character limit. The same send retried (a timeout, a second press in the same dialog) produces the same key; a
+// deliberate Resend opens the dialog again and gets a new send id, so it gets a new key.
+//
+// Test mode and the recipients are part of the key on purpose (review of #1289): a TEST email (to the owner, no CC) and a
+// LIVE email (to MasterCare, with the two CCs) are different emails and must never share a key. Without them, a test that
+// Resend accepted but the CRM failed to record, followed by a live send from the same dialog, reused the key; Resend
+// answered 409 invalid_idempotent_request (different body), the handler read that as "already accepted", and a live send
+// was logged and the track stamped although nothing had reached MasterCare.
+export async function sendIdempotencyKey(args: {
+  leadId: string;
+  documentIds: string[];
+  sendGroup: string;
+  partNo: number;
+  testMode: boolean;
+  to: string[];
+  cc: string[];
+}): Promise<string> {
+  const addrs = (list: string[]) => [...list].map((a) => String(a).trim().toLowerCase()).sort();
+  // JSON, not a delimiter join: a field can never run into its neighbour, whatever characters it holds.
+  const material = JSON.stringify([
+    "mc-referral", args.leadId.toLowerCase(), [...args.documentIds].map((d) => d.toLowerCase()).sort(),
+    args.sendGroup.toLowerCase(), args.partNo, args.testMode === true, addrs(args.to), addrs(args.cc),
+  ]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `mcref-${hex}`;
+}
+
+export const SEND_ID_MISSING_MESSAGE = "This send has no id. Reload the page and open the send dialog again.";
+export const SEND_IN_PROGRESS_MESSAGE =
+  "A send for this lead is already in progress. Wait for it to finish, then check the Referral sends list before trying again.";
+export const SEND_LOCK_UNAVAILABLE_MESSAGE =
+  "The send could not be started safely, so nothing was sent. Try again in a moment.";

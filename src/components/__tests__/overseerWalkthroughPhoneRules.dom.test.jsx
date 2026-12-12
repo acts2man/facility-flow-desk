@@ -169,7 +169,8 @@ describe("48px buttons on the arrival, departure, review and done screens", () =
 describe("item photo button", () => {
   it("Take photo on a checklist item is the large 48px button", async () => {
     await mount(); await click(button("Start"));
-    const take = button("Take photo", document.querySelector('[data-item-id="i-plain"]'));
+    // The label carries the photo rule since 2026-12-11: an 'optional' item reads "Take photo (optional)".
+    const take = button("Take photo (optional)", document.querySelector('[data-item-id="i-plain"]'));
     expect(tokens(take)).toContain("h-12");
   });
   it("Retake and Remove on a saved item photo are at least 44px", async () => {

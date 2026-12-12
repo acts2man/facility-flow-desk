@@ -12,12 +12,12 @@ import {
   REFERRAL_ADL_NOTE, REFERRAL_DOC_TYPE, REFERRAL_OWNER_USER_ID, MAX_NOTE_CHARS,
   stageAllowsReferralSend, isReferralStep, referralDocs, currentReferralDoc, earlierReferralDocs,
   canOfferReferralTestMode, realSends, lastRealSend, sendHeading, sendButtonLabel, sendBlocker,
-  groupSends, sizeMeter, splitNotice, formatBytes,
+  groupSends, sizeMeter, splitNotice, formatBytes, newSendId, markedSentWarning,
 } from "@/lib/mcReferralSend";
 import * as batching from "../../../supabase/functions/_shared/emailBatching.ts";
 import { MC_LT_TRACK_ROLES } from "@/lib/mcLongTermTrack";
 import { STAGES } from "@/lib/mcLongTermStages";
-import { ReferralPreviewBody } from "@/components/leads/ReferralSendDialog";
+import { ReferralPreviewBody, ReferralMarkedSentNotice } from "@/components/leads/ReferralSendDialog";
 import MasterCareReferralBlock, { SendLogGroup } from "@/components/leads/MasterCareReferralBlock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -370,5 +370,121 @@ describe("where the pieces are mounted", () => {
 
   it("nothing in ConvertToResidentDialog copies lead documents (carry-over is a later PR)", () => {
     expect(read("src/components/leads/ConvertToResidentDialog.jsx")).not.toMatch(/lead_document|LeadDocument/);
+  });
+});
+
+
+// ══ Follow-up to #1285: attachment bound to the lead, one send at a time, one email per send ═══════════════════════════
+const HARDENING = "supabase/migrations/20261212060600_mc_lt_referral_hardening.sql";
+const hsql = read(HARDENING);
+
+describe("the send id (one per opening of the dialog)", () => {
+  it("is a UUID, and every call makes a new one", () => {
+    const a = newSendId(); const b = newSendId();
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(a).not.toBe(b);
+  });
+  it("the dialog makes one per opening, reuses it for every press, and the API sends it as send_id", () => {
+    const dlg = read("src/components/leads/ReferralSendDialog.jsx");
+    expect(dlg).toContain("const sendIdRef = useRef(newSendId())");
+    expect(dlg).toMatch(/useEffect\(\(\) => \{ if \(open\) sendIdRef\.current = newSendId\(\); \}, \[open\]\)/);
+    expect(dlg).toContain("sendId: sendIdRef.current");
+    const api = read("src/lib/mcReferralSendApi.js");
+    expect(api).toContain("send_id: sendId");
+    expect(api.split("send_id: sendId").length - 1).toBe(1);               // sent on the send only, never on the preview
+  });
+});
+
+describe("review of #1289: a test send and a live send never share a send id", () => {
+  it("the owner's test checkbox mints a new send id every time it changes", () => {
+    const dlg = read("src/components/leads/ReferralSendDialog.jsx");
+    const at = dlg.indexOf("checked={testMode}");
+    expect(at).toBeGreaterThan(-1);
+    const handler = dlg.slice(at, dlg.indexOf("/>", at));
+    expect(handler).toContain("setTestMode(e.target.checked)");
+    expect(handler).toContain("sendIdRef.current = newSendId()");
+  });
+});
+
+describe("the 'already marked as sent' warning is a warning, never a block", () => {
+  it("shows only when the server reports a stamp with no real send on file", () => {
+    expect(markedSentWarning({ referral_marked_sent: { at: "2026-11-30T19:40:13Z" } })).toMatch(/already marked as "referral sent"/);
+    expect(markedSentWarning({ referral_marked_sent: null })).toBeNull();
+    expect(markedSentWarning({})).toBeNull();
+    expect(markedSentWarning(null)).toBeNull();
+  });
+  it("renders the notice, and nothing when there is none", () => {
+    const withIt = renderToStaticMarkup(React.createElement(ReferralMarkedSentNotice, { preview: { referral_marked_sent: { at: "x" } } }));
+    expect(withIt).toContain("Make sure MasterCare has not already received the referral");
+    expect(renderToStaticMarkup(React.createElement(ReferralMarkedSentNotice, { preview: { referral_marked_sent: null } }))).toBe("");
+  });
+  it("does not change when the send button is allowed", () => {
+    const ok = { live_enabled: true, already_sent: null, referral_marked_sent: { at: "x" } };
+    expect(sendBlocker({ preview: ok })).toBeNull();                        // a stamp alone never blocks
+  });
+});
+
+describe("the function applies the review's fixes in the right order", () => {
+  const fn2 = read("supabase/functions/mc-referral-send/index.ts");
+  it("the own-folder check comes BEFORE anything is signed", () => {
+    expect(fn2.indexOf("isOwnLeadObject(parsed, leadId)")).toBeGreaterThan(0);
+    expect(fn2.indexOf("isOwnLeadObject(parsed, leadId)")).toBeLessThan(fn2.indexOf(".createSignedUrl("));
+  });
+  it("the lock is taken BEFORE the send log is read and released in a finally block", () => {
+    const acquire = fn2.indexOf('"mc_lt_send_lock_acquire"');
+    expect(acquire).toBeGreaterThan(0);
+    expect(acquire).toBeLessThan(fn2.indexOf('.from("mc_lt_send_log")'));
+    expect(fn2).toMatch(/\} finally \{[\s\S]*mc_lt_send_lock_release/);
+  });
+  it("live sending is checked BEFORE the lock, and the real-send gate is unchanged ('on' only)", () => {
+    expect(fn2.indexOf("!plan.test_mode && !liveEnabled")).toBeLessThan(fn2.indexOf('"mc_lt_send_lock_acquire"'));
+    expect(fn2).toContain('Deno.env.get("MC_REFERRAL_LIVE_SEND") === "on"');
+  });
+  it("every email carries an Idempotency-Key, and a retry cannot skip the 'already recorded' check", () => {
+    expect(fn2).toContain('"Idempotency-Key": idempotencyKey');
+    expect(fn2.indexOf("already_recorded: true")).toBeLessThan(fn2.indexOf("alreadySent && !continuingOwnSend"));
+  });
+  it("who can call and where it goes did not change", () => {
+    expect(fn2).toContain("roles: MC_LT_REFERRAL_ROLES");
+    expect(fn2.indexOf("authorizeWrapPacketCaller(")).toBeLessThan(fn2.indexOf("req.json()"));
+    for (const bad of ["payload?.to", "payload?.cc", "payload?.bcc", "payload?.recipient"]) expect(fn2, bad).not.toContain(bad);
+  });
+});
+
+describe("migration 20261212060600: the same rules held in the database", () => {
+  it("lead_document: an mc_referral row must sit in resident-documents under its OWN lead id (and nothing else is constrained)", () => {
+    expect(hsql).toMatch(/add constraint lead_document_mc_referral_own_folder_check/);
+    expect(hsql).toMatch(/document_type is distinct from 'mc_referral'\s*\n\s*or \(/);                 // every other type passes
+    expect(hsql).toContain("resident-documents/'");
+    expect(hsql).toMatch(/\|\| lead_id::text/);
+    expect(hsql).toMatch(/lead_id is not null\s*\n\s*and file_url is not null/);                      // NULL cannot sneak past a CHECK
+    expect(hsql).toMatch(/'\/\[a-z0-9\]\[a-z0-9\._-\]\*\$'/);                                           // one plain file name, no sub-folder, no ..
+    expect(hsql).not.toMatch(/\bvalidate\b|not valid/i);
+  });
+  it("the lock table is locked down: RLS on, no policy, nothing for anon / authenticated", () => {
+    expect(hsql).toMatch(/alter table public\.mc_lt_send_lock enable row level security;/);
+    expect(hsql).toMatch(/revoke all on table public\.mc_lt_send_lock from public, anon, authenticated;/);
+    expect(hsql).not.toMatch(/create policy/i);
+    expect(hsql).not.toMatch(/grant [^;]*on table public\.mc_lt_send_lock/i);
+  });
+  it("both lock functions are callable by service_role ONLY", () => {
+    for (const sig of ["mc_lt_send_lock_acquire\\(uuid, uuid, uuid, boolean, integer\\)", "mc_lt_send_lock_release\\(uuid, uuid\\)"]) {
+      expect(hsql).toMatch(new RegExp(`revoke all on function public\\.${sig} from public, anon, authenticated;`));
+      expect(hsql).toMatch(new RegExp(`grant execute on function public\\.${sig} to service_role;`));
+      expect(hsql).not.toMatch(new RegExp(`grant execute on function public\\.${sig} to authenticated`));
+    }
+  });
+  it("taking the lock is one atomic statement that can only take over an EXPIRED row; release needs lead AND send id", () => {
+    expect(hsql).toMatch(/on conflict \(lead_id\) do update[\s\S]*?where l\.expires_at <= now\(\)/);
+    expect(hsql).toMatch(/delete from public\.mc_lt_send_lock where lead_id = p_lead_id and send_group = p_send_group/);
+    expect(hsql).toMatch(/least\(greatest\(coalesce\(p_ttl_seconds, 600\), 30\), 1800\)/);          // 10 minutes by default, bounded
+  });
+  it("it re-checks the same five roles and the same MasterCare Long-Term lead gate", () => {
+    const acquire = hsql.slice(hsql.indexOf("function public.mc_lt_send_lock_acquire"), hsql.indexOf("function public.mc_lt_send_lock_release"));
+    expect(acquire).toMatch(/mc_lt_actor_can_use\(p_actor\)/);
+    expect(acquire).toMatch(/public\.is_mc_lt_lead\(p_lead_id\)/);
+  });
+  it("touches nothing about the live-send gate, recipients or the writer", () => {
+    expect(hsql).not.toMatch(/mc_lt_record_referral_send|MC_REFERRAL_LIVE_SEND|wrap_packet_submission_email/);
   });
 });
