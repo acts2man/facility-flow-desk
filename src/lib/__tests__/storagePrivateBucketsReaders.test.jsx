@@ -217,7 +217,7 @@ describe("no raw read of a stored value of these buckets comes back", () => {
 // ── Policy migration text (PR A, owner decisions 2026-12-12) ──────────────────────────────────────────────────────
 import fsMig from "node:fs";
 describe("private buckets policy migration: overseer + home director rules", () => {
-  const sql = fsMig.readFileSync("supabase/migrations/20261212173500_private_buckets_storage_policies.sql", "utf8");
+  const sql = fsMig.readFileSync("supabase/migrations/20261212194700_private_buckets_storage_policies.sql", "utf8");
   it("overseer may read a care-home-files object only through the task rule, and staff documents stay refused", () => {
     expect(sql).toMatch(/when p_bucket = 'care-home-files' then public\.overseer_can_read_task_file\(p_name\)/);
     expect(sql).toMatch(/not public\.storage_is_staff_document\(p_name\)/);
@@ -250,7 +250,7 @@ describe("private buckets policy migration: overseer + home director rules", () 
     expect(sql).toMatch(/revoke all on function public\.storage_can_change_care_home_file\(text\) from public, anon;/);
   });
   it("the rollback drops the new helper and says to roll PR A back before the staff-files lock", () => {
-    const rb = fsMig.readFileSync("supabase/rollbacks/20261212173500_rollback_private_buckets_storage_policies.sql", "utf8");
+    const rb = fsMig.readFileSync("supabase/rollbacks/20261212194700_rollback_private_buckets_storage_policies.sql", "utf8");
     expect(rb).toMatch(/drop function if exists public\.storage_can_change_care_home_file\(text\);/);
     expect(rb).toMatch(/roll THIS file back FIRST/);
     expect(rb).not.toMatch(/staff_folder_lock|can_use_staff_files\(\)\s*;/);

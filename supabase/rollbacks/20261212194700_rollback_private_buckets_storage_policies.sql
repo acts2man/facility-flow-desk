@@ -1,4 +1,4 @@
--- Rollback for 20261212173500_private_buckets_storage_policies.sql. Run by hand by the owner; never placed in supabase/migrations,
+-- Rollback for 20261212194700_private_buckets_storage_policies.sql. Run by hand by the owner; never placed in supabase/migrations,
 -- so a merge never applies it. Restores exactly the policies read from live on 2026-12-12: app_buckets_all over its original ten buckets
 -- (any signed-in login) and comm_attachments_auth_all (any signed-in login) for communication-attachments. No file, bucket or row changes.
 -- If a PR B flip migration has already been applied, roll THAT back first (make the bucket public again), then this one.

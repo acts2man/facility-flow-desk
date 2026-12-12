@@ -64,7 +64,7 @@
 -- WHAT CHANGES FOR WHOM TODAY (measured on live 2026-12-12 against the 16 active logins): see supabase/tests/private_buckets/PROOF_RESULT.txt.
 --
 -- DEPLOY ORDER: this migration before the PR B flips. It is safe at any time: it only narrows who may use the Storage API. Rollback:
--- supabase/rollbacks/20261212173500_rollback_private_buckets_storage_policies.sql
+-- supabase/rollbacks/20261212194700_rollback_private_buckets_storage_policies.sql
 
 -- 0. Dependency guard. This file reuses can_use_staff_files() / is_staff_file_object() and sits on top of the restrictive policy
 --    care_home_files_staff_folder_lock, all created by 20261212190400_staff_files_lock. Refuse to run without them, and refuse to run if

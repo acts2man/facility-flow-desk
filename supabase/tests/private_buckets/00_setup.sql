@@ -1,4 +1,4 @@
--- Setup for the rolled-back live proof of 20261212173500 (see assemble.sh). Everything here lives in temp objects or is rolled back.
+-- Setup for the rolled-back live proof of 20261212194700 (see assemble.sh). Everything here lives in temp objects or is rolled back.
 -- Method: ONE real active login (a placement agent) is the fixture. Inside the transaction its functional role is set to each role in turn
 -- (tab grants / additional roles cleared) and every probe runs as the Postgres role `authenticated` with that login in the JWT claims, so
 -- auth.uid(), RLS and the storage policies behave as for a real session. The same probe runs BEFORE the migration (today's live policies) and
