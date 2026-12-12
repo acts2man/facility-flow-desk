@@ -270,31 +270,61 @@ create policy private_buckets_care_home_files_delete on storage.objects for dele
 --    New rule for HER only (every other login is unchanged): she may read a care-home-files object when it is NOT a staff document AND
 --    a task, or a comment on a task, lists it as an attachment AND that task is (a) one she is a party to (assigned to / assigned by /
 --    reviewer / requested approver / escalated to) or (b) a task whose home (task.facility_id) is one of her homes. Staff documents, the
---    other 20 unreferenced objects and every file of a task outside both arms stay refused. She still cannot add, replace or delete
+--    objects no task lists (16 of 102 non-staff objects on 2026-12-12) and every file of a task outside both arms stay refused. She still cannot add, replace or delete
 --    in this bucket (overseer_can_add_object / overseer_can_change_object are unchanged). Not included: coverage-for arms of
 --    can_see_task (user_coverage); she is not a covering user for task files today and none is listed.
---    The stored link is matched after URL-decoding, followed by the closing quote or a query string, so one name cannot match a longer one.
+--    Speed (measured on live 2026-12-12, real overseer logins, per object): the first version of this function scanned every task and every
+--    comment and URL-decoded each whole attachments column on every call, ~640 ms per object. This version (1) looks only at rows whose
+--    attachments array is non-empty (26 of 1,463 tasks, 30 of 637 comments), found through two small partial indexes, (2) reduces each stored
+--    link to the object name it points at and compares that name for EQUALITY with the requested one (so one name cannot match inside a longer
+--    one, and no quote / query-string trick is needed), (3) runs the party test on the few matching rows, and (4) reads her homes ONCE per call
+--    (an uncorrelated subquery, evaluated at most once, and only when no party arm already answered) instead of once per task.
+--    URL-decoding is skipped for a link that holds no '%' (overseer_url_decode is a per-character loop). plpgsql, so the plan is cached per session.
+
+-- 5a. The object name a stored task link points at (care-home-files only; NULL for any other link). Pure string work, no table read.
+--     The name is what follows the first '/care-home-files/' up to a '?' (query string) or the end, URL-decoded.
+create or replace function public.overseer_care_home_file_ref_name(p_url text)
+returns text language sql immutable set search_path to 'public', 'pg_temp' as $$
+  select case
+           when p_url is null or strpos(p_url, '/care-home-files/') = 0 then null
+           else (select case when strpos(raw, '%') = 0 then raw else public.overseer_url_decode(raw) end
+                   from (select substring(p_url from '/care-home-files/([^?]*)') as raw) s)
+         end
+$$;
+revoke all on function public.overseer_care_home_file_ref_name(text) from public, anon;
+grant execute on function public.overseer_care_home_file_ref_name(text) to authenticated, service_role;
+
+-- 5b. Two partial indexes: only the rows that list at least one attachment (about 2% of the rows). Not unique, no data change.
+create index if not exists task_attachments_nonempty_idx on public.task (id) where attachments <> '[]'::jsonb;
+create index if not exists task_comment_attachments_nonempty_idx on public.task_comment (task_id) where attachments <> '[]'::jsonb;
+
+-- 5c. May an overseer read this care-home-files object as a task attachment?
 create or replace function public.overseer_can_read_task_file(p_name text)
-returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
-  select auth.uid() is not null
-     and coalesce(p_name, '') <> ''
-     and not public.storage_is_staff_document(p_name)
-     and (
-       exists (
-         select 1 from public.task t
-          where t.attachments is not null
-            and ( strpos(public.overseer_url_decode(t.attachments::text), '/care-home-files/' || p_name || '"') > 0
-               or strpos(public.overseer_url_decode(t.attachments::text), '/care-home-files/' || p_name || '?') > 0 )
-            and ( auth.uid() in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to)
-               or (t.facility_id is not null and public.overseer__home_ok(t.facility_id)) ))
-       or exists (
-         select 1 from public.task_comment c join public.task t on t.id = c.task_id
-          where c.attachments is not null
-            and ( strpos(public.overseer_url_decode(c.attachments::text), '/care-home-files/' || p_name || '"') > 0
-               or strpos(public.overseer_url_decode(c.attachments::text), '/care-home-files/' || p_name || '?') > 0 )
-            and ( auth.uid() in (t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to)
-               or (t.facility_id is not null and public.overseer__home_ok(t.facility_id)) ))
-     );
+returns boolean language plpgsql stable security definer set search_path to 'public', 'pg_temp' as $$
+begin
+  if auth.uid() is null or coalesce(p_name, '') = '' then return false; end if;
+  if public.storage_is_staff_document(p_name) then return false; end if;   -- staff documents stay refused for her
+  return exists (
+    with refs as (
+      select t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to, t.facility_id
+        from public.task t
+       where t.attachments is not null and t.attachments <> '[]'::jsonb
+         and case when jsonb_typeof(t.attachments) = 'array'
+                  then exists (select 1 from jsonb_array_elements(t.attachments) a
+                                where public.overseer_care_home_file_ref_name(a ->> 'url') = p_name)
+                  else false end
+      union all
+      select t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to, t.facility_id
+        from public.task_comment c join public.task t on t.id = c.task_id
+       where c.attachments is not null and c.attachments <> '[]'::jsonb
+         and case when jsonb_typeof(c.attachments) = 'array'
+                  then exists (select 1 from jsonb_array_elements(c.attachments) a
+                                where public.overseer_care_home_file_ref_name(a ->> 'url') = p_name)
+                  else false end)
+    select 1 from refs r
+     where auth.uid() in (r.assigned_to, r.assigned_by, r.reviewer_id, r.requested_approver_id, r.escalated_to)
+        or r.facility_id = any (array(select public.overseer__my_homes())));
+end
 $$;
 revoke all on function public.overseer_can_read_task_file(text) from public, anon;
 grant execute on function public.overseer_can_read_task_file(text) to authenticated, service_role;
