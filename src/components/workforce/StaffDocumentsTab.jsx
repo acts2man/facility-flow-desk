@@ -150,11 +150,16 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
     enabled: !!staffId,
     retry: false,
   });
+  const lockedType = staffLockedDocType(activeTab);
+  // `doc_types` = the locked tabs this caller may use (a Team Lead gets only "w9"; the
+  // allow-list seats get both). Absent before migration 20261211130500: then every tab.
+  const lockedTypesAllowed = Array.isArray(lockedRes?.doc_types) ? lockedRes.doc_types : null;
   const lockedStatus = lockedErr ? "unavailable"
     : lockedRes?.error === "not_authorized" ? "no_access"
-    : lockedRes?.success ? "ok" : "unavailable";
-  const lockedDocs = lockedStatus === "ok" ? (lockedRes.docs || []) : [];
-  const lockedType = staffLockedDocType(activeTab);
+    : lockedRes?.success
+      ? (lockedType && lockedTypesAllowed && !lockedTypesAllowed.includes(lockedType) ? "no_access" : "ok")
+      : "unavailable";
+  const lockedDocs = lockedRes?.success ? (lockedRes.docs || []) : [];
   const lockedForTab = lockedDocs.filter(d => d.doc_type === lockedType);
 
   const [deletingIds, setDeletingIds] = useState(new Set());

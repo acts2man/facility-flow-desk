@@ -1,0 +1,54 @@
+Result of: bash supabase/tests/walkthrough_photo_rule/run_local_proof.sh
+Run 2026-12-11 on a throwaway PostgreSQL 16 cluster in the session container. Nothing touched the live database.
+psql "... does not exist, skipping" notices from the real migrations are filtered out below.
+
+→ base: the real committed migrations
+  walkthrough_submit md5 = b2a232600c882c1702ebab2a41d1bfe5  (identical to live)
+  CHECK before: CHECK ((photo_requirement = ANY (ARRAY['optional'::text, 'required'::text])))
+→ matrix on the function that is live TODAY
+  16 cases
+→ the migration
+→ the same migration a second time (a clean re-run)
+  CHECK after:  CHECK ((photo_requirement = ANY (ARRAY['optional'::text, 'required'::text, 'required_if_problem'::text])))
+→ the same matrix on the new function
+  24 cases
+PASS|(a) the before run produced all 16 optional/required cases
+PASS|(a) 'optional' and 'required' give the SAME verdict and the SAME message for every status, with and without a photo (16 cases)
+PASS|required + met + nophoto -> BLOCKED
+PASS|required + needs_attention + nophoto -> BLOCKED
+PASS|required + not_met + nophoto -> BLOCKED
+PASS|required + na + nophoto -> ALLOWED
+PASS|required + met + photo -> ALLOWED
+PASS|required + needs_attention + photo -> ALLOWED
+PASS|required + not_met + photo -> ALLOWED
+PASS|required + na + photo -> ALLOWED
+PASS|(b) required_if_problem + met + nophoto -> ALLOWED
+PASS|(b) required_if_problem + na + nophoto -> ALLOWED
+PASS|(b) required_if_problem + needs_attention + nophoto -> BLOCKED
+PASS|(b) required_if_problem + not_met + nophoto -> BLOCKED
+PASS|(b) required_if_problem + met + photo -> ALLOWED
+PASS|(b) required_if_problem + na + photo -> ALLOWED
+PASS|(b) required_if_problem + needs_attention + photo -> ALLOWED
+PASS|(b) required_if_problem + not_met + photo -> ALLOWED
+PASS|(c) 'optional' never blocks (8 cases)
+PASS|24 cases ran after the migration
+→ behaviour proof (lifting, photos kept, the task, the CHECK)
+PASS|A1 Not met with no photo is refused with the photo message
+PASS|A2 the refused walkthrough is still a draft
+PASS|A3 changing the answer to Met lifts the requirement and it submits: ok
+PASS|A4 no photo was invented
+PASS|A5 a Met answer makes no task
+PASS|B1 the photo already taken is kept when the answer becomes Met
+PASS|B2 it submits: ok
+PASS|C1 Not met with a photo submits and creates one task: 1
+PASS|C2 the task is the overseer's walkthrough_item task
+PASS|D1 an unknown photo_requirement is refused by the CHECK
+SUMMARY: 10 pass, 0 fail
+→ the rollback refuses while a row still holds the new value
+PASS|the rollback refuses while a row still holds 'required_if_problem'
+→ the rollback
+PASS|after the rollback the function is live's again, byte for byte
+PASS|the rollback narrowed the CHECK back to two values
+PASS|after the rollback the matrix is exactly what it was before the migration
+
+ALL CHECKS PASSED

@@ -56,7 +56,9 @@ import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
+import { uploadTaskAttachment, attachFilesToCreatedTask } from "@/lib/taskAttachmentUpload";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { resolveStorageUrl } from "@/lib/storageUrls";
 import {
   createTaskAlert,
   resolveTaskAlerts,
@@ -221,12 +223,12 @@ import {
   errorTypeLabel,
   canEditErrorType,
   errorTypeEditPatch,
-  taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import MaintenanceProofPanel from "@/components/overseer/MaintenanceProofPanel";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
+import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
 import {
   CORRECTION_NEEDED_LABEL,
   ALREADY_DECIDED_MESSAGE,
@@ -807,22 +809,11 @@ export default function Tasks() {
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Any task (not approval requests): photos, video, files / files picked on the form. They
-      // are uploaded BEFORE the insert (there is no task id yet, so they go in
-      // a fresh folder of the same bucket) and land on the row in the same
-      // write, in the same { name, url, uploaded_at, uploaded_by } shape the
-      // card "Attach" button uses. A failed upload stops the save, so a report
-      // is never filed silently missing a file its author attached.
+      // Files picked on the form (photos, video, files). They are uploaded AFTER the task is created, into the task's own folder
+      // (task-attachments/{task id}/...): the storage rule only lets a login write or read under a task she can see, and there is no
+      // staging folder. Today only an Error Found report keeps them on the row (unchanged from before this change). See the block
+      // right after the insert for what happens when an upload fails.
       const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
-      const attachments = [];
-      if (attachmentFiles.length > 0) {
-        const folder = crypto.randomUUID();
-        for (const file of attachmentFiles) {
-          const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: folder });
-          if (!res.success) throw new Error(`Upload failed for ${file.name}: ${res.error || "unknown error"}`);
-          attachments.push(taskAttachmentEntry(res, { uploadedBy: user?.email, nowIso: new Date().toISOString() }));
-        }
-      }
 
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
@@ -871,10 +862,24 @@ export default function Tasks() {
                 // Optional category. The review outcome is never set at
                 // creation — NULL reads as "needs review".
                 ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
-                ...(attachments.length > 0 ? { attachments } : {}),
               }
             : { task_type: isMaintenance ? TASK_TYPE_MAINTENANCE : TASK_TYPE_TASK }),
       });
+
+      // The task exists now, so its files can go into its own folder. A failure here must NOT read as "the report was not filed" (a retry
+      // would file it twice): the report stays, the files that did upload are saved on it, and the failed ones are named to the person.
+      let attachmentFailures = [];
+      if (isError && attachmentFiles.length > 0) {
+        const saved = await attachFilesToCreatedTask({
+          task: created,
+          files: attachmentFiles,
+          uploadedBy: user?.email,
+          nowIso: new Date().toISOString(),
+          update: (id, patch) => base44.entities.Task.update(id, patch),
+        });
+        attachmentFailures = saved.failed;
+        if (saved.attachments.length > 0) created.attachments = saved.attachments;
+      }
 
       if (isError) {
         // Who to alert — every holder of the Operations role token, resolved
@@ -928,7 +933,7 @@ export default function Tasks() {
             detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
           });
         }
-        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason };
+        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason, attachmentFailures };
       }
 
       if (isApproval) {
@@ -1038,6 +1043,13 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
+        if (res.attachmentFailures?.length) {
+          toast({
+            title: "Report filed, but not every file was attached",
+            description: `Could not attach: ${res.attachmentFailures.map((f) => f.name).join(", ")}. Open the report and use Attach to add ${res.attachmentFailures.length === 1 ? "it" : "them"} again.`,
+            variant: "destructive",
+          });
+        }
       } else if (res?.isMaintenance) {
         toast({
           title: "Maintenance task created",
@@ -1651,10 +1663,13 @@ export default function Tasks() {
       if (!mayCloseErrors) throw new Error("Only Operations can confirm a possible correction.");
       // Copy ticked files to a NEW folder under neutral names BEFORE the call;
       // only the copies are passed (never the report's own URLs, never uploaded_by).
+      // The copies stay where the live RPC error_correction_attachments() requires them: care-home-files/<uuid>/<n>-attachment-<n>.<ext>
+      // (it rejects any other URL). Operations does this, never an overseer, so the overseer storage lock does not apply.
       const copies = await copyAttachmentsForCorrection({
         selected,
         fetchBlob: async (url) => {
-          const r = await fetch(url);
+          // An old attachment is a public link (returned unchanged); a new one lives in a private bucket and must be signed first.
+          const r = await fetch(await resolveStorageUrl(url));
           if (!r.ok) throw new Error("An attachment could not be read.");
           return r.blob();
         },
@@ -2124,9 +2139,7 @@ export default function Tasks() {
     mutationFn: async ({ task, file }) => {
       const problem = taskAttachmentProblem(file);
       if (problem) throw new Error(problem);
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
-        primary_entity_id: task.id,
-      });
+      const res = await uploadTaskAttachment(file, { folder: task.id });
       if (!res.success) throw new Error(res.error || "Upload failed");
       const next = [
         ...(Array.isArray(task.attachments) ? task.attachments : []),
@@ -4005,15 +4018,13 @@ function AttachmentsRow({ task }) {
   return (
     <div className="flex flex-wrap gap-2 mt-2">
       {files.map((f, i) => (
-        <a
+        <TaskAttachmentLink
           key={i}
-          href={f.url}
-          target="_blank"
-          rel="noreferrer"
+          file={f}
           className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
         >
           <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-        </a>
+        </TaskAttachmentLink>
       ))}
     </div>
   );
@@ -7354,15 +7365,13 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
           {files.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-1.5">
               {files.map((f, i) => (
-                <a
+                <TaskAttachmentLink
                   key={i}
-                  href={f.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  file={f}
                   className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
                 >
                   <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
-                </a>
+                </TaskAttachmentLink>
               ))}
             </div>
           )}
@@ -7413,7 +7422,7 @@ function TaskComposer({
     if (!file) return;
     setUploading(true);
     try {
-      const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: taskId });
+      const res = await uploadTaskAttachment(file, { folder: taskId });
       if (!res.success) throw new Error(res.error || "Upload failed");
       setAttachments((prev) => [
         ...prev,

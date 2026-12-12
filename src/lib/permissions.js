@@ -1517,6 +1517,28 @@ export function canApproveDoubleShift(functionalRole) {
  * Only these functional roles may set a PIN, view, or edit SSNs.
  * Platform `admin` is a fallback for users not yet assigned a functional role.
  *
+ * This is the SQL twin of public._can_access_ssn(); the two lists must match.
+ * The newest migration that redefines that function is the authority — today
+ * 20261211133000_can_access_ssn_add_home_director.sql, before it
+ * 20261210234200_can_access_ssn_add_compliance_manager.sql. The drift guard
+ * src/lib/__tests__/ssnTeamLeadAccess.test.js reads the newest one, so adding a
+ * role means editing this list and shipping one migration, nothing else.
+ *
+ * `home_director` (Home Director) added 2026-12-11 by owner decision: she is the
+ * Team Leads' boss, so she gets at least what they get. Like a Team Lead she
+ * reveals / edits SSNs, sets her own PIN, and opens the SSN-bearing documents
+ * (Social Security Card, Cheema packet, staff W-9) — and like a Team Lead she is
+ * still refused the resident ACH / Credit Card form and the staff ACH file,
+ * because those hang off _can_access_sensitive_docs(), which she is NOT in.
+ *
+ * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. The screens
+ * also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(). Owner decision
+ * 2026-12-11 (option 2): its `can_access` is now documents OR SSN (so a Team Lead
+ * can reach SSN screens and set her PIN), and a separate `can_access_docs` flag is
+ * documents ONLY. _can_access_sensitive_docs() is unchanged: a Team Lead cannot
+ * open Cheema / SS Card / ACH / Credit Card documents or any other PIN-locked
+ * document. Document screens read `canOpenLockedDocs()` (src/lib/pinPolicy.js).
+ *
  * Inline-copied byte-for-byte into each Deno backend function that gates SSN access.
  * If this changes, update every backend copy (grep for `canAccessSSN`).
  *
@@ -1530,7 +1552,9 @@ export function canAccessSSN(functionalRole, platformRole) {
     functionalRole === "accounting_manager" ||
     functionalRole === "resident_services_coordinator" ||
     functionalRole === "app_manager" ||
-    functionalRole === "it_department"
+    functionalRole === "it_department" ||
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_director"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -2266,9 +2290,8 @@ export const NOTE_TYPES = [
 // any role that can read a note_type can also author it).
 //
 // This is an explicit whitelist. There is NO admin / executive_director / FULL_ACCESS
-// fallthrough — roles not present here (including `compliance_manager`, which IS in
-// FULL_ACCESS_ROLES for nav but is intentionally excluded from Notes, and
-// `it_department`) get NO note access at all. Unlisted role => [].
+// fallthrough — roles not present here (including `it_department`) get NO note
+// access at all. Unlisted role => [].
 const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
 export const NOTE_TYPE_MATRIX = Object.freeze({
   caregiver: ["care"],
@@ -2281,7 +2304,13 @@ export const NOTE_TYPE_MATRIX = Object.freeze({
   executive_director: ALL_NOTE_TYPES,
   app_manager: ALL_NOTE_TYPES,
   resident_services_coordinator: ALL_NOTE_TYPES,
-  // compliance_manager: intentionally omitted -> no access (explicit exclusion)
+  // compliance_manager (Team Lead): all five types, read and write — owner
+  // decision 2026-12-10, reversing the earlier explicit exclusion. This grants
+  // VIEW and ADD only. Deleting is a separate rule in notesAccess.js
+  // (canSoftDeleteNote) and in the note_soft_delete RPC, and neither is changed
+  // here, so a Team Lead can still only delete their own note inside the usual
+  // one-hour author window.
+  compliance_manager: ALL_NOTE_TYPES,
 });
 
 /**

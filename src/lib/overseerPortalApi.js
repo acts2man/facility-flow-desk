@@ -1,7 +1,7 @@
 // Overseer portal calls (walkthrough side). Every call returns the RPC's jsonb,
 // or { ok:false, error } on any failure (including an RPC that does not exist yet).
 import { supabase } from "@/lib/supabaseClient";
-import { shrinkImage } from "@/lib/photoShrink";
+import { shrinkImage, PhotoShrinkError } from "@/lib/photoShrink";
 
 export const PHOTO_BUCKET = "walkthrough-photos";
 const NOT_AVAILABLE = "Not available yet.";
@@ -71,6 +71,9 @@ export async function uploadWalkthroughPhoto(walkthroughId, file) {
     if (error) return normalizeError(error);
     return { ok: true, path };
   } catch (e) {
+    // A photo that cannot be read or cannot be made small enough will fail the same way every time, so the screen must not offer
+    // "Retry" for it (that re-shrinks the same file). needsNewPhoto tells PhotoCapture to ask for a different photo instead.
+    if (e instanceof PhotoShrinkError) return { ok: false, error: e.message, needsNewPhoto: true };
     return { ok: false, error: e?.message || "The photo could not be uploaded." };
   }
 }

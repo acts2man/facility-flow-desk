@@ -56,6 +56,29 @@ export function earlierReferralDocs(documents) {
   return referralDocs(documents).slice(1);
 }
 
+/**
+ * The stable id of ONE send. The dialog makes a new one each time it opens and reuses it for every press inside that
+ * opening, so a retry of the same send (a timeout, a second click) is recognised by the server and cannot email twice,
+ * while a deliberate Resend (the dialog opened again) is a new send. The server uses it as the send group and as part of
+ * the Resend Idempotency-Key.
+ */
+export function newSendId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // very old browsers: a random v4-shaped id (the server only needs it to be a UUID)
+  return "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+}
+
+/**
+ * The preview's "already marked as sent" warning, or null. It appears when the track says "referral sent" but the send log
+ * holds no real send (an older manual advance). WARN ONLY: it never disables the button. Test-send stamps never warn
+ * (the server already leaves them out).
+ */
+export function markedSentWarning(preview) {
+  const at = preview?.referral_marked_sent?.at;
+  if (!at) return null;
+  return "This lead is already marked as \"referral sent\", although no send from the CRM is on file. Make sure MasterCare has not already received the referral before you send it again.";
+}
+
 /** The offer of "send a test to me" - the owner only. The server is the authority. */
 export function canOfferReferralTestMode(userId) {
   return !!userId && userId === REFERRAL_OWNER_USER_ID;
