@@ -37,15 +37,17 @@ import { useOverseerRules } from "@/hooks/useOverseerRules";
 import MarCheckMount from "@/components/overseer/MarCheckMount";
 import ScorecardMount from "@/components/overseer/ScorecardMount";
 import LeadershipScorecardMount from "@/components/overseer/LeadershipScorecardMount";
+import MyReportsMount from "@/components/overseer/MyReportsMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
   LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
-  LEADERSHIP_SCORECARD_TAB, needsOverseerRules,
+  LEADERSHIP_SCORECARD_TAB, needsOverseerRules, canSeeMyReports,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
+import { parseRepairReviewParams } from "@/lib/repairReviewLink";
 import MaintenanceGroupSettings from "@/components/overseer/MaintenanceGroupSettings";
 
 const TABS = [
@@ -101,7 +103,9 @@ export default function CareHomeDetail() {
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
   const practiceRequested = params.get("practice") === "1";
-  const [activeTab, setActiveTab] = useState("overview");
+  // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
+  const reviewLink = parseRepairReviewParams(window.location.search);
+  const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
   // "Insurance" on a Documents-tab row. Cleared once the target tab has used it.
@@ -343,7 +347,7 @@ export default function CareHomeDetail() {
         )}
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
-          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} /></div>
+          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} focusTaskId={reviewLink.repairId} /></div>
         )}
         {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess, functionalRole) && (
           <div className="mt-6">
@@ -447,7 +451,7 @@ export default function CareHomeDetail() {
         {currentTab === OVERSEER_MAR_CHECK_TAB && marCheckScreen(false, resolvedFacilityId)}
         {currentTab === OVERSEER_SCORECARD_TAB && scorecardScreen(false, resolvedFacilityId)}
         {currentTab === LEADERSHIP_SCORECARD_TAB && visibleTabIds.includes(LEADERSHIP_SCORECARD_TAB) && (
-          <LeadershipScorecardMount facilityId={resolvedFacilityId} homeNumber={facility?.home_number ?? null} />
+          <LeadershipScorecardMount facilityId={resolvedFacilityId} />
         )}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
@@ -484,7 +488,10 @@ export default function CareHomeDetail() {
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
         {currentTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
         {currentTab === "checklist"  && <ChecklistTab careHome={resolved} />}
-        {currentTab === "reports"    && <ReportsTab careHome={resolved} />}
+        {currentTab === "reports"    && (canSeeMyReports({ role: functionalRole, rules: overseerRules })
+          // Overseer with page_open.my_reports 'true': her own weekly report. Anyone else, or the switch off: the old tab, unchanged.
+          ? <MyReportsMount facilityId={resolvedFacilityId} />
+          : <ReportsTab careHome={resolved} />)}
         {currentTab === "documents"  && (
           <CareHomeDocumentsTab
             careHome={resolved}

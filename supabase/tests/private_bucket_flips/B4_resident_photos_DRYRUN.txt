@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261212181300_private_bucket_resident_photos.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
+Rolled-back live dry run of 20261212195100_private_bucket_resident_photos.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
 storage.buckets rows updated = 1 (resident-photos true -> false); bucket flags changed in total = 1; still public afterwards: care-home-files, communication-attachments, discharge-paperwork
 (in the dry run only; on this stack those three are flipped by B1..B3). Files (195, read earlier the same day) and resident rows are not touched by the statement. Nothing persisted.
 (A first attempt timed out on a read-only count of storage.objects and a second was cancelled; both rolled back; the third completed.)

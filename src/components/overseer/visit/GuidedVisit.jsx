@@ -11,6 +11,8 @@ import StampPanel from "../StampPanel";
 import OverReasonPanel from "../OverReasonPanel";
 import WalkthroughItemRow from "../WalkthroughItemRow";
 import WalkthroughForm from "../WalkthroughForm";
+import BlockerList from "../BlockerList";
+import { scrollToBlocker } from "@/lib/blockerJump";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "../OverseerActionBar";
 import StepHintDialog from "./StepHintDialog";
 import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels";
@@ -21,7 +23,7 @@ import {
   OVER_REASON_CODES, reasonComplete, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
-  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, visibleRows, saveDraft, clearDraft, submitSummary,
+  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, allBlockers, visibleRows, saveDraft, clearDraft, submitSummary,
   weekStartOf, walkthroughDraftId, findWalkthroughDraft,
 } from "@/lib/overseerWalkthroughLogic";
 import {
@@ -140,7 +142,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
   } = useWalkthroughAnswers({
-    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers,
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: items ? items.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
@@ -163,6 +165,27 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
+  const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  // Tapping a line in the list takes her to that item. From check-out the items are not on screen, so she goes back to the
+  // walkthrough step; "Back to check-out" then returns her without marking any step time again.
+  const [jumpTo, setJumpTo] = useState(null);
+  const returnStep = useRef(null);
+  const jumpToBlocker = (b) => {
+    setOpen((o) => ({ ...o, [b.item.section]: true }));
+    if (phase === "checkout") {
+      returnStep.current = stepIndex;
+      setPhase("visit");
+      setStepIndex(WALKTHROUGH_STEP);
+    } else if (stepIndex !== WALKTHROUGH_STEP) {
+      setStepIndex(WALKTHROUGH_STEP);
+    }
+    setJumpTo(b);
+  };
+  useEffect(() => {
+    if (!jumpTo) return;
+    if (phase === "visit" && stepIndex === WALKTHROUGH_STEP) scrollToBlocker(null, jumpTo);
+    setJumpTo(null);
+  }, [jumpTo, phase, stepIndex]);
 
   // ---- the clock ----------------------------------------------------------------------------------------------------------------------------
   const interruption = isPractice ? sim.open : (visit?.interruption || null);
@@ -355,6 +378,13 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setBusy(true); setError(""); setStepNote("");
     try {
       if (stepIndex === WALKTHROUGH_STEP) commitPendingNames(); // a name still being typed is settled when she leaves the walkthrough step
+      if (stepIndex === WALKTHROUGH_STEP && returnStep.current != null) {
+        // She came back from check-out to fix an item: go straight back to check-out. The step end was already marked once.
+        const back = returnStep.current;
+        returnStep.current = null;
+        setStepIndex(back); setPhase("checkout"); persist({ stepIndex: back });
+        return;
+      }
       if (!isPractice && wt?.id) {
         const r = await withTimeout(visitStepMark({ walkthroughId: wt.id, stepNo: stepIndex + 1, action: "end", clientTimeMs: Date.now() }), STEP_MARK_WAIT_MS);
         if (r?.ok === false && r.code === "interrupted") { await loadVisit(wt.id); return; }
@@ -508,7 +538,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }
   const showBar = isMobile && !!wt && (phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt;
   const barOnCheckout = phase === "checkout";
-  const barLabel = barOnCheckout ? (busy ? "Sending..." : "Finish visit") : (busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
+  const barLabel = barOnCheckout ? (busy ? "Sending..." : "Finish visit") : (busy ? "Saving..." : returnStep.current != null && stepIndex === WALKTHROUGH_STEP ? "Back to check-out" : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
   const barDisabled = barOnCheckout ? (busy || departureMs == null || !!blocker || gate.locked) : busy;
 
   // ---- render ---------------------------------------------------------------------------------------------------------------------------------
@@ -662,7 +692,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               })}
               {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
               <p className="text-xs text-muted-foreground">{saveState}</p>
-              {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
+              <BlockerList blockers={blockers} onJump={jumpToBlocker} />
               <p className="text-xs text-muted-foreground">The walkthrough is sent at check-out, after the departure photo.</p>
             </div>
           )}
@@ -676,7 +706,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
           {stepNote && <p data-testid="step-note" className="text-xs text-amber-700">{stepNote}</p>}
           <Button onClick={nextStep} disabled={busy} className="max-md:hidden h-12 px-5 text-base" data-testid="next-step">
-            {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
+            {busy ? "Saving..." : returnStep.current != null && stepIndex === WALKTHROUGH_STEP ? "Back to check-out" : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
           </Button>
         </div>
       )}
@@ -695,7 +725,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             beforeRecord={departureMs == null && needReason ? <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} /> : null}
             initialPaths={draftRef.current?.departurePhoto} onPathsChange={(p) => persist({ departurePhoto: p })} />
           {departureMs == null && !isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
-          {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
+          <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
           <Button onClick={finish} disabled={busy || departureMs == null || !!blocker || gate.locked} className="max-md:hidden h-12 px-5 text-base" data-testid="finish-visit">
             {busy ? "Sending..." : "Finish visit"}

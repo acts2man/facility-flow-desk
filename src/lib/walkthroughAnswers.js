@@ -146,6 +146,20 @@ const toWire = (a) => {
   return w;
 };
 export const answersToArray = (map) => sendable(map).map(([, a]) => toWire(a));
+/**
+ * Keep only the answers whose item is in the list of items the server is offering today (`ids`: an array or a Set of item ids).
+ * The server refuses a whole save when one answer names an item that is no longer offered (for example the old hot-water item once
+ * it is swapped for the kitchen and bathroom ones), so a draft restored from this phone must not carry such an answer into the
+ * send. The answer is NOT deleted: it stays in the on-phone draft and on screen history; it is just not sent. With no list (or an
+ * empty one, meaning the items have not loaded) the map is returned as it was.
+ */
+export function onlyKnownItems(map, ids) {
+  const known = ids instanceof Set ? ids : new Set(ids || []);
+  if (!known.size) return map || {};
+  const out = {};
+  for (const [k, a] of Object.entries(map || {})) if (!a || !a.item_id || known.has(a.item_id)) out[k] = a;
+  return out;
+}
 
 /** After a successful save: forget what was sent, but only if the row has not changed since (a change made while saving stays queued). */
 export function clearSent(dirty, snapshot) {
@@ -224,12 +238,30 @@ export function itemBlocker(item, answer) {
   if (showsRouteChoice(item, answer) && !pickedRoute(answer)) return ROUTE_MISSING_MESSAGE;
   return null;
 }
+/**
+ * Wording for a "one row each" item that is not about people. The hot-water-at-each-bathroom item (code P21B) uses the same
+ * row machinery as the person items, with one row per bathroom, so its boxes say "bathroom", never "first name or room".
+ * Every other item keeps the person wording.
+ */
+export const ROW_WORDING_BY_CODE = {
+  P21B: {
+    addLabel: "Add another bathroom",
+    namePlaceholder: "Bathroom (for example Hall bath)",
+    emptyText: "No bathroom is listed. Add one row for each bathroom, and test the hot water at each one.",
+    warning: "One row for each bathroom. Use the bathroom's name or room, not a person's name.",
+    needName: "Type the bathroom's name for this row (for example Hall bath).",
+    dupName: "Another row on this item already has this bathroom name.",
+  },
+};
+export const rowWording = (item) => ROW_WORDING_BY_CODE[item?.code] || null;
+
 /** The same, for one person row: a named row, a name no other row uses, and the photo rule. */
 export function rowBlocker(item, row, siblings = []) {
   if (!row || !row.status || row.removed) return null;
-  if (!hasName(row)) return "Type a first name or room for this row.";
+  const w = rowWording(item);
+  if (!hasName(row)) return w?.needName || "Type a first name or room for this row.";
   const n = normLabel(row.resident_label);
-  if (siblings.some((r) => r.key !== row.key && !r.removed && normLabel(r.resident_label) === n)) return "Another row on this item already has this name.";
+  if (siblings.some((r) => r.key !== row.key && !r.removed && normLabel(r.resident_label) === n)) return w?.dupName || "Another row on this item already has this name.";
   return itemBlocker(item, row);
 }
 export function firstBlocker(items, map) {
@@ -246,6 +278,27 @@ export function firstBlocker(items, map) {
     if (b) return { item: it, message: b };
   }
   return null;
+}
+/**
+ * EVERY thing that stops Submit, in the order the items appear, not only the first. Each entry is
+ * { item, rowKey, rowLabel, message }: rowKey / rowLabel are set for a person row (the row to jump to and its name), null otherwise.
+ * firstBlocker() is the first of these; the two use the same rules, so the list is empty exactly when Submit is open.
+ */
+export function allBlockers(items, map) {
+  const out = [];
+  for (const it of items || []) {
+    if (isPerPerson(it)) {
+      const rows = visibleRows(map, it.id);
+      for (const r of rows) {
+        const b = rowBlocker(it, r, rows);
+        if (b) out.push({ item: it, rowKey: r.key, rowLabel: hasName(r) ? String(r.resident_label).trim() : "", message: b });
+      }
+      continue;
+    }
+    const b = itemBlocker(it, (map || {})[it.id]);
+    if (b) out.push({ item: it, rowKey: null, rowLabel: "", message: b });
+  }
+  return out;
 }
 /**
  * Items that still owe a photo, the unanswered ones included. A "required" item owes one even with no answer yet (that is
