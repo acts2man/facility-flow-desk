@@ -128,7 +128,7 @@ describe("(b) every link on the overseer's phone Today screen", () => {
       expect(overseerCanOpen(to), to).toBe(true);
     }
     for (const el of host.querySelectorAll("a, button")) expect(el.className, el.textContent).toMatch(TALL);
-    expect(host.textContent).toContain("Start this week's walkthrough"); // f-1 is in progress
+    expect(host.textContent).toContain("Finish it"); // f-1 is in progress: a started draft says Finish it (2026-12-12)
     expect(host.textContent).toContain("#12 Maple");
   });
   it("portal closed: the holding message and her home links, all passing", async () => {
