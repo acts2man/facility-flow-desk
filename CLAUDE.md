@@ -476,6 +476,66 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >
 > The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
 
+### Transfer billing verification (bed lease → in-house)
+
+> **Added 2026-11-19 (PR open; not live until merged).** Migration
+> `20261119125839_transfer_billing_verification_task.sql`. Proofs:
+> `supabase/tests/transfer_billing_verification/01_rollback_test.sql` (43 checks,
+> run on live inside BEGIN … ROLLBACK), `02_after_rollback_check.sql` (every
+> count 0 afterwards) and `03_trigger_cannot_break_transfer.sql`.
+>
+> When a resident moves from a **bed-lease** home into an **in-house (`main`)**
+> home, `public.create_transfer_billing_verification_task()` creates ONE
+> accounting task (`task_type 'transfer_billing_verification'`, department
+> `accounting`, source `auto`) asking the accountant to confirm the resident's
+> **payer profiles, rates and private-pay recurring** are right for the new home.
+> Billing profiles and payers do **not** change at a transfer; the task only asks
+> a human to confirm what is already on file. Before this, `transfer_resident()`
+> created no accounting task and these were tracked by hand.
+>
+> - **Trigger:** `trg_transfer_billing_verification`, AFTER INSERT on
+>   `move_history`. The WHEN clause requires resident / from / to / move_in_date
+>   set and `to <> from`; the function then requires
+>   `facility(from).facility_type = 'bed_lease'` AND
+>   `facility(to).facility_type = 'main'`. `main → main`, `main → bed_lease`,
+>   `bed_lease → bed_lease`, `room_and_board → main` and a room change all
+>   create nothing.
+> - **It is additive.** The pre-existing `move_history_stop_bed_lease_payouts` →
+>   `trg_move_history_stop_bed_lease_payouts()` is a different job (it stops
+>   payouts and writes a PAYOUT task, only when there is an active
+>   `bed_lease_payout_rate` at the old home) and is unchanged.
+> - **One task per TRANSFER, not per resident.** The `move_history` row id cannot
+>   be the key — re-recording the same transfer makes a NEW row with a NEW id. The
+>   guard is the partial unique index `uq_task_transfer_billing_verification` on
+>   `task (resident_id, facility_id, due_date) where task_type =
+>   'transfer_billing_verification'` plus `ON CONFLICT DO NOTHING`. `due_date` is
+>   `move_in_date + 3` with **no `greatest(…, today)` clamp** (unlike #925), so
+>   that triple is a deterministic fingerprint of "this resident into this home on
+>   this date": the same transfer twice is a no-op, a later transfer gets its own
+>   task. `source_entity_type/_id` still point at the real `move_history` row.
+> - **It can never break a transfer.** `transfer_resident()` wraps its
+>   `move_history` INSERT in its own `exception when others` block, so an error
+>   raised here would roll that sub-transaction back and silently lose the history
+>   row **and the payout task with it** (surfacing only as
+>   `move_history: "failed: …"` in the RPC's JSON). The whole function body
+>   therefore runs inside its own exception block: on failure it raises a WARNING
+>   and returns. Proven by `03_trigger_cannot_break_transfer.sql`.
+> - **Routing** is the `create_discharge_billing_review_task()` pattern: the active
+>   user named by `app_config 'task_department_default_accounting'`
+>   (bookkeeping.department02@gmail.com — Desiree), else the first active
+>   `app_manager` plus a `routing_warning` task_event. Writes a `created`
+>   task_event and a `task_assigned` `system_alert`; `promote_alerts_to_tasks()`
+>   skips `alert_type like 'task\_%'`, so that alert never becomes a second task.
+> - **No constraint change.** `task.task_type` is free text — none of the 20 CHECKs
+>   on `public.task` mentions it. `verification_*` stay NULL
+>   (`task_verification_fields_check` reserves them for `insurance_verification`).
+> - **No backfill.** An AFTER INSERT trigger cannot see the two `bed_lease → main`
+>   rows already in `move_history` (2026-07-17, 2026-10-14 — Edith, Robert).
+> - Import hatch: `select set_config('app.suppress_transfer_billing_task','on', true);`
+> - **Known exposure, matching `discharge_billing_review`:** the `task_assigned`
+>   alert carries `task_id`, so the live `resolve_alert_tasks()` job cancels the
+>   task if someone resolves that alert by hand.
+
 ### Executive section & Lawsuits access
 
 > **Added 2026-10-09 (Lawsuits PR 1).** The sidebar group formerly labelled "Administrative" is now **"Executive"**. Only the label changed; every page in it keeps its own gate (Administrative Personnel stays `canAccessAdminPersonnel` = platform role `admin`). Gates are **per page, never per group**, and "Executive" is not a `tab_access` token.
