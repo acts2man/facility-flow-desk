@@ -30,7 +30,7 @@
 -- days_late until approved (first_submitted_at is stamped, as the generic submit does). maintenance_repair_list already counts 'submitted'
 -- as open. task_sync_completed_flag Rule 1 only collapses submitted -> approved when reviewer_id = assigned_to; reviewer_id is left NULL.
 --
--- Money / billing objects: not touched. Rollback: supabase/rollbacks/20261209161500_rollback_maintenance_proof_photos.sql
+-- Money / billing objects: not touched. Rollback: supabase/rollbacks/20261212120100_rollback_maintenance_proof_photos.sql
 
 insert into public.overseer_portal_settings (key, value) values ('maintenance_proof_enabled', 'false')
 on conflict (key) do nothing;

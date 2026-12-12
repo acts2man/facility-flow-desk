@@ -16,7 +16,7 @@ import * as api from "@/lib/maintenanceProofApi";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const MIG_FILE = "supabase/migrations/20261209161500_maintenance_proof_photos.sql";
+const MIG_FILE = "supabase/migrations/20261212120100_maintenance_proof_photos.sql";
 const sqlFull = read(MIG_FILE);
 // code only: pins must not trip on words in comments
 const sql = sqlFull.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
@@ -108,9 +108,9 @@ describe("the migration (text pins; behaviour is proven in scripts/verify-mainte
   });
   it("its version is unique and later than the live ledger max read on 2026-12-09 (20261209044500)", () => {
     const files = fs.readdirSync(path.join(root, "supabase/migrations"));
-    const mine = files.filter((f) => f.startsWith("20261209161500_"));
+    const mine = files.filter((f) => f.startsWith("20261212120100_"));
     expect(mine).toHaveLength(1);
-    expect(Number("20261209161500")).toBeGreaterThan(20261209044500);
+    expect(Number("20261212120100")).toBeGreaterThan(20261209044500);
   });
   it("creates no bucket and no storage policy (the private walkthrough-photos bucket and its policies are reused)", () => {
     expect(sql).not.toMatch(/insert into storage\.buckets/i);

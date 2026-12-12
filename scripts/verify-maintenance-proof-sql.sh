@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261209161500_maintenance_proof_photos on a THROWAWAY PostgreSQL cluster. Nothing here touches the live database.
+# Prove 20261212120100_maintenance_proof_photos on a THROWAWAY PostgreSQL cluster. Nothing here touches the live database.
 #   bash scripts/verify-maintenance-proof-sql.sh
 # Order: fixture -> the REAL functions cut out of their migrations -> baseline probes (what live does today) -> migration (twice) ->
 # the same probes with the switch OFF (must equal the baseline) -> checks (one transaction, ROLLBACK) -> rollback file -> probes again
@@ -10,8 +10,8 @@ export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/maintenance_proof"
 M="$REPO/supabase/migrations"
-MIG="${MIGRATION_FILE:-$M/20261209161500_maintenance_proof_photos.sql}"
-RB="$REPO/supabase/rollbacks/20261209161500_rollback_maintenance_proof_photos.sql"
+MIG="${MIGRATION_FILE:-$M/20261212120100_maintenance_proof_photos.sql}"
+RB="$REPO/supabase/rollbacks/20261212120100_rollback_maintenance_proof_photos.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55451}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 if [ "$(id -u)" = 0 ]; then chown postgres "$WORK"; PGRUN="runuser -u postgres --"; else PGRUN=""; fi

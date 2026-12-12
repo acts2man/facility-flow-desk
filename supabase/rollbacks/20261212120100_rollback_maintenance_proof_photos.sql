@@ -1,4 +1,4 @@
--- Rollback for 20261209161500_maintenance_proof_photos.sql. Kept outside supabase/migrations on purpose.
+-- Rollback for 20261212120100_maintenance_proof_photos.sql. Kept outside supabase/migrations on purpose.
 -- Restores the four replaced functions to their previous text (cut from the migrations that defined them; identical to live on 2026-12-09),
 -- drops everything the migration added, and removes the switch row. Photos already uploaded stay in the private bucket; the two proof tables
 -- are dropped, so the list of which photos belonged to which submission is lost (the files and the task events remain).
