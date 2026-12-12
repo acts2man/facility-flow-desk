@@ -89,7 +89,15 @@ Who sees the new tabs (client rule, `canSeeOverseerTabs(access)` in `src/lib/ove
 - `section` is one of: `physical_plant`, `forms`, `resident_care`, `resident_check`, `room_sheet`.
 - `per_resident` true = the answer carries a typed `resident_label` (a first name or room label chosen by the
   overseer; the UI warns: "No full names. Use first name or room.").
-- `photo_requirement` is `optional` or `required`. Today every item is `optional`; the UI must honor `required`.
+- `photo_requirement` is `optional`, `required` or `required_if_problem` (the third value added 2026-12-11, owner
+  rule: some items need a photo always, some only when the answer is a problem, some never).
+  * `optional` - a photo is never needed.
+  * `required` - a photo is needed on every answer except `na`. Unchanged behaviour.
+  * `required_if_problem` - a photo is needed only while the answer is `needs_attention` or `not_met`; `met` and
+    `na` are exempt, and changing a problem answer to `met` lifts the requirement (photos already taken are kept).
+  The UI must honour all three, and the camera button must read "Take photo (required)" only while a photo is
+  actually needed for the answer on screen, otherwise "Take photo (optional)". `walkthrough_submit` enforces the
+  same rule server-side. Which items carry which value is a data decision (see the item-values migration).
 - Status labels on screen: **Met / Needs attention / Not met** (plus **N/A**). Stored values: `met`,
   `needs_attention`, `not_met`, `na`.
 
