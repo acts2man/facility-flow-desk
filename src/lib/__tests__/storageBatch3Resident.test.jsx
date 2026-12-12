@@ -292,10 +292,8 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   it("discharge-paperwork IS signed on read (private-buckets PR B1: it joins the set together with its migration)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(true);
   });
-  it("resident-photos is not (other stage)", () => {
-    for (const b of ["resident-photos"]) {
-      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
-    }
+  it("resident-photos, care-home-files and communication-attachments joined the set in their own PRs (B2..B4)", () => {
+    for (const b of ["resident-photos", "care-home-files", "communication-attachments"]) expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
   });
   it("the stored shapes are recognised as needing a signature", () => {
     expect(needsSigning(RD_URL)).toBe(true);

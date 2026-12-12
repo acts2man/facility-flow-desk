@@ -98,14 +98,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("buckets still public after the code PRs (later stages pin their own line away)", () => {
-  // One line per bucket so each later stage deletes exactly its own line.
-  const NOT_FLIPPED_YET = [
-    "resident-photos",
-  ];
-  for (const b of NOT_FLIPPED_YET) {
-    it(`${b} is not signed on read yet`, () => {
-      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
+describe("every bucket of the private-buckets series is signed on read (nothing is left public)", () => {
+  for (const b of ["care-home-files", "communication-attachments", "resident-photos", "discharge-paperwork"]) {
+    it(`${b} is signed on read`, () => {
+      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
     });
   }
 });
