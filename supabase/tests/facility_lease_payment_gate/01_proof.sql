@@ -1,4 +1,4 @@
--- Proof for 20261202064219_facility_lease_payment_payout_seats_only.sql and its rollback. Run AFTER 00_fixture.sql.
+-- Proof for 20261212191400_facility_lease_payment_payout_seats_only.sql and its rollback. Run AFTER 00_fixture.sql.
 -- One transaction that ends in ROLLBACK. Every attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a
 -- subtransaction undone by a sentinel: 'OK' = permitted, 'OK n' = a read returned n rows, 'refused <sqlstate>' = the real error,
 -- 'blocked' = ran and matched 0 rows (how row security refuses an UPDATE / DELETE).
@@ -51,11 +51,11 @@ create or replace function pg_temp.who(p_seat int) returns text language sql as 
 create or replace function pg_temp.matrix(p_stage text, p_gated boolean) returns void language plpgsql as $$
 declare s int; r text; sel text; ins text; upd text; del text; allowed boolean;
 begin
-  for s in select * from generate_series(0, 10) loop
+  for s in select * from generate_series(0, 11) loop
     r := case when s = 0 then 'anon' else 'authenticated' end;
     sel := pg_temp.cell(s, r, 'sel'); ins := pg_temp.cell(s, r, 'ins'); upd := pg_temp.cell(s, r, 'upd'); del := pg_temp.cell(s, r, 'del');
     raise notice 'MATRIX %', format('%s | %-34s | sel=%-14s ins=%-14s upd=%-14s del=%s', p_stage, pg_temp.who(s), sel, ins, upd, del);
-    allowed := s in (1, 2, 3, 8, 9);   -- the three seats + the two edge cases that can_run_payout() itself lets through
+    allowed := s in (1, 2, 3, 8);   -- the three seats + the additional_roles edge case; an INACTIVE (9) or NULL-is_active (11) login is refused
     if s = 0 then
       perform pg_temp.ck((sel, ins, upd, del) = ('refused 42501', 'refused 42501', 'refused 42501', 'refused 42501'),
         p_stage || ': anon is refused on all four commands (no table privilege at all)');
@@ -118,7 +118,12 @@ select pg_temp.ck(not exists (select 1 from pg_policies where tablename='facilit
 select pg_temp.ck((select count(distinct cmd) from pg_policies where tablename='facility_lease_payment') = 4
   and (select count(*) from pg_policies where tablename='facility_lease_payment' and cmd in ('SELECT','INSERT','UPDATE','DELETE')) = 4, 'AFTER: one policy per command (SELECT, INSERT, UPDATE, DELETE)');
 select pg_temp.ck(not exists (select 1 from pg_policies where tablename='facility_lease_payment'
-  and coalesce(qual, with_check) not like '%can_run_payout%'), 'AFTER: every policy is gated on can_run_payout() and nothing else');
+  and coalesce(qual, with_check) not like '%can_use_facility_lease_payment%'), 'AFTER: every policy is gated on can_use_facility_lease_payment() (payout seat AND active login) and nothing else');
+select pg_temp.ck(not has_function_privilege('anon', 'public.can_use_facility_lease_payment()', 'execute')
+  and has_function_privilege('authenticated', 'public.can_use_facility_lease_payment()', 'execute')
+  and (select count(*) from information_schema.routine_privileges where routine_name = 'can_use_facility_lease_payment' and grantee = 'PUBLIC') = 0,
+  'AFTER: the gate function is not executable by anon or PUBLIC, only by authenticated / service_role');
+select pg_temp.ck((select prosecdef and proconfig = array['search_path=public'] from pg_proc where proname = 'can_use_facility_lease_payment'), 'AFTER: the gate function is SECURITY DEFINER with a pinned search_path');
 select pg_temp.ck(not has_table_privilege('anon','public.facility_lease_payment','select,insert,update,delete')
   and has_table_privilege('authenticated','public.facility_lease_payment','select,insert,update,delete')
   and not has_table_privilege('authenticated','public.facility_lease_payment','truncate'), 'AFTER: grants unchanged (the migration changes policies only)');
@@ -128,8 +133,14 @@ select pg_temp.ck(pg_temp.t(0,'postgres','delete from public.facility_lease_paym
 -- the note: additional_roles and is_active, recorded as behaviour of can_run_payout(), not changed here
 select pg_temp.ck(pg_temp.t(8,'authenticated','select (select count(*) from public.facility_lease_payment)') = 'OK 3',
   'NOTE: a caregiver with additional_roles = [office_manager] PASSES (can_run_payout counts additional_roles)');
-select pg_temp.ck(pg_temp.t(9,'authenticated','select (select count(*) from public.facility_lease_payment)') = 'OK 3',
-  'NOTE: an INACTIVE office_manager still passes (can_run_payout has no is_active check)');
+select pg_temp.ck(pg_temp.t(9,'authenticated','select (select count(*) from public.facility_lease_payment)') = 'OK 0',
+  'ACTIVE CHECK: an INACTIVE office_manager reads 0 rows (can_run_payout alone would let them in; this table also requires is_active)');
+select pg_temp.ck(pg_temp.t(11,'authenticated','select (select count(*) from public.facility_lease_payment)') = 'OK 0',
+  'ACTIVE CHECK: an office_manager with is_active NULL reads 0 rows (NULL is not active)');
+select pg_temp.ck(pg_temp.t(9,'authenticated',$q$update public.facility_lease_payment set notes = 'x'$q$) = 'blocked'
+  and pg_temp.t(9,'authenticated',$q$insert into public.facility_lease_payment(lease_id, amount) values ('00000000-0000-0000-0000-00000000fa01', 1.00)$q$) = 'refused 42501'
+  and pg_temp.t(9,'authenticated','delete from public.facility_lease_payment') = 'blocked',
+  'ACTIVE CHECK: an INACTIVE office_manager cannot write either (insert refused, update / delete match 0)');
 select pg_temp.ck(pg_temp.t(10,'authenticated','select (select count(*) from public.facility_lease_payment)') = 'OK 0',
   'NOTE: a platform admin with no functional role does NOT pass');
 -- a write cannot be used to smuggle a row past the gate: a denied seat cannot even update into visibility
@@ -145,6 +156,7 @@ select pg_temp.matrix('3 AFTER x2', true);
 -- 4. the rollback (the committed file) --------------------------------------------------------------------------------------
 \i :rb
 select pg_temp.ck(pg_temp.pol() = (select pol_before from fp), 'ROLLBACK: the policy set is byte-identical to the one read from live (name, command, roles, USING, WITH CHECK)');
+select pg_temp.ck(to_regprocedure('public.can_use_facility_lease_payment()') is null, 'ROLLBACK: the gate function is dropped again');
 select pg_temp.ck(pg_temp.fp() = (select before_all from fp), 'ROLLBACK: nothing else changed (columns, indexes, trigger, grants, rows, gate functions)');
 select pg_temp.matrix('4 ROLLED BACK', false);
 

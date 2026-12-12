@@ -1,4 +1,4 @@
--- Throwaway model of public.facility_lease_payment exactly as live stands BEFORE 20261202064219 (read from live 2026-12-01, read-only selects):
+-- Throwaway model of public.facility_lease_payment exactly as live stands BEFORE 20261212191400 (read from live 2026-12-01, read-only selects):
 --   15 columns with their live types/defaults/NOT NULLs, PK, FK to facility_lease ON DELETE CASCADE, idx_flp_lease, the BEFORE UPDATE
 --   set_updated_at trigger (stub body: the real one just stamps updated_at), RLS on, ONE policy authenticated_all (FOR ALL, true/true),
 --   grants authenticated=arwd, service_role=arwdDxtm, anon/PUBLIC none.
@@ -104,6 +104,7 @@ insert into public.facility_lease_payment(lease_id, installment_number, amount, 
 --  1 app_manager  2 executive_director  3 office_manager                  (the three payout seats)
 --  4 accounting_manager  5 compliance_manager (Team Lead)  6 placement_agent  7 caregiver     (everyone else)
 --  8 caregiver whose additional_roles holds office_manager   9 INACTIVE office_manager   10 platform admin, no functional role
+-- 11 office_manager whose is_active is NULL (counts as not active)
 create or replace function pg_temp.mk(p_n int, p_email text, p_role text, p_active boolean default true, p_platform text default 'user', p_addl jsonb default null) returns void language plpgsql as $$
 declare v_id uuid := ('00000000-0000-0000-0000-0000000000' || lpad(p_n::text, 2, '0'))::uuid;
 begin
@@ -120,3 +121,4 @@ select pg_temp.mk(7,  'caregiver@x.test',   'caregiver');
 select pg_temp.mk(8,  'cg-addl@x.test',     'caregiver', true, 'user', '["office_manager"]'::jsonb);
 select pg_temp.mk(9,  'inactive-om@x.test', 'office_manager', false);
 select pg_temp.mk(10, 'platadmin@x.test',   null, true, 'admin');
+select pg_temp.mk(11, 'nullactive-om@x.test', 'office_manager', null);
