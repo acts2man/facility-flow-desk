@@ -134,13 +134,14 @@ export function itemRows(answers) {
 
 // ---- one home, and the tester home ----
 
-/** The pilot test home (home 5) is never reported anywhere; same list the Care Home Reports page and its database function use. */
+/** The pilot test home (home 5) is left out of the all-homes reports (same list the Care Home Reports page and its database function use).
+ *  The one-home Scorecards tab does NOT use it: owner decision 2026-12-12, scorecards belong to the home and home 5 is shown there for testing. */
 export const isExcludedHome = (homeNumber) =>
   homeNumber !== null && homeNumber !== undefined && CARE_HOME_REPORT_EXCLUDED_HOME_NUMBERS.includes(String(homeNumber).trim());
 
-/** Only this home's card from a scorecard_week_overview answer; the tester home is dropped. -> the home object, or null. */
+/** Only this home's card from a scorecard_week_overview answer (home 5 included, for testing). -> the home object, or null. */
 export function homeCardFor(homes, facilityId) {
   if (!facilityId || !Array.isArray(homes)) return null;
   const h = homes.find((x) => x && x.facility_id === facilityId);
-  return h && !isExcludedHome(h.home_number) ? h : null;
+  return h || null;
 }

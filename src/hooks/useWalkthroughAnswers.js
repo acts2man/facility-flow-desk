@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones,
+  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems,
 } from "@/lib/walkthroughAnswers";
 import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
 
@@ -24,6 +24,8 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   draftWalkthroughId optional. The walkthrough id the restored draft was saved under. The restored answers belong to THAT walkthrough only: they are
  *                  queued once, when the screen opens, and are never sent to (or kept for) a walkthrough with a different id. This is main's rule: when
  *                  the saved walkthrough was cancelled, the form starts again with a new request key and nothing from the old one comes along.
+ *   knownItemIds   optional array/Set of the item ids the server offers today. An answer for any other item (a draft written before an item
+ *                  was swapped out) stays on the phone but is not sent, because the server refuses the whole save when one answer names an item it no longer offers.
  *   texts          optional { saving, saved, failed } to replace the three status lines (WalkthroughForm keeps main's wording).
  *   Added when #1387 was rebased onto main, so main's draft model stays the only one; a caller that passes none of the three gets the old behaviour.
  * Returns:
@@ -37,13 +39,15 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   discardDraft()                        delete the on-phone draft (after a successful submit)
  *   reset()                               forget every answer and everything queued
  */
-export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts, draftWalkthroughId }) {
+export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts, draftWalkthroughId, knownItemIds }) {
   const callerOwnsDraft = typeof onPersist === "function";
   const firstKey = useRef(clientKey); // the request key the screen opened with = the key the restored draft was saved under
   const [answers, setAnswers] = useState(() => initialAnswers || {});
   const answersRef = useRef(initialAnswers || {}); // always the newest answers, so a handler never builds on a stale copy
   const persistRef = useRef(onPersist);
   persistRef.current = onPersist;
+  const knownRef = useRef(knownItemIds);
+  knownRef.current = knownItemIds; // item ids the server offers today; answers for any other item are kept but never sent
   const textRef = useRef(texts);
   textRef.current = texts;
   const T = (k, fallback) => textRef.current?.[k] ?? fallback;
@@ -91,7 +95,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
       dirty.current = {}; answersRef.current = {}; setAnswers({}); setRowNote("");
       return true;
     }
-    const snapshot = dirty.current;
+    const snapshot = onlyKnownItems(dirty.current, knownRef.current);
     const patch = answersToArray(snapshot);
     if (!id || !patch.length) return true;
     setSaveState(T("saving", "Saving..."));
