@@ -128,6 +128,10 @@ describe("Tasks.jsx — wiring", () => {
   it("the old red 'Approval request saved — nobody notified' toast is gone", () => {
     expect(TASKS).not.toContain("Approval request saved — nobody notified");
   });
+  it("names the chosen approver in the toast only when the server says that person was alerted", () => {
+    expect(TASKS).toMatch(/namedWasAlerted = server\.targeted/);
+    expect(TASKS).toMatch(/targetedApproverId && namedWasAlerted \? nameFor\(targetedApproverId\)/);
+  });
   it("the screen's own list is only the fallback when the server call fails", () => {
     const i = TASKS.indexOf("await notifyExecutivesOfApproval(created.id)");
     const j = TASKS.indexOf("approvalRecipients({", i);

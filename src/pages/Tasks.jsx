@@ -955,8 +955,12 @@ export default function Tasks() {
         const server = await notifyExecutivesOfApproval(created.id);
         let execCount = 0;
         let notifyFailed = false;
+        // The toast may name the chosen approver ONLY if the server really alerted that person. A stale name makes the server
+        // fall back to the whole executive tier (targeted = false); naming someone who was not alerted would be untrue.
+        let namedWasAlerted = true;
         if (server.ok) {
           execCount = server.recipientCount;
+          namedWasAlerted = server.targeted;
           // Email only the people the server just alerted for the first time, so a repeat call never emails twice.
           for (const id of server.newRecipientIds) {
             sendTaskAlertEmail(base44, {
@@ -990,7 +994,7 @@ export default function Tasks() {
         }
         // The audit line names the target when there is one, so the timeline
         // records WHO the requester asked for — not just how many were told.
-        const targetedName = targetedApproverId ? nameFor(targetedApproverId) : null;
+        const targetedName = targetedApproverId && namedWasAlerted ? nameFor(targetedApproverId) : null;
         await writeTaskEvent(base44, {
           taskId: created.id,
           event: "created",
