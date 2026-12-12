@@ -1,5 +1,5 @@
 -- ─────────────────────────────────────────────────────────────────────────────
--- Proof for 20261202062000_mc_lt_referral_hardening.sql. ALWAYS ROLLED BACK.
+-- Proof for 20261212053500_mc_lt_referral_hardening.sql. ALWAYS ROLLED BACK.
 --
 -- HOW TO RUN ON LIVE: paste the migration file's full text, then THIS file, into ONE Supabase MCP execute_sql call (one
 -- implicit transaction). The final DO block ends in RAISE EXCEPTION, so the migration, the test leads and every lock row
