@@ -42,6 +42,9 @@ returns boolean language sql stable security definer set search_path to 'public'
     else true end
 $$;
 drop function if exists public.overseer_can_read_task_file(text);
+drop function if exists public.overseer_care_home_file_ref_name(text);
+drop index if exists public.task_attachments_nonempty_idx;
+drop index if exists public.task_comment_attachments_nonempty_idx;
 
 drop function if exists public.storage_can_change_care_home_file(text);
 drop function if exists public.storage_can_add_care_home_file(text);

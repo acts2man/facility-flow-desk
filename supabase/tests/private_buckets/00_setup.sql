@@ -164,3 +164,66 @@ begin
   update public.functional_assignment set assigned_role = 'placement_agent', additional_roles = '[]'::jsonb where lower(user_email) = lower(em);
   update public.user_profile set is_active = true, role = fx->>'prole', tab_access = '[]'::jsonb where id = uid;
 end $f$;
+
+-- Real overseer logins (every login holding a home_overseer row, active or not): the task-file rule is compared with an independent oracle
+-- (the FIRST version's rule, evaluated set-based over the rows that list an attachment) for EVERY care-home-files object, and timed per object,
+-- both directly (overseer_can_read_task_file) and through storage.objects (all policies, the restrictive overseer lock included).
+-- Nothing is changed for them: read-only; only a temp table is created.
+create function pg_temp.zz_real(out report text, out nbad int, out nchecks int) language plpgsql as $f$
+declare names text[]; ov record; nm text; exp boolean[]; got boolean[]; e2e boolean[]; wante boolean[]; homes uuid[]; n int; x boolean;
+  t0 timestamptz; t1 timestamptz; d numeric; mx numeric; mx2 numeric; tot numeric; tot2 numeric; nread int;
+begin
+  report := ''; nbad := 0; nchecks := 0;
+  select array_agg(name order by name) into names from storage.objects where bucket_id = 'care-home-files';
+  n := cardinality(names);
+  drop table if exists zz_att;
+  create temp table zz_att as
+    select array[t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to] parties, t.facility_id fac, public.overseer_url_decode(t.attachments::text) d
+      from public.task t where t.attachments <> '[]'::jsonb
+    union all
+    select array[t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to], t.facility_id, public.overseer_url_decode(c.attachments::text)
+      from public.task_comment c join public.task t on t.id = c.task_id where c.attachments <> '[]'::jsonb;
+  for ov in select up.id, up.email, up.is_active from public.user_profile up
+             where exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer')
+             order by up.id loop
+    select coalesce(array_agg(distinct f.id), '{}') into homes from public.user_facility_access u
+      join public.facility f on f.id = u.facility_id and f.facility_type = 'main' and f.status = 'active'
+     where u.user_id = ov.id or lower(coalesce(u.user_email, '')) = lower(coalesce(ov.email, '~'));
+    exp := '{}'; wante := '{}';
+    foreach nm in array names loop
+      x := coalesce(not public.storage_is_staff_document(nm) and exists (
+             select 1 from zz_att a
+              where (strpos(a.d, '/care-home-files/' || nm || '"') > 0 or strpos(a.d, '/care-home-files/' || nm || '?') > 0)
+                and (ov.id = any (a.parties) or a.fac = any (homes))), false);
+      exp := exp || x; wante := wante || (x and ov.is_active);
+    end loop;
+    got := '{}'; e2e := '{}'; mx := 0; mx2 := 0;
+    execute 'set local role authenticated';
+    perform set_config('request.jwt.claims', json_build_object('sub', ov.id, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', ov.id::text, true);
+    t0 := clock_timestamp();
+    foreach nm in array names loop
+      t1 := clock_timestamp();
+      got := got || coalesce(public.overseer_can_read_task_file(nm), false);
+      d := extract(epoch from clock_timestamp() - t1) * 1000; if d > mx then mx := d; end if;
+    end loop;
+    tot := extract(epoch from clock_timestamp() - t0) * 1000;
+    t0 := clock_timestamp();
+    foreach nm in array names loop
+      t1 := clock_timestamp();
+      select exists (select 1 from storage.objects where bucket_id = 'care-home-files' and name = nm) into x;
+      e2e := e2e || x;
+      d := extract(epoch from clock_timestamp() - t1) * 1000; if d > mx2 then mx2 := d; end if;
+    end loop;
+    tot2 := extract(epoch from clock_timestamp() - t0) * 1000;
+    execute 'reset role';
+    nread := (select count(*) from unnest(got) y where y);
+    nchecks := nchecks + 3;
+    if got is distinct from exp then nbad := nbad + 1; end if;
+    if e2e is distinct from wante then nbad := nbad + 1; end if;
+    if tot / n > 25 then nbad := nbad + 1; end if;      -- the first version took ~640 ms per object
+    report := report || format('real overseer %s active=%s homes=%s: task-file rule readable %s of %s, matches oracle %s | rule avg %s ms max %s ms | through storage.objects (all policies) readable %s, matches oracle %s, avg %s ms max %s ms',
+                left(ov.id::text, 8), ov.is_active, cardinality(homes), nread, n, (got = exp), round(tot / n, 2), round(mx, 1),
+                (select count(*) from unnest(e2e) y where y), (e2e = wante), round(tot2 / n, 2), round(mx2, 1)) || E'\n';
+  end loop;
+end $f$;
