@@ -1,0 +1,20 @@
+Independent reviewer run, 2026-12-12 (a separate agent, its own queries, every probe in a block that ends in RAISE EXCEPTION; nothing kept).
+Reported back to the author; numbers below are the reviewer's. Logins by role only.
+
+BEFORE -> AFTER migration 1 (staff rows / staff-folder objects / other objects / rows an UPDATE would match), 25 live logins:
+  app_manager 1, executive_director 3, office_manager 1, compliance_manager (Team Lead) 2, home_director 1, accounting_manager 1,
+  resident_services_coordinator 1 (all active):      167/170/102/167 -> 167/170/102/167  (no change)
+  placement_agent 2 (active):                         167/170/102/167 -> 0/0/102/0
+  home_overseer 5 active + 3 inactive:                0/0/0/0 -> 0/0/0/0  (no change)
+  inactive caregiver, home_admin, it_department, 2 no-role: 167/170/102/167 -> 0/0/102/0
+can_use_staff_files() after: true for exactly the 10 active listed logins, false for the other 15.
+md5 of overseer_can_read_object / add_object / change_object / overseer_lock_applies / _can_access_ssn / _can_access_sensitive_docs: identical before and after.
+anon: 0 objects, permission denied on care_home_file, before and after.
+Migration 2 (applied after migration 1 in one rolled-back transaction): 21 seed rows (7 staff, 14 resident), 0 active, switch false; with the switch false
+  allowed roles get 0 rows, placement_agent 42501 (staff) / 0 rows (resident), overseer + inactive logins 42501, anon 42501; table readable by
+  app_manager / executive_director only (21 rows); no delete. Switch-on totals matched the reviewer's own SQL.
+Wording notes from the reviewer: (1) the INACTIVE it_department login loses access although _can_access_ssn() has no is_active check;
+  can_use_staff_files() requires an active login. (2) the role join is by e-mail; a login that ever got two functional_assignment rows would pass on
+  any listed role (none exists today). (3) switched on as seeded, most people would show as missing documents; rows ship inactive.
+NOT CHECKED by the reviewer: real PostgREST / Storage HTTP paths, a signed-out request to a public URL, concurrency, the rollback files,
+  md5 of the functions after migration 2.

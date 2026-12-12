@@ -1,7 +1,10 @@
--- Rollback for 20261212173500_private_buckets_storage_policies.sql. Run by hand by the owner; never placed in supabase/migrations,
+-- Rollback for 20261212194700_private_buckets_storage_policies.sql. Run by hand by the owner; never placed in supabase/migrations,
 -- so a merge never applies it. Restores exactly the policies read from live on 2026-12-12: app_buckets_all over its original ten buckets
 -- (any signed-in login) and comm_attachments_auth_all (any signed-in login) for communication-attachments. No file, bucket or row changes.
 -- If a PR B flip migration has already been applied, roll THAT back first (make the bucket public again), then this one.
+-- Order with 20261212190400_staff_files_lock: roll THIS file back FIRST. The functions dropped below call can_use_staff_files() /
+-- is_staff_file_object() (a SQL function body is not a tracked dependency), so rolling the lock back first would leave the policies here
+-- erroring on every care-home-files request. This file does not touch the lock's policies or functions, and rolling it back leaves the lock in force.
 
 alter policy app_buckets_all on storage.objects
   using (bucket_id = any (array['resident-documents','care-home-files','discharge-paperwork','care-home-activity','resident-photos','resident-consent','facility-images','facility-documents','ivr-audio','call-recordings']))
@@ -40,6 +43,7 @@ returns boolean language sql stable security definer set search_path to 'public'
 $$;
 drop function if exists public.overseer_can_read_task_file(text);
 
+drop function if exists public.storage_can_change_care_home_file(text);
 drop function if exists public.storage_can_add_care_home_file(text);
 drop function if exists public.storage_can_read_care_home_file(text);
 drop function if exists public.storage_is_staff_document(text);

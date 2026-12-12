@@ -32,16 +32,22 @@
 --            it_department; or tab token "Communications". An overseer, home director, caregiver: no (the overseer previously could
 --            read it: the lock's "else true" fell through to comm_attachments_auth_all).
 --   care-home-files (staff documents + the OLDER task attachments + correction copies)
---     STAFF DOCUMENT (an object a care_home_file row points at, or whose first folder is a staff id):
---            READ   public.can_read_people_admin_data() (executive_director, app_manager, office_manager, compliance_manager), the same
---                   four seats that can open /staff/:id and /care-home/:slug.
---     ANY OTHER OBJECT (older task attachments <task id>/..., correction copies <random uuid>/..., 106 of 272 files today):
+--     STAFF DOCUMENT (a first folder that is a staff id, or an object a care_home_file row points at; 170 of 272 files today):
+--            READ / ADD / REPLACE / DELETE   public.can_use_staff_files() - THE list of 20261212190400_staff_files_lock (owner decision
+--                   2026-12-12): app_manager, executive_director, office_manager, compliance_manager, home_director,
+--                   accounting_manager, resident_services_coordinator, it_department, a platform admin, or the Workforce tab grant.
+--                   This migration reuses that function and keeps no list of its own (an earlier draft of this file used the four
+--                   people_admin seats, which would have taken staff documents away from the five other seats the lock keeps).
+--     ANY OTHER OBJECT (older task attachments <task id>/..., correction copies <random uuid>/..., 102 of 272 files today):
 --            READ   any active login. These are visible to whoever is a party to the task, and a correction copy is written to a folder that
 --                   is not the task's id (the live RPC error_correction_attachments only checks the URL shape), so no folder rule can find
 --                   its readers. Narrowing this would break tasks. The overseer lock still refuses an overseer.
 --     WRITE  (add) people_admin seats, or the Operations seat that confirms corrections (can_close_error_found()), or any login adding a
 --            file under the folder of a task it can see (task_attachment_can_add: the old fallback path of task uploads).
 --            (replace / delete) people_admin seats only.
+--     HOW IT COMBINES WITH care_home_files_staff_folder_lock (restrictive, FOR ALL, authenticated, from 20261212190400): a restrictive
+--            policy is ANDed with every permissive one, so a staff document is reachable only when BOTH say yes. The policies below say yes
+--            to exactly the lock's own list, so the lock stays the single decider for staff folders and nothing is narrowed twice.
 --
 -- HOME DIRECTOR (owner question 2026-12-12): no access to photos, discharge papers or communications, deliberately unchanged. Evidence: the
 -- real canAccess() route list for home_director is /, /administrator-certificates, /attendance-alerts, /licensing, /licensing/:id, /links,
@@ -58,7 +64,24 @@
 -- WHAT CHANGES FOR WHOM TODAY (measured on live 2026-12-12 against the 16 active logins): see supabase/tests/private_buckets/PROOF_RESULT.txt.
 --
 -- DEPLOY ORDER: this migration before the PR B flips. It is safe at any time: it only narrows who may use the Storage API. Rollback:
--- supabase/rollbacks/20261212173500_rollback_private_buckets_storage_policies.sql
+-- supabase/rollbacks/20261212194700_rollback_private_buckets_storage_policies.sql
+
+-- 0. Dependency guard. This file reuses can_use_staff_files() / is_staff_file_object() and sits on top of the restrictive policy
+--    care_home_files_staff_folder_lock, all created by 20261212190400_staff_files_lock. Refuse to run without them, and refuse to run if
+--    that policy is not the restrictive kind this file was written against (it is what keeps staff folders closed to everyone outside the list).
+do $$
+declare v_perm text; v_qual text;
+begin
+  if to_regprocedure('public.can_use_staff_files()') is null or to_regprocedure('public.is_staff_file_object(text)') is null then
+    raise exception 'can_use_staff_files() / is_staff_file_object(text) not found: 20261212190400_staff_files_lock must be applied first';
+  end if;
+  select case when p.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end, pg_get_expr(p.polqual, p.polrelid) into v_perm, v_qual
+    from pg_policy p where p.polrelid = 'storage.objects'::regclass and p.polname = 'care_home_files_staff_folder_lock';
+  if v_perm is null then raise exception 'care_home_files_staff_folder_lock not found: 20261212190400_staff_files_lock must be applied first'; end if;
+  if v_perm <> 'RESTRICTIVE' or v_qual not like '%is_staff_file_object%' or v_qual not like '%can_use_staff_files%' then
+    raise exception 'care_home_files_staff_folder_lock is not what this migration expects (% / %); review before applying', v_perm, v_qual;
+  end if;
+end $$;
 
 -- 1. Gates. SECURITY DEFINER so they can read user_profile / functional_assignment whatever the caller's own row security allows;
 --    they read auth.uid() only, take no role or user argument, and are executable by signed-in logins only.
@@ -91,25 +114,37 @@ returns boolean language sql stable security definer set search_path to 'public'
     array['Communications']);
 $$;
 
--- Is this care-home-files object a staff document? True when a care_home_file row points at it, or its first folder is a staff id
--- (4 objects today have no row yet). Definer: it must see care_home_file and staff whatever the caller's row security.
+-- Is this care-home-files object a staff document? The lock's own test (is_staff_file_object: first folder is a staff id, or a folder
+-- care_home_file records as staff) OR a care_home_file row points at the object. The two agree on all 272 objects today (170 staff);
+-- the extra arm only matters for a future non-staff care_home_file row, which then fails closed (staff seats only, never an overseer).
 create or replace function public.storage_is_staff_document(p_name text)
 returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
   select coalesce(p_name, '') <> '' and (
-    exists (select 1 from public.care_home_file c where c.storage_path = p_name)
-    or exists (select 1 from public.staff s where s.id::text = split_part(p_name, '/', 1))
+    public.is_staff_file_object(p_name)
+    or exists (select 1 from public.care_home_file c where c.storage_path = p_name)
   );
 $$;
 
 create or replace function public.storage_can_read_care_home_file(p_name text)
 returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
   select public.storage_is_active_login()
-     and (not public.storage_is_staff_document(p_name) or public.can_read_people_admin_data());
+     and (not public.storage_is_staff_document(p_name) or public.can_use_staff_files());
 $$;
 
+-- Add: a staff folder -> the lock's list; any other folder -> people_admin seats or the Operations seat that confirms corrections.
 create or replace function public.storage_can_add_care_home_file(p_name text)
 returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
-  select public.can_read_people_admin_data() or public.can_close_error_found();
+  select public.storage_is_active_login()
+     and case when public.storage_is_staff_document(p_name) then public.can_use_staff_files()
+              else public.can_read_people_admin_data() or public.can_close_error_found() end;
+$$;
+
+-- Replace / delete: a staff folder -> the lock's list; any other folder -> people_admin seats (unchanged).
+create or replace function public.storage_can_change_care_home_file(p_name text)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp' as $$
+  select public.storage_is_active_login()
+     and case when public.storage_is_staff_document(p_name) then public.can_use_staff_files()
+              else public.can_read_people_admin_data() end;
 $$;
 
 do $g$
@@ -118,7 +153,7 @@ begin
   foreach f in array array[
     'storage_is_active_login()', 'storage_can_read_resident_photos()', 'storage_can_write_resident_photos()',
     'storage_can_use_communications()', 'storage_is_staff_document(text)', 'storage_can_read_care_home_file(text)',
-    'storage_can_add_care_home_file(text)'] loop
+    'storage_can_add_care_home_file(text)', 'storage_can_change_care_home_file(text)'] loop
     execute format('revoke all on function public.%s from public', f);
     execute format('revoke all on function public.%s from anon', f);
     execute format('grant execute on function public.%s to authenticated, service_role', f);
@@ -133,6 +168,7 @@ revoke all on function public.storage_can_use_communications() from public, anon
 revoke all on function public.storage_is_staff_document(text) from public, anon;
 revoke all on function public.storage_can_read_care_home_file(text) from public, anon;
 revoke all on function public.storage_can_add_care_home_file(text) from public, anon;
+revoke all on function public.storage_can_change_care_home_file(text) from public, anon;
 
 -- 2. app_buckets_all without the three buckets (guarded: fail loudly if the policy is not what this file was written against).
 do $$
@@ -222,10 +258,10 @@ create policy private_buckets_care_home_files_insert on storage.objects for inse
   with check (bucket_id = 'care-home-files'
     and ((select public.storage_can_add_care_home_file(name)) or public.task_attachment_can_add(name)));
 create policy private_buckets_care_home_files_update on storage.objects for update to authenticated
-  using (bucket_id = 'care-home-files' and (select public.can_read_people_admin_data()))
-  with check (bucket_id = 'care-home-files' and (select public.can_read_people_admin_data()));
+  using (bucket_id = 'care-home-files' and (select public.storage_can_change_care_home_file(name)))
+  with check (bucket_id = 'care-home-files' and (select public.storage_can_change_care_home_file(name)));
 create policy private_buckets_care_home_files_delete on storage.objects for delete to authenticated
-  using (bucket_id = 'care-home-files' and (select public.can_read_people_admin_data()));
+  using (bucket_id = 'care-home-files' and (select public.storage_can_change_care_home_file(name)));
 
 -- 5. Overseers and the OLDER task attachments in care-home-files (owner decision 2026-12-12: do not regress).
 --    The restrictive lock overseer_files_lock_select asks overseer_can_read_object(), whose care-home-files branch has been a flat

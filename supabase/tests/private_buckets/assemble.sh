@@ -5,6 +5,6 @@ set -euo pipefail
 d="$(cd "$(dirname "$0")" && pwd)"
 cat "$d/00_setup.sql"
 echo "select pg_temp.zz_probe('before');"
-cat "$d/../../migrations/20261212173500_private_buckets_storage_policies.sql"
+cat "$d/../../migrations/20261212194700_private_buckets_storage_policies.sql"
 echo "select pg_temp.zz_probe('after');"
 cat "$d/02_final.sql"

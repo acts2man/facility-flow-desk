@@ -7,6 +7,7 @@ import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
 import RideDestinationFields from "@/components/residents/RideDestinationFields";
 import TransportPayerDialog from "@/components/residents/TransportPayerDialog";
+import DeleteRideDialog from "@/components/residents/DeleteRideDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -174,6 +175,8 @@ export default function TransportationTab({ residentId, resident }) {
   const { toast } = useToast();
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  // The ride whose trash icon was tapped; nothing is deleted until "Delete ride" is pressed in DeleteRideDialog.
+  const [rideToDelete, setRideToDelete] = useState(null);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [zipDraft, setZipDraft] = useState("");
@@ -564,6 +567,13 @@ export default function TransportationTab({ residentId, resident }) {
 
   return (
     <div className="space-y-4">
+      <DeleteRideDialog
+        ride={rideToDelete}
+        resident={resident}
+        onConfirm={(ride) => deleteMutation.mutate(ride.id)}
+        onClose={() => setRideToDelete(null)}
+      />
+
       {/* ── PCP (moved here from ResidentOverviewCard — PCP & Transportation) ── */}
       <PCPSection
         resident={resident}
@@ -720,10 +730,8 @@ export default function TransportationTab({ residentId, resident }) {
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
-                        if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
-                        deleteMutation.mutate(appt.id);
-                      }}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label="Delete this ride"
+                      onClick={() => setRideToDelete(appt)}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>

@@ -226,7 +226,7 @@ describe("no raw read of a stored value of these buckets comes back", () => {
 // ── Policy migration text (PR A, owner decisions 2026-12-12) ──────────────────────────────────────────────────────
 import fsMig from "node:fs";
 describe("private buckets policy migration: overseer + home director rules", () => {
-  const sql = fsMig.readFileSync("supabase/migrations/20261212173500_private_buckets_storage_policies.sql", "utf8");
+  const sql = fsMig.readFileSync("supabase/migrations/20261212194700_private_buckets_storage_policies.sql", "utf8");
   it("overseer may read a care-home-files object only through the task rule, and staff documents stay refused", () => {
     expect(sql).toMatch(/when p_bucket = 'care-home-files' then public\.overseer_can_read_task_file\(p_name\)/);
     expect(sql).toMatch(/not public\.storage_is_staff_document\(p_name\)/);
@@ -238,6 +238,31 @@ describe("private buckets policy migration: overseer + home director rules", () 
     expect(sql).toMatch(/when p_bucket = 'resident-photos' then public\.overseer_can_access_resident\(split_part\(p_name, '\/', 1\)\)/);
     expect(sql).toMatch(/revoke all on function public\.overseer_can_read_object\(text, text\) from public, anon;/);
     expect(sql).toMatch(/revoke all on function public\.overseer_can_read_task_file\(text\) from public, anon;/);
+  });
+  it("staff documents in care-home-files use the staff-files lock's own list (can_use_staff_files), never a second role list", () => {
+    // 20261212190400_staff_files_lock owns the list; a restrictive policy is ANDed with these permissive ones, so a narrower list here
+    // would take staff documents away from seats the owner decided keep them (home_director, accounting, resident services, IT).
+    for (const fn of ["storage_can_read_care_home_file", "storage_can_add_care_home_file", "storage_can_change_care_home_file"]) {
+      const body = sql.split(`create or replace function public.${fn}(p_name text)`)[1].split("$$;")[0];
+      expect(body).toMatch(/public\.can_use_staff_files\(\)/);
+      expect(body).toMatch(/storage_is_staff_document\(p_name\)/);
+    }
+    const readBody = sql.split("create or replace function public.storage_can_read_care_home_file(p_name text)")[1].split("$$;")[0];
+    expect(readBody).not.toMatch(/can_read_people_admin_data/);
+    expect(sql).toMatch(/public\.is_staff_file_object\(p_name\)/);
+    // replace / delete go through the same helper, not the old people_admin-only test
+    expect(sql).toMatch(/for update to authenticated\s+using \(bucket_id = 'care-home-files' and \(select public\.storage_can_change_care_home_file\(name\)\)\)/);
+    expect(sql).toMatch(/for delete to authenticated\s+using \(bucket_id = 'care-home-files' and \(select public\.storage_can_change_care_home_file\(name\)\)\)/);
+    // the migration must not run without the lock it sits on
+    expect(sql).toMatch(/care_home_files_staff_folder_lock not found: 20261212190400_staff_files_lock must be applied first/);
+    expect(sql).toMatch(/v_perm <> 'RESTRICTIVE'/);
+    expect(sql).toMatch(/revoke all on function public\.storage_can_change_care_home_file\(text\) from public, anon;/);
+  });
+  it("the rollback drops the new helper and says to roll PR A back before the staff-files lock", () => {
+    const rb = fsMig.readFileSync("supabase/rollbacks/20261212194700_rollback_private_buckets_storage_policies.sql", "utf8");
+    expect(rb).toMatch(/drop function if exists public\.storage_can_change_care_home_file\(text\);/);
+    expect(rb).toMatch(/roll THIS file back FIRST/);
+    expect(rb).not.toMatch(/staff_folder_lock|can_use_staff_files\(\)\s*;/);
   });
   it("home_director is not in any of the three resident-facing gates (no route of hers reads these buckets)", () => {
     for (const fn of ["storage_can_read_resident_photos", "storage_can_write_resident_photos", "storage_can_use_communications"]) {
