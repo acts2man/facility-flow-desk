@@ -59,7 +59,11 @@ rollback). The three migration lints pass.
 2. Diff live `analyze-receipt` against `supabase/rollbacks/edge-functions/analyze-receipt.live-v67.index.ts.txt` (it should be identical);
    if live has moved on, re-base the three guards on the new live source first. Deploy with `verify_jwt` unchanged (OFF).
 3. Rollback: redeploy `supabase/rollbacks/edge-functions/analyze-receipt.live-v67.index.ts.txt` first, then run
-   `supabase/rollbacks/20261212180200_rollback_receipt_analysis_cost_limit.sql`.
+   `supabase/rollbacks/20261212191100_rollback_receipt_analysis_cost_limit.sql`.
+
+## Ledger ordering
+Migration stamp `20261212191100` (re-stamped from `...180200`; live max read `20261212190800` on 2026-12-12). Order of the re-stamped PRs: area G
+`...190900`, area B `...191000`, this one. Re-check the live ledger right before merging and re-stamp if it moved (section 0A rule 3).
 
 ## Not tested / limits
 
