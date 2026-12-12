@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { renderLinkEmail } from "../_shared/caregiverEmails.ts";
+import { cronTokenOk, linkManagerAllowed } from "../_shared/timesheetLinkCaller.ts";
 import {
   catchUpFloor,
   decideIssue,
@@ -117,7 +118,8 @@ Deno.serve(async (req) => {
   // (same as task-reminder-sweep). Unset secret = no cron path; signed-in
   // callers are unaffected.
   const CRON_TOKEN = Deno.env.get("CRON_TOKEN") ?? "";
-  const isCron = CRON_TOKEN !== "" && opts?.cron_token === CRON_TOKEN;
+  // Constant-time compare (security audit 2026-12-12); unset or empty secret still means no cron path.
+  const isCron = cronTokenOk(opts?.cron_token, CRON_TOKEN);
   let actorEmail: string | null = null;
 
   // TARGETED SEND (one assignment, named by id). This is what the scheduling board's
@@ -143,6 +145,11 @@ Deno.serve(async (req) => {
       const { data: { user } } = await userClient.auth.getUser();
       if (!user) return json({ ok: false, error: "unauthorized" }, 401);
       actorEmail = user.email ?? null;
+      // Role gate (security audit 2026-12-12): the same predicate that already guards the timesheet_link table, asked with
+      // the CALLER's token so auth.uid() is theirs. A lookup error counts as "no" (fail closed).
+      let allowed = false;
+      try { allowed = linkManagerAllowed(await userClient.rpc("can_manage_timesheet_links")); } catch { allowed = false; }
+      if (!allowed) return json({ ok: false, error: "forbidden" }, 403);
     } catch {
       return json({ ok: false, error: "unauthorized" }, 401);
     }
