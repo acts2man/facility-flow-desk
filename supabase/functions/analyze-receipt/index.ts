@@ -41,11 +41,22 @@
 //   invalid/expired token:   { "ok": false, "reason": "invalid_token" }   (HTTP 401)
 //   file too large (>8MB):   { "ok": false, "reason": "file_too_large" }  (HTTP 413)
 //
+// ACCESS RULES (sec-C, 2026-12-12; docs/security/SEC_C_ANALYZE_RECEIPT.md)
+//   1. The caller must be a signed-in, ACTIVE CRM login (the page already requires one).
+//   2. receipt_path must be a file in THIS request's own folder: receipts/<receipt_pending.id>/<file>. Nothing else in the
+//      private billing-documents bucket can be read through this function.
+//   3. Each model call first claims budget via public.receipt_analysis_claim (per login / per request / global). If the claim
+//      cannot be made the function does NOT call the model (the page falls back to manual coding).
+//   verify_jwt is unchanged (OFF): the browser's invoke() sends the user's session token, which this function checks itself.
+//
 // DEPLOYMENT: manual, via the Supabase Dashboard (Edge Functions → Deploy).
-//   This PR is read-only — it never writes to any table (suggestion logging is PR 2).
+//   It writes only the cost ledger above; no business table is written.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import {
+  ANALYSIS_LIMITS, authorizeAnalysisCaller, boundReceiptPath, interpretClaim,
+} from "../_shared/receiptAnalysisAccess.ts";
 
 // Storage bucket the receipt page uploads to (BUCKETS.BILLING_DOCUMENTS in the app).
 const RECEIPT_BUCKET = "billing-documents";
@@ -134,6 +145,20 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // ── 0. Who is asking? A signed-in, active CRM login; anything else gets the same answer as a bad token. ──
+    const caller = await authorizeAnalysisCaller({
+      authHeader: req.headers.get("Authorization"),
+      getUser: async (jwt) => {
+        const { data, error } = await supa.auth.getUser(jwt);
+        return error || !data?.user ? null : { id: data.user.id };
+      },
+      isActive: async (uid) => {
+        const { data, error } = await supa.from("user_profile").select("is_active").eq("id", uid).maybeSingle();
+        return !error && data?.is_active === true;
+      },
+    });
+    if (!caller.ok) return json({ ok: false, reason: "invalid_token" }, 401);
+
     // ── 1. Validate the token. All charge context comes from THIS row; nothing
     //       about the charge is ever taken from the client. ────────────────────
     const { data: pending, error: pErr } = await supa
@@ -167,7 +192,8 @@ Deno.serve(async (req) => {
       fileBase64 = receipt_base64;
       mediaType = client_media_type;
     } else {
-      const objectPath = normalizeObjectPath(receipt_path);
+      // Only this request's own uploads (receipts/<pending.id>/<file>); any other object is refused before a download.
+      const objectPath = boundReceiptPath(normalizeObjectPath(receipt_path), String(pending.id));
       if (!objectPath) return json({ ok: false, reason: "analysis_failed" });
 
       const { data: blob, error: dErr } = await supa.storage.from(RECEIPT_BUCKET).download(objectPath);
@@ -222,6 +248,19 @@ Deno.serve(async (req) => {
     // ── 4. Call the Anthropic Messages API. ──────────────────────────────────
     const anthropicKey = Deno.env.get("ANTHROPIC_API_KEY");
     if (!anthropicKey) return json({ ok: false, reason: "analysis_failed" });
+
+    // Cost limit: claim budget BEFORE the paid call. Fails closed (no claim, no model call).
+    const claim = interpretClaim(await supa.rpc("receipt_analysis_claim", {
+      p_user_id: caller.userId,
+      p_pending_id: pending.id,
+      p_per_user_hour: ANALYSIS_LIMITS.perUserPerHour,
+      p_per_pending_day: ANALYSIS_LIMITS.perPendingPerDay,
+      p_global_day: ANALYSIS_LIMITS.globalPerDay,
+    }));
+    if (!claim.allowed) {
+      return json({ ok: false, reason: claim.reason === "rate_limited" ? "rate_limited" : "analysis_unavailable" },
+        claim.reason === "rate_limited" ? 429 : 503);
+    }
 
     const glList = glCodes
       .map((g) => `${g.code} — ${g.name}${g.description ? ` (${g.description})` : ""}`)
