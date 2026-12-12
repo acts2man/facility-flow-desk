@@ -4,7 +4,7 @@
 // resident's home — "Get ready for the appointment" the calendar day BEFORE, and "Mark the appointment completed or
 // canceled" the calendar day AFTER.
 //
-// The DATABASE decides everything: supabase/migrations/20261210151500_appointment_overseer_tasks.sql holds the whole
+// The DATABASE decides everything: supabase/migrations/20261212120300_appointment_overseer_tasks.sql holds the whole
 // engine (the switch, which home, which overseer, both due dates, the reschedule / cancel / complete behaviour).
 // Nothing here writes. This module exists so the rules have a name on the client side and so
 // src/lib/__tests__/appointmentTasks.test.js can pin them against the migration's own text.

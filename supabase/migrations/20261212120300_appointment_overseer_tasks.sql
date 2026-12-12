@@ -84,7 +84,7 @@
 --
 -- GRANTS: PUBLIC and anon are revoked on every function here. appointment_task_sync is not granted to authenticated either - the
 --   trigger (which runs as this file's owner) is the only caller in normal use.
--- ROLLBACK: supabase/rollbacks/20261210151500_rollback_appointment_overseer_tasks.sql
+-- ROLLBACK: supabase/rollbacks/20261212120300_rollback_appointment_overseer_tasks.sql
 -- PROOF:    bash scripts/verify-appointment-overseer-tasks-sql.sh   (throwaway cluster, always rolled back)
 --           bash supabase/tests/appointment_overseer_tasks/assemble.sh > proof.sql  (the same checks, runnable on live, always rolled back)
 -- DOC:      docs/APPOINTMENT_OVERSEER_TASKS.md

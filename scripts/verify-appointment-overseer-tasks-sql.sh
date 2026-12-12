@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof for supabase/migrations/20261210151500_appointment_overseer_tasks.sql on a THROWAWAY PostgreSQL cluster.
+# Proof for supabase/migrations/20261212120300_appointment_overseer_tasks.sql on a THROWAWAY PostgreSQL cluster.
 # Nothing here touches the live database. It:
 #   1. starts an empty cluster,
 #   2. loads a small fixture (the real tables and roles this engine reads, with the real committed bodies of every
@@ -13,8 +13,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 d="$root/supabase/tests/appointment_overseer_tasks"
-mig="$root/supabase/migrations/20261210151500_appointment_overseer_tasks.sql"
-rb="$root/supabase/rollbacks/20261210151500_rollback_appointment_overseer_tasks.sql"
+mig="$root/supabase/migrations/20261212120300_appointment_overseer_tasks.sql"
+rb="$root/supabase/rollbacks/20261212120300_rollback_appointment_overseer_tasks.sql"
 PGBIN="${PGBIN:-/usr/lib/postgresql/16/bin}"
 [ -x "$PGBIN/initdb" ] || { echo "no initdb at $PGBIN - set PGBIN"; exit 1; }
 work="$(mktemp -d)"; data="$work/pg"; sock="$work/sock"; mkdir -p "$sock"

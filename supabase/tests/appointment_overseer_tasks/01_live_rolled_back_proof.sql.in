@@ -1,4 +1,4 @@
--- Proof for 20261210151500_appointment_overseer_tasks.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
+-- Proof for 20261212120300_appointment_overseer_tasks.sql. ONE DO block that ALWAYS ends in RAISE EXCEPTION, so the
 -- migration and every test write are rolled back and nothing persists. Built by assemble.sh, which embeds the migration
 -- text at the marked spot. The result is the exception text: every line starts PASS, FAIL or SKIP.
 -- Runs on the throwaway cluster (scripts/verify-appointment-overseer-tasks-sql.sh) and, unchanged, on live as a

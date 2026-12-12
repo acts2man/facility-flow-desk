@@ -3,8 +3,8 @@
 Status: **draft, pending the owner's approval.** Nothing in it is live. The switch ships `false`, no cron job is
 created, nothing is backfilled, and the `task-reminder-sweep` change it depends on is hand-deployed.
 
-Migration `supabase/migrations/20261210151500_appointment_overseer_tasks.sql`
-Rollback `supabase/rollbacks/20261210151500_rollback_appointment_overseer_tasks.sql`
+Migration `supabase/migrations/20261212120300_appointment_overseer_tasks.sql`
+Rollback `supabase/rollbacks/20261212120300_rollback_appointment_overseer_tasks.sql`
 Local proof `runuser -u postgres -- bash scripts/verify-appointment-overseer-tasks-sql.sh` (54 pass, 0 fail on
 2026-12-10; `supabase/tests/appointment_overseer_tasks/LOCAL_PROOF_RESULT.txt`, which also lists what it does not show)
 Live rolled-back batch `bash supabase/tests/appointment_overseer_tasks/assemble.sh` — **built, not run on live**

@@ -12,8 +12,8 @@ import {
 } from "@/lib/appointmentTasks";
 
 const ROOT = path.resolve(__dirname, "../../..");
-const MIGRATION = path.join(ROOT, "supabase/migrations/20261210151500_appointment_overseer_tasks.sql");
-const ROLLBACK = path.join(ROOT, "supabase/rollbacks/20261210151500_rollback_appointment_overseer_tasks.sql");
+const MIGRATION = path.join(ROOT, "supabase/migrations/20261212120300_appointment_overseer_tasks.sql");
+const ROLLBACK = path.join(ROOT, "supabase/rollbacks/20261212120300_rollback_appointment_overseer_tasks.sql");
 const SWEEP = path.join(ROOT, "supabase/functions/task-reminder-sweep/index.ts");
 const sql = fs.readFileSync(MIGRATION, "utf8");
 const rollback = fs.readFileSync(ROLLBACK, "utf8");
