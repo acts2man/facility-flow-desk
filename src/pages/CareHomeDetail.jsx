@@ -46,6 +46,7 @@ import {
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
+import { parseRepairReviewParams } from "@/lib/repairReviewLink";
 import MaintenanceGroupSettings from "@/components/overseer/MaintenanceGroupSettings";
 
 const TABS = [
@@ -101,7 +102,9 @@ export default function CareHomeDetail() {
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
   const practiceRequested = params.get("practice") === "1";
-  const [activeTab, setActiveTab] = useState("overview");
+  // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
+  const reviewLink = parseRepairReviewParams(window.location.search);
+  const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
   // "Insurance" on a Documents-tab row. Cleared once the target tab has used it.
@@ -343,7 +346,7 @@ export default function CareHomeDetail() {
         )}
         {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
         {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
-          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} /></div>
+          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} isLeadership={overseerAccess?.is_leadership === true} focusTaskId={reviewLink.repairId} /></div>
         )}
         {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess, functionalRole) && (
           <div className="mt-6">
