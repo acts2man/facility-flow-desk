@@ -24,7 +24,9 @@
 --   save_insurance_mailing_address        InsuranceTab.jsx.
 --   list_internal_chat_users              base44Client listInternalChatUsers (chat pickers, overseerMaintenanceApi.js).
 --   ensure_pay_periods                    cron job 9 'ensure-pay-periods-weekly' (runs as postgres) and the definer function
---                                         check_pay_period_coverage(). No screen, no edge function.
+--                                         a human running it in the SQL editor (also postgres). check_pay_period_coverage() only
+--                                         NAMES it in an alert's text ("Fix: run select ensure_pay_periods(12)"); it does not call it.
+--                                         No screen, no edge function.
 --   record_email_delivery_event           only supabase/functions/resend-inbound, with the service key.
 --
 -- What changes:
@@ -40,15 +42,14 @@
 --   3. list_internal_chat_users was LANGUAGE sql, which cannot raise; it is now plpgsql with the same select inside.
 --      Everything else keeps live's body byte for byte (the proof compares md5 of body-minus-guard with live's).
 --
--- NOT changed and reported: the signed-in-login-callable check_pay_period_coverage() still reaches ensure_pay_periods as the owner;
--- p_saved_by is still caller-supplied text; resident_hold / income tables keep their open policies. See docs/security/SEC_G_UNGATED_WRITERS.md.
+-- NOT changed and reported: p_saved_by is still caller-supplied text; resident_hold / income tables keep their open policies. See docs/security/SEC_G_UNGATED_WRITERS.md.
 --
 -- This file names billing objects (billing_profile, accounting_invoice, payer_alias via generate_invoices_for_profile): the AI
 -- release gate will hold it as FILE_PROTECTED, which is correct. A person reviews and merges it.
 -- ORDERING: the version must be later than the live ledger max when merged (it was 20261212180000 on 2026-12-12). Re-check first.
 -- Rollback: supabase/rollbacks/20261212180300_rollback_ungated_writers_gate.sql. Proof: bash scripts/verify-ungated-writers-gate-sql.sh
 
-create or replace function public.sync_resident_billing_flags(p_resident_id uuid)
+create or replace function public.sync_resident_billing_flags(p_resident_id uuid default null)
 returns integer
 language plpgsql
 security definer
@@ -320,8 +321,8 @@ grant execute on function public.save_insurance_mailing_address(uuid, text, text
 grant execute on function public.list_internal_chat_users() to authenticated, service_role;
 
 -- The two with no signed-in caller anywhere lose the grant outright: only service_role (the edge function) and the owner (pg_cron,
--- definer callers) can run them. Revoking is stronger than a guard in the body, which would also stop the definer caller
--- check_pay_period_coverage() when a signed-in user runs it (auth.uid() is still that user inside a definer function).
+-- definer callers) can run them. Revoking is stronger than a body guard, which would also stop any definer caller added later
+-- (inside a definer function auth.uid() is still the signed-in user). No such caller exists today (checked live 2026-12-12).
 revoke all on function public.ensure_pay_periods(integer) from public, anon;
 revoke all on function public.record_email_delivery_event(text, text, text, text, text, text, text, timestamp with time zone, jsonb) from public, anon;
 revoke all on function public.ensure_pay_periods(integer) from authenticated;

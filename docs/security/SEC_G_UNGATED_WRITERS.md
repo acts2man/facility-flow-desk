@@ -28,9 +28,9 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
    - `save_insurance_mailing_address`: active login, not overseer-locked.
    - `list_internal_chat_users`: active login. Overseers keep it (`overseerMaintenanceApi.js` uses it).
 2. **`ensure_pay_periods` and `record_email_delivery_event` lose EXECUTE for `authenticated`** (no body change; `service_role` and the owner keep
-   it). A body guard would be wrong here: `check_pay_period_coverage()` is a definer function a signed-in user can run, and inside it
-   `auth.uid()` is still that user, so a guard would break it; the proof checks that a signed-in login still reaches `ensure_pay_periods`
-   through a definer caller.
+   it). Revoking rather than guarding the body: the only real callers are cron job 9 and a person in the SQL editor, both as `postgres`.
+   (An earlier version of this note said the definer function `check_pay_period_coverage()` calls it; that was wrong. Live's body only
+   names `ensure_pay_periods(12)` inside an alert's text.)
 3. `list_internal_chat_users` was `LANGUAGE sql`, which cannot raise, so it is now plpgsql with live's select inside. The proof compares the
    select with live's after collapsing whitespace.
 4. Everything else is live's body byte for byte. The proof removes the guard block and compares `md5(prosrc)` with the md5 read from live (CRLF
@@ -43,7 +43,7 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
 | `ensure_mc_lt_billing_on_wrap` | `WrapResidentModal.jsx` (Bed Lease). Every role that can open `/bed-lease` is a `BILLING_WRITE_ROLES` seat (the test checks this), so no Bed Lease user loses the wrap. Also named in the definer check `check_wrapped_unbilled_mc_lt`. |
 | `save_insurance_mailing_address` | `InsuranceTab.jsx` |
 | `list_internal_chat_users` | `base44Client.js` `listInternalChatUsers` (chat pickers, `overseerMaintenanceApi.js`) |
-| `ensure_pay_periods` | cron job 9 `ensure-pay-periods-weekly` (active, runs as `postgres`), definer `check_pay_period_coverage()`. No screen, no edge function. |
+| `ensure_pay_periods` | cron job 9 `ensure-pay-periods-weekly` (active, runs as `postgres`) and a person in the SQL editor. `check_pay_period_coverage()` only names it in alert text. No screen, no edge function. |
 | `record_email_delivery_event` | `supabase/functions/resend-inbound` with the service client only |
 
 ## Behaviour change to know about (honest list)
@@ -65,8 +65,18 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
 
 ## Not fixed / not tested (reported)
 - `check_pay_period_coverage()` and the other nightly detectors are still callable by any signed-in login (an overseer is already
-  gated); through it `ensure_pay_periods` stays reachable as the owner. Gating it is its own decision.
+  gated). Gating them is its own decision.
 - The guard stands on the two helper predicates `overseer_lock_applies()` and `can_write_billing_data()`; the proof uses small stand-ins
   for them (their own bodies belong to other PRs), so it proves the guard logic and wiring, not those helpers' membership lists.
 - Not run: a rolled-back batch against live (the live ledger must stay untouched), concurrency, the real API layer / PostgREST path.
 - The two bodies not touched (`ensure_pay_periods`, `record_email_delivery_event`) are stubs in the proof; only their grants are proven.
+- **Parameter defaults are part of the signature.** An independent review found the first version of the migration wrote
+  `sync_resident_billing_flags(p_resident_id uuid)`; live declares `DEFAULT NULL`, and `CREATE OR REPLACE` refuses to remove a default
+  (42P13), so the deploy would have failed at statement 1 and blocked every later merge. Fixed in the migration and rollback; the proof's
+  before-state now carries live's defaults and checks `pronargdefaults` (sync 1, ensure_pay_periods 1, record_email_delivery_event 7) before
+  and after. Removing the default again fails the proof. Still not shown: that the proof's table stand-ins match live in every column.
+- **Bed Lease wrap can end half done for a login that is not a billing writer.** `WrapResidentModal` calls `wrap_bed_lease_resident`
+  (no gate, by owner decision) and then `ensure_mc_lt_billing_on_wrap`, which now refuses such a login (42501): the resident is wrapped, no
+  MasterCare Long-Term billing is created, and only a warning is shown. Latent today: every login holding a `/bed-lease` grant on 2026-12-12
+  is a billing writer. A future `Facilities:bed-lease` tab grant to a non-writer role (e.g. `home_director`, `placement_agent`) would hit it.
+  The claim "everyone who can open /bed-lease is a billing writer" is true for roles and live grants today but is not enforced anywhere.

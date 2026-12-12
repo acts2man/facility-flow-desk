@@ -40,14 +40,12 @@ create table public.insurance_policy (id uuid primary key, mailing_address text,
 create table public.system_alert (id uuid primary key default gen_random_uuid(), context_key text, alert_type text, alert_domain text,
   resolved_at timestamptz, resolved_by text, resolved_notes text, updated_at timestamptz);
 -- stand-ins for the two functions whose BODY the migration does not touch (only their grants change)
-create function public.ensure_pay_periods(p_months_ahead integer) returns jsonb language plpgsql security definer set search_path to 'public'
+create function public.ensure_pay_periods(p_months_ahead integer default 12) returns jsonb language plpgsql security definer set search_path to 'public'
   as $$ begin return jsonb_build_object('ok', true); end $$;
-create function public.record_email_delivery_event(p_event_type text, p_recipient text, p_resend_email_id text, p_svix_id text,
-  p_bounce_type text, p_bounce_subtype text, p_diagnostic text, p_occurred_at timestamp with time zone, p_payload jsonb)
+create function public.record_email_delivery_event(p_event_type text, p_recipient text,
+  p_resend_email_id text default null, p_svix_id text default null, p_bounce_type text default null, p_bounce_subtype text default null,
+  p_diagnostic text default null, p_occurred_at timestamp with time zone default null, p_payload jsonb default null)
   returns jsonb language plpgsql security definer set search_path to 'public' as $$ begin return jsonb_build_object('ok', true); end $$;
--- the definer caller that must keep working for a signed-in user (it stands for check_pay_period_coverage())
-create function public.t_definer_caller() returns jsonb language plpgsql security definer set search_path to 'public'
-  as $$ begin return public.ensure_pay_periods(1); end $$;
 -- run a statement, catch its SQLSTATE: t_expect(sql, expected sqlstate or 'ok', label)
 create function public.t_expect(p_sql text, p_expect text, p_label text) returns void language plpgsql as $$
 declare v_state text := 'ok'; v_msg text;

@@ -22,6 +22,10 @@ select public.t_is((select string_agg(proname || '(' || pg_get_function_identity
    from pg_proc where pronamespace = 'public'::regnamespace and proname in ('sync_resident_billing_flags','ensure_mc_lt_billing_on_wrap','save_insurance_mailing_address','list_internal_chat_users'))
    = 'ensure_mc_lt_billing_on_wrap(p_resident_id uuid, p_wrap_date date, p_mc_rate numeric)->jsonb | list_internal_chat_users()->jsonb | save_insurance_mailing_address(p_policy_id uuid, p_mailing_address text, p_source text, p_saved_by text)->jsonb | sync_resident_billing_flags(p_resident_id uuid)->integer',
    'after: argument lists and result types unchanged');
+select public.t_is((select string_agg(proname || ':' || pronargdefaults, ',' order by proname) from pg_proc where pronamespace = 'public'::regnamespace
+   and proname in ('sync_resident_billing_flags','ensure_pay_periods','record_email_delivery_event','ensure_mc_lt_billing_on_wrap','save_insurance_mailing_address','list_internal_chat_users'))
+   = 'ensure_mc_lt_billing_on_wrap:0,ensure_pay_periods:1,list_internal_chat_users:0,record_email_delivery_event:7,save_insurance_mailing_address:0,sync_resident_billing_flags:1',
+   'after: parameter defaults unchanged (live: sync 1, ensure_pay_periods 1, record_email_delivery_event 7, others 0)');
 select public.t_is((select count(*) from pg_proc where pronamespace = 'public'::regnamespace and proname in ('sync_resident_billing_flags','ensure_mc_lt_billing_on_wrap','save_insurance_mailing_address','list_internal_chat_users','ensure_pay_periods','record_email_delivery_event')) = 6,
    'after: still exactly six functions (no overload added)');
 
@@ -63,7 +67,7 @@ select public.t_expect($$select public.sync_resident_billing_flags(null)$$, '425
 select public.t_expect($$select public.list_internal_chat_users()$$, 'ok', 'active: chat list still works');
 select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'new address', 'home', 'Ann')$$, 'ok', 'active: save address still works (InsuranceTab)');
 select public.t_expect($$select public.ensure_mc_lt_billing_on_wrap('c0000000-0000-0000-0000-000000000001', current_date, 1234.5)$$, '42501', 'active non-writer: ensure_mc_lt refused');
-select public.t_expect($$select public.t_definer_caller()$$, 'ok', 'a signed-in login can still reach ensure_pay_periods through a definer function (check_pay_period_coverage stand-in)');
+select public.t_expect($$select public.sync_resident_billing_flags()$$, '42501', 'active non-writer: sync with NO argument (the declared default) is the all-residents form and is refused');
 reset role;
 select public.t_is((select mailing_address from public.insurance_policy) = 'new address', 'active: the address really changed');
 select public.t_is((select count(*) from public.billing_profile) = 0, 'active non-writer: no billing profile was created');

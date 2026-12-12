@@ -1,7 +1,7 @@
 -- Rollback of 20261212180300_ungated_writers_gate.sql: puts the six functions back to live's bodies and grants as read on 2026-12-12.
 -- (list_internal_chat_users goes back to LANGUAGE sql; line endings are LF where live had CRLF.) Not a migration: lives outside supabase/migrations.
 
-create or replace function public.sync_resident_billing_flags(p_resident_id uuid)
+create or replace function public.sync_resident_billing_flags(p_resident_id uuid default null)
 returns integer
 language plpgsql
 security definer

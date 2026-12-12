@@ -31,6 +31,7 @@ run -d t -At -c "
               and public.t_body_md5('save_insurance_mailing_address') = '890c6f4c633bec586257b23a0bc99416'
               and public.t_body_md5('list_internal_chat_users') = '4c8ed434d07e905d65e3f23c05c09dd9'
               and (select prosrc not like '%G access guard%' from pg_proc where proname = 'sync_resident_billing_flags')
+              and (select pronargdefaults = 1 from pg_proc where proname = 'sync_resident_billing_flags')
               and has_function_privilege('authenticated', 'public.ensure_pay_periods(integer)', 'execute')
               and has_function_privilege('authenticated', 'public.record_email_delivery_event(text,text,text,text,text,text,text,timestamptz,jsonb)', 'execute')
              then 'PASS: rollback restores live bodies and grants' else 'FAIL: rollback does not restore live' end" | tee -a "$WORK/out.txt"

@@ -102,6 +102,11 @@ describe("the migration text", () => {
     expect(code).not.toMatch(/\b(create|alter|drop)\s+(table|policy|trigger|index|view|schema)\b/i);
     expect(code).not.toMatch(/cron\.|app_config|email_sandbox/i);
   });
+  it("keeps live's parameter default on sync_resident_billing_flags (CREATE OR REPLACE cannot drop one: 42P13)", () => {
+    const re = /create or replace function public\.sync_resident_billing_flags\(p_resident_id uuid default null\)/i;
+    expect(mig).toMatch(re);
+    expect(readFileSync(RB, "utf8")).toMatch(re);
+  });
   it("the rollback restores the same six signatures", () => {
     const rb = readFileSync(RB, "utf8");
     for (const f of ["sync_resident_billing_flags", "ensure_mc_lt_billing_on_wrap", "save_insurance_mailing_address", "list_internal_chat_users"]) {
