@@ -76,6 +76,11 @@ export const TAB_CHILDREN = {
     { key: "attendance-exceptions", label: "Attendance Exceptions", paths: ["/attendance-exceptions"] },
     { key: "attendance-alerts",     label: "Attendance Alerts",     paths: ["/attendance-alerts"] },
     { key: "staff-data-health",     label: "Staff Data Health",     paths: ["/staff-data-health"] },
+    // NOTE: Administrator Certificates (/administrator-certificates) is deliberately NOT a child here. It sits in the
+    // Workforce nav group but is role-locked, like Payroll: permissions.js resolves it from the PRIMARY functional role
+    // alone (canViewAdminCertificates, the client twin of public.is_admin_cert_access(), which is also what the
+    // database enforces) BEFORE any tab_access token is read. A child entry would offer a grant that opens nothing,
+    // and tabAccessGranular.test.js (a bare "Workforce" grant opens every child path) would then fail by design.
     // NOTE: Payroll Dashboard, Disbursement Export, Payout Preview, and
     // Contractors are NO LONGER Workforce children. They live in the Payroll
     // section, gated STRICTLY by the pay-rate tier (canViewPayRates / PAYROLL_PATHS

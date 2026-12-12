@@ -123,7 +123,10 @@ describe("existing roles: pages and menus are unchanged", () => {
     // office_manager, compliance_manager, or a platform admin with no role) may
     // reach any new page by design. Everyone else must not.
     const blanket = (k) => /^(executive_director|app_manager|office_manager|compliance_manager)\|/.test(k) || /^none\|admin\|/.test(k);
-    expect(opened.filter((o) => !blanket(o))).toEqual([]);
+    // Deliberate, owner-decided exception (Administrator Certificates, 2026-12-12): the page is opened explicitly to its five
+    // seats, which includes home_director (not a blanket role). Every OTHER role and shape must still be refused it.
+    const adminCertSeat = (o) => /^home_director\|/.test(o) && o.endsWith(" -> /administrator-certificates");
+    expect(opened.filter((o) => !blanket(o) && !adminCertSeat(o))).toEqual([]);
   });
 
   it("every existing role sees the same sidebar", () => {

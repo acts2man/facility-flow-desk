@@ -46,6 +46,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Training", path: "/training-dashboard", section: "Workforce", keywords: ["training", "certifications"] },
   { label: "Attendance Exceptions", path: "/attendance-exceptions", section: "Workforce", keywords: ["attendance", "exceptions", "missed"] },
   { label: "Attendance Alerts", path: "/attendance-alerts", section: "Workforce", keywords: ["attendance", "alerts", "no-show", "ncns", "absent", "late", "caregiver"] },
+  { label: "Administrator Certificates", path: "/administrator-certificates", section: "Workforce", keywords: ["administrator certificate", "rcfe", "ccld", "certificate", "expiration", "renewal", "exam", "administrator on record"] },
   { label: "Staff Data Health", path: "/staff-data-health", section: "Workforce", keywords: ["staff data health", "missing info", "missing email", "missing phone", "pay rate set", "ach", "w9", "w-9", "crm login", "data completeness", "staff setup"] },
   { label: "Payroll Dashboard", path: "/payroll-dashboard", section: "Workforce", keywords: ["payroll", "wages"] },
   { label: "Disbursement Export", path: "/contractor-disbursement-export", section: "Workforce", keywords: ["disbursement", "contractor pay", "1099 export"] },

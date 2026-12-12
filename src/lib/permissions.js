@@ -908,6 +908,30 @@ export function isLicensingPath(path) {
   return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
 }
 
+// Administrator Certificates (/administrator-certificates) — a Workforce-group page for the CCLD RCFE administrator
+// certificates. By PRIMARY functional role only (additional_roles, tab_access and platform 'admin' do not widen it).
+// Client twin of public.is_admin_cert_access(), which every admin_cert_* policy uses: the five seats below, the same
+// set as FACILITY_LICENSING_ROLES but a SEPARATE list so neither moves with the other. home_director is listed
+// on purpose: it reaches only PART of Workforce (ROLE_NAV_ACCESS), so this page is opened to it explicitly, here, and
+// the route gate in canAccess() resolves it before the allow-list is consulted. adminCertificatesAccess.test.js
+// checks this list against the migration's array.
+export const ADMIN_CERT_PATH = "/administrator-certificates";
+export const ADMIN_CERT_ROLES = new Set([
+  "executive_director", "app_manager", "home_director", "compliance_manager", "office_manager",
+]);
+
+/** Whether this seat may open Administrator Certificates (page, staff card, facility line). Twin of public.is_admin_cert_access(). */
+export function canViewAdminCertificates(functionalRole) {
+  // No legacy-alias handling, on purpose: the SQL gate compares assigned_role exactly, and AuthContext has already
+  // normalized care_home_director to home_director before a role reaches here.
+  return ADMIN_CERT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Administrator Certificates route (case-insensitive, trailing slash ignored; the query string is not part of the path). */
+export function isAdminCertPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === ADMIN_CERT_PATH;
+}
+
 // Weekly Birthday Report (/reports/birthdays). By PRIMARY functional role only
 // (additional_roles, tab_access and platform 'admin' do not widen it), decided
 // by the owner 2026-10-16. Client twin of public.can_view_birthday_report(),
@@ -2079,6 +2103,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
+  // Administrator Certificates — same shape, its own rule (canViewAdminCertificates; opens home_director explicitly).
+  if (isAdminCertPath(path)) return canViewAdminCertificates(functionalRole);
   // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
