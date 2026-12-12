@@ -37,6 +37,12 @@
 // that fails to send stamps nothing, so the next run tries again. Every other task type is
 // handled exactly as before.
 //
+// FAILED-SEND LOG (table task_sweep_send_failure): each email that fails to send (single-task reminder, walkthrough summary,
+// escalation) is recorded with who it was for, the task and the scrubbed error text. It only records; who is emailed, what is
+// retried and what is stamped "reminded" are unchanged, and a failed log insert never stops the sweep.
+// VERSION NOTE (live read 2026-12-11): the deployed function IS version 54 (deployed by hand). Any note below that says 54 is not
+// deployed predates that. This file is main's copy plus the failed-send log, and has no version number until it is deployed.
+//
 // SAFETY: at most MAX_EMAILS_PER_RUN emails per run (a body field may only LOWER it). A
 // reminder or escalation that would go over the cap is skipped whole (no alert, no stamp), so
 // the next run retries it. dry_run:true sends and writes nothing; with dry_run a request may
@@ -139,6 +145,26 @@ const wtBody = (first: string, uid: string, rem: WtItem[], esc: WtItem[], names:
 const isReminderDay = (p: string, d: number) => p === "high" ? (d === -3 || d === -1 || d >= 0) : p === "low" ? (d >= 0 && d % 3 === 0) : (d >= -2 && d % 2 === 0);
 const stageFor = (d: number) => d <= -3 ? "t_minus_3" : d === -2 ? "t_minus_2" : d === -1 ? "t_minus_1" : d === 0 ? "due" : "overdue";
 const escalateAt = (p: string) => p === "high" ? 1 : p === "low" ? 5 : 3;
+
+// ── send-failure log (table task_sweep_send_failure) ─────────────────────────────────────────
+// Every email that fails to send is recorded: who it was for, which task (none for a walkthrough summary), and why. It only
+// RECORDS; who is emailed, what is retried and what is stamped "reminded" are decided elsewhere and are unchanged.
+const SEND_FAILURE_TABLE = "task_sweep_send_failure";
+const ERROR_TEXT_MAX = 500;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// The reason only, never a body, token, key or address: bearer values, JWTs, key-looking prefixes, long opaque strings (a UUID is
+// kept: it is an id, not a secret) and e-mail addresses are replaced, then the text is cut to ERROR_TEXT_MAX.
+const scrubErrorText = (raw: unknown): string => {
+  const t = String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}/g, "[redacted]")
+    .replace(/\b(?:sk|pk|rk|re|key|token|secret)[_-][A-Za-z0-9_-]{12,}/gi, "[redacted]")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]")
+    .replace(/[A-Za-z0-9_-]{32,}/g, (m) => (UUID_RE.test(m) ? m : "[redacted]"))
+    .trim();
+  return (t || "unknown error").slice(0, ERROR_TEXT_MAX);
+};
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -283,6 +309,8 @@ Deno.serve(async (req) => {
   let reminders = 0, escalations = 0, skipped = 0, recurringSkipped = 0;
   let emailsPlanned = 0, capped = 0, sendFailed = 0, walkthroughEmails = 0, sendFailedWalkthrough = 0, deferredNow = 0;
   const deferErrors: string[] = [];
+  let failuresLogged = 0;
+  const failureLogErrors: string[] = [];
 
   // Record that the cap cut these reminders, so the next run sends them first even if it is not their usual day.
   // Once per task per day (a repeat run the same day adds nothing). Dry runs write nothing.
@@ -294,6 +322,16 @@ Deno.serve(async (req) => {
       const { error: eErr } = await sb.from("task_event").insert(fresh.slice(k, k + 40).map((id) => ({ task_id: id, event: DEFERRED_EVENT, actor_id: null, detail: `email limit reached on ${today}; reminder held for the next run` })));
       if (eErr) deferErrors.push(eErr.message);
     }
+  };
+
+  // Record one failed email BEFORE the sweep moves on. Its own try/catch: if this insert fails (table missing, database down) the
+  // sweep carries on exactly as before and the existing alert still fires. Dry runs send nothing, so they write nothing.
+  const logSendFailure = async (kind: "single_task" | "walkthrough_digest" | "escalation", taskId: string | null, recipientId: string, reason: string) => {
+    if (dryRun) return;
+    try {
+      const { error: lErr } = await sb.from(SEND_FAILURE_TABLE).insert({ run_at: nowIso, kind, task_id: taskId, recipient_user_id: recipientId, error_text: scrubErrorText(reason) });
+      if (lErr) failureLogErrors.push(String(lErr.message ?? lErr)); else failuresLogged++;
+    } catch (e) { failureLogErrors.push(String(e)); }
   };
 
   // One email through crm-send-messages for a summary. Returns null on success, else the reason.
@@ -358,7 +396,7 @@ Deno.serve(async (req) => {
 
     if (rec.email) {
       const failure = await sendDigest(`task_digest_walkthrough_${uid}_${today}`, rec.email, subject, text, html);
-      if (failure) { sendFailed++; sendFailedWalkthrough++; results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries
+      if (failure) { sendFailed++; sendFailedWalkthrough++; await logSendFailure("walkthrough_digest", null, uid, failure); results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries
     }
     // Per-task bookkeeping is the same as for any other task, only the email was combined.
     for (const i of rem) {
@@ -424,7 +462,7 @@ Deno.serve(async (req) => {
         else {
           await ensureAlert({ taskId: t.id, alertType: d > 0 ? "task_overdue" : "task_reminder", severity: sev, assignedTo: t.assigned_to, title: alertTitle, description: lines[0], contextKey: `task_reminder_${t.id}` });
           const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
-          if (failure) sendFailed++;
+          if (failure) { sendFailed++; await logSendFailure("single_task", t.id, t.assigned_to, failure); }
           await sb.from("task").update({ reminder_stage: stage, last_reminder_at: nowIso }).eq("id", t.id);
           await sb.from("task_event").insert({ task_id: t.id, event: "reminded", actor_id: null, detail: `stage=${stage} (${d > 0 ? `${d}d overdue` : d === 0 ? "due today" : `${-d}d before due`})` });
           results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, sent: !failure, error: failure ?? undefined });
@@ -448,7 +486,7 @@ Deno.serve(async (req) => {
         else {
           await ensureAlert({ taskId: t.id, alertType: "task_escalated", severity: "critical", assignedTo: target, title: `Escalated (overdue): ${title}`, description: lines[0], contextKey: `task_escalated_${t.id}` });
           const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
-          if (failure) sendFailed++;
+          if (failure) { sendFailed++; await logSendFailure("escalation", t.id, target, failure); }
           await sb.from("task").update({ escalated_to: target, escalated_at: nowIso }).eq("id", t.id);
           await sb.from("task_event").insert({ task_id: t.id, event: "escalated", actor_id: null, detail: `to=${target} at ${d}d overdue` });
           results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, sent: !failure, error: failure ?? undefined });
@@ -466,7 +504,8 @@ Deno.serve(async (req) => {
     if (dryRun) issueAlert = "would_write";
     else {
       const parts: string[] = [];
-      if (sendFailed) parts.push(`${plural(sendFailed, "email")} failed to send (${sendFailedWalkthrough} walkthrough summaries are tried again on the next run; a failed single-task email is not)`);
+      if (sendFailed) parts.push(`${plural(sendFailed, "email")} failed to send (${sendFailedWalkthrough} walkthrough summaries are tried again on the next run; a failed single-task email is not). See ${SEND_FAILURE_TABLE} for who and why`);
+      if (failureLogErrors.length) parts.push(`${plural(failureLogErrors.length, "failure")} could not be written to ${SEND_FAILURE_TABLE}`);
       if (capped) parts.push(`${plural(capped, "email")} held back by the ${emailCap}-email limit (the reminders go out first on the next run)`);
       if (deferErrors.length) parts.push("held-back reminders could not be recorded, so they follow the normal day rules");
       const fields = {
@@ -490,5 +529,6 @@ Deno.serve(async (req) => {
                 recurring_skipped: recurringSkipped, recurring_error: recurringError,
                 emails: emailsPlanned, walkthrough_emails: walkthroughEmails, email_cap: emailCap, capped, send_failed: sendFailed,
                 deferred: deferredNow, deferred_from_earlier_runs: deferredSet.size, deferred_error: deferredError, defer_errors: deferErrors.length ? deferErrors : undefined,
+                send_failures_logged: failuresLogged, send_failure_log_errors: failureLogErrors.length ? failureLogErrors : undefined,
                 home_error: homeError, problems, issue_alert: issueAlert, results });
 });
