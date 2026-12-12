@@ -3,7 +3,7 @@
 -- One DO block: it applies the migration, probes it, then ALWAYS ends in RAISE EXCEPTION, so nothing persists and the migration
 -- ledger is untouched. The result is the exception text. Seats are REAL active logins picked at run time and labelled by ROLE ONLY
 -- (no names, emails or ids are printed or stored). The only rows written are placeholder rows 'zz dry run ...' inside the rolled-back block.
--- lock_timeout keeps the brief ACCESS EXCLUSIVE lock on facility (ADD COLUMN) from queueing app traffic.
+-- lock_timeout keeps any lock wait (the foreign keys to staff / user_profile / facility take a brief lock on those tables) from queueing app traffic.
 do $dry$
 declare
   v_out text := '';
@@ -12,7 +12,7 @@ declare
   v_seat record; v_t text; v_op text; v_n int; v_msg text; v_state text; v_res text; v_sql text; v_x text; v_ok boolean;
   v_person uuid; v_cert uuid; v_home uuid; v_session uuid; v_item uuid; v_upd uuid; v_fac1 uuid; v_fac2 uuid; v_id uuid;
   v_from text; v_to text; v_stage text; v_line text; v_cnt int; v_mis int; v_allowed int; v_total int;
-  v_h_staff text; v_h_fac text; v_h_fa text; v_h_func text; v_c_staff int; v_c_fac int; v_c_fa int; v_c_func int;
+  v_h_staff text; v_h_fac text; v_h_fa text; v_h_func text; v_c_staff int; v_c_fac int; v_c_fa int; v_c_func int; v_cert2 uuid; v_h_cols text; v_c_cols int; v_a_cols text; v_a_n int; v_s1 text; v_s2 text; v_s3 text; v_s4 text; v_mig_md5 text; v_md5line text;
 begin
   set local lock_timeout = '3s';
   set local statement_timeout = '120s';
@@ -26,7 +26,8 @@ begin
   create temp table pre_grant on commit drop as select grantee::text g, table_name::text t, privilege_type::text p from information_schema.table_privileges where table_schema = 'public';
   create temp table pre_rls   on commit drop as select relname::text t, relrowsecurity r, relforcerowsecurity f, relowner::regrole::text o from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r';
   select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')), count(*) into v_h_staff, v_c_staff from public.staff t;
-  select md5(coalesce(string_agg((to_jsonb(t) - 'administrator_on_record_cert_id' - 'administrator_on_record_since')::text, '|' order by (to_jsonb(t) - 'administrator_on_record_cert_id' - 'administrator_on_record_since')::text), '')), count(*) into v_h_fac, v_c_fac from public.facility t;
+  select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')), count(*) into v_h_fac, v_c_fac from public.facility t;
+  select md5(coalesce(string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), '|' order by ordinal_position), '')), count(*) into v_h_cols, v_c_cols from information_schema.columns where table_schema = 'public' and table_name = 'facility';
   select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')), count(*) into v_h_fa, v_c_fa from public.facility_association t;
   select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')), count(*) into v_h_func, v_c_func from public.functional_assignment t;
 
@@ -42,11 +43,13 @@ begin
   -- ══════ (a) EVERYTHING CREATED ══════
   v_out := v_out || E'\n=== (a1) tables: row security / owner ===\n';
   for v_line in select format('%s  rls=%s force_rls=%s owner=%s', relname, relrowsecurity, relforcerowsecurity, relowner::regrole) from pg_class where relnamespace = 'public'::regnamespace and relname = any(v_new) order by relname loop v_out := v_out || v_line || E'\n'; end loop;
-  v_out := v_out || E'\n=== (a2) columns (new tables + the two new facility columns) ===\n';
+  v_out := v_out || E'\n=== (a2) columns of the 7 new tables ===\n';
   for v_line in select format('%s.%s %s%s%s', table_name, column_name, case when data_type = 'ARRAY' then udt_name else data_type end, case when is_nullable = 'NO' then ' NOT NULL' else '' end, coalesce(' DEFAULT ' || column_default, ''))
-                  from information_schema.columns where table_schema = 'public' and (table_name = any(v_new) or (table_name = 'facility' and column_name like 'administrator_on_record%')) order by table_name, ordinal_position loop v_out := v_out || v_line || E'\n'; end loop;
+                  from information_schema.columns where table_schema = 'public' and table_name = any(v_new) order by table_name, ordinal_position loop v_out := v_out || v_line || E'\n'; end loop;
+  v_out := v_out || E'\n=== (a2b) indexes of the 7 new tables ===\n';
+  for v_line in select format('%s | %s', tablename, indexdef) from pg_indexes where schemaname = 'public' and tablename = any(v_new) order by tablename, indexname loop v_out := v_out || v_line || E'\n'; end loop;
   v_out := v_out || E'\n=== (a3) constraints ===\n';
-  for v_line in select format('%s: %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) from pg_constraint where connamespace = 'public'::regnamespace and (conrelid::regclass::text = any(v_new) or conname like 'facility_administrator_on_record%') order by conrelid::regclass::text, contype, conname loop v_out := v_out || v_line || E'\n'; end loop;
+  for v_line in select format('%s: %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) from pg_constraint where connamespace = 'public'::regnamespace and conrelid::regclass::text = any(v_new) order by conrelid::regclass::text, contype, conname loop v_out := v_out || v_line || E'\n'; end loop;
   v_out := v_out || E'\n=== (a4) triggers ===\n';
   for v_line in select format('%s: %s', tgrelid::regclass, tgname) from pg_trigger where not tgisinternal and tgrelid::regclass::text = any(v_new) order by 1 loop v_out := v_out || v_line || E'\n'; end loop;
   v_out := v_out || E'\n=== (a5) policies ===\n';
@@ -62,9 +65,9 @@ begin
   v_out := v_out || (select format('%s secdef=%s config=%s anon_exec=%s authenticated_exec=%s PUBLIC_exec=%s', p.proname, p.prosecdef, p.proconfig::text, has_function_privilege('anon', p.oid, 'execute'), has_function_privilege('authenticated', p.oid, 'execute'),
                       coalesce((select bool_or(grantee = 0) from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner)))), false)) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'is_admin_cert_access') || E'\n';
   v_out := v_out || (select pg_get_functiondef(p.oid) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'is_admin_cert_access') || E'\n';
-  v_out := v_out || E'\n=== (a8) settings row and facility new columns ===\n';
+  v_out := v_out || E'\n=== (a8) settings row and on-record flags ===\n';
   v_out := v_out || (select format('settings rows=%s %s', count(*), coalesce(string_agg(format('heads_up=%s window=%s due=%s escalate=%s late_fee=%s', heads_up_days, window_days, due_days, escalate_days, late_fee_amount), ''), '')) from public.admin_cert_settings) || E'\n';
-  v_out := v_out || (select format('facility rows=%s with_cert_id=%s with_since=%s (must both be 0: left BLANK)', count(*), count(administrator_on_record_cert_id), count(administrator_on_record_since)) from public.facility) || E'\n';
+  v_out := v_out || (select format('admin_cert_home rows=%s is_on_record true=%s (all start false)', count(*), count(*) filter (where is_on_record)) from public.admin_cert_home) || E'\n';
   v_out := v_out || 'new tables row counts (owner view): ' || (select string_agg(format('%s=%s', t, (xpath('/row/c/text()', query_to_xml(format('select count(*) c from public.%I', t), false, true, '')))[1]::text), ', ') from unnest(v_new) t) || E'\n';
 
   -- ══════ constraint probes (as owner, each undone) ══════
@@ -74,6 +77,7 @@ begin
   insert into public.admin_cert_person(legal_name) values ('zz dry run person') returning id into v_person;
   insert into public.admin_certificate(person_id) values (v_person) returning id into v_cert;
   insert into public.admin_cert_home(certificate_id, facility_id, role) values (v_cert, v_fac1, 'zz') returning id into v_home;
+  insert into public.admin_certificate(person_id) values (v_person) returning id into v_cert2;
   insert into public.admin_cert_session(certificate_id, kind, start_at) values (v_cert, 'training_class', now()) returning id into v_session;
   insert into public.admin_cert_packet_item(certificate_id, item_key) values (v_cert, 'zz_seed') returning id into v_item;
   insert into public.admin_cert_update(certificate_id, note) values (v_cert, 'zz seed') returning id into v_upd;
@@ -110,6 +114,56 @@ begin
     v_out := v_out || rpad('two people on the same staff row refused', 62) || case when v_msg like 'UNDO:%' then 'accepted' else 'refused ' || v_state end || E'\n';
   end;
 
+  -- on-record flag: all start false; at most one TRUE row per home (a second true row for the same facility is refused)
+  v_out := v_out || E'\n=== (d) administrator-on-record flag ===\n';
+  v_out := v_out || 'seed home row is_on_record = ' || (select is_on_record::text from public.admin_cert_home where id = v_home) || E' (default false)\n';
+  begin
+    insert into public.admin_cert_home(certificate_id, facility_id, is_on_record) values (v_cert, v_fac2, true);
+    v_out := v_out || rpad('first is_on_record=true row for a home', 62) || 'accepted' || E'\n';
+    begin
+      insert into public.admin_cert_home(certificate_id, facility_id, is_on_record) values (v_cert2, v_fac2, true);
+      v_out := v_out || rpad('SECOND is_on_record=true row, same home, other certificate', 62) || 'ACCEPTED (BAD)' || E'\n';
+    exception when others then
+      get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+      v_out := v_out || rpad('SECOND is_on_record=true row, same home, other certificate', 62) || 'refused ' || v_state || ' ' || left(v_msg, 90) || E'\n';
+    end;
+    begin
+      insert into public.admin_cert_home(certificate_id, facility_id, is_on_record) values (v_cert2, v_fac2, false);
+      v_out := v_out || rpad('is_on_record=false row, same home, other certificate', 62) || 'accepted' || E'\n';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      v_out := v_out || rpad('is_on_record=false row, same home, other certificate', 62) || 'REFUSED ' || v_state || ' (BAD)' || E'\n';
+    end;
+    begin
+      update public.admin_cert_home set is_on_record = true where certificate_id = v_cert2 and facility_id = v_fac2;
+      v_out := v_out || rpad('flip the false row to true while another is true', 62) || 'ACCEPTED (BAD)' || E'\n';
+    exception when others then
+      get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+      v_out := v_out || rpad('flip the false row to true while another is true', 62) || 'refused ' || v_state || E'\n';
+    end;
+    update public.admin_cert_home set is_on_record = false where certificate_id = v_cert and facility_id = v_fac2;
+    update public.admin_cert_home set is_on_record = true  where certificate_id = v_cert2 and facility_id = v_fac2;
+    v_out := v_out || rpad('hand over: old true -> false, then other -> true', 62) || 'accepted' || E'\n';
+    begin
+      insert into public.admin_cert_home(certificate_id, facility_id, is_on_record) values (v_cert, v_fac1, true), (v_cert2, v_fac1, true);
+      v_out := v_out || rpad('two true rows for one home in ONE statement', 62) || 'ACCEPTED (BAD)' || E'\n';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      v_out := v_out || rpad('two true rows for one home in ONE statement', 62) || 'refused ' || v_state || E'\n';
+    end;
+    begin
+      insert into public.admin_cert_home(certificate_id, facility_id, is_on_record) values (v_cert, v_fac1, true);
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      v_out := v_out || rpad('same certificate + same home twice (existing unique)', 62) || 'refused ' || v_state || E'\n';
+    end;
+    raise exception 'UNDO_D';
+  exception when others then
+    get stacked diagnostics v_msg = message_text;
+    if v_msg <> 'UNDO_D' then v_out := v_out || 'on-record block failed: ' || v_msg || E'\n'; end if;
+  end;
+  v_out := v_out || 'after the block (undone): is_on_record true rows = ' || (select count(*) filter (where is_on_record) from public.admin_cert_home) || E'\n';
+
   -- ══════ (b) SEATS ══════
   -- gate equivalence with the existing is_facility_licensing_access(), for EVERY active login
   v_mis := 0; v_allowed := 0; v_total := 0;
@@ -130,9 +184,10 @@ begin
       select coalesce(fa.assigned_role, '(no functional role)') lbl, up.id uid
         from public.user_profile up left join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
        where up.is_active
-         and (fa.assigned_role = any(v_five)
+         and (fa.assigned_role in ('office_manager', 'compliance_manager', 'home_director', 'executive_director', 'accounting_manager')
               or not exists (select 1 from public.functional_assignment f2 where lower(f2.user_email) = lower(up.email) and f2.assigned_role = any(v_five)))) s
      order by lbl, uid;
+  delete from proof_seats where lbl not in ('office_manager', 'compliance_manager', 'home_director', 'executive_director', 'accounting_manager', '(no functional role)');
   insert into proof_seats values ('(signed-in role, no user id in the token)', null, 'nosub'), ('anon (not signed in)', null, 'anon');
 
   v_out := v_out || E'\n=== (b) per seat, per table: select / insert / update / delete (every attempt undone; ops on SEED rows) ===\n';
@@ -179,20 +234,6 @@ begin
       end loop;
       v_out := v_out || rpad(v_t, 24) || v_res || E'\n';
     end loop;
-    -- the facility table is untouched by this change: it keeps its own open policy, so show what that means for the two new columns
-    v_res := '';
-    begin
-      select count(*) filter (where administrator_on_record_cert_id is not null or administrator_on_record_since is not null) into v_n from public.facility;
-      v_res := v_res || 'select=ok(' || v_n || ' non-blank) ';
-    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_res := v_res || 'select=refused ' || v_state || ' '; end;
-    begin
-      update public.facility set administrator_on_record_since = administrator_on_record_since where id = v_fac1; get diagnostics v_n = row_count;
-      raise exception 'UNDO:%', v_n;
-    exception when others then
-      get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
-      v_res := v_res || 'update=' || case when v_msg like 'UNDO:%' then case when substring(v_msg from 6) = '0' then 'blocked(0 rows)' else 'OK' end else 'refused ' || v_state end;
-    end;
-    v_out := v_out || rpad('facility (2 new cols)', 24) || v_res || E'\n';
     execute 'reset role';
   end loop;
   perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
@@ -200,10 +241,12 @@ begin
   -- ══════ (c) EXISTING TABLES UNCHANGED ══════
   v_out := v_out || E'\n=== (c) existing objects vs before the migration ===\n';
   v_out := v_out || format('staff                 rows %s->%s  row-data md5 same=%s', v_c_staff, (select count(*) from public.staff), v_h_staff = (select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')) from public.staff t)) || E'\n';
-  v_out := v_out || format('facility              rows %s->%s  row-data md5 same (new 2 cols excluded)=%s', v_c_fac, (select count(*) from public.facility), v_h_fac = (select md5(coalesce(string_agg((to_jsonb(t) - 'administrator_on_record_cert_id' - 'administrator_on_record_since')::text, '|' order by (to_jsonb(t) - 'administrator_on_record_cert_id' - 'administrator_on_record_since')::text), '')) from public.facility t)) || E'\n';
+  v_out := v_out || format('facility              rows %s->%s  row-data md5 same=%s', v_c_fac, (select count(*) from public.facility), v_h_fac = (select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')) from public.facility t)) || E'\n';
+  select md5(coalesce(string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), '|' order by ordinal_position), '')), count(*) into v_a_cols, v_a_n from information_schema.columns where table_schema = 'public' and table_name = 'facility';
+  v_out := v_out || format('facility columns      count %s->%s  new columns=%s  column-list md5 same=%s', v_c_cols, v_a_n, v_a_n - v_c_cols, v_h_cols = v_a_cols) || E'\n';
   v_out := v_out || format('facility_association  rows %s->%s  row-data md5 same=%s', v_c_fa, (select count(*) from public.facility_association), v_h_fa = (select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')) from public.facility_association t)) || E'\n';
   v_out := v_out || format('functional_assignment rows %s->%s  row-data md5 same=%s', v_c_func, (select count(*) from public.functional_assignment), v_h_func = (select md5(coalesce(string_agg(to_jsonb(t)::text, '|' order by to_jsonb(t)::text), '')) from public.functional_assignment t)) || E'\n';
-  v_out := v_out || E'\ncolumns ADDED outside the 7 new tables (expected: exactly the two facility columns):\n';
+  v_out := v_out || E'\ncolumns ADDED outside the 7 new tables (expected: none):\n';
   for v_line in select format('  + %s.%s %s%s', c.table_name, c.column_name, c.data_type, case when c.is_nullable = 'YES' then ' NULL' else ' NOT NULL' end)
                   from information_schema.columns c where c.table_schema = 'public' and c.table_name <> all(v_new)
                    and not exists (select 1 from pre_cols p where p.t = c.table_name and p.c = c.column_name and p.d = c.data_type and p.n = c.is_nullable and p.df is not distinct from c.column_default)
@@ -224,6 +267,7 @@ begin
 
   -- READ-OUT. The batch always rolls back; this only chooses what to print, because a client cuts a long result in the middle.
   -- With no markers the whole report is printed. With markers, a compact slice of it.
+  v_md5line := 'migration text run on this server md5=' || v_mig_md5 || '  committed file md5=@@MD5@@  identical=' || (v_mig_md5 = '@@MD5@@')::text;
   v_from := '@@FROM@@'; v_to := '@@TO@@';
   if v_from <> '' then
     v_out := replace(v_out, '( SELECT is_admin_cert_access() AS is_admin_cert_access)', 'GATE');
@@ -233,6 +277,6 @@ begin
     v_out := substring(v_out from position(v_from in v_out));
     if v_to <> '' and position(v_to in v_out) > 0 then v_out := left(v_out, position(v_to in v_out) - 1); end if;
   end if;
-  raise exception E'DRY RUN (rolled back, nothing persisted)\n%', v_out;
+  raise exception E'DRY RUN (rolled back, nothing persisted)\n%\n%', v_md5line, v_out;
 end
 $dry$;

@@ -9,8 +9,9 @@
 --     (an applicant), so staff_id and user_profile_id are both nullable and legal_name is the only required identity.
 --   * legal_name is what prints on legal documents and the check memo; display_name / aka_names are the everyday names.
 --   * One person can cover many homes: admin_cert_home links a certificate to facilities.
---   * facility gets two NEW nullable columns (who is the administrator on record, since when). They are left BLANK. The old
---     administrator_name / administrator_contact text columns are not touched.
+--   * "Administrator on record" lives on admin_cert_home (is_on_record, default false = blank), NOT on facility. A partial unique
+--     index lets a home have at most one row with is_on_record = true. The facility table is not altered at all: this file adds
+--     no column, policy, trigger or index to it, and writes no row in it.
 --   * NO portal passwords are stored anywhere in these tables.
 --
 -- ACCESS (CLAUDE.md section 0B, secure by default)
@@ -33,9 +34,8 @@
 --                                         the database and a client-supplied value is overwritten.
 --   admin_cert_settings                   select, update. One row (id = 1) holding the adjustable numbers; no insert / delete.
 --
--- NOTE (open question for the owner, not decided here): admin_cert_person.notes_leadership is readable by all five seats,
--- because row security cannot hide one column. If "leadership" must mean only executive_director / app_manager, that needs a
--- column privilege or a separate table in a later part.
+-- DECISIONS (owner, 2026-12-12): the gate stays these five seats; admin_cert_person.notes_leadership is readable by all five
+-- seats (row security cannot hide one column, and no separate table is wanted); all five seats may update admin_cert_settings.
 --
 -- Version stamp is later than the live ledger max when written (20261212121000). Re-check the ledger right before merging
 -- (CLAUDE.md section 0A rule 3). Pinned by src/lib/__tests__/adminCertificatesSchema.test.js.
@@ -121,11 +121,15 @@ create table public.admin_cert_home (
   facility_id     uuid not null references public.facility(id) on delete restrict,
   role            text,
   since_date      date,
+  is_on_record    boolean not null default false,
   constraint admin_cert_home_one_per_home unique (certificate_id, facility_id)
 );
 comment on table public.admin_cert_home is
-  'Which homes a certificate covers (one person can cover many). One row per certificate + home. is_admin_cert_access() only.';
+  'Which homes a certificate covers (one person can cover many). One row per certificate + home. is_on_record = this certificate holder is the administrator on record for the home (default false = blank; at most one true row per home). is_admin_cert_access() only.';
+comment on column public.admin_cert_home.is_on_record is
+  'True = administrator on record for this home. All rows start false. The partial unique index admin_cert_home_one_on_record_per_facility allows at most one true row per facility.';
 create index admin_cert_home_facility_idx on public.admin_cert_home (facility_id);
+create unique index admin_cert_home_one_on_record_per_facility on public.admin_cert_home (facility_id) where is_on_record;
 
 create table public.admin_cert_session (
   id              uuid primary key default gen_random_uuid(),
@@ -286,16 +290,3 @@ create policy admin_cert_settings_select on public.admin_cert_settings
   for select to authenticated using ((select public.is_admin_cert_access()));
 create policy admin_cert_settings_update on public.admin_cert_settings
   for update to authenticated using ((select public.is_admin_cert_access())) with check ((select public.is_admin_cert_access()));
-
--- ── 5. facility: two NEW nullable columns, left blank ───────────────────────
--- facility keeps its existing open policy (not changed here). These two columns are therefore readable and writable by any
--- signed-in login through facility; they hold only a certificate id and a date, never a name or a number. Gating who may
--- set them is a separate decision (see the PR notes).
-
-alter table public.facility
-  add column administrator_on_record_cert_id uuid references public.admin_certificate(id) on delete set null,
-  add column administrator_on_record_since   date;
-comment on column public.facility.administrator_on_record_cert_id is
-  'The administrator certificate of the administrator on record for this home. NULL = not set. Added with the Administrator Certificates tables; left blank on purpose. The old administrator_name / administrator_contact columns are unchanged.';
-comment on column public.facility.administrator_on_record_since is
-  'Date the administrator on record took that role at this home. NULL = not set.';

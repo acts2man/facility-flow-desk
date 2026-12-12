@@ -124,15 +124,27 @@ describe("admin certificates migration: the model", () => {
     expect(code).toMatch(/create trigger admin_cert_update_stamp before insert on public\.admin_cert_update/i);
   });
 
-  it("facility gets exactly two NEW nullable columns, left blank; the old text columns are never named", () => {
-    const alter = code.match(/alter table public\.facility\s+([\s\S]*?);/i)[1];
-    expect(alter).toMatch(/add column administrator_on_record_cert_id uuid references public\.admin_certificate\(id\) on delete set null/);
-    expect(alter).toMatch(/add column administrator_on_record_since\s+date/);
-    expect(alter).not.toMatch(/not null|default/i);
-    expect(code.replace(/'(?:[^']|'')*'/g, "''")).not.toMatch(/administrator_name|administrator_contact/); // string literals (comments) may name them; no statement does
-    expect(code).not.toMatch(/\bupdate\s+public\.facility\b|insert\s+into\s+public\.facility\b/i);
-    // the only table of the existing schema this file alters is facility
-    expect([...code.matchAll(/alter table public\.(\w+)/gi)].map((m) => m[1]).filter((t) => !TABLES.includes(t))).toEqual(["facility"]);
+  it("the administrator on record lives on admin_cert_home: is_on_record boolean not null default false, one true row per home", () => {
+    const home = code.match(/create table public\.admin_cert_home \(([\s\S]*?)\n\);/i)[1];
+    expect(home).toMatch(/is_on_record\s+boolean not null default false/);
+    expect(code).toMatch(/create unique index admin_cert_home_one_on_record_per_facility on public\.admin_cert_home \(facility_id\) where is_on_record;/);
+    // nothing in the file inserts or flips the flag: every row starts blank (false)
+    expect(code).not.toMatch(/is_on_record\s*=\s*true|set\s+is_on_record/i);
+  });
+
+  it("does NOT touch facility at all: no ALTER, no column, no policy, trigger, index, grant, insert, update or delete on it", () => {
+    // the only mention of facility in any statement is the foreign key column on admin_cert_home
+    const noStrings = code.replace(/'(?:[^']|'')*'/g, "''");
+    expect(noStrings).not.toMatch(/\balter\s+table\s+(only\s+)?(if\s+exists\s+)?public\.facility\b/i);
+    expect(noStrings).not.toMatch(/\bon\s+public\.facility\b/i); // no policy, trigger, index, grant or revoke ON facility
+    expect(noStrings).not.toMatch(/\b(update|delete\s+from|insert\s+into|truncate(\s+table)?|comment\s+on\s+(table|column)|drop\s+\w+)\s+public\.facility\b/i);
+    expect(noStrings).not.toMatch(/\bpublic\.facility\.\w+/i); // no column reference, e.g. comment on column public.facility.x
+    expect(noStrings).not.toMatch(/administrator_on_record|administrator_name|administrator_contact/);
+    const refs = [...noStrings.matchAll(/public\.facility\b(?!_)/gi)];
+    expect(refs.length).toBe(1);
+    expect(code).toMatch(/facility_id\s+uuid not null references public\.facility\(id\) on delete restrict,/);
+    // the only existing-schema table anything references is staff / user_profile / facility, and no existing table is altered
+    expect([...code.matchAll(/alter table public\.(\w+)/gi)].map((m) => m[1]).filter((t) => !TABLES.includes(t))).toEqual([]);
   });
 
   it("is create-only: no drop / truncate / delete / retype, no person name, no user id, no email literal", () => {

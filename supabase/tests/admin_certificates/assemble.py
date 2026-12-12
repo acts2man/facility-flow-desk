@@ -19,11 +19,18 @@ marker = "-- @@MIGRATION@@"
 assert tpl.count(marker) == 1
 assert "$m" not in mig and "$dry$" not in mig
 cuts = [m.start() for m in re.finditer(r"^-- ── (\d)\. ", mig, re.M)]
-assert len(cuts) == 5, cuts
+assert len(cuts) == 4, cuts
 parts = [mig[: cuts[1]]] + [mig[a:b] for a, b in zip(cuts[1:], cuts[2:] + [len(mig)])]
 assert "".join(parts) == mig
-block = "".join("  v_stage := '%d'; execute $m%d$\n%s\n$m%d$;\n" % (i + 1, i + 1, part, i + 1) for i, part in enumerate(parts))
+import hashlib
+md5 = hashlib.md5(mig.encode("utf-8")).hexdigest()
+# each section is held in a variable first: the batch hashes the exact text it then executes and prints it beside the
+# md5 of the committed file, so a pasted copy that differs by even one byte shows up as identical = false
+n = len(parts)
+block = "".join("  v_s%d := $m%d$%s$m%d$;\n" % (i + 1, i + 1, part, i + 1) for i, part in enumerate(parts))
+block += "  v_mig_md5 := md5(%s);\n" % " || ".join("v_s%d" % (i + 1) for i in range(n))
+block += "".join("  v_stage := '%d'; execute v_s%d;\n" % (i + 1, i + 1) for i in range(n))
 if args.strip_comments:
     block = "\n".join(l for l in block.split("\n") if not l.lstrip().startswith("--"))
-out = tpl.replace(marker, block).replace("@@FROM@@", args.frm).replace("@@TO@@", args.to)
+out = tpl.replace(marker, block).replace("@@FROM@@", args.frm).replace("@@TO@@", args.to).replace("@@MD5@@", md5)
 sys.stdout.write(out)
