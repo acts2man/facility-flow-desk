@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, BadgeCheck,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
@@ -31,6 +31,7 @@ import {
   canViewLawsuits, LAWSUITS_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
+  canViewAdminCertificates, ADMIN_CERT_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
@@ -98,6 +99,10 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
   { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
+  // Administrator Certificates (CCLD RCFE). Hard, both-directions role filter in buildNavGroups below
+  // (canViewAdminCertificates): the five seats see it even where they hold only part of Workforce
+  // (home_director) or a tab-grant-only sidebar (compliance_manager); nobody else does, whatever grants they hold.
+  { group: "Workforce", label: "Administrator Certificates", path: ADMIN_CERT_PATH,              icon: BadgeCheck },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
@@ -494,6 +499,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
     // Licensing — same hard, both-directions filter, its own rule.
     if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
+    // Administrator Certificates — same hard, both-directions filter, its own rule. It sits in the Workforce group, but a
+    // "Workforce" tab grant neither shows nor opens it, and the seats that may open it need no grant.
+    if (item.path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
     // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
     // never sees it. Seats it allows go through the normal group rules below
     // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab

@@ -213,6 +213,7 @@ import PermitsProjects from '@/pages/PermitsProjects';
 import PermitDetail from '@/pages/PermitDetail';
 import Licensing from '@/pages/Licensing';
 import LicensingDetail from '@/pages/LicensingDetail';
+import AdministratorCertificates from '@/pages/AdministratorCertificates';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -445,6 +446,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/permits-projects/:id" element={<PermitDetail />} />
         <Route path="/licensing" element={<Licensing />} />
         <Route path="/licensing/:id" element={<LicensingDetail />} />
+        {/* Workforce > Administrator Certificates. Five seats only: canAccess() resolves it from the primary role (ADMIN_CERT_ROLES), and the tables are RLS-gated by is_admin_cert_access(). */}
+        <Route path="/administrator-certificates" element={<AdministratorCertificates />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />

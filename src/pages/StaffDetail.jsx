@@ -22,6 +22,7 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
 import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
@@ -769,6 +770,9 @@ export default function StaffDetail() {
           )}
         </CardContent>
       </Card>
+
+      {/* Administrator certificate: read-only, only when a certificate person is linked to this staff row and the viewer is one of the five seats. */}
+      <StaffAdminCertCard staffId={staff.id} />
 
       {/* Documents */}
       <StaffDocumentsTab

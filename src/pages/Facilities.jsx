@@ -16,6 +16,8 @@ import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { useAuth } from "@/lib/AuthContext";
 import { isCareHomeFacility } from "@/lib/myHomesNav";
+import { AdministratorOnRecordCell } from "@/components/admincerts/AdministratorOnRecord";
+import { useAdministratorOnRecord } from "@/hooks/useAdministratorOnRecord";
 
 const emptyFacility = { name: "", address: "", administrator_name: "", administrator_contact: "", facility_type: "main" };
 
@@ -47,6 +49,8 @@ export default function Facilities() {
   // Exec-only gate for viewing/editing facility_type. Uses ACTUAL identity so an
   // impersonating exec can't grant edit rights to the impersonated role.
   const { actualUser, actualFunctionalRole } = useAuth();
+  // Read-only "Administrator on record" column: only for the five Administrator Certificates seats (it renders nothing otherwise).
+  const { allowed: showOnRecord } = useAdministratorOnRecord();
   const canEditFacilityType = actualUser?.role === "admin" || FACILITY_TYPE_EDIT_ROLES.has(actualFunctionalRole);
 
   const { data: facilities = [], isLoading } = useQuery({
@@ -211,6 +215,7 @@ export default function Facilities() {
                   <TableHead>Name</TableHead>
                   <TableHead className="hidden md:table-cell">Address</TableHead>
                   <TableHead className="hidden sm:table-cell">Administrator</TableHead>
+                  {showOnRecord && <TableHead className="hidden lg:table-cell">Administrator on record</TableHead>}
                   <TableHead>Occupancy</TableHead>
                   <TableHead className="w-24">Actions</TableHead>
                 </TableRow>
@@ -228,6 +233,7 @@ export default function Facilities() {
                       </TableCell>
                       <TableCell className="hidden md:table-cell text-muted-foreground text-sm">{f.address || "—"}</TableCell>
                       <TableCell className="hidden sm:table-cell text-sm">{f.administrator_name || "—"}</TableCell>
+                      {showOnRecord && <TableCell className="hidden lg:table-cell text-sm"><AdministratorOnRecordCell facilityId={f.id} /></TableCell>}
                       <TableCell className="min-w-[140px]">
                         {occ.total > 0 ? (
                           <div className="space-y-1 w-32">
