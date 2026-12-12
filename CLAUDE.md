@@ -565,6 +565,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Volume (reported, not gated on):** about 5.3 appointments a week over the last 9 weeks => 8-16 new tasks a week at full assignment.
 > - **Not tested:** concurrency (two saves of one appointment in the same instant), the live rolled-back batch on live, and the deployed sweep's behaviour with v55.
 
+### Ride delete confirm and delete log
+
+> **Added 2026-12-12 (draft PR; pending owner approval; not live until merged and the migration is applied by the merge deploy).** Migration `20261212190700_ride_delete_log.sql`, rollback `supabase/rollbacks/20261212190700_rollback_ride_delete_log.sql`, doc [`docs/RIDE_DELETE_LOG.md`](docs/RIDE_DELETE_LOG.md), rolled-back live proof `supabase/tests/ride_delete_log/` (`bash assemble.sh`), tests `rideDeleteConfirm.test.js` and `deleteRideConfirm.dom.test.jsx`.
+>
+> - The trash icon on a ride (`TransportationTab`, also inside the overseer's resident view) opens "Delete this ride?" naming resident, date and time; only "Delete ride" deletes. A screen rule: a direct API delete skips it.
+> - `resident_transportation_delete_log`: one row per deleted ride (who, when, ride, home, resident), written by an AFTER DELETE trigger, **fail closed** (a log fault fails the delete). Read: `executive_director` / `app_manager` only, via `can_view_resident_transportation_delete_log()`; no signed-in write; append-only. "Who" uses `effective_actor_uuid`, `System` when nobody is signed in.
+> - **Nobody's ability to delete changed, and task behaviour is untouched.** A ride delete closes that ride's two open appointment tasks as cancelled **only while `appointment_tasks_enabled` is on**; with the switch off the tasks are left open (orphans). The smallest fix is in the doc and was deliberately not built.
+
 ### Overseer duty reminders and late alerts
 
 > **Added 2026-12-07 (draft; pending owner approval; not live until merged AND turned on).** Migration `20261207051500_overseer_duty_engine.sql`, rollback `supabase/rollbacks/20261207051500_rollback_overseer_duty_engine.sql`, doc [`docs/OVERSEER_DUTY_ENGINE.md`](docs/OVERSEER_DUTY_ENGINE.md), proofs `TEST_LOGIN_EMAIL=... bash scripts/verify-overseer-duty-engine-sql.sh` and `bash scripts/mutate-overseer-duty-engine-sql.sh` (96 mutations, each must fail the proof), live rolled-back batch built by `supabase/tests/overseer_duty_engine/assemble_live.sh` (**built, not run on live**), twin test `src/lib/__tests__/overseerDutyEngine.test.js`.
