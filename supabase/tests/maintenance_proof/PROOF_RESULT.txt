@@ -1,0 +1,736 @@
+→ fixture
+→ the real functions, cut from their migrations
+→ baseline probes (what live does today, before the migration)
+overseer A: upload to her own repair task folder -> 42501
+overseer A: upload to the care-home-files bucket (Jackee path) -> 42501
+overseer A: read the stored photo of her own repair task -> 0
+overseer A: read ovB's stored photo -> 0
+overseer A: change a walkthrough task title -> 42501
+overseer A: set her own repair task straight to approved -> ok
+Primary: upload to his forwarded repair folder -> ok
+Primary: close his forwarded repair with maintenance_close -> {"ok": true}
+team lead: read the photo of a forwarded repair -> 2
+team lead: read the photo of a self-handled repair -> 0
+home director: change a walkthrough task title -> 42501
+home director: approve a walkthrough task -> 42501
+executive: approve a walkthrough task -> 42501
+caregiver: upload to a repair task folder -> 42501
+→ migration
+→ the same migration a second time (must be a clean re-run)
+→ probes with the switch OFF (must equal the baseline)
+PASS  switch OFF: every probe identical to today (14 probes)
+→ checks
+psql:/home/user/facility-flow-desk/supabase/tests/maintenance_proof/04_checks.sql:2: NOTICE:  function public.try_rb(text) does not exist, skipping
+psql:/home/user/facility-flow-desk/supabase/tests/maintenance_proof/04_checks.sql:2: NOTICE:  function public.js_rb(text) does not exist, skipping
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+ as_user 
+---------
+ 
+(1 row)
+ chk 
+-----
+ 
+(1 row)
+                                                   result                                                    
+-------------------------------------------------------------------------------------------------------------
+ PASS  OFF: switch is seeded false
+ PASS  OFF: status RPC reports not enabled
+ PASS  OFF: enabled RPC says false
+ PASS  OFF: add refuses
+ PASS  OFF: submit refuses
+ PASS  OFF: review refuses
+ PASS  OFF: overseer A still cannot upload to her own repair folder
+ PASS  OFF: overseer A can still set her own repair task straight to approved (today's behaviour, unchanged)
+ PASS  OFF: Primary can still close his repair with maintenance_close
+ PASS  OFF: review queue is empty and disabled
+ PASS  OFF: home director still cannot change a walkthrough task (guard unchanged)
+ PASS  ON: overseer A uploads to her own self-handled repair
+ PASS  ON: overseer A cannot upload to a repair assigned to overseer B
+ PASS  ON: overseer A cannot upload to her own ALREADY APPROVED repair (completed tasks are not widened)
+ PASS  ON: overseer A cannot upload to her own non-maintenance walkthrough task
+ PASS  ON: overseer A cannot upload to a plain task folder
+ PASS  ON: overseer A cannot upload to a task folder that is not a task at all
+ PASS  ON: overseer A cannot upload with a bad file name
+ PASS  ON: overseer A still cannot write to care-home-files (the lock stays; this is Jackee's error)
+ PASS  ON: overseer A still cannot write to resident-documents of an unknown resident
+ PASS  ON: overseer A reads her own repair's photos
+ PASS  ON: overseer A cannot read overseer B's repair photos
+ PASS  ON: overseer A cannot read the Primary's forwarded repair photos
+ PASS  ON: overseer B cannot read overseer A's photos
+ PASS  ON: overseer B reads her own
+ PASS  ON: overseer B cannot upload to overseer A's repair
+ PASS  ON: caregiver cannot upload to a repair folder
+ PASS  ON: caregiver cannot read repair photos
+ PASS  ON: team lead cannot read a self-handled repair's photos while it is NOT submitted
+ PASS  ON: team lead cannot upload on someone's repair
+ PASS  ON: home director cannot read a self-handled repair's photos (team lead is not widened to others)
+ PASS  ON: status shows applies + can_upload for the doer
+ PASS  ON: status says can_submit false with no registered photo
+ PASS  ON: submit with no photo is refused
+ PASS  ON: add a photo that was never uploaded is refused
+ PASS  ON: add with a path for ANOTHER task is refused
+ PASS  ON: add a photo she uploaded
+ PASS  ON: adding it again is harmless
+ PASS  ON: overseer A cannot add a photo to overseer B's task
+ PASS  ON: overseer A cannot read B's task status
+ PASS  ON: overseer A cannot set her own repair straight to approved any more
+ PASS  ON: overseer A cannot set her own repair straight to submitted either
+ PASS  ON: overseer A can still make an ordinary non-status update on her repair (guard otherwise unchanged)
+ PASS  ON: overseer A still cannot change the title of her walkthrough task
+ PASS  ON: a plain task of hers is not affected by the new block
+ PASS  ON: her shopping walkthrough task is not affected by the new block
+ PASS  ON: overseer A cannot review (approve) a repair, not even her own
+ PASS  ON: submit with a photo moves the task to submitted
+ PASS  ON: task status is submitted
+ PASS  ON: first_submitted_at stamped (lateness counting stops)
+ PASS  ON: reviewer_id stays empty, so the live auto-approve rule cannot collapse it
+ PASS  ON: one 'submitted' event written
+ PASS  ON: one team-lead alert, with no note or photo text
+ PASS  ON: after submit she cannot upload more
+ PASS  ON: after submit she cannot register more
+ PASS  ON: after submit she can still read her own photos
+ PASS  ON: home director cannot approve
+ PASS  ON: home director cannot send back
+ PASS  ON: executive director cannot approve
+ PASS  ON: executive director cannot send back
+ PASS  ON: caregiver cannot approve
+ PASS  ON: caregiver cannot send back
+ PASS  ON: overseer B cannot approve
+ PASS  ON: overseer B cannot send back
+ PASS  ON: non-Primary Maintenance member cannot approve
+ PASS  ON: non-Primary Maintenance member cannot send back
+ PASS  ON: the Primary cannot approve a repair that is not his own
+ PASS  ON: the Primary's review queue does not include it
+ PASS  ON: overseer A's review queue is empty
+ PASS  ON: team lead's queue lists the submitted repair
+ PASS  ON: team lead reads the photos of a repair awaiting approval
+ PASS  ON: status shows can_review and the photo list
+ PASS  ON: ... with one registered photo
+ PASS  ON: team lead still cannot read a repair that is NOT awaiting approval (B's)
+ PASS  ON: send back needs a note
+ PASS  ON: a bad decision word is refused
+ PASS  ON: team lead sends it back with a note
+ PASS  ON: send-back returns the task to the doer (rework, same assignee)
+ PASS  ON: rework_count went up by one
+ PASS  ON: the note is on the task
+ PASS  ON: doer got an alert, with no note text
+ PASS  ON: review history row written with the real reviewer
+ PASS  ON: team lead can no longer read the photos once it is back with the doer
+ PASS  ON: doer sees why it came back
+ PASS  ON: after send-back she can upload again
+ PASS  ON: register the new photo
+ PASS  ON: and submit again
+ PASS  ON: the OTHER team lead approves
+ PASS  ON: task is approved with closed_at and reviewed_at
+ PASS  ON: approve is recorded (2 review rows: sent_back, approved)
+ PASS  ON: approving twice is refused
+ PASS  ON: Jackee case - after approval she cannot upload a photo to the completed task
+ PASS  ON: ... nor register one
+ PASS  ON: Primary uploads to his forwarded repair
+ PASS  ON: Primary cannot close it the old way while the switch is on
+ PASS  ON: Primary cannot set it approved directly
+ PASS  ON: Primary registers and submits
+ PASS  ON: submit
+ PASS  ON: Primary's queue shows his own repair
+ PASS  ON: team lead can read the Primary's submitted photos
+ PASS  ON: Primary approves his own repair
+ PASS  ON: repair row remembers the proof photo path
+ PASS  ON: a non-Primary member uploads, submits, but cannot approve his own
+ PASS  ON: member registers
+ PASS  ON: member submits
+ PASS  ON: member cannot approve his own
+ PASS  ON: team lead sends the member's repair back
+ PASS  anon has no EXECUTE on any new client function
+ PASS  PUBLIC has no EXECUTE on any new function except none
+ PASS  signed-in logins cannot call the internal helpers
+ PASS  the two new tables are closed to signed-in logins and anon
+ PASS  row security is on for both new tables
+ PASS  OFF again: upload refused
+ PASS  OFF again: her own earlier photos are no longer readable through the new path
+ PASS  OFF again: status RPC says not enabled
+ PASS  OFF again: the member's direct close works again (task is in rework, so it is open)
+ passed | failed 
+--------+--------
+    116 |      0
+(1 row)
+→ rollback file
+PASS  rollback leaves no function, table or switch row
+PASS  after rollback every probe equals the baseline
+→ migration again after the rollback, checks again
+PASS  second run: 116 checks pass
+ALL GOOD

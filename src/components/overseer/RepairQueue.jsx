@@ -7,6 +7,8 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
+import MaintenanceProofPanel from "@/components/overseer/MaintenanceProofPanel";
+import { proofEnabled, proofReviewQueue } from "@/lib/maintenanceProofApi";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -233,6 +235,18 @@ export default function RepairQueue({ canAct = false, isLeadership = false }) {
   const [members, setMembers] = useState([]);
   const [reassigning, setReassigning] = useState(null);
   const [asking, setAsking] = useState(null);
+  // Proof photos + approval (server switch maintenance_proof_enabled). Off or unavailable = the screen is exactly as before.
+  const [proofOn, setProofOn] = useState(false);
+  const [waiting, setWaiting] = useState([]);
+
+  const loadProof = useCallback(async () => {
+    const en = await proofEnabled();
+    const on = !!(en.ok && en.enabled);
+    setProofOn(on);
+    if (!on) { setWaiting([]); return; }
+    const q = await proofReviewQueue();
+    setWaiting(q.ok && Array.isArray(q.repairs) ? q.repairs : []);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -242,7 +256,7 @@ export default function RepairQueue({ canAct = false, isLeadership = false }) {
     setLoading(false);
   }, [status]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); loadProof(); }, [load, loadProof]);
 
   useEffect(() => {
     if (!canAct) return;
@@ -292,6 +306,20 @@ export default function RepairQueue({ canAct = false, isLeadership = false }) {
           {status === "open" ? "No open repairs." : "No closed repairs."}
         </p>
       )}
+      {proofOn && waiting.length > 0 && (
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold">Waiting for your approval</h4>
+          <ul className="space-y-2">
+            {waiting.map((w) => (
+              <li key={w.task_id} className="rounded-lg border border-amber-300 p-3 space-y-2">
+                <div className="font-medium">#{w.home_number} {w.home_name}: {w.item_label}</div>
+                <div className="text-xs text-muted-foreground">Submitted by {w.assigned_name || "someone"} - {w.photo_count} photo{w.photo_count === 1 ? "" : "s"}</div>
+                <MaintenanceProofPanel taskId={w.task_id} onChanged={() => { load(); loadProof(); }} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ul className="space-y-2">
         {repairs.map((r) => {
           const chip = onItChip(r, fmtTime);
@@ -339,8 +367,13 @@ export default function RepairQueue({ canAct = false, isLeadership = false }) {
                     onClick={() => act(takeOver, r.task_id)}>Take over</Button>
                   {showAsk && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setAsking(r)}>Ask a question</Button>}
                   {showReassign && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setReassigning(r)}>Reassign</Button>}
-                  <Button size="sm" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
+                  {!(proofOn && r.mine) && (
+                    <Button size="sm" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
+                  )}
                 </div>
+              )}
+              {proofOn && r.mine && status === "open" && r.status !== "submitted" && (
+                <MaintenanceProofPanel taskId={r.task_id} onChanged={() => { load(); loadProof(); }} />
               )}
             </li>
           );
