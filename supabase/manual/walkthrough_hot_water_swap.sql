@@ -2,7 +2,7 @@
 -- Run by hand (owner). One transaction: it either does all three changes or none.
 --
 -- It REFUSES when a walkthrough that is still a draft holds an answer to P21 (the server rejects a whole save that names an inactive
--- item, so turning P21 off under a draft would strand that draft). Run it when no draft holds a P21 answer, or after those walkthroughs
+-- item, so turning P21 off under a draft would strand that draft: that save returns the error, and any answer listed BEFORE the bad one in the same save is kept). Run it when no draft holds a P21 answer, or after those walkthroughs
 -- are submitted or cancelled. Submitted answers to P21 are never touched: the old rows keep pointing at P21, which only becomes inactive.
 -- Phone-only drafts (answers that never reached the server) cannot be seen from here; the screen keeps them but no longer sends an answer
 -- for an item that is not on the list, so they cannot block a save.
