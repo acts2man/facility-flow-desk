@@ -1,6 +1,6 @@
 # Front-end change list for the medication RBAC migration (PR C). NOT APPLIED.
 
-Re-read against `origin/main` cb6c5d84 (2026-12-09). Owner rule (2026-12-02): no change to `src/lib/permissions.js`, either `MARTab.jsx` or `src/pages/ResidentDetail.jsx` until the owner says so; this is the list to apply then, as its own PR, after the migration (stamp `20261212120200`) has merged and applied. Line numbers are from `main` today; re-check them right before the PR.
+Re-read against `origin/main` cb6c5d84 (2026-12-09). Owner rule (2026-12-02): no change to `src/lib/permissions.js`, either `MARTab.jsx` or `src/pages/ResidentDetail.jsx` until the owner says so; this is the list to apply then, as its own PR, after the migration (stamp `20261212124800`) has merged and applied. Line numbers are from `main` today; re-check them right before the PR.
 
 What the database does, in screen terms (decisions 2026-12-02 / 2026-12-03):
 

@@ -49,7 +49,7 @@
 -- the restrictive policy *_overseer_home_lock on both tables (ANDed with the policies below) and the MAR audit triggers. It must be applied AFTER
 -- them, and refuses to run otherwise (precondition below). It does not edit any of those files.
 --
--- ROLLBACK: supabase/rollbacks/20261212120200_rollback_medication_rbac_policies.sql
+-- ROLLBACK: supabase/rollbacks/20261212124800_rollback_medication_rbac_policies.sql
 -- PROOF: scripts/verify-medication-rbac-sql.sh (throwaway cluster) and supabase/tests/medication_rbac/ (rolled-back live batch).
 
 do $pre$

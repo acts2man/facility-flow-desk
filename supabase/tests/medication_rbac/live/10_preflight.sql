@@ -4,7 +4,7 @@
 do $pf$
 declare
   rec record; v_md5 text; v_sha text; bad text := ''; n bigint; v_max text; v_obj text; v_role text; v_pool int; v_homes int;
-  c_my_stamp constant text := '20261212120200';
+  c_my_stamp constant text := '20261212124800';
   c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000', '20261203155000', '20261203155500', '20261203172000'];   -- overseer portal A, B, B2 and the later lock fixes
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.

@@ -1,4 +1,4 @@
-// Holds the screen and migration 20261212120200 (medication RBAC, PR C) to one contract.
+// Holds the screen and migration 20261212124800 (medication RBAC, PR C) to one contract.
 //
 // What this exists to catch: the delete error text names roles by hand in SQL, the role lists live in SQL, and the screen's labels live in permissions.js.
 // If a label is renamed (ROLE_LABELS), a role is added to the edit list, or the rollback forgets an object the migration creates, this fails.
@@ -10,8 +10,8 @@ import { roleDisplayName } from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const MIGRATION = "supabase/migrations/20261212120200_medication_rbac_policies.sql";
-const ROLLBACK = "supabase/rollbacks/20261212120200_rollback_medication_rbac_policies.sql";
+const MIGRATION = "supabase/migrations/20261212124800_medication_rbac_policies.sql";
+const ROLLBACK = "supabase/rollbacks/20261212124800_rollback_medication_rbac_policies.sql";
 const sql = read(MIGRATION);
 const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");   // the migration without its comment header
 const rollback = read(ROLLBACK);
