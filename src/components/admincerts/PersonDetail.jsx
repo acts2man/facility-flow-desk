@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink, Pencil, Plus } from "lucide-react";
+import { ArrowLeft, Pencil, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,6 +20,7 @@ import UpdatesLog from "@/components/admincerts/UpdatesLog";
 import SessionsTable from "@/components/admincerts/SessionsTable";
 import PersonDialog from "@/components/admincerts/PersonDialog";
 import CertificateDialog from "@/components/admincerts/CertificateDialog";
+import CertificateFiles from "@/components/admincerts/CertificateFiles";
 
 function LeadershipNotes({ person }) {
   const { toast } = useToast();
@@ -67,11 +68,6 @@ function CertificateCard({ person, certificate, data, today }) {
             {certificate.stage === "blocked" && certificate.blocked_reason && <p className="text-sm text-red-700 mt-1">Blocked: {certificate.blocked_reason}</p>}
           </div>
           <div className="flex gap-2">
-            {certificate.certificate_file_url && (
-              <Button asChild size="sm" variant="outline" className="gap-1.5">
-                <a href={certificate.certificate_file_url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-3.5 h-3.5" /> Certificate file</a>
-              </Button>
-            )}
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" /> Edit</Button>
           </div>
         </div>
@@ -87,6 +83,8 @@ function CertificateCard({ person, certificate, data, today }) {
       </CardHeader>
       <CardContent className="space-y-4">
         <CheckMemo person={person} certificate={certificate} />
+        {/* Upload, replace, open and history. An older free-text link, if one was ever saved, is shown there read-only. */}
+        <CertificateFiles person={person} certificate={certificate} />
         <Tabs defaultValue="homes">
           <TabsList>
             <TabsTrigger value="homes">Homes</TabsTrigger>
