@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewAdminCertificates, ADMIN_CERT_PATH } from "@/lib/permissions";
 import { todayLA } from "@/lib/dateLA";
 import { formatDateOnly } from "@/lib/timezone";
-import { getStaffCertificateSummary, getSettings, listFacilities } from "@/lib/adminCertificatesData";
+import { getStaffCertificateSummary, getSettings, listFacilities, openCertificateFile } from "@/lib/adminCertificatesData";
 import { expirationStatus, pickPrimaryCertificate, stageLabel, daysLeftText } from "@/lib/adminCertificates";
 import { ADMIN_CERT_KEY } from "@/hooks/useAdminCertData";
 import ExpirationBadge from "@/components/admincerts/ExpirationBadge";
@@ -15,7 +15,28 @@ import ExpirationBadge from "@/components/admincerts/ExpirationBadge";
  * READ-ONLY card on the staff detail page, shown only when a certificate person is linked to this staff row AND the
  * viewer is one of the five seats. For anyone else it makes no request and renders nothing. No editing here: the link
  * opens the Administrator Certificates tab.
+ *
+ * "View certificate" shows only when the database returned a current file for the certificate on the card (a seat that
+ * cannot read the file gets no row, so no link). It opens through a 60-second signed link; if that cannot be made the
+ * card says so in one quiet line and nothing else happens. Uploading and replacing happen on the tab only.
  */
+function ViewCertificateLink({ file }) {
+  const [failed, setFailed] = useState(false);
+  const open = async () => {
+    setFailed(false);
+    try { await openCertificateFile(file); } catch { setFailed(true); }
+  };
+  return (
+    <div className="flex justify-between items-center gap-4" data-testid="staff-view-certificate">
+      <span className="text-muted-foreground">Certificate file</span>
+      <span className="text-right">
+        <button type="button" className="text-primary hover:underline font-medium" onClick={open}>View certificate</button>
+        {failed && <span className="block text-xs text-muted-foreground">The file could not be opened.</span>}
+      </span>
+    </div>
+  );
+}
+
 export default function StaffAdminCertCard({ staffId }) {
   const { functionalRole } = useAuth();
   const allowed = canViewAdminCertificates(functionalRole);
@@ -37,6 +58,7 @@ export default function StaffAdminCertCard({ staffId }) {
         const cert = pickPrimaryCertificate(certs, today);
         const status = expirationStatus(cert?.expiration_date ?? null, today, settings);
         const homeIds = cert ? [...new Set(data.homes.filter((h) => h.certificate_id === cert.id).map((h) => h.facility_id))] : [];
+        const file = cert ? (data.files || []).find((f) => f.certificate_id === cert.id && f.is_current) : null;
         const onRecord = cert ? data.homes.filter((h) => h.certificate_id === cert.id && h.is_on_record).map((h) => nameOf.get(h.facility_id) || "a home") : [];
         return (
           <Card key={person.id}>
@@ -53,6 +75,7 @@ export default function StaffAdminCertCard({ staffId }) {
               </div>
               <div className="flex justify-between gap-4"><span className="text-muted-foreground">Homes</span><span className="font-medium text-right">{homeIds.length ? homeIds.map((id) => nameOf.get(id) || "Unknown home").join(", ") : "—"}</span></div>
               {onRecord.length > 0 && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Administrator on record for</span><span className="font-medium text-right">{onRecord.join(", ")}</span></div>}
+              {file && <ViewCertificateLink file={file} />}
               <Link className="text-primary hover:underline inline-block pt-1" to={`${ADMIN_CERT_PATH}?person=${person.id}`}>Open in Administrator Certificates →</Link>
             </CardContent>
           </Card>

@@ -22,7 +22,7 @@
 -- ORDER OF DEPLOY. Merge ONLY after PR A (#1475) is live (it carries the policies, the overseer rule and the converted screens) and has been checked with real
 -- logins, and after B1 and B2. A browser tab opened before PR A would show these links as dead until reloaded.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261212195000_rollback_private_bucket_care_home_files.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261213063500_rollback_private_bucket_care_home_files.sql
 update storage.buckets
    set public = false
  where id = 'care-home-files'
