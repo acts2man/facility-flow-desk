@@ -109,6 +109,27 @@ describe("attachments are checked and signed on the server, before Resend", () =
     expect(JSON.stringify(resendBodies[0])).not.toContain("BROWSER_MADE");
     expect(resendBodies[0].attachments[0].path).toContain("token=SERVER");
   });
+  it("ROLLOUT, function deployed before the app updates: the OLD app's two link shapes both work, so no send fails in that gap", async () => {
+    // Today (bucket still public, nothing signed) the old composers send the stored public link; once the bucket is private they send a browser-signed link.
+    for (const url of [
+      `${BASE}/storage/v1/object/public/communication-attachments/attachments/1-a.pdf`,
+      `${BASE}/storage/v1/object/sign/communication-attachments/attachments/1-a.pdf?token=OLD_APP_TOKEN`,
+    ]) {
+      resendBodies = [];
+      const r = await (await call(mail({ attachment_urls: [url] }))).json();
+      expect(r.ok).toBe(true);
+      expect(resendBodies[0].attachments).toEqual([{ path: `${BASE}/storage/v1/object/sign/communication-attachments/attachments/1-a.pdf?token=SERVER`, filename: "a.pdf" }]);
+    }
+    // and a new-app ref and an old-app link in the SAME request (a tab mid-update) are both honoured
+    resendBodies = [];
+    signable.add("attachments/3-c.pdf"); readable.add("attachments/3-c.pdf");
+    const mixed = await (await call(mail({
+      attachments: [REF("attachments/1-a.pdf")],
+      attachment_urls: [`${BASE}/storage/v1/object/public/communication-attachments/attachments/3-c.pdf`],
+    }))).json();
+    expect(mixed.ok).toBe(true);
+    expect(resendBodies[0].attachments.map((a: any) => a.filename)).toEqual(["a.pdf", "c.pdf"]);
+  });
   it("the service key cannot attach files (no sender whose access could be checked)", async () => {
     const r = await (await call(mail({ attachments: [REF("attachments/1-a.pdf")] }), { apikey: SERVICE })).json();
     expect(r.error).toBe("attachment_not_allowed");

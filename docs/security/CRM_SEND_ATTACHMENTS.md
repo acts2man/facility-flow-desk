@@ -30,16 +30,29 @@ function; deploy it once, after both PRs are merged. #1476's tests, caller table
    #1476's note that `attachment_urls` was "not validated" is closed by this change.
 7. Up to 20 attachments per email.
 
-## Deploy order (this matters)
-- **Function first, then merge this PR, then B2 (#1481).** A NEW frontend sending `attachments` to the OLD function would send the
-  email with NO attachment and no error (the old function ignores the field). The new function accepts both shapes, so deploying
-  it first is safe with the old frontend.
-- Before deploying, download live (v86 at last review) and keep it: that is the true rollback (see #1476's doc).
-- Rollback: redeploy the saved live source. With the old function, also revert the composers (or the attachment is dropped silently).
+## Rollout: both shapes work, in either direction of the gap
+- **Function deployed, app not yet updated (the old app):** the old composers send `attachment_urls`: today the stored public link
+  (`.../object/public/communication-attachments/...`, the bucket is still public), after a flip a browser-signed link (`.../sign/...?token=`).
+  The new function accepts BOTH, parses the bucket and path, re-checks the sender's access, signs its own 600 s link and ignores the caller's
+  token. A request that mixes new refs and old links (a tab mid-update) is honoured too. Pinned by a handler test for both shapes and the mix.
+- **App updated, function NOT yet deployed (the dangerous direction):** the old function ignores `attachments`, so the email goes out with NO
+  attachment and no error. This cannot be repaired in the function. It is prevented by order: deploy the function FIRST (below).
+
+## Dependencies and exact order
+- **Depends on #1476** (same file; this PR is stacked on its branch, which is the one final function). Does not depend on #1500, #1501 or the
+  bucket flips, but: a home_admin can only attach once #1501 widens the read rule (the check uses whatever the storage read rule is), and the
+  communication-attachments flip (#1481) must come AFTER the app update.
+1. Owner approval. Download live (v86 at last review) and keep it: that is the rollback.
+2. **Deploy the function by hand from this branch's file** (it contains #1476's code too; `verify_jwt` unchanged). Nothing else changes yet.
+3. Test email 1 (owner's own address, the OLD app shape), then check the logs for `CRM_SEND_ATTACHMENTS refused`.
+4. Merge #1476 (then GitHub retargets this PR to `main`), then merge this PR: the three composers go live and send refs.
+5. Test email 2 (new shape) with one attachment to the owner's own address.
+6. Only then #1481 (communication-attachments flip), and later the rest of the B stack.
+- Rollback: redeploy the saved live source. With the old function also revert the composers, or attachments are dropped silently.
 
 ## Test plan
 Automated (mocks, no network, no real address, no secret): `crmSendAttachments.test.ts` (pure rules, 14 cases),
-`crmSendAttachments.handler.test.ts` (the real handler: Resend is never called on any refusal; the server-signed 600 s link is the
+`crmSendAttachments.handler.test.ts` (10 cases, incl. the rollout gap; the real handler: Resend is never called on any refusal; the server-signed 600 s link is the
 only one forwarded; the check runs with the sender's token; logs carry no link), `crmAttachmentRefs.test.js`. Removing the early
 return makes 5 handler tests fail (checked).
 After the owner approves the deploy: ONE real email, from the CRM to the owner's own address, with one attachment (no payer
