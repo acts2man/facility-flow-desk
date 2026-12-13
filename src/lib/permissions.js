@@ -16,6 +16,7 @@ import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -1055,8 +1056,32 @@ export function canViewFacilityLicensing(functionalRole) {
 /** The care-home Operations sub-tabs that read those tables. */
 export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensing"]);
 
+// Facility leases (facility_lease: landlord contact, rent, deposit, portal login). By PRIMARY functional role.
+// Client twins of public.can_write_facility_lease() / public.can_read_facility_lease() (migration
+// 20261212191500_facility_lease_role_gate.sql), which the table's row-security policies call - hiding a button is not the gate.
+//   WRITE: the three payout seats (public.can_run_payout()).
+//   READ:  those three plus accounting_manager and resident_services_coordinator.
+// The database ALSO lets a login through whose ADDITIONAL roles hold one of the three write seats (can_run_payout() counts
+// additional_roles) and refuses an inactive login; the screens use the primary role only, so they are never wider than the database.
+// facilityLeaseGate.test.js fails if these lists drift from the migration.
+export const FACILITY_LEASE_WRITE_ROLES = new Set(["app_manager", "executive_director", "office_manager"]);
+export const FACILITY_LEASE_READ_ROLES = new Set([
+  ...FACILITY_LEASE_WRITE_ROLES, "accounting_manager", "resident_services_coordinator",
+]);
+
+/** Whether this seat may see lease records and the Reserve Planning section (get_reserve_targets loses homes without lease access). Twin of public.can_read_facility_lease(). */
+export function canViewFacilityLease(functionalRole) {
+  return FACILITY_LEASE_READ_ROLES.has(functionalRole);
+}
+
+/** Whether this seat may add or edit a lease. Twin of public.can_write_facility_lease(). */
+export function canWriteFacilityLease(functionalRole) {
+  return FACILITY_LEASE_WRITE_ROLES.has(functionalRole);
+}
+
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
+  if (tabId === "lease") return canViewFacilityLease(functionalRole);
   return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
 }
 
@@ -1907,8 +1932,12 @@ export function canEditTask(task, user, functionalRole) {
   return task.assigned_by === user.id || task.reviewer_id === user.id;
 }
 
-/** Cancel (soft close) carries the exact same standing as edit. */
+/**
+ * Cancel (soft close) carries the exact same standing as edit, EXCEPT a task a walkthrough made: only leadership cancels that one
+ * (owner decision 2026-12-12; the database enforces it, see src/lib/walkthroughTaskCancel.js).
+ */
 export function canCancelTask(task, user, functionalRole) {
+  if (isWalkthroughItemTask(task)) return canCancelWalkthroughTask(functionalRole);
   return canEditTask(task, user, functionalRole);
 }
 

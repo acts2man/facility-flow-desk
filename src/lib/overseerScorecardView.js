@@ -16,6 +16,21 @@ export const NOT_AVAILABLE = "Not available yet.";
 export const NO_WALKTHROUGH_NOTICE =
   "There is no submitted walkthrough for this week yet, so there is nothing to compare your ratings with. You can still fill this in and submit it.";
 
+/** The Monday one week before a Monday ('YYYY-MM-DD' in, 'YYYY-MM-DD' out). Used for the "Last week (late)" choice on the scorecard screen. */
+export function previousMonday(mondayStr) {
+  const [y, m, d] = String(mondayStr).split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  t.setUTCDate(t.getUTCDate() - 7);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`;
+}
+
+/** 'Dec 7' for a 'YYYY-MM-DD' (no time zone shift: the date is read as written). */
+export function shortDate(ymd) {
+  const [y, m, d] = String(ymd).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
 export const statusText = (s) => STATUS_LABELS[s] || "No answer";
 
 const BLOCKER_TEXT = {

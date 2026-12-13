@@ -14,13 +14,13 @@ import { holdingMessage, overseerHomeLinks } from "@/lib/overseerAccess";
 import { PRACTICE_HOME_LABEL, PRACTICE_HOME_PATH } from "@/lib/myHomesNav";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
+import { walkthroughStatusLabel, walkthroughAction, carriedOverLabel, orderHomes, isCarriedOver } from "@/lib/overseerTodayList";
 import WalkthroughEntry from "@/components/overseer/WalkthroughEntry";
 import TodayRhythmSection from "@/components/overseer/TodayRhythmSection";
 import OverseerLinkCard from "./OverseerLinkCard";
 
 export const OVERSEER_TODAY_PHONE_KEY = ["overseer-today-phone"];
 
-const WT_LABEL = { none: "Not started", draft: "In progress", submitted: "Submitted" };
 
 function homeLabel(h) {
   return `${h.home_number ? `#${h.home_number} ` : ""}${h.name || "Home"}`;
@@ -76,21 +76,22 @@ function OpenToday({ access }) {
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
 
-      {homes.map((h) => (
-        <section key={h.facility_id} className="rounded-xl border border-border bg-card p-4 space-y-3" data-testid="overseer-home-card">
+      {orderHomes(homes).map((h) => (
+        <section key={h.facility_id} className={`rounded-xl border bg-card p-4 space-y-3 ${isCarriedOver(h) ? "border-amber-400" : "border-border"}`} data-testid="overseer-home-card" data-carried={isCarriedOver(h) ? "true" : "false"}>
+          {isCarriedOver(h) && <p className="text-xs font-semibold text-amber-800" data-testid="carried-over">{carriedOverLabel(h)}</p>}
           <h2 className="text-base font-semibold text-foreground">{homeLabel(h)}</h2>
           <dl className="grid grid-cols-1 gap-1 text-sm">
-            <div className="flex justify-between"><dt className="text-muted-foreground">This week's walkthrough</dt><dd className="font-medium">{WT_LABEL[h.walkthrough?.status] || WT_LABEL.none}</dd></div>
+            <div className="flex justify-between"><dt className="text-muted-foreground">This week's walkthrough</dt><dd className="font-medium">{walkthroughStatusLabel(h)}</dd></div>
             <div className="flex justify-between"><dt className="text-muted-foreground">Open tasks</dt><dd className="font-medium">{h.open_tasks ?? 0}</dd></div>
             <div className="flex justify-between"><dt className="text-muted-foreground">Overdue</dt><dd className={`font-medium ${(h.overdue_tasks ?? 0) > 0 ? "text-red-600" : ""}`}>{h.overdue_tasks ?? 0}</dd></div>
           </dl>
-          {h.walkthrough?.status !== "submitted" && (
+          {walkthroughAction(h) && (
             <button
               type="button"
               onClick={() => setForm({ facilityId: h.facility_id, home: h })}
               className="w-full min-h-[48px] rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground active:opacity-90"
             >
-              Start this week's walkthrough
+              {walkthroughAction(h)}
             </button>
           )}
           <OverseerLinkCard to={homePath(h.facility_id)} testId="overseer-open-home">Open home</OverseerLinkCard>

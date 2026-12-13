@@ -3,7 +3,7 @@ import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { getWeekOverview } from "@/lib/overseerReportApi";
 import HomeCard from "./HomeCard";
 import WeekPicker from "./WeekPicker";
-import { currentWeekStart, homeCardFor, isExcludedHome, weekOptions } from "./reportLogic";
+import { currentWeekStart, homeCardFor, weekOptions } from "./reportLogic";
 
 export const NO_SCORECARDS_FOR_HOME = "No scorecards for this home.";
 
@@ -47,14 +47,14 @@ function Body({ facilityId }) {
 
 /**
  * The read-only "Scorecards" tab of a care home page for leadership: that one home's three scorecards, week by week. Renders nothing
- * unless access.is_leadership is true (the page also hides the tab unless page_open.report is 'true'). The tester home (home 5) and a
- * missing home both answer "No scorecards for this home." without asking the database for the tester home at all.
- * Props: { facilityId, homeNumber }.
+ * unless access.is_leadership is true (the page also hides the tab unless page_open.report is 'true'). Home 5 is shown like any other home
+ * (owner decision 2026-12-12: it is the testing home); a missing home answers "No scorecards for this home.".
+ * Props: { facilityId }.
  */
-export default function HomeScorecards({ facilityId, homeNumber = null }) {
+export default function HomeScorecards({ facilityId }) {
   const { loading, access } = useOverseerAccess();
   if (loading || !access || access.is_leadership !== true) return null;
-  if (!facilityId || isExcludedHome(homeNumber)) {
+  if (!facilityId) {
     return <p className="rounded-md border p-3 text-sm text-muted-foreground" data-testid="home-scorecards-none">{NO_SCORECARDS_FOR_HOME}</p>;
   }
   return <Body facilityId={facilityId} />;

@@ -1,4 +1,5 @@
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { BLOCK_OUTSIDE_CLOSE } from "@/components/common/DiscardGuard";
 
 // Standard mobile bottom-sheet chrome. Wraps the shadcn `Sheet side="bottom"`
 // with consistent header / scrollable body / footer regions used across
@@ -27,6 +28,8 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 // @param {any}    [props.footer]   rendered in the sticky footer region
 // @param {any}    [props.children] body content (scrolls)
 // @param {string} [props.maxHeight] optional Tailwind max-h override (default max-h-[90vh])
+// @param {boolean} [props.blockOutsideClose] when true, a tap outside the sheet and the Escape key do NOT close it; only the X
+//        (and any Cancel button the caller draws) does. Off by default, so every other sheet behaves as before.
 export default function MobileBottomSheet({
   open,
   onOpenChange,
@@ -36,6 +39,7 @@ export default function MobileBottomSheet({
   footer = null,
   children = null,
   maxHeight = "max-h-[90vh]",
+  blockOutsideClose = false,
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -43,6 +47,7 @@ export default function MobileBottomSheet({
         side="bottom"
         className={`p-0 ${maxHeight} rounded-t-2xl flex flex-col gap-0`}
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        {...(blockOutsideClose ? BLOCK_OUTSIDE_CLOSE : {})}
       >
         <div className="px-5 pt-4 pb-2 border-b border-border">
           {eyebrow ? (

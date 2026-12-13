@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { isOverseerResidentViewer, OVERSEER_DENIED_TEXT } from "@/lib/overseerResident";
 import { limitedResidentAccess } from "@/lib/limitedResidentView";
+import SignedImage from "@/components/ui/SignedImage";
 
 /**
  * Resident Face Sheet — one-page printable PHI summary used for internal
@@ -359,7 +360,7 @@ export default function ResidentFaceSheet() {
         <Section number="1" title="Resident">
           <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
             {resident.profile_image_url && (
-              <img src={resident.profile_image_url} alt="" className="fs-photo" />
+              <SignedImage src={resident.profile_image_url} alt="" className="fs-photo" />
             )}
             <div className="fs-grid" style={{ flex: 1 }}>
               <Field label="Full Name" value={fullName} className="fs-span-2" />

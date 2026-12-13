@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  mondayOf, bandFor, disagreementHint, gapChip, basisLabel, computedLine, initialAnswers, answersToArray, mergeWarnings,
+  mondayOf, previousMonday, shortDate, bandFor, disagreementHint, gapChip, basisLabel, computedLine, initialAnswers, answersToArray, mergeWarnings,
   blockersByItem, scoreLines, blockerMessage,
 } from "@/lib/overseerScorecardView";
 import { STUB_RULES, stubItems } from "@/lib/__fixtures__/scorecardStub";
@@ -60,6 +60,12 @@ describe("view helpers read the rules object", () => {
     expect(mondayOf("2026-12-06")).toBe("2026-11-30");
     expect(mondayOf("2026-12-07")).toBe("2026-12-07");
     expect(mondayOf("2027-01-01")).toBe("2026-12-28");
+  });
+  it("previousMonday steps back exactly one week, across a month and a year", () => {
+    expect(previousMonday("2026-12-14")).toBe("2026-12-07");
+    expect(previousMonday("2026-12-07")).toBe("2026-11-30");
+    expect(previousMonday("2027-01-04")).toBe("2026-12-28");
+    expect(shortDate("2026-12-07")).toBe("Dec 7");
     expect(mergeWarnings({ a: [1], b: [2] }, ["a"], [{ item_code: "c", message: "m" }])).toEqual({ b: [2], c: [{ item_code: "c", message: "m" }] });
     expect(blockersByItem([{ item_code: "a", code: "x" }, { item_code: "a", code: "y" }])).toEqual({ a: ["x", "y"] });
     expect(scoreLines({ computed: null, overseer: 7.25, gap: null, counted_items: 3 })[0]).toEqual(["Computed score", "None"]);

@@ -7,6 +7,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import EmptyState from "@/components/EmptyState";
+import StorageLink from "@/components/ui/StorageLink";
+import SignedImage from "@/components/ui/SignedImage";
 
 const today = format(new Date(), "yyyy-MM-dd");
 
@@ -37,16 +39,16 @@ function MaintenanceRow({ task }) {
           {task.attachments.map((url, i) => {
             const fileName = url.split('/').pop().split('?')[0] || "Document";
             return (
-              <a
+              <StorageLink
                 key={i}
-                href={url}
+                value={url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 text-xs text-blue-600 hover:underline"
               >
                 <FileText className="w-3 h-3" />
                 {fileName}
-              </a>
+              </StorageLink>
             );
           })}
         </div>
@@ -156,14 +158,14 @@ export default function MaintenanceTab({ careHome }) {
           <CardContent>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {photos.map(photo => (
-                <a
+                <StorageLink
                   key={photo.id}
-                  href={photo.file_url}
+                  value={photo.file_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="group relative overflow-hidden rounded-lg bg-muted aspect-square"
                 >
-                  <img
+                  <SignedImage
                     src={photo.file_url}
                     alt={photo.file_name}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
@@ -171,7 +173,7 @@ export default function MaintenanceTab({ careHome }) {
                   <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
                     <span className="text-white text-xs font-medium">View</span>
                   </div>
-                </a>
+                </StorageLink>
               ))}
             </div>
           </CardContent>
