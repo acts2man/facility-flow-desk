@@ -24,7 +24,7 @@ declare
   v_from text; v_to text; v_pass int; v_fail int;
 begin
   set local lock_timeout = '3s';
-  set local statement_timeout = '60s';
+  set local statement_timeout = '30s';
   create function pg_temp.chk(p_ok boolean, p_label text) returns text language sql immutable as
     $f$ select case when coalesce(p_ok, false) then 'PASS  ' else 'FAIL  ' end || p_label || E'\n' $f$;
 
