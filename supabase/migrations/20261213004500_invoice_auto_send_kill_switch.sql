@@ -5,7 +5,7 @@
 -- automatic senders if one of them is wrong. This adds a switch that every automatic sender reads first, and a trigger
 -- that flips it by itself when the delivery log shows the same invoice accepted twice by automation within 24 hours.
 --
--- WHAT THIS DOES (additive; no table is dropped, no existing row is changed):
+-- WHAT THIS DOES (additive; nothing is removed, no existing row is changed):
 --   1. app_config key 'invoice_auto_send_paused', seeded 'false' (on conflict do nothing: re-applying never changes it).
 --      The blanket sweep in send-invoices and send-collections-reminders read it FIRST and send nothing while it is
 --      'true' (or unreadable / missing: they fail closed). A person's explicit send is NOT blocked by it.
