@@ -228,6 +228,21 @@ export async function resolveStorageUrl(value, opts = {}) {
 }
 
 /**
+ * Sign a LIST of stored links for a server that fetches them itself (crm-send-messages hands each one to Resend, which downloads it
+ * at send time with no login). While a bucket is public each link comes back unchanged; once it is private each becomes a signed
+ * link valid for `expiresIn` seconds (default 1 hour, far longer than the seconds Resend needs). Order and length are kept; a link
+ * that cannot be signed comes back as stored, so the send fails loudly at Resend instead of silently dropping an attachment.
+ *
+ * @param {Array<string|null|undefined>} values
+ * @param {object} [opts] same options as resolveStorageUrl
+ * @returns {Promise<string[]>}
+ */
+export async function signLinksForServerFetch(values, opts = {}) {
+  const list = Array.isArray(values) ? values : [];
+  return Promise.all(list.map((v) => resolveStorageUrl(v, opts)));
+}
+
+/**
  * Open a stored file in a new tab. For a public bucket this is exactly
  * window.open(url). For a signed bucket a blank tab is opened first (inside the
  * click, so popup blockers allow it) and pointed at the link once it is signed.

@@ -19,6 +19,7 @@ import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emai
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
+import { signLinksForServerFetch } from "@/lib/storageUrls";
 
 export default function ComposeEmailModal({
   open,
@@ -445,7 +446,7 @@ export default function ComposeEmailModal({
         subject: subject.trim(),
         cc: ccList || undefined,
         bcc: bccList || undefined,
-        attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+        attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
       });
       assertCrmSendOk(sendResult);
 
