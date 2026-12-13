@@ -1,4 +1,4 @@
--- Rollback for 20261212195100_private_bucket_resident_photos.sql: make resident-photos public again (old links work again at once).
+-- Rollback for 20261213063600_private_bucket_resident_photos.sql: make resident-photos public again (old links work again at once).
 -- Run by hand by the owner; never placed in supabase/migrations. No file or row was changed by the migration.
 update storage.buckets
    set public = true

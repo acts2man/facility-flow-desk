@@ -22,7 +22,7 @@
 --
 -- ORDER OF DEPLOY. Merge ONLY after PR A (#1475) is live and checked with real logins, and after B1..B3. A browser tab opened before PR A shows photos as blank until reloaded.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261212195100_rollback_private_bucket_resident_photos.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261213063600_rollback_private_bucket_resident_photos.sql
 update storage.buckets
    set public = false
  where id = 'resident-photos'
