@@ -11,6 +11,7 @@ import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import { sendCrmMessageChecked } from "@/lib/crmSendResult";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
+import { toAttachmentRefs } from "@/lib/crmAttachmentRefs";
 
 function formatMsgTime(dateStr) {
   if (!dateStr) return "";
@@ -245,7 +246,7 @@ export default function ThreadView({ thread, onThreadUpdated }) {
         thread_id: thread.id,
         text: replyBody.trim(),
         subject: replySubject.trim() || `Re: ${thread.subject || "(No subject)"}`,
-        attachment_urls: attachments.map(a => a.url),
+        attachments: toAttachmentRefs(attachments),
       });
       await base44.entities.CommunicationThread.update(thread.id, {
         last_message_at: new Date().toISOString(),

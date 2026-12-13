@@ -1,0 +1,92 @@
+Rolled-back live dry run of private_buckets_storage_policies.sql (re-run 2026-12-12 ~20:35 UTC after the overseer task-file rule was rewritten for speed; project ntkmjjfjlipdqxkykrtw).
+The batch was run with the migration text as it is now (file stamped 20261212194700). Run AFTER 20261212190400_staff_files_lock went live: storage.objects had 45 policies, ledger max 20261212190800 (re-read before and after).
+Batch = ./assemble.sh output (comment lines stripped when pasted): fixture setup + probe of TODAY's live policies (lock included) + the migration + probe of the NEW policies + comparison + the real-overseer section.
+Always ends in RAISE EXCEPTION. Result: 320 checks, 0 failed (296 role / fixture checks as before + 24 real-overseer checks: 8 logins x 3).
+Afterwards (separate read): 45 policies, 0 leftover objects, 0 new functions, 0 new indexes, all four buckets public, ledger max unchanged 20261212190800.
+
+OVERSEER TASK-FILE RULE: SPEED (what changed in this run)
+  overseer_can_read_task_file() scanned every task and every comment and URL-decoded each whole attachments column on every call.
+  Measured on live, as each real active overseer login, 3 objects each (2 listed by a task, 1 not), same objects old vs new, same answers:
+    OLD  608 - 653 ms per object (per-login averages 608.2 / 637.7 / 649.4 / 651.9 / 652.6; max 655 ms)
+    NEW  1.3 - 1.4 ms per object when all objects are timed (see below); 8 - 10 ms in the first cold, un-indexed SQL-function variant
+  (On that sample every answer was false for every login, so old = new there trivially; the real equality check is the all-objects oracle comparison below. The OLD rule was not run over all objects: 8 logins x 313 objects x 0.65 s would take ~28 minutes; a first attempt at that was cancelled after 60 s, it only ever ran inside a rolled-back batch.)
+  New shape: plpgsql (plan cached per session); only rows with a non-empty attachments array are looked at (26 of 1,463 tasks, 30 of 637 comments), through two partial
+  indexes; each stored link is reduced to the object name it points at (URL-decoded only if it holds a '%') and compared for EQUALITY with the requested name; the party
+  test runs on the few matching rows; her homes are read ONCE per call (array(select overseer__my_homes()), evaluated lazily, only when no party arm answered).
+  Variants measured in a rolled-back batch for one overseer, 272 objects: SQL function no index 3.2 ms; SQL function + indexes 3.2 ms; plpgsql no index 3.2 ms; plpgsql + indexes 1.4 ms (chosen).
+
+REAL OVERSEER LOGINS (every login holding a home_overseer row: 5 active incl. the test login, 3 inactive; read-only; 313 objects = the 272 real objects + 41 probe
+objects the earlier part of this same batch inserted, all rolled back). For every login and every object the answer is compared with an independent oracle (the first
+version's rule evaluated set-based) and timed twice: the rule itself, and a read through storage.objects (all policies: the new permissive one + the restrictive overseer lock).
+  login      active homes  readable by the rule   readable through storage.objects   rule avg / max          storage.objects avg / max
+  9951dc70   t      1       1                     1                                  1.36 / 3.3 ms           2.07 / 4.5 ms
+  afda7cd9   t      3       1                     1                                  1.32 / 3.1 ms           2.05 / 4.5 ms
+  bfbe687a   t      4       4                     4                                  1.38 / 3.5 ms           2.10 / 5.1 ms
+  ee98cddc   t      4       6                     6                                  1.37 / 3.4 ms           2.10 / 4.8 ms
+  fb7c36ca   t      3       4                     4                                  1.40 / 3.5 ms           2.08 / 4.6 ms
+  5f504def   f      3       4                     0 (inactive login)                 1.44 / 4.9 ms           2.24 / 7.0 ms
+  e194c649   f      3       1                     0 (inactive login)                 1.40 / 3.4 ms           2.06 / 4.9 ms
+  f199d425   f      3       10                    0 (inactive login)                 1.43 / 3.5 ms           2.06 / 4.7 ms
+  All 8: the rule's answer equals the oracle for every object; the storage.objects answer equals oracle AND active. An inactive login reads nothing through the Storage API.
+  Real-data note: the 5 active overseers can read 1 / 1 / 4 / 4 / 6 task files; this is their task / home reach on 2026-12-12, not a fixture.
+
+HOW THE STAFF-FILES LOCK COMBINES WITH THIS MIGRATION
+  care_home_files_staff_folder_lock is RESTRICTIVE, FOR ALL, authenticated: a staff folder of care-home-files is reachable only when the lock AND a permissive policy say yes.
+  Before this re-run, PR A's own staff-document rule (the four people_admin seats) was narrower than the lock's list, so the AND would have taken staff documents away from
+  home_director, accounting_manager, resident_services_coordinator, it_department, platform admins and Workforce-tab logins - seats the owner decision of 2026-12-12 keeps.
+  Fixed: staff documents now use public.can_use_staff_files() (the lock's own function) for read / add / replace / delete; the migration keeps no staff role list of its own.
+  Result: for staff documents NO role changes versus today (no chfStaffR / chfU / chfStaffW / chfStaffD line below), so the lock alone decides.
+  Also checked: the lock's three functions and both its policies are byte-identical before and after the migration (md5 equal); the lock policy is still restrictive.
+
+Columns (1 = allowed, run as Postgres role `authenticated` with the fixture login's id in the JWT):
+photoA   read a resident photo of a resident IN the fixture's one linked home      photoB  same for a resident in ANOTHER home      photoW  add a photo
+disR/disW discharge-paperwork read/add     commR/commW communication-attachments read/add
+chfStaffR a staff document in care-home-files   chfPlainR an object no task lists   chfTaskPartyR object on a task she is assigned
+chfTaskHomeR object on a task whose home is her linked home   chfTaskOtherR object on a task that is neither   chfCommentPartyR object on a comment of a task she is assigned
+chfW add a NON-staff object to care-home-files   chfU replace a staff document   chfStaffW add into a staff folder   chfStaffD delete a staff document (sub-transaction, undone)
+chfPlainU replace a NON-staff object
+
+AFTER (WANT-checked; all matched):
+executive_director / app_manager / office_manager / compliance_manager   all 1
+accounting_manager            photo* 1 dis* 1 comm* 1 | staff docs R/U/W/D 1 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+resident_services_coordinator same as accounting_manager
+placement_agent               photo* 1 dis* 1 comm* 1 | staff docs R/U/W/D 0 (the lock) | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_director                 photo* 0 dis* 0 comm* 0 | staff docs R/U/W/D 1 (the lock) | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_admin / caregiver        photo* 1 dis* 0 comm* 0 | staff docs 0 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+it_department                 photo* 0 dis* 0 commR 1 commW 1 | staff docs R/U/W/D 1 | chfPlainR 1 chfTask* 1 | chfW 0 chfPlainU 0
+home_overseer                 photoA 1 photoB 0 photoW 0 | dis 0 | comm 0 | staff docs 0 | chfPlainR 0 chfTaskPartyR 1 chfTaskHomeR 1 chfTaskOtherR 0 chfCommentPartyR 1 | chfW 0 chfU 0 chfStaffW 0 chfStaffD 0 chfPlainU 0
+inactive login (exec seat)    everything 0
+placement_agent + Workforce tab grant        staff docs R/U/W/D 1 (the lock lets the Workforce grant in); everything else as placement_agent
+placement_agent + Workforce:scheduling grant staff docs 0 (that grant does not open staff files)
+caregiver + platform admin    staff docs R/U/W/D 1; dis* 0 comm* 0 (a platform admin with a functional role gets nothing extra from these gates)
+operations-token seat adds a correction copy to care-home-files: 1
+anon: sees 0 objects, insert refused. authenticated with no login id: sees 0 objects.
+new/changed functions executable by anon/PUBLIC: 0 (storage_can_change_care_home_file and overseer_care_home_file_ref_name included)
+policies on storage.objects: 60 after = 45 live - 1 (comm_attachments_auth_all) + 16 new
+
+CHANGED vs TODAY (storage API; per role; "today" already includes the staff-files lock):
+executive/app/office/compliance: nothing
+accounting_manager, resident_services_coordinator: lose chfW (add a non-staff object), chfPlainU (replace one)
+placement_agent (+ Workforce:scheduling): lose chfW, chfPlainU (staff documents were already closed to it by the lock)
+placement_agent + Workforce: lose chfW, chfPlainU
+home_director: lose photoA, photoB, photoW, disR, disW, commR, commW, chfW, chfPlainU   (staff documents: unchanged)
+home_admin, caregiver: lose disR, disW, commR, commW, chfW, chfPlainU   (staff documents: already closed by the lock)
+caregiver + platform admin: lose disR, disW, commR, commW, chfW, chfPlainU
+it_department: lose photoA, photoB, photoW, disR, disW, chfW, chfPlainU   (staff documents: unchanged)
+home_overseer: lose commR; GAIN chfTaskPartyR, chfTaskHomeR, chfCommentPartyR (the Storage API refused them today; only the public link worked)
+inactive login: loses everything
+NO role loses any staff-document access because of this migration (the lock is the only thing that changed staff documents, and it merged first).
+
+Rows touched (all rolled back): functional_assignment[1 row, role cycled], user_profile[1 row: role / tab_access / is_active, restored], user_facility_access[+1 link],
+task[3 rows: assigned_to x2, facility_id x1], storage.objects[zz_proof test inserts; one delete of a staff document inside a sub-transaction that is always undone].
+Fixture: ONE real active placement-agent login, linked to one home; roles are simulated by changing its role inside the transaction.
+
+NOT TESTED: real (unmodified) logins of each role other than the overseers above (the other roles are simulated on one fixture login); the overseer's coverage (user_coverage) route to a task; Resend fetching a signed URL; the real Storage HTTP API (SQL-level probes
+on storage.objects only; a signed-out request to a public bucket URL was not made from here, so "public links open for anyone" stays inferred from buckets.public = true);
+concurrency; the order in which this and the lock are rolled back (stated in the rollback file, not run).
+
+ADDENDUM 2026-12-13 (cover fix; the measurements above are of the PREVIOUS rule text and were NOT re-run for this change)
+  overseer_can_read_task_file() now checks the task's home with public.overseer__home_ok(r.facility_id) (her own homes AND homes she covers,
+  overseer__work_homes) instead of r.facility_id = any (array(select public.overseer__my_homes())), which ignored cover homes. The refs CTE is
+  AS MATERIALIZED, so the home check runs only on the few rows that name the requested object. Nothing else in the rule changed; stamp unchanged.
+  Not re-measured: the per-object timings and the per-login oracle comparison above, and the live rolled-back run (assemble.sh).

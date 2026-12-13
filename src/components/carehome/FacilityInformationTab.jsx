@@ -10,6 +10,8 @@ import {
 } from "@/lib/facilityDocumentsData";
 import { ExpiryBadge } from "@/components/carehome/operations/FacilityDocuments";
 import { fmtDate, fmtDateTime } from "@/components/carehome/operations/opsUi";
+import StorageLink from "@/components/ui/StorageLink";
+import SignedImage from "@/components/ui/SignedImage";
 
 function DocumentRow({ url, fileName }) {
   return (
@@ -18,9 +20,9 @@ function DocumentRow({ url, fileName }) {
         <FileText className="w-4 h-4 text-orange-500 shrink-0" />
         <p className="text-sm font-medium truncate">{fileName}</p>
       </div>
-      <a href={url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:bg-accent rounded transition-colors shrink-0">
+      <StorageLink value={url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:bg-accent rounded transition-colors shrink-0">
         <Download className="w-4 h-4 text-muted-foreground" />
-      </a>
+      </StorageLink>
     </div>
   );
 }
@@ -171,13 +173,13 @@ export default function FacilityInformationTab({ careHome, facilityId, onOpenDoc
           <CardContent className="px-4 pb-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {images.map(photo => (
-                <a key={photo.id} href={photo.file_url} target="_blank" rel="noopener noreferrer"
+                <StorageLink key={photo.id} value={photo.file_url} target="_blank" rel="noopener noreferrer"
                   className="group relative overflow-hidden rounded-lg bg-muted aspect-square">
-                  <img src={photo.file_url} alt={photo.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                  <SignedImage src={photo.file_url} alt={photo.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                   <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
                     <span className="text-white text-xs font-medium">View</span>
                   </div>
-                </a>
+                </StorageLink>
               ))}
             </div>
           </CardContent>

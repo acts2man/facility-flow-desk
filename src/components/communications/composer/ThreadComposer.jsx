@@ -25,6 +25,7 @@ import SaveAsContactOptions from "../SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
 import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
+import { toAttachmentRefs } from "@/lib/crmAttachmentRefs";
 
 // ── Shared composer chrome helpers ─────────────────────────────────────────
 // These were lifted verbatim from GHLThreadPanel so the pop-out composer
@@ -148,7 +149,7 @@ function ChannelToggle({ channel, onChange }) {
  *   - onSent / onClose callbacks so the pop-out shell can close on send
  *   - getHasContent imperative-handle so the close button can prompt to discard
  *
- * Send pipeline (crmSendMessage, attachment_urls, Supabase upload) is byte-
+ * Send pipeline (crmSendMessage, attachments (storage refs), Supabase upload) is byte-
  * identical to the original.
  */
 const ThreadComposer = React.forwardRef(function ThreadComposer({
@@ -594,7 +595,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         if (!toList) throw new Error("No recipient email");
         const targetThreadId = thread.id;
         const emailPlainText = (() => { const d = document.createElement("div"); d.innerHTML = bodyHtml; return d.textContent || d.innerText || ""; })();
-        const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
+        const attachmentRefs = toAttachmentRefs(attachments);
         // crm-send-messages always returns HTTP 200 even on failure (the error
         // is in the body), so the resolved invoke is NOT proof the email left.
         // Throw on any failure → onError keeps the draft and shows the reason.
@@ -612,7 +613,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
           cc: ccList || undefined,
           bcc: bccList || undefined,
-          attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+          attachments: attachmentRefs.length ? attachmentRefs : undefined,
         });
         assertCrmSendOk(emailResult);
       }

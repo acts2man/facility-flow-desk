@@ -5,7 +5,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import EmptyState from "@/components/EmptyState";
-import { Shield, AlertTriangle, Building2, Info } from "lucide-react";
+import { Shield, AlertTriangle, Building2, Info, Lock } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewFacilityLease } from "@/lib/permissions";
 
 // Reserve Planning — per-home CASH RESERVE TARGET (3 months of costs that
 // continue regardless of occupancy or revenue), rolling up to LLC. Every figure
@@ -17,6 +19,13 @@ import { Shield, AlertTriangle, Building2, Info } from "lucide-react";
 // null monthly_reserve when a home has no data at all; this UI renders
 // "Insufficient data" or "≥ $X (incomplete)" accordingly, and NEVER a bare $0
 // that would read as "this home costs nothing."
+//
+// ROLE: get_reserve_targets is SECURITY INVOKER and reads facility_lease, which is limited to the owner / executive /
+// office seats plus accounting and resident services (migration 20261212191500_facility_lease_role_gate.sql). Measured
+// on live with a rolled-back dry run (2026-12-02): for a role that cannot read leases the function does not just lose
+// the rent figure, it loses the homes - a compliance_manager got 29 homes before the lock (each listed only because its
+// lease row exists) and 1 home after. Any list such a role gets back is partial, so for that role this component shows
+// NOTHING but "Reserve planning is not available for your role." and does not call the RPC at all.
 
 const money = (n) =>
   n == null ? "—" : `$${Number(n).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
@@ -53,9 +62,12 @@ const STATUS_LABEL = {
 // the LLC roll-up is LLC-level by design and always shows every LLC.
 export default function ReservePlanningSection({ facilityId = "all" }) {
   const [trailing, setTrailing] = useState("3");
+  const { functionalRole } = useAuth();
+  const available = canViewFacilityLease(functionalRole);
 
   const { data, isPending, error } = useQuery({
     queryKey: ["reserve-targets", trailing],
+    enabled: available,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_reserve_targets", {
         p_trailing_months: Number(trailing),
@@ -64,6 +76,25 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
       return data;
     },
   });
+
+  if (!available) {
+    return (
+      <Card className="mb-8 border-primary/20" data-testid="reserve-planning-unavailable">
+        <CardHeader>
+          <CardTitle className="text-lg flex items-center gap-2">
+            <Shield className="w-5 h-5 text-primary" />
+            Reserve Planning — 3-Month Cash Reserve Target
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Lock className="w-4 h-4 shrink-0" />
+            <p>Reserve planning is not available for your role.</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   const allFacilities = data?.facilities || [];
   const llcs = data?.llcs || [];

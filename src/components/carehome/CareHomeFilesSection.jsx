@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { FileText, Image, ExternalLink, ChevronDown, ChevronUp, Paperclip } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import StorageLink from "@/components/ui/StorageLink";
 
 function FileIcon({ fileType }) {
   if (fileType?.startsWith("image/")) return <Image className="w-4 h-4 text-blue-500 shrink-0" />;
@@ -69,9 +70,9 @@ export default function CareHomeFilesSection({ careHome, sectionSlug }) {
               </p>
               <div className="space-y-1">
                 {groupFiles.map(f => (
-                  <a
+                  <StorageLink
                     key={f.id}
-                    href={f.file_url}
+                    value={f.file_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center gap-2 p-2 rounded-md hover:bg-white/60 transition-colors group"
@@ -81,7 +82,7 @@ export default function CareHomeFilesSection({ careHome, sectionSlug }) {
                       {f.file_name}
                     </span>
                     <ExternalLink className="w-3 h-3 text-muted-foreground group-hover:text-primary shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-                  </a>
+                  </StorageLink>
                 ))}
               </div>
             </div>

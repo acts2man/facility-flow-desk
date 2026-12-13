@@ -33,6 +33,7 @@ import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
 import ComplianceTab from "@/components/compliance/ComplianceTab";
 import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
+import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import InsuranceTab from "@/components/residents/InsuranceTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
@@ -566,6 +567,7 @@ function FullResidentDetail() {
         </TabsContent>
 
         <TabsContent value="documents">
+          <MissingDocumentsList kind="resident" id={id} />
           <ResidentDocumentsTab residentId={id} />
         </TabsContent>
 

@@ -22,6 +22,7 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
@@ -775,6 +776,7 @@ export default function StaffDetail() {
       <StaffAdminCertCard staffId={staff.id} />
 
       {/* Documents */}
+      <MissingDocumentsList kind="staff" id={staff.id} />
       <StaffDocumentsTab
         staffId={staff.id}
         staffName={staff.full_name || `${staff.first_name || ""} ${staff.last_name || ""}`.trim()}

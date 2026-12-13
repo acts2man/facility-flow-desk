@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
 import { resolveCrmSendAuthMode } from "../_shared/crmSendMode.ts";
 import { decideBypass } from "../_shared/crmSendBypass.ts";
+import { prepareAttachments } from "../_shared/crmSendAttachments.ts";
 import {
   resolveSmsProvider,
   resolveSmsDestination,
@@ -108,7 +109,7 @@ Deno.serve(async (req) => {
 
     console.log("COMPOSE payload:", JSON.stringify({
       type: p.type,
-      attachment_urls: p.attachment_urls,
+      attachment_count: (Array.isArray(p.attachments) ? p.attachments.length : 0) + (Array.isArray(p.attachment_urls) ? p.attachment_urls.length : 0), // counts only: a link carries a token
       sandbox_env: SANDBOX_ENV,
       bypass_sandbox: BYPASS,
       bypass_purpose: bypassDecision.bypass ? bypassDecision.purpose : null,
@@ -201,8 +202,34 @@ Deno.serve(async (req) => {
     const bcc = SANDBOX ? undefined : split(p.bcc);
     const subject = (SANDBOX ? `[SANDBOX→${realTo}] ` : "") + (p.subject ?? "(no subject)");
 
-    // attachments: public Storage URLs; Resend fetches each one
-    const attachmentUrls = Array.isArray(p.attachment_urls) ? p.attachment_urls.filter(Boolean) : [];
+    // Attachments are FILES, not links (see _shared/crmSendAttachments.ts): each is checked against the sender's own read
+    // access, signed here with the service role for 10 minutes, and only that link goes to Resend. Any file that cannot be
+    // checked and signed fails the whole request HERE, before Resend is called. There is no fallback to a caller-supplied link,
+    // and a link in the legacy `attachment_urls` is accepted only if it names one of our own attachment files.
+    const callerJwt = bearerToken(req.headers.get("Authorization"));
+    const prepared = await prepareAttachments(p.attachments, p.attachment_urls, {
+      supabaseUrl: Deno.env.get("SUPABASE_URL")!,
+      via: authDecision.ok ? authDecision.via : null,
+      canRead: async (bucket, path) => {
+        // Storage runs its read rule for whoever asks. Asking with the SENDER's token makes that rule the gate; the link it
+        // returns is thrown away unused.
+        const asUser = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY") ?? "", {
+          global: { headers: { Authorization: `Bearer ${callerJwt}` } },
+          auth: { persistSession: false },
+        });
+        const { data, error } = await asUser.storage.from(bucket).createSignedUrl(path, 60);
+        return !error && !!data?.signedUrl;
+      },
+      sign: async (bucket, path, seconds) => {
+        const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, seconds);
+        return !error && data?.signedUrl ? data.signedUrl : null;
+      },
+    });
+    if (!prepared.ok) {
+      console.warn("CRM_SEND_ATTACHMENTS refused", JSON.stringify({ error: prepared.error, files: prepared.files.length }));
+      return json({ error: prepared.error, message: prepared.message, files: prepared.files });
+    }
+    const attachmentItems = prepared.items;
 
     const body: Record<string, unknown> = {
       from: p.from_display_name ? `${p.from_display_name} <${p.from_email}>` : p.from_email,
@@ -214,14 +241,7 @@ Deno.serve(async (req) => {
     if (p.reply_to_email) body.reply_to = p.reply_to_email;
     if (cc?.length) body.cc = cc;
     if (bcc?.length) body.bcc = bcc;
-    if (attachmentUrls.length) {
-      body.attachments = attachmentUrls.map((u: string) => ({
-        path: u,
-        filename: decodeURIComponent(
-          (String(u).split("/").pop()?.split("?")[0] || "attachment").replace(/^\d+-/, "")
-        ),
-      }));
-    }
+    if (attachmentItems.length) body.attachments = attachmentItems;
 
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -246,7 +266,7 @@ Deno.serve(async (req) => {
         body_text: p.text ?? null,
         body_html: p.body_html ?? null,
         resend_email_id: sent.id ?? null,
-        attachment_count: attachmentUrls.length,
+        attachment_count: attachmentItems.length,
       });
       const { data: t } = await supabase
         .from("communication_thread").select("message_count").eq("id", threadId).single();
@@ -259,7 +279,7 @@ Deno.serve(async (req) => {
       ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS,
       // Why a requested bypass was not granted (null when granted or never requested). The mail was sandboxed, not lost.
       bypass_denied: bypassDecision.bypass || bypassDecision.reason === "not_requested" ? null : bypassDecision.reason,
-      attachments: attachmentUrls.length,
+      attachments: attachmentItems.length,
     });
   } catch (e) {
     return json({ error: "exception", detail: String(e) });
