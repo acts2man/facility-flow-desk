@@ -1,4 +1,4 @@
-// facility_lease_payment (migration 20261212191400): the open policy (any signed-in login, every command) is replaced by four per-command
+// facility_lease_payment (migration 20261212191600): the open policy (any signed-in login, every command) is replaced by four per-command
 // policies gated on can_run_payout(). Pins the migration's safety properties, that the rollback restores exactly the live policy, that the
 // proof files are wired to the committed files, and the "nothing reads this table" fact the migration header relies on.
 // Reads files only; no database. The behaviour itself is proved by scripts/verify-facility-lease-payment-gate-sql.sh.

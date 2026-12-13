@@ -1,4 +1,4 @@
--- Proof for 20261212191400_facility_lease_payment_payout_seats_only.sql and its rollback. Run AFTER 00_fixture.sql.
+-- Proof for 20261212191600_facility_lease_payment_payout_seats_only.sql and its rollback. Run AFTER 00_fixture.sql.
 -- One transaction that ends in ROLLBACK. Every attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a
 -- subtransaction undone by a sentinel: 'OK' = permitted, 'OK n' = a read returned n rows, 'refused <sqlstate>' = the real error,
 -- 'blocked' = ran and matched 0 rows (how row security refuses an UPDATE / DELETE).

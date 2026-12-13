@@ -1,6 +1,6 @@
 -- facility_lease_payment: replace the open policy (any signed-in login, every command) with the three payout seats, who must also be ACTIVE logins.
 -- Proof (throwaway PostgreSQL, nothing touches live): bash scripts/verify-facility-lease-payment-gate-sql.sh
--- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261212191400_rollback_facility_lease_payment_payout_seats_only.sql
+-- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261212191600_rollback_facility_lease_payment_payout_seats_only.sql
 --
 -- BEFORE (read from live 2026-12-01): RLS on, ONE policy `facility_lease_payment_authenticated_all`, FOR ALL TO authenticated,
 -- USING (true) WITH CHECK (true). `authenticated` holds SELECT/INSERT/UPDATE/DELETE (arwd); anon and PUBLIC hold nothing; no TRUNCATE,
@@ -32,9 +32,9 @@
 -- INDEPENDENT REVIEWER: this is money data (installment amounts, autopay, bank memo), so an independent second-agent review of this file and of
 -- its rolled-back proof is requested before merge.
 --
--- Ledger: re-stamped 2026-12-12 to 20261212191400 (the live ledger max was 20261212191000; earlier stamps 20261201054500, 20261201060731 and
--- 20261202064219 fell behind it). Checked against live, main and every open PR's migration versions; this stamp is unique and below the
--- bucket stack (20261212194700). Re-check again right before merge (CLAUDE.md 0A rule 3).
+-- Ledger: re-stamped 2026-12-12 to 20261212191600 (the live ledger max was 20261212191500; earlier stamps 20261201054500, 20261201060731,
+-- 20261202064219 and 20261212191400 fell behind it). Checked against live, main and every open PR's migration versions; this stamp is unique,
+-- below #1495 (20261212192000) and below the bucket stack (20261212194700). Re-check again right before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: every policy is dropped if present and recreated, so a re-run (or a re-apply after the rollback) ends in the same state.
 
 -- The gate: payout seat AND active login. SECURITY DEFINER so it does not depend on what an ordinary login may read of user_profile;
