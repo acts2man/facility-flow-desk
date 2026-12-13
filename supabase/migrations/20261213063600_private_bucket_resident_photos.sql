@@ -1,4 +1,5 @@
 -- Private buckets, PR B4: make resident-photos private.
+-- MERGE ORDER: stamped 20261213063600. Apply AFTER B3 (20261213063500). No role change here: caregiver and care_home_staff keep resident-photos.
 --
 -- WHAT. resident-photos is a public bucket: anyone holding a photo's link sees it with no login. This makes it private. Every screen that shows a resident
 -- photo now asks for a signed link (SignedImage; src/lib/storageUrls.js SIGN_ON_READ_BUCKETS gains this bucket in the SAME pull request; PR A converted the seven
