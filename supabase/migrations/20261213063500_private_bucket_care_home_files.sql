@@ -1,4 +1,5 @@
 -- Private buckets, PR B3: make care-home-files private.
+-- MERGE ORDER: stamped 20261213063500. Apply AFTER B2 (20261213063400). #1500 (the care-home checklist / to-do photo add helper, ON HOLD) should merge BEFORE this flip, and only after the Checklist and To-Do tabs are fixed (they read a table that does not exist); #1500 needs a fresh stamp above the live ledger max when it is merged.
 --
 -- WHAT. care-home-files is a public bucket: anyone holding a file's link opens it with no login. This makes it private. Every screen that opens one of
 -- its files now asks for a signed link (src/lib/storageUrls.js SIGN_ON_READ_BUCKETS gains this bucket in the SAME pull request; PR A converted
