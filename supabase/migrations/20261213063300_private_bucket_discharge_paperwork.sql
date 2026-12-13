@@ -1,4 +1,5 @@
 -- Private buckets, PR B1: make discharge-paperwork private.
+-- MERGE ORDER: stamped 20261213063300 (live ledger max read 2026-12-13: 20261213063000). Apply AFTER #1501 (20261213063200: home_admin read/add/replace on discharge-paperwork) so home_admin keeps the access the owner decided on when this bucket goes private. Re-read the ledger max right before merging (section 0A rule 3).
 --
 -- WHAT. discharge-paperwork is a public bucket: anyone holding a file's link opens it with no login. This makes it private. A file then
 -- opens only through a signed link, which the app asks for on screen (src/lib/storageUrls.js SIGN_ON_READ_BUCKETS gains this bucket in the SAME
