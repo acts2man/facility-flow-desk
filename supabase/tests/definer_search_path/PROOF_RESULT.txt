@@ -1,0 +1,29 @@
+Rolled-back live proof for 20261212195200_definer_search_path_pg_temp.sql
+Run: 2026-12-13, project ntkmjjfjlipdqxkykrtw, Supabase MCP execute_sql, ONE statement = live_batch.sql (built by assemble_live.sh).
+The statement is a DO block that ends in an unconditional RAISE EXCEPTION, so PostgreSQL rolled everything back; the "error" below is the report.
+Nothing persisted (the ledger, proconfig and grants were not changed; DDL is transactional).
+
+LIVE PROOF (rolled back, nothing persisted): 14 pass, 0 fail
+PASS matrix covers 9 distinct primary roles: accounting_manager,app_manager,compliance_manager,executive_director,home_director,home_overseer,office_manager,placement_agent,resident_services_coordinator
+PASS before: 516 SECURITY DEFINER functions in public lack pg_temp last
+PASS after: 0 SECURITY DEFINER functions in public lack pg_temp last (was 516)
+PASS after restore: 516 lack it again (= before)
+PASS restoring from the snapshot returns EVERY public function's proconfig exactly (md5 equal to before)
+PASS migration changed proconfig (md5 differs)
+PASS no body, owner, grant, volatility or return type of any public function changed (md5 before = after = after rollback)
+PASS database ACL (TEMP) unchanged
+PASS get_collections_worklist_groups(today): output md5 identical before / after / after rollback
+PASS ROLE MATRIX: 144 cells (9 roles x 16 gates), identical before and after, no role gains or loses anything
+PASS BEFORE: the temp-table attack changes 86 cells (the hole is real on live)
+PASS AFTER: the attack changes 0 cells
+PASS home_director: can_run_payout() honest=false, attack before=true, attack after=false
+PASS home_director: facility_lease_payment rows honest=0, attack before=33, attack after=0
+
+What it does NOT show (stated, not hidden):
+ - The committed rollback FILE was not run on live (25 KB, generated). The live batch restores from a snapshot instead; the file is proven on the throwaway
+   cluster (scripts/verify-definer-search-path-sql.sh) and checked against the live inventory by make_rollback.py --check.
+ - The first attempt of this batch failed on its OWN restore step (a snapshot value of "" for plaid_item_delete_token must be written as ''), before any verdict; fixed in the
+   batch (the committed rollback file already used %L for that group and was never affected). That attempt was also rolled back.
+ - Only reads and the migration's own ALTERs ran. No write function was executed. get_collections_worklist_groups is the one of the 17 whose output was compared.
+ - Roles not covered by a live login: caregiver, home_admin, it_department, ... (no active login holds them with a functional_assignment on live; the local proof covers them with fixture logins).
+ - Concurrency, PostgREST (HTTP) paths and the platform's own services were not exercised.
