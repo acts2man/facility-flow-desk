@@ -231,17 +231,22 @@ describe("private buckets policy migration: overseer + home director rules", () 
     expect(sql).toMatch(/when p_bucket = 'care-home-files' then public\.overseer_can_read_task_file\(p_name\)/);
     expect(sql).toMatch(/not public\.storage_is_staff_document\(p_name\)/);
     expect(sql).toMatch(/t\.assigned_to, t\.assigned_by, t\.reviewer_id, t\.requested_approver_id, t\.escalated_to/);
-    // her homes are read once per call, not once per task
-    expect(sql).toMatch(/r\.facility_id = any \(array\(select public\.overseer__my_homes\(\)\)\)/);
+    // her homes go through overseer__home_ok, so a home she COVERS (overseer_cover) counts like her own
+    expect(sql).toMatch(/or public\.overseer__home_ok\(r\.facility_id\)/);
+    // the old home read ignored cover homes and must not come back
+    expect(sql).not.toMatch(/array\(select public\.overseer__my_homes\(\)\)/);
   });
-  it("overseer task-file rule is the fast shape: non-empty attachments only, name equality, no whole-column decode, no per-task home call", () => {
+  it("overseer task-file rule is the fast shape: non-empty attachments only, name equality, no whole-column decode, matching rows materialized once before the home check", () => {
     const body = sql.split("create or replace function public.overseer_can_read_task_file(p_name text)")[1].split("revoke all on function public.overseer_can_read_task_file")[0];
     expect(body).toMatch(/language plpgsql stable security definer/);
     expect(body).toMatch(/t\.attachments <> '\[\]'::jsonb/);
     expect(body).toMatch(/c\.attachments <> '\[\]'::jsonb/);
     expect(body).toMatch(/public\.overseer_care_home_file_ref_name\(a ->> 'url'\) = p_name/);
     expect(body).not.toMatch(/overseer_url_decode\(/);   // the whole-column decode was the ~640 ms per object
-    expect(body).not.toMatch(/overseer__home_ok/);        // one home call per task was the second cost
+    // the home check runs only on the few matching rows, because the CTE is materialized (not folded into the outer query)
+    expect(body).toMatch(/with refs as materialized \(/);
+    expect(body).toMatch(/public\.overseer__home_ok\(r\.facility_id\)/);
+    expect(body).not.toMatch(/overseer__my_homes/);
     expect(body).not.toMatch(/strpos\(/);
     // the two partial indexes it relies on, and a name helper that skips the per-character decode when the link has no '%'
     expect(sql).toMatch(/create index if not exists task_attachments_nonempty_idx on public\.task \(id\) where attachments <> '\[\]'::jsonb;/);

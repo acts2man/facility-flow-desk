@@ -84,3 +84,9 @@ Fixture: ONE real active placement-agent login, linked to one home; roles are si
 NOT TESTED: real (unmodified) logins of each role other than the overseers above (the other roles are simulated on one fixture login); the overseer's coverage (user_coverage) route to a task; Resend fetching a signed URL; the real Storage HTTP API (SQL-level probes
 on storage.objects only; a signed-out request to a public bucket URL was not made from here, so "public links open for anyone" stays inferred from buckets.public = true);
 concurrency; the order in which this and the lock are rolled back (stated in the rollback file, not run).
+
+ADDENDUM 2026-12-13 (cover fix; the measurements above are of the PREVIOUS rule text and were NOT re-run for this change)
+  overseer_can_read_task_file() now checks the task's home with public.overseer__home_ok(r.facility_id) (her own homes AND homes she covers,
+  overseer__work_homes) instead of r.facility_id = any (array(select public.overseer__my_homes())), which ignored cover homes. The refs CTE is
+  AS MATERIALIZED, so the home check runs only on the few rows that name the requested object. Nothing else in the rule changed; stamp unchanged.
+  Not re-measured: the per-object timings and the per-login oracle comparison above, and the live rolled-back run (assemble.sh).
