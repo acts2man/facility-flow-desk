@@ -305,7 +305,7 @@ begin
   if auth.uid() is null or coalesce(p_name, '') = '' then return false; end if;
   if public.storage_is_staff_document(p_name) then return false; end if;   -- staff documents stay refused for her
   return exists (
-    with refs as (
+    with refs as materialized (
       select t.assigned_to, t.assigned_by, t.reviewer_id, t.requested_approver_id, t.escalated_to, t.facility_id
         from public.task t
        where t.attachments is not null and t.attachments <> '[]'::jsonb
@@ -323,7 +323,7 @@ begin
                   else false end)
     select 1 from refs r
      where auth.uid() in (r.assigned_to, r.assigned_by, r.reviewer_id, r.requested_approver_id, r.escalated_to)
-        or r.facility_id = any (array(select public.overseer__my_homes())));
+        or public.overseer__home_ok(r.facility_id));   -- her own homes AND homes she covers (overseer__work_homes)
 end
 $$;
 revoke all on function public.overseer_can_read_task_file(text) from public, anon;
