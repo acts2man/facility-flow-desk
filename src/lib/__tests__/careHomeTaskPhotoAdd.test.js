@@ -12,10 +12,32 @@ describe("care-home-files checklist / to-do photo: the one add helper", () => {
     for (const f of ["src/components/carehome/ChecklistTab.jsx", "src/components/carehome/ToDoTab.jsx"]) {
       expect(read(f)).toContain("`care-home/${taskId}/${Date.now()}-0.${ext}`");
     }
-    const re = /^care-home\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[^/]+$/i;
-    expect(mig).toContain("^care-home/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[^/]+$");
-    expect(re.test("care-home/3f2b8c1e-1111-4222-8333-444455556666/1765600000000-0.jpg")).toBe(true);
-    expect(re.test("care-home/x/y/z.jpg")).toBe(false);
+    // lower-case folder, a uuid of either case, <number>-0.<image type>, nothing else
+    expect(mig).toContain("coalesce(p_name, '') !~ '^care-home/[^/]+/[^/]+$'");
+    expect(mig).toContain("split_part(p_name, '/', 1) <> 'care-home'");
+    expect(mig).toContain("'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'");
+    const m = mig.match(/v_file !~ '([^']+)'/);
+    const fileRe = new RegExp(m[1]);
+    for (const ok of ["1765600000000-0.jpg", "1765600000000-0.jpeg", "1765600000000-0.png", "1765600000000-0.heic", "1765600000000-0.webp"]) expect(fileRe.test(ok)).toBe(true);
+    for (const bad of ["1765600000000-0.pdf", "1765600000000.jpg", "x-0.jpg", "1765600000000-0.jpg.exe", "../1-0.jpg"]) expect(fileRe.test(bad)).toBe(false);
+    // what the screens upload as: accept="image/*" and a Date.now() stamp
+    for (const f of ["src/components/carehome/ChecklistTab.jsx", "src/components/carehome/ToDoTab.jsx"]) expect(read(f)).toContain('accept="image/*"');
+  });
+
+  it("the overseer lock is judged FIRST, before the role list; a task that does not exist is refused for everyone", () => {
+    const helper = mig.slice(mig.indexOf("create or replace function public.care_home_task_photo_can_add"), mig.indexOf("-- care-home-files insert:"));
+    expect(helper.indexOf("overseer_lock_applies()")).toBeGreaterThan(-1);
+    expect(helper.indexOf("overseer_lock_applies()")).toBeLessThan(helper.indexOf("batch_c_seat"));
+    expect(helper).toMatch(/batch_c_seat\([^)]*\)\s*and exists \(select 1 from public\.task t where t\.id = v_task\)/);
+  });
+
+  it("overseer_can_add_object keeps search_path = public, pg_temp (the #1499 hardening is not undone), in the migration AND the rollback", () => {
+    for (const t of [mig, rb]) {
+      const fn = t.slice(t.indexOf("create or replace function public.overseer_can_add_object"));
+      expect(fn).toMatch(/security definer set search_path = public, pg_temp as \$\$/);
+      expect(fn).not.toMatch(/set search_path = public as/);
+    }
+    expect(mig).toMatch(/care_home_task_photo_can_add\(p_name text\)\s*returns boolean language plpgsql stable security definer set search_path to 'public', 'pg_temp'/);
   });
 
   it("the role list is ONE array, home_admin only; caregivers are not in it", () => {
