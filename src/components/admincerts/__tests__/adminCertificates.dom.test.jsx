@@ -24,6 +24,7 @@ const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 // Pacific calendar date n days from today (same helper the app uses), so colours are stable whenever the test runs.
 import { todayLA } from "@/lib/dateLA";
+import { PACKET_LISTS, TEMPLATE_KIND_BY_LIST } from "@/lib/adminCertificates";
 const pad = (n) => String(n).padStart(2, "0");
 const dateIn = (n) => {
   const [y, m, d] = todayLA().split("-").map(Number);
@@ -56,6 +57,8 @@ vi.mock("@/lib/adminCertificatesData", () => {
     listHomes: rd("listHomes", "homes"),
     listSessions: rd("listSessions", "sessions"),
     listPacketItems: rd("listPacketItems", "packet"),
+    // The checklist table, seeded exactly as the migration seeds it (db.data.template is set in beforeEach).
+    listPacketTemplate: rd("listPacketTemplate", "template"),
     listFacilities: rd("listFacilities", "facilities"),
     listStaffOptions: rd("listStaffOptions", "staff"),
     listUpdates: async (id) => { call("listUpdates", id); return structuredClone((db.data.updates || []).filter((u) => u.certificate_id === id)); },
@@ -155,7 +158,11 @@ const typeInto = async (el, value) => {
 const rowsText = () => [...document.body.querySelectorAll('[data-testid="people-row"]')].map((r) => r.textContent);
 const calls = (name) => db.calls.filter((c) => c[0] === name);
 
-beforeEach(() => { db.role = "executive_director"; db.calls = []; db.data = fixture(); db.failHome = null; });
+// The checklist table as the migration seeds it: same keys, labels and order as PACKET_LISTS.
+const seededTemplate = () => Object.entries(PACKET_LISTS).flatMap(([list, def]) => def.items.map((i, n) => ({
+  id: `t-${list}-${i.key}`, kind: TEMPLATE_KIND_BY_LIST[list], item_key: i.key, label: i.label, sort_order: (n + 1) * 10, hidden: false,
+})));
+beforeEach(() => { db.role = "executive_director"; db.calls = []; db.data = { ...fixture(), template: seededTemplate() }; db.failHome = null; });
 afterEach(async () => { await act(async () => { root?.unmount(); }); host?.remove(); document.body.innerHTML = ""; });
 
 describe("access: a seat outside the five is sent back and asks the database for nothing", () => {
@@ -306,8 +313,12 @@ describe("a person's detail", () => {
     await press(byText('[role="tab"]', "Packet checklist"));
     const newList = document.querySelector('[data-testid="packet-new"]');
     const renewal = document.querySelector('[data-testid="packet-renewal"]');
-    expect(newList.textContent).toContain("congratulatory_letter_copy");
-    expect(renewal.textContent).toContain("double_hours_if_expired");
+    expect(newList.textContent).toContain("Copy of congratulatory letter");
+    expect(renewal.textContent).toContain("Double hours (if expired)");
+    // the grey internal key text is not shown anywhere
+    expect(newList.textContent).not.toContain("congratulatory_letter_copy");
+    expect(newList.textContent).not.toContain("fee_check");
+    expect(renewal.textContent).not.toContain("double_hours_if_expired");
     await press(newList.querySelector('[aria-label="New certificate: Fee check"]'));
     expect(renewal.querySelector('[aria-label="Renewal: Fee check"]').getAttribute("aria-checked")).toBe("false");
     await press(byText('[data-testid="packet-new"] button', "Save checklist"));

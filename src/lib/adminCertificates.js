@@ -296,18 +296,63 @@ export const PACKET_LISTS = {
 };
 export const packetStorageKey = (list, key) => `${list}:${key}`;
 
+// The lists the screen shows come from public.admin_cert_packet_template (migration 20261213164000), which was seeded from
+// PACKET_LISTS above. PACKET_LISTS stays here as the seed's source and as the fallback when the template cannot be read.
+// The template's kind new_certificate is the stored-key prefix "new"; renewal is "renewal".
+export const TEMPLATE_KIND_BY_LIST = { new: "new_certificate", renewal: "renewal" };
+
+/**
+ * { new: { title, items: [{ key, label, id, hidden, sortOrder }] }, renewal: {...} } from the template rows.
+ * Hidden items are left out unless includeHidden (the executive editor). Order = sort_order, then label.
+ */
+export function listsFromTemplate(templateRows, { includeHidden = false } = {}) {
+  const out = {};
+  for (const [list, kind] of Object.entries(TEMPLATE_KIND_BY_LIST)) {
+    const items = (templateRows || [])
+      .filter((r) => r.kind === kind && (includeHidden || !r.hidden))
+      .sort((x, y) => (x.sort_order - y.sort_order) || String(x.label).localeCompare(String(y.label)))
+      .map((r) => ({ key: r.item_key, label: r.label, id: r.id, hidden: !!r.hidden, sortOrder: r.sort_order }));
+    out[list] = { title: PACKET_LISTS[list].title, items };
+  }
+  return out;
+}
+
 /** { itemKey: boolean } for one list, from the stored rows of a certificate. */
-export function packetState(rows, list) {
+export function packetState(rows, list, lists = PACKET_LISTS) {
   const done = new Map((rows || []).map((r) => [r.item_key, !!r.done]));
-  return Object.fromEntries(PACKET_LISTS[list].items.map((i) => [i.key, done.get(packetStorageKey(list, i.key)) === true]));
+  return Object.fromEntries(lists[list].items.map((i) => [i.key, done.get(packetStorageKey(list, i.key)) === true]));
 }
 
 /** The rows to write for a list: only items whose ticked state differs from what is stored. */
-export function packetChanges(rows, list, wanted, nowIso) {
-  const before = packetState(rows, list);
-  return PACKET_LISTS[list].items
+export function packetChanges(rows, list, wanted, nowIso, lists = PACKET_LISTS) {
+  const before = packetState(rows, list, lists);
+  return lists[list].items
     .filter((i) => !!wanted[i.key] !== before[i.key])
     .map((i) => ({ item_key: packetStorageKey(list, i.key), done: !!wanted[i.key], done_at: wanted[i.key] ? nowIso : null }));
+}
+
+/** A sentence saying why this checklist label cannot be used, or null. */
+export function validateItemLabel(label) {
+  const t = String(label ?? "").trim();
+  if (!t) return "Type a name for the item.";
+  if (t.length > 120) return `The name is ${t.length} characters. The limit is 120.`;
+  return null;
+}
+
+/**
+ * The sort_order writes needed after moving the item at `index` one place (dir -1 up, +1 down); null at an edge.
+ * The whole list is renumbered 10, 20, 30 ... and only items whose number changes are returned, so equal or gappy
+ * numbers cannot leave a move without effect.
+ */
+export function moveItemUpdates(items, index, dir) {
+  const j = index + dir;
+  if (index < 0 || j < 0 || j >= items.length) return null;
+  const next = [...items];
+  [next[index], next[j]] = [next[j], next[index]];
+  return next
+    .map((it, n) => ({ id: it.id, sort_order: (n + 1) * 10, was: it.sortOrder }))
+    .filter((u) => u.sort_order !== u.was)
+    .map(({ id, sort_order }) => ({ id, sort_order }));
 }
 
 // ── Names ─────────────────────────────────────────────────────────────────────
