@@ -1,4 +1,5 @@
 -- Private buckets, PR B2: make communication-attachments private.
+-- MERGE ORDER: stamped 20261213063400. Apply AFTER #1501 (20261213063200), AFTER B1 (20261213063300), and AFTER the crm-send-messages function with server-side attachment signing (#1476 + #1502) is deployed by hand and the composers of #1502 are live: until then an email attachment depends on a browser-made link, which stops working once this bucket is private.
 --
 -- WHAT. communication-attachments is a public bucket: anyone holding a file's link opens it with no login. This makes it private. The thread
 -- view already opens inbound files through the edge function get-communication-attachment-url (service key, createSignedUrl, requires a login),
