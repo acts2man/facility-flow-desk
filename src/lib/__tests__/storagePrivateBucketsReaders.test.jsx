@@ -195,22 +195,24 @@ describe("no raw read of a stored value of these buckets comes back", () => {
     });
   }
 
-  it("the three composers sign attachment links before handing them to crm-send-messages", () => {
+  it("the three composers send attachment FILES (bucket + path), never links, to crm-send-messages", () => {
     for (const f of [
       "src/components/communications/ComposeEmailModal.jsx",
       "src/components/communications/ThreadView.jsx",
       "src/components/communications/composer/ThreadComposer.jsx",
     ]) {
       const src = read(f);
-      expect(src).toMatch(/signLinksForServerFetch/);
-      expect(src).not.toMatch(/attachment_urls: attachmentUrls\.length \? attachmentUrls : undefined/);
-      expect(src).not.toMatch(/attachment_urls: attachments\.map\(a => a\.url\)/);
+      expect(src).toMatch(/toAttachmentRefs/);
+      expect(src).not.toMatch(/signLinksForServerFetch/);
+      expect(src).not.toMatch(/attachment_urls/);
     }
   });
 
-  it("crm-send-messages still takes plain https links (a signed link has a query string; the filename ignores it)", () => {
+  it("crm-send-messages signs attachments itself and no longer forwards caller links to Resend", () => {
     const src = read("supabase/functions/crm-send-messages/index.ts");
-    expect(src).toMatch(/split\("\?"\)\[0\]/);
+    expect(src).toMatch(/prepareAttachments\(/);
+    expect(src).not.toMatch(/path: u\b/);
+    expect(src).not.toMatch(/attachmentUrls/);
   });
 });
 

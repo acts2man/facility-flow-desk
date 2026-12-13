@@ -19,7 +19,7 @@ import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emai
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
-import { signLinksForServerFetch } from "@/lib/storageUrls";
+import { toAttachmentRefs } from "@/lib/crmAttachmentRefs";
 
 export default function ComposeEmailModal({
   open,
@@ -360,7 +360,7 @@ export default function ComposeEmailModal({
 
       // Only the copy that leaves the client is cleaned; the editor and drafts are untouched.
       const html = sanitizeOutgoingEmailHtml(editorRef.current?.innerHTML || plainText);
-      const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
+      const attachmentRefs = toAttachmentRefs(attachments);
 
       // Derive thread fields from the actual From address — NOT from the
       // active inbox view. A user looking at a department inbox can switch
@@ -446,7 +446,7 @@ export default function ComposeEmailModal({
         subject: subject.trim(),
         cc: ccList || undefined,
         bcc: bccList || undefined,
-        attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
+        attachments: attachmentRefs.length ? attachmentRefs : undefined,
       });
       assertCrmSendOk(sendResult);
 
