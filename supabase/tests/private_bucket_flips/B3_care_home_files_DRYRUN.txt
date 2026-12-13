@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261212195000_private_bucket_care_home_files.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
+Rolled-back live dry run of 20261213063500_private_bucket_care_home_files.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw).
 storage.buckets rows updated = 1 (care-home-files true -> false); bucket flags changed in total = 1; files untouched = 272; care_home_file rows untouched = 167;
 still public afterwards: communication-attachments, discharge-paperwork, resident-photos. Nothing persisted.
 Who may open what after the flip is proved by PR A's rolled-back batch (supabase/tests/private_buckets/PROOF_RESULT.txt, 200 checks): staff documents only exec/app/office/compliance;
