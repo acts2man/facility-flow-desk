@@ -7,11 +7,59 @@
 insert into public.user_profile (id, email, is_active, first_name, last_name) values
   (:u_active, 'active@example.test', true, 'Ann', 'Active'), (:u_inactive, 'gone@example.test', false, 'Gus', 'Gone'),
   (:u_overseer, 'overseer@example.test', true, 'Olive', 'Overseer'), (:u_writer, 'writer@example.test', true, 'Wes', 'Writer');
-insert into public.t_overseers values (:u_overseer);
+-- the overseers: a role row each (the REAL overseer_lock_applies() / overseer__role() read functional_assignment)
+\set u_cover    '''a0000000-0000-0000-0000-000000000006'''
+\set u_cover_old '''a0000000-0000-0000-0000-000000000007'''
+\set u_ov_off   '''a0000000-0000-0000-0000-000000000008'''
+\set u_both     '''a0000000-0000-0000-0000-000000000005'''
+\set h1 '''f0000000-0000-0000-0000-000000000001'''
+\set h2 '''f0000000-0000-0000-0000-000000000002'''
+\set h3 '''f0000000-0000-0000-0000-000000000003'''
+insert into public.user_profile (id, email, is_active, first_name, last_name) values
+  (:u_cover, 'cover@example.test', true, 'Cora', 'Cover'), (:u_cover_old, 'coverold@example.test', true, 'Cass', 'Old'),
+  (:u_ov_off, 'ovoff@example.test', false, 'Ivy', 'Inactive'), (:u_both, 'both@example.test', true, 'Bo', 'Both');
+insert into public.functional_assignment (user_email, assigned_role) values
+  ('overseer@example.test', 'home_overseer'), ('cover@example.test', 'home_overseer'), ('coverold@example.test', 'home_overseer'),
+  ('ovoff@example.test', 'home_overseer'), ('both@example.test', 'home_overseer'),
+  ('active@example.test', 'caregiver'), ('writer@example.test', 'accounting_manager');
+-- homes: h1 = the overseer's own home, h2 = somebody else's, h3 = the covering overseer's own home
+insert into public.facility values (:h1, 'main', 'active'), (:h2, 'main', 'active'), (:h3, 'main', 'active');
+insert into public.user_facility_access (user_id, user_email, facility_id) values
+  (:u_overseer, 'overseer@example.test', :h1), (:u_cover, 'cover@example.test', :h3), (:u_cover_old, 'coverold@example.test', :h3),
+  (:u_ov_off, 'ovoff@example.test', :h1);
+-- u_cover covers u_overseer today; u_cover_old's cover ended yesterday
+insert into public.overseer_cover values
+  (:u_cover, :u_overseer, null, public.overseer__today() - 3, public.overseer__today() + 3),
+  (:u_cover_old, :u_overseer, null, public.overseer__today() - 9, public.overseer__today() - 1);
+-- residents: r1 in h2 (policy d..01), r2 in h1 (policy d..02), r3 active but NOT placed (d..03), r4 discharged in h1 (d..04)
+insert into public.room values ('e0000000-0000-0000-0000-000000000001', :h1), ('e0000000-0000-0000-0000-000000000002', :h2);
+insert into public.bed values ('b0000000-0000-0000-0000-000000000001', 'e0000000-0000-0000-0000-000000000001'),
+  ('b0000000-0000-0000-0000-000000000002', 'e0000000-0000-0000-0000-000000000002'), ('b0000000-0000-0000-0000-000000000003', 'e0000000-0000-0000-0000-000000000001');
 insert into public.t_writers values (:u_writer);
 insert into public.resident values ('c0000000-0000-0000-0000-000000000001', 'not_started', false);
 insert into public.payer_alias (canonical, alias) values ('mastercare_recuperative', 'MC Recup'), ('mastercare_long_term', 'MC LT');
-insert into public.insurance_policy (id, mailing_address) values ('d0000000-0000-0000-0000-000000000001', 'old address');
+insert into public.resident values ('c0000000-0000-0000-0000-000000000002', 'not_started', false), ('c0000000-0000-0000-0000-000000000003', 'not_started', false);
+insert into public.resident values ('c0000000-0000-0000-0000-000000000004', 'not_started', false, 'discharged');
+insert into public.assignment (resident_id, bed_id, status) values
+  ('c0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000002', 'active'),
+  ('c0000000-0000-0000-0000-000000000002', 'b0000000-0000-0000-0000-000000000001', 'active'),
+  ('c0000000-0000-0000-0000-000000000004', 'b0000000-0000-0000-0000-000000000003', 'active');
+insert into public.insurance_policy (id, resident_id, mailing_address) values
+  ('d0000000-0000-0000-0000-000000000001', 'c0000000-0000-0000-0000-000000000001', 'old address'),
+  ('d0000000-0000-0000-0000-000000000002', 'c0000000-0000-0000-0000-000000000002', 'old address 2'),
+  ('d0000000-0000-0000-0000-000000000003', 'c0000000-0000-0000-0000-000000000003', 'old address 3'),
+  ('d0000000-0000-0000-0000-000000000004', 'c0000000-0000-0000-0000-000000000004', 'old address 4');
+
+select 'the overseer helpers are the live bodies (md5 read from live 2026-12-12)' as section;
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer_can_access_resident') = 'a6f818e2fab76be4f8fd77079b0e9d67', 'fixture: overseer_can_access_resident body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__work_homes') = '5866573c229290bcdd610b5b533eb914', 'fixture: overseer__work_homes body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__my_homes') = '1b7127614471948bfdc5589b9a265a5b', 'fixture: overseer__my_homes body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__cover_homes') = '396e220b58933133a607741a118a0037', 'fixture: overseer__cover_homes body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__own_homes_of') = 'd87e8e127833c193c3c6d4280a2863b3', 'fixture: overseer__own_homes_of body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__role') = 'b3eb3f512729d53731d3e286aed516e3', 'fixture: overseer__role body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__is_overseer') = '4e13bdac34539c9497338d3fd705d8e2', 'fixture: overseer__is_overseer body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'overseer__today') = 'd866c1dc544f025908ac18ff80013193', 'fixture: overseer__today body = live');
+select public.t_is((select md5(prosrc) from pg_proc where proname = 'normalize_role') = '0814f50865b7ddc49f75285706001e9c', 'fixture: normalize_role body = live');
 
 select 'live body check (the rollback file reproduces live)' as section;
 select public.t_is(public.t_body_md5('sync_resident_billing_flags') = '0c53f0a8f8a4d063cbb9b26d270babaf', 'before: sync body md5 = live');

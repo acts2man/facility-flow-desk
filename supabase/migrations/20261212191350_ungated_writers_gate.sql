@@ -1,5 +1,54 @@
--- Rollback of 20261212191100_ungated_writers_gate.sql: puts the six functions back to live's bodies and grants as read on 2026-12-12.
--- (list_internal_chat_users goes back to LANGUAGE sql; line endings are LF where live had CRLF.) Not a migration: lives outside supabase/migrations.
+-- Area G (security audit): gate six SECURITY DEFINER writers that any signed-in login could call.
+--
+-- Read-only facts from live on 2026-12-12 (bodies, grants and callers; nothing was written to live):
+--   * all six are SECURITY DEFINER, owner postgres, search_path public, EXECUTE for postgres / authenticated / service_role only
+--     (anon and PUBLIC were already revoked), and NONE contained any caller check, so row security was bypassed for any login.
+--   * what each did for an arbitrary signed-in caller:
+--       sync_resident_billing_flags(uuid)          recompute (insert / delete) the derived billing flags of one resident, or of EVERY
+--                                                  resident when the id is NULL.
+--       ensure_mc_lt_billing_on_wrap(uuid,date,numeric)
+--                                                  END a resident's active MC Recuperative billing profile, INSERT an MC Long-Term
+--                                                  profile at a caller-chosen rate and GENERATE the catch-up invoices. A billing write
+--                                                  that skipped the billing_profile / accounting_invoice write policies.
+--       save_insurance_mailing_address(...)        overwrite an insurance policy's mailing address and resolve its alerts, with a
+--                                                  caller-supplied "saved by" name.
+--       list_internal_chat_users()                 name, e-mail, department and inbox address of every active login.
+--       ensure_pay_periods(integer)                INSERT pay periods (idempotent) and back-fill locked ones.
+--       record_email_delivery_event(...)           write an e-mail delivery event and mark a staff member's address as bounced.
+--
+-- Callers (repo + live, 2026-12-12):
+--   sync_resident_billing_flags           BillingProfileSection.jsx, IncomeTab.jsx (always with a resident id); definer functions
+--                                         sync_billing_flags_from_hold_event, complete_income_step, start_income_pathway. No cron job.
+--   ensure_mc_lt_billing_on_wrap          WrapResidentModal.jsx (Bed Lease; the routes are open to accounting_manager and
+--                                         resident_services_coordinator, plus the full-access seats, all of which pass can_write_billing_data()).
+--   save_insurance_mailing_address        InsuranceTab.jsx.
+--   list_internal_chat_users              base44Client listInternalChatUsers (chat pickers, overseerMaintenanceApi.js).
+--   ensure_pay_periods                    cron job 9 'ensure-pay-periods-weekly' (runs as postgres) and the definer function
+--                                         a human running it in the SQL editor (also postgres). check_pay_period_coverage() only
+--                                         NAMES it in an alert's text ("Fix: run select ensure_pay_periods(12)"); it does not call it.
+--                                         No screen, no edge function.
+--   record_email_delivery_event           only supabase/functions/resend-inbound, with the service key.
+--
+-- What changes:
+--   1. sync_resident_billing_flags, ensure_mc_lt_billing_on_wrap, save_insurance_mailing_address, list_internal_chat_users get a guard
+--      block at the very top of the body. The guard applies ONLY when auth.uid() is set, so pg_cron, service_role and
+--      trigger / definer chains with no login behave exactly as before.
+--        sync_resident_billing_flags   active login, not overseer-locked, and the ALL-residents form (NULL id) only for can_write_billing_data()
+--        ensure_mc_lt_billing_on_wrap  not overseer-locked AND can_write_billing_data() (the same gate as the billing table write policies)
+--        save_insurance_mailing_address  active login; an OVERSEER (the Insurance tab is hers, owner decision 2026-12-13) only for a policy
+--                                      whose resident is in one of her own homes or a home she covers, via overseer_can_access_resident()
+--        list_internal_chat_users      active login (the overseer chat picker keeps working)
+--      A refused call raises 42501 'not authorized' before the body reads or writes anything.
+--   2. ensure_pay_periods and record_email_delivery_event lose EXECUTE for authenticated (service_role and the owner keep it). No body change.
+--   3. list_internal_chat_users was LANGUAGE sql, which cannot raise; it is now plpgsql with the same select inside.
+--      Everything else keeps live's body byte for byte (the proof compares md5 of body-minus-guard with live's).
+--
+-- NOT changed and reported: p_saved_by is still caller-supplied text; resident_hold / income tables keep their open policies. See docs/security/SEC_G_UNGATED_WRITERS.md.
+--
+-- This file names billing objects (billing_profile, accounting_invoice, payer_alias via generate_invoices_for_profile): the AI
+-- release gate will hold it as FILE_PROTECTED, which is correct. A person reviews and merges it.
+-- ORDERING: the version must be later than the live ledger max when merged (it was 20261212191300 on 2026-12-13; earlier stamps ...180300, ...190900, ...191100 fell behind). Re-check first.
+-- Rollback: supabase/rollbacks/20261212191350_rollback_ungated_writers_gate.sql. Proof: bash scripts/verify-ungated-writers-gate-sql.sh
 
 create or replace function public.sync_resident_billing_flags(p_resident_id uuid default null)
 returns integer
@@ -9,6 +58,15 @@ set search_path to 'public'
 as $fn$
 DECLARE v_count integer;
 BEGIN
+  -- >>> G access guard
+  if auth.uid() is not null then
+    if not exists (select 1 from public.user_profile up where up.id = auth.uid() and up.is_active = true)
+       or public.overseer_lock_applies()
+       or (p_resident_id is null and not public.can_write_billing_data()) then
+      raise exception 'not authorized' using errcode = '42501';
+    end if;
+  end if;
+  -- <<< G access guard
   -- May run more than once per transaction (the hold trigger fires per row).
   CREATE TEMP TABLE IF NOT EXISTS _want (resident_id uuid, rule_key text) ON COMMIT DROP;
   DELETE FROM _want WHERE true;   -- was a bare DELETE: the API login (authenticator) loads the safeupdate extension, which refuses it
@@ -117,6 +175,13 @@ declare
   v_catchup_created int := 0; v_catchup_invoices jsonb := '[]'::jsonb;
   v_today date := (now() at time zone 'America/Los_Angeles')::date; v_next date;
 begin
+  -- >>> G access guard
+  if auth.uid() is not null then
+    if public.overseer_lock_applies() or not public.can_write_billing_data() then
+      raise exception 'not authorized' using errcode = '42501';
+    end if;
+  end if;
+  -- <<< G access guard
   if p_resident_id is null then raise exception 'p_resident_id is required'; end if;
   if p_wrap_date is null then raise exception 'p_wrap_date is required'; end if;
   if p_mc_rate is null or p_mc_rate <= 0 then raise exception 'p_mc_rate must be greater than zero'; end if;
@@ -160,6 +225,22 @@ set search_path to 'public'
 as $fn$
 declare v_policy record; v_resolved int := 0; v_addr text; v_src text;
 begin
+  -- >>> G access guard
+  if auth.uid() is not null then
+    if not exists (select 1 from public.user_profile up where up.id = auth.uid() and up.is_active = true) then
+      raise exception 'not authorized' using errcode = '42501';
+    end if;
+    -- An overseer keeps the Insurance tab, but only for a resident in one of her own homes or a home she covers.
+    -- overseer_can_access_resident() is the existing resident-level overseer helper (own homes + covered homes via
+    -- overseer__work_homes(), active resident with an active placement). A policy that does not exist, or whose resident
+    -- is elsewhere, answers the same 42501 so an overseer cannot probe policy ids.
+    if public.overseer_lock_applies()
+       and not exists (select 1 from public.insurance_policy ip
+                        where ip.id = p_policy_id and public.overseer_can_access_resident(ip.resident_id::text)) then
+      raise exception 'not authorized' using errcode = '42501';
+    end if;
+  end if;
+  -- <<< G access guard
   v_addr := nullif(trim(coalesce(p_mailing_address, '')), '');
   if v_addr is null then
     -- No address entered: do NOT touch the policy or the alert.
@@ -207,10 +288,19 @@ $fn$;
 
 create or replace function public.list_internal_chat_users()
 returns jsonb
-language sql
+language plpgsql
 security definer
 set search_path to 'public'
 as $fn$
+begin
+  -- >>> G access guard
+  if auth.uid() is not null then
+    if not exists (select 1 from public.user_profile up where up.id = auth.uid() and up.is_active = true) then
+      raise exception 'not authorized' using errcode = '42501';
+    end if;
+  end if;
+  -- <<< G access guard
+  return (
   select jsonb_build_object('users', coalesce(jsonb_agg(u order by u->>'email'), '[]'::jsonb))
   from (
     select jsonb_build_object(
@@ -224,9 +314,12 @@ as $fn$
     ) as u
     from user_profile
     where coalesce(is_active, true)
-  ) rows;
+  ) rows
+  );
+end;
 $fn$;
 
+-- Signed-in logins keep EXECUTE on the four guarded functions (the guard inside decides); anon / PUBLIC never had it.
 revoke all on function public.sync_resident_billing_flags(uuid) from public, anon;
 revoke all on function public.ensure_mc_lt_billing_on_wrap(uuid, date, numeric) from public, anon;
 revoke all on function public.save_insurance_mailing_address(uuid, text, text, text) from public, anon;
@@ -235,6 +328,13 @@ grant execute on function public.sync_resident_billing_flags(uuid) to authentica
 grant execute on function public.ensure_mc_lt_billing_on_wrap(uuid, date, numeric) to authenticated, service_role;
 grant execute on function public.save_insurance_mailing_address(uuid, text, text, text) to authenticated, service_role;
 grant execute on function public.list_internal_chat_users() to authenticated, service_role;
--- the two closed functions go back to what live had: signed-in logins could call them.
-grant execute on function public.ensure_pay_periods(integer) to authenticated, service_role;
-grant execute on function public.record_email_delivery_event(text, text, text, text, text, text, text, timestamp with time zone, jsonb) to authenticated, service_role;
+
+-- The two with no signed-in caller anywhere lose the grant outright: only service_role (the edge function) and the owner (pg_cron,
+-- definer callers) can run them. Revoking is stronger than a body guard, which would also stop any definer caller added later
+-- (inside a definer function auth.uid() is still the signed-in user). No such caller exists today (checked live 2026-12-12).
+revoke all on function public.ensure_pay_periods(integer) from public, anon;
+revoke all on function public.record_email_delivery_event(text, text, text, text, text, text, text, timestamp with time zone, jsonb) from public, anon;
+revoke all on function public.ensure_pay_periods(integer) from authenticated;
+revoke all on function public.record_email_delivery_event(text, text, text, text, text, text, text, timestamp with time zone, jsonb) from authenticated;
+grant execute on function public.ensure_pay_periods(integer) to service_role;
+grant execute on function public.record_email_delivery_event(text, text, text, text, text, text, text, timestamp with time zone, jsonb) to service_role;

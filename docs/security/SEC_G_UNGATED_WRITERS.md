@@ -1,7 +1,7 @@
 # Area G: six SECURITY DEFINER writers that any signed-in login could call
 
-Draft, pending owner approval and an independent review. Migration `20261212191100_ungated_writers_gate.sql`, rollback
-`supabase/rollbacks/20261212191100_rollback_ungated_writers_gate.sql`, proof `bash scripts/verify-ungated-writers-gate-sql.sh`
+Draft, pending owner approval and an independent review. Migration `20261212191350_ungated_writers_gate.sql`, rollback
+`supabase/rollbacks/20261212191350_rollback_ungated_writers_gate.sql`, proof `bash scripts/verify-ungated-writers-gate-sql.sh`
 (`runuser -u postgres -- ...`, throwaway PostgreSQL with real `anon` / `authenticated` / `service_role` roles: 74 checks), test
 `src/lib/__tests__/ungatedWritersGate.test.js`. **This is the one area that deploys by merging** (a migration, applied by the Supabase
 integration): read the ordering note and the billing note below before merging. Nothing was applied to live; live was only read.
@@ -25,7 +25,9 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
    - `sync_resident_billing_flags`: active login, not overseer-locked; the ALL-residents form (NULL id) only for `can_write_billing_data()`.
    - `ensure_mc_lt_billing_on_wrap`: not overseer-locked AND `can_write_billing_data()` (the predicate behind the billing table write
      policies, so the function can no longer do what the policies refuse).
-   - `save_insurance_mailing_address`: active login, not overseer-locked.
+   - `save_insurance_mailing_address`: **active login; an overseer keeps it (owner decision 2026-12-13: overseers need the Insurance tab) but only for a
+     policy whose resident is in one of her own homes or a home she covers today.** Overseers have no Billing or Income tab, so the other two
+     overseer refusals (`sync_resident_billing_flags` per resident, `ensure_mc_lt_billing_on_wrap`) stay as written.
    - `list_internal_chat_users`: active login. Overseers keep it (`overseerMaintenanceApi.js` uses it).
 2. **`ensure_pay_periods` and `record_email_delivery_event` lose EXECUTE for `authenticated`** (no body change; `service_role` and the owner keep
    it). Revoking rather than guarding the body: the only real callers are cron job 9 and a person in the SQL editor, both as `postgres`.
@@ -36,12 +38,24 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
 4. Everything else is live's body byte for byte. The proof removes the guard block and compares `md5(prosrc)` with the md5 read from live (CRLF
    normalised; two live bodies use CRLF, mine are LF). That also checks my transcription of the bodies mechanically.
 
+## Which overseer helper `save_insurance_mailing_address` uses, and why
+`overseer_can_access_resident(p_resident text)`, called with the policy's `resident_id`. It is the existing resident-level overseer gate (the
+resident-note functions already use it): it requires `overseer__is_overseer()` (an ACTIVE login whose primary role is `home_overseer`) and an
+active, not soft-deleted resident with an active placement (Assignment -> Bed -> Room) in a home in `overseer__work_homes()` = her own homes
+(`overseer__my_homes()`) UNION the homes of an overseer she is covering today (`overseer__cover_homes()`, active cover window). I did not use
+`overseer__home_ok(facility)` directly because the function receives a policy id, not a facility, and the resident-to-home hop through the
+active Assignment is exactly what `overseer_can_access_resident` already does (the Assignment is the source of truth for placement; I did not
+read `resident.assigned_facility_id`). Consequences, all by design: a policy whose resident is discharged, has no active placement, or does not
+exist is refused for an overseer with the same `42501` as any other refusal (no probing of policy ids); an overseer role holder with no homes
+is refused (fail closed); a billing writer who ALSO holds an overseer role is held to the overseer rule (the lock predicate is fail closed).
+Everyone else who passes today still passes: any active login that is not an overseer, a writer included, saves for any policy as before.
+
 ## Callers inventory (repo + live)
 | Function | Callers |
 |---|---|
 | `sync_resident_billing_flags` | `BillingProfileSection.jsx`, `IncomeTab.jsx` (always with a resident id); definer functions `sync_billing_flags_from_hold_event`, `complete_income_step`, `start_income_pathway`. No cron job, no trigger calls it directly. |
 | `ensure_mc_lt_billing_on_wrap` | `WrapResidentModal.jsx` (Bed Lease). Every role that can open `/bed-lease` is a `BILLING_WRITE_ROLES` seat (the test checks this), so no Bed Lease user loses the wrap. Also named in the definer check `check_wrapped_unbilled_mc_lt`. |
-| `save_insurance_mailing_address` | `InsuranceTab.jsx` |
+| `save_insurance_mailing_address` | `InsuranceTab.jsx` (every role that has the tab, overseers included) |
 | `list_internal_chat_users` | `base44Client.js` `listInternalChatUsers` (chat pickers, `overseerMaintenanceApi.js`) |
 | `ensure_pay_periods` | cron job 9 `ensure-pay-periods-weekly` (active, runs as `postgres`) and a person in the SQL editor. `check_pay_period_coverage()` only names it in alert text. No screen, no edge function. |
 | `record_email_delivery_event` | `supabase/functions/resend-inbound` with the service client only |
@@ -54,9 +68,9 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
   tab shows and is a separate decision.
 
 ## Orders and risks
-- **Ledger ordering:** stamped `20261212191100` (live ledger max read `20261212191000` on 2026-12-12; earlier stamps `...180300`, `...190900` had
-  fallen behind). Order of the re-stamped PRs: this one (`...191100`), then area B (`...191200`), then area C (`...191300`), all below
-  the bucket stack (`...194700`). A pending file older than the newest applied version is refused, so re-check
+- **Ledger ordering:** stamped `20261212191350` (live ledger max read `20261212191300` on 2026-12-13; earlier stamps `...180300`, `...190900`, `...191100`
+  fell behind). Areas B (`...191200`) and C (`...191300`) have already merged, so this PR sorts after both. Unique among main and every open PR,
+  below the bucket stack (`...194700`). A pending file older than the newest applied version is refused, so re-check
   `select max(version) from supabase_migrations.schema_migrations` right before merging and re-stamp again if it moved (section 0A rule 3).
 - **Billing objects:** the file names billing objects, so the AI release gate holds it as `FILE_PROTECTED`. That is correct: a person
   reviews and merges it. It does not touch a table, policy, trigger, cron job or `app_config`.
@@ -67,8 +81,10 @@ PUBLIC were already revoked), and **no caller check in any body**, so row securi
 ## Not fixed / not tested (reported)
 - `check_pay_period_coverage()` and the other nightly detectors are still callable by any signed-in login (an overseer is already
   gated). Gating them is its own decision.
-- The guard stands on the two helper predicates `overseer_lock_applies()` and `can_write_billing_data()`; the proof uses small stand-ins
-  for them (their own bodies belong to other PRs), so it proves the guard logic and wiring, not those helpers' membership lists.
+- The guard stands on `can_write_billing_data()` (a table-backed stand-in in the proof; its own body belongs to another PR, so the proof shows
+  the wiring, not its membership list) and on the overseer helpers, which the proof now runs as the REAL live bodies (md5-pinned to live:
+  `overseer_lock_applies`, `overseer__role`, `overseer__is_overseer`, `overseer__my_homes`, `overseer__own_homes_of`, `overseer__cover_homes`,
+  `overseer__work_homes`, `overseer_can_access_resident`, `overseer__today`, `normalize_role`) over minimal tables.
 - Not run: a rolled-back batch against live (the live ledger must stay untouched), concurrency, the real API layer / PostgREST path.
 - The two bodies not touched (`ensure_pay_periods`, `record_email_delivery_event`) are stubs in the proof; only their grants are proven.
 - **Parameter defaults are part of the signature.** An independent review found the first version of the migration wrote

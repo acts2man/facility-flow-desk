@@ -5,8 +5,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-const MIG = "supabase/migrations/20261212191100_ungated_writers_gate.sql";
-const RB = "supabase/rollbacks/20261212191100_rollback_ungated_writers_gate.sql";
+const MIG = "supabase/migrations/20261212191350_ungated_writers_gate.sql";
+const RB = "supabase/rollbacks/20261212191350_rollback_ungated_writers_gate.sql";
 const mig = readFileSync(MIG, "utf8");
 
 function* walk(dir, skip = ["node_modules", ".git", "__tests__"]) {
@@ -85,6 +85,19 @@ describe("the migration text", () => {
   });
   it("the billing writer is gated by the same predicate the table policies use, and overseers are locked out of it", () => {
     expect(mig).toMatch(/public\.overseer_lock_applies\(\) or not public\.can_write_billing_data\(\)/);
+  });
+  it("save_insurance_mailing_address: an overseer is allowed only for a policy whose resident is in her own or a covered home (existing helper)", () => {
+    const fn = mig.slice(mig.indexOf("function public.save_insurance_mailing_address"), mig.indexOf("function public.list_internal_chat_users"));
+    const guard = fn.slice(fn.indexOf(">>> G access guard"), fn.indexOf("<<< G access guard"));
+    expect(guard).toMatch(/up\.is_active = true/);
+    expect(guard).toMatch(/public\.overseer_lock_applies\(\)\s+and not exists \(select 1 from public\.insurance_policy ip\s+where ip\.id = p_policy_id and public\.overseer_can_access_resident\(ip\.resident_id::text\)\)/);
+    // the overseer lock is no longer part of the first (blanket) refusal
+    expect(guard).not.toMatch(/is_active = true\)\s+or public\.overseer_lock_applies/);
+  });
+  it("the other overseer refusals stay as written (no Billing or Income tab for overseers)", () => {
+    expect(mig).toMatch(/public\.overseer_lock_applies\(\) or not public\.can_write_billing_data\(\)/);
+    const syncFn = mig.slice(mig.indexOf("function public.sync_resident_billing_flags"), mig.indexOf("function public.ensure_mc_lt_billing_on_wrap"));
+    expect(syncFn).toMatch(/overseer_lock_applies\(\)/);
   });
   it("revokes PUBLIC and anon on all six, authenticated on exactly the two with no signed-in caller", () => {
     for (const f of ["sync_resident_billing_flags", "ensure_mc_lt_billing_on_wrap", "save_insurance_mailing_address", "list_internal_chat_users", "ensure_pay_periods", "record_email_delivery_event"]) {

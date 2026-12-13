@@ -5,9 +5,11 @@
 \set u_writer   '''a0000000-0000-0000-0000-000000000004'''
 \set u_unknown  '''a0000000-0000-0000-0000-000000000009'''
 \set u_both     '''a0000000-0000-0000-0000-000000000005'''
+\set u_cover    '''a0000000-0000-0000-0000-000000000006'''
+\set u_cover_old '''a0000000-0000-0000-0000-000000000007'''
+\set u_ov_off   '''a0000000-0000-0000-0000-000000000008'''
 \set r1 '''c0000000-0000-0000-0000-000000000001'''
-insert into public.user_profile (id, email, is_active, first_name, last_name) values (:u_both, 'both@example.test', true, 'Bo', 'Both');
-insert into public.t_overseers values (:u_both); insert into public.t_writers values (:u_both);
+insert into public.t_writers values (:u_both);   -- u_both (user_profile + home_overseer role row are made in 02_before): writer AND overseer
 
 select 'bodies: live byte for byte once the guard block is removed' as section;
 select public.t_is(public.t_body_md5('sync_resident_billing_flags') = '0c53f0a8f8a4d063cbb9b26d270babaf', 'after: sync body minus guard = live');
@@ -57,7 +59,7 @@ select public.t_expect($$select public.sync_resident_billing_flags('c0000000-000
 select public.t_expect($$select public.list_internal_chat_users()$$, '42501', 'deactivated: chat list refused');
 select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'x', 'home', 'forged')$$, '42501', 'deactivated: save address refused');
 reset role;
-select public.t_is((select count(*) from public.billing_profile) = 0 and (select mailing_address from public.insurance_policy) = 'old address', 'refused calls changed nothing');
+select public.t_is((select count(*) from public.billing_profile) = 0 and (select mailing_address from public.insurance_policy where id = 'd0000000-0000-0000-0000-000000000001') = 'old address', 'refused calls changed nothing');
 
 select 'an ordinary active login' as section;
 select set_config('request.jwt.claim.sub', :u_active, false);
@@ -69,21 +71,54 @@ select public.t_expect($$select public.save_insurance_mailing_address('d0000000-
 select public.t_expect($$select public.ensure_mc_lt_billing_on_wrap('c0000000-0000-0000-0000-000000000001', current_date, 1234.5)$$, '42501', 'active non-writer: ensure_mc_lt refused');
 select public.t_expect($$select public.sync_resident_billing_flags()$$, '42501', 'active non-writer: sync with NO argument (the declared default) is the all-residents form and is refused');
 reset role;
-select public.t_is((select mailing_address from public.insurance_policy) = 'new address', 'active: the address really changed');
+select public.t_is((select mailing_address from public.insurance_policy where id = 'd0000000-0000-0000-0000-000000000001') = 'new address', 'active: the address really changed');
 select public.t_is((select count(*) from public.billing_profile) = 0, 'active non-writer: no billing profile was created');
-select public.t_is((select jsonb_array_length(public.list_internal_chat_users()->'users')) = 4 and not (public.list_internal_chat_users()::text like '%gone@example.test%'), 'chat list lists the four active logins and not the deactivated one');
+select public.t_is((select jsonb_array_length(public.list_internal_chat_users()->'users')) = 6 and not (public.list_internal_chat_users()::text like '%gone@example.test%'), 'chat list lists the six active logins and not the deactivated one');
 
-select 'an overseer (active, but locked out of residents and billing)' as section;
+select 'an overseer (active): locked out of billing, but keeps the Insurance tab for her own / covered homes' as section;
 select set_config('request.jwt.claim.sub', :u_overseer, false);
 set role authenticated;
 select public.t_expect($$select public.sync_resident_billing_flags('c0000000-0000-0000-0000-000000000001')$$, '42501', 'overseer: sync refused');
-select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'x', 'home', 'o')$$, '42501', 'overseer: save address refused');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'x', 'home', 'o')$$, '42501', 'overseer: save address for a resident in ANOTHER home refused');
 select public.t_expect($$select public.ensure_mc_lt_billing_on_wrap('c0000000-0000-0000-0000-000000000001', current_date, 99)$$, '42501', 'overseer: ensure_mc_lt refused');
 select public.t_expect($$select public.list_internal_chat_users()$$, 'ok', 'overseer: chat list still works (overseerMaintenanceApi)');
 select set_config('request.jwt.claim.sub', :u_both, false);
 select public.t_expect($$select public.ensure_mc_lt_billing_on_wrap('c0000000-0000-0000-0000-000000000001', current_date, 99)$$, '42501', 'a login that is BOTH writer and overseer-locked: ensure_mc_lt refused (fail closed)');
 reset role;
-select public.t_is((select mailing_address from public.insurance_policy) = 'new address' and (select count(*) from public.billing_profile) = 0, 'refused overseer calls changed nothing');
+select public.t_is((select mailing_address from public.insurance_policy where id = 'd0000000-0000-0000-0000-000000000001') = 'new address' and (select count(*) from public.billing_profile) = 0, 'refused overseer calls changed nothing');
+
+select 'overseers and the Insurance tab (owner decision 2026-12-13): own home or covered home only' as section;
+select set_config('request.jwt.claim.sub', :u_overseer, false);
+set role authenticated;
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'own home addr', 'home', 'Olive')$$, 'ok', 'overseer: save for a resident in HER OWN home allowed');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'x', 'home', 'o')$$, '42501', 'overseer: another home refused');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000003', 'x', 'home', 'o')$$, '42501', 'overseer: a resident with no active placement refused');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000004', 'x', 'home', 'o')$$, '42501', 'overseer: a discharged resident refused');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-0000000000ff', 'x', 'home', 'o')$$, '42501', 'overseer: a policy id that does not exist answers the same refusal (no probing)');
+select set_config('request.jwt.claim.sub', :u_cover, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'covered home addr', 'home', 'Cora')$$, 'ok', 'covering overseer: a home she COVERS today allowed');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'x', 'home', 'c')$$, '42501', 'covering overseer: another home refused');
+select set_config('request.jwt.claim.sub', :u_cover_old, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'x', 'home', 'c')$$, '42501', 'overseer whose cover ENDED yesterday: refused');
+select set_config('request.jwt.claim.sub', :u_ov_off, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'x', 'home', 'i')$$, '42501', 'INACTIVE overseer with a home: refused');
+select set_config('request.jwt.claim.sub', :u_both, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'x', 'home', 'b')$$, '42501', 'a billing writer who also holds an overseer role, with no home: refused (fail closed)');
+select set_config('request.jwt.claim.sub', :u_unknown, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000002', 'x', 'home', 'u')$$, '42501', 'a login with no user_profile: refused');
+reset role;
+select public.t_is((select mailing_address from public.insurance_policy where id = 'd0000000-0000-0000-0000-000000000002') = 'covered home addr'
+  and (select mailing_address from public.insurance_policy where id in ('d0000000-0000-0000-0000-000000000003','d0000000-0000-0000-0000-000000000004') limit 1) like 'old address%',
+  'only the two allowed saves changed anything (the last allowed value stands, the refused policies are untouched)');
+select public.t_is((select count(*) from public.insurance_policy where mailing_address = 'x') = 0, 'no refused call wrote its value');
+select set_config('request.jwt.claim.sub', :u_active, false);
+set role authenticated;
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000001', 'a', 'home', 'Ann')$$, 'ok', 'a non-overseer active login: still allowed for a resident in any home (unchanged)');
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000004', 'a', 'home', 'Ann')$$, 'ok', 'a non-overseer active login: still allowed for any policy (unchanged)');
+select set_config('request.jwt.claim.sub', :u_writer, false);
+select public.t_expect($$select public.save_insurance_mailing_address('d0000000-0000-0000-0000-000000000003', 'w', 'home', 'Wes')$$, 'ok', 'a billing writer: still allowed (unchanged)');
+reset role;
+select set_config('request.jwt.claim.sub', :u_overseer, false);
 
 select 'a billing writer' as section;
 select set_config('request.jwt.claim.sub', :u_writer, false);
