@@ -1,5 +1,5 @@
 Rolled-back live proof, 2026-12-13 (batch = `bash supabase/tests/private_bucket_role_rules/assemble.sh`; ends in RAISE EXCEPTION, nothing persisted).
-Project ntkmjjfjlipdqxkykrtw; live ledger max 20261212194700 when run. Real INSERT / UPDATE / SELECT on storage.objects as `authenticated` (fixture login with its
+Project ntkmjjfjlipdqxkykrtw; live ledger max 20261212194700 when run. NOTE 2026-12-13: the migration was RE-STAMPED to 20261213063200 (ledger max is now 20261213063000); the policy text is unchanged (comments only). The proof below was run BEFORE the re-stamp; a re-run against the new ledger was attempted and timed out waiting for a server prompt, so it is PENDING, not done. Real INSERT / UPDATE / SELECT on storage.objects as `authenticated` (fixture login with its
 functional role switched per seat, and the 8 real home_overseer logins with their own claims) and as `anon`. rd = can see a sample object, add = INSERT accepted,
 rep = UPDATE touched the row. Samples: one object per bucket; care-home-files has a non-staff sample (chf_non) and a staff sample (chf_staff).
 

@@ -1,4 +1,4 @@
--- Rollback for 20261212194760_private_bucket_role_rules_home_admin_overseer.sql. Run by hand; never in supabase/migrations.
+-- Rollback for 20261213063200_private_bucket_role_rules_home_admin_overseer.sql. Run by hand; never in supabase/migrations.
 -- Puts the communications and discharge select / insert / update policies back on PR A's gates, then drops the three new gates.
 drop policy if exists private_buckets_comm_attachments_select on storage.objects;
 drop policy if exists private_buckets_comm_attachments_insert on storage.objects;

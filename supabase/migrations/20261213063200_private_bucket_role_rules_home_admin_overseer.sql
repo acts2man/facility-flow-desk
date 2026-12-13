@@ -9,7 +9,7 @@
 --                                              They KEEP resident-photos (already in PR A's lists; re-proved below).
 --   home_admin reading care-home-files         every NON-staff object is already readable by any active login (PR A, unchanged), so she reads
 --                                              them all; staff documents stay with can_use_staff_files() (she is not on that list). Re-proved below.
---   Adding a checklist / to-do photo under care-home/<id>/ is the separate helper in 20261212194750 (PR #1500). Not repeated here.
+--   Adding a checklist / to-do photo under care-home/<id>/ is the separate helper in 20261212194750 (PR #1500, ON HOLD by the owner until the Checklist / To-Do tabs are fixed). Not repeated here.
 --
 -- HOW: three small SECURITY DEFINER gates, each one `existing gate OR batch_c_seat(array[...])`, so a role is one word in one place.
 --   storage_can_read_communications()   = storage_can_use_communications() OR home_admin OR home_overseer
@@ -19,7 +19,10 @@
 -- storage_can_use_communications() / can_open_resident_records()). storage_can_use_communications() and can_open_resident_records() are
 -- NOT edited: the second is shared with resident-document screens and must not gain home_admin.
 -- No bucket is made private here; no table, grant or other policy changes. WHO READS / WRITES: see above; the proof lists every seat.
--- ROLLBACK: supabase/rollbacks/20261212194760_rollback_private_bucket_role_rules_home_admin_overseer.sql
+-- MERGE ORDER: stamped 20261213063200, above the live ledger max read 2026-12-13 (20261213063000) and above #1499's 20261213063100, so it must be
+--   applied after #1499 (which appends pg_temp to every definer function by rule; the three gates here already end in pg_temp) and BEFORE the four
+--   flips, #1480 / #1481 / #1485 / #1490 (20261213063300 - 20261213063600). Re-read the ledger max right before merging (section 0A rule 3).
+-- ROLLBACK: supabase/rollbacks/20261213063200_rollback_private_bucket_role_rules_home_admin_overseer.sql
 -- PROOF: supabase/tests/private_bucket_role_rules/ (rolled-back batch).
 
 do $$

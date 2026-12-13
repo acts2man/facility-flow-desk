@@ -4,8 +4,8 @@ import path from "node:path";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const mig = read("supabase/migrations/20261212194760_private_bucket_role_rules_home_admin_overseer.sql");
-const rb = read("supabase/rollbacks/20261212194760_rollback_private_bucket_role_rules_home_admin_overseer.sql");
+const mig = read("supabase/migrations/20261213063200_private_bucket_role_rules_home_admin_overseer.sql");
+const rb = read("supabase/rollbacks/20261213063200_rollback_private_bucket_role_rules_home_admin_overseer.sql");
 const gate = (name) => mig.match(new RegExp(`function public\\.${name}\\(\\)[\\s\\S]*?\\$\\$;`))[0];
 
 describe("private buckets: home_admin and overseer rules (owner decisions 2026-12-13)", () => {
@@ -35,8 +35,8 @@ describe("private buckets: home_admin and overseer rules (owner decisions 2026-1
     }
     expect(rb.indexOf("create policy private_buckets_comm_attachments_select")).toBeLessThan(rb.indexOf("drop function"));
   });
-  it("stamp is above the live ledger max (20261212194700), below the first flip (20261212194800), and unique", () => {
-    expect("20261212194760" > "20261212194700" && "20261212194760" < "20261212194800").toBe(true);
-    expect(fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.startsWith("20261212194760"))).toHaveLength(1);
+  it("stamp is above the live ledger max read 2026-12-13 (20261213063000) and #1499's 20261213063100, below the first flip (20261213063300), and unique", () => {
+    expect("20261213063200" > "20261213063100" && "20261213063200" < "20261213063300").toBe(true);
+    expect(fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.startsWith("20261213063200"))).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
--- Rolled-back live proof for 20261212194760_private_bucket_role_rules_home_admin_overseer.sql (see assemble.sh); the final RAISE rolls everything back.
+-- Rolled-back live proof for 20261213063200_private_bucket_role_rules_home_admin_overseer.sql (see assemble.sh); the final RAISE rolls everything back.
 -- Method: one real active login (a placement agent) is the fixture; inside the transaction its functional role is set to each seat in turn and every
 -- probe runs as the Postgres role `authenticated` with that login's claims (real RLS + real storage policies). The real overseer logins are probed
 -- with their own claims. Probes: READ (can the row of a sample object be seen), ADD (INSERT accepted), REPLACE (UPDATE touched the row).
