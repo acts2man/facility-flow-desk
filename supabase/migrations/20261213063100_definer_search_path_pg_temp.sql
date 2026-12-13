@@ -1,5 +1,5 @@
 -- Close the temp-table shadowing hole in functions that decide access (owner request 2026-12-13, found by the independent reviewer of PR #1288).
--- Undo, one step (outside this folder so a merge never applies it): supabase/rollbacks/20261212194720_rollback_definer_search_path_pg_temp.sql
+-- Undo, one step (outside this folder so a merge never applies it): supabase/rollbacks/20261213063100_rollback_definer_search_path_pg_temp.sql
 -- Doc: docs/security/SEC_H_DEFINER_SEARCH_PATH.md.   Proof: bash scripts/verify-definer-search-path-sql.sh  (and the rolled-back live batch in supabase/tests/definer_search_path/).
 --
 -- THE HOLE. PostgreSQL searches the session's temporary schema (pg_temp) FIRST for a table name unless pg_temp is written into search_path
@@ -44,8 +44,8 @@
 -- Safety: all-or-nothing. If any one function cannot be altered, or any function is still unprotected at the end, the whole migration fails
 -- and nothing is changed. Idempotent: a function that already ends with pg_temp is skipped, so a second run changes nothing.
 -- No table, policy, grant, trigger, cron job or setting is created, changed or dropped. No billing object is touched.
--- Ledger: 20261212194720 is above the live ledger max (20261212194700, read 2026-12-13) and BELOW the open bucket stack (20261212194800-195100), so it must merge before
--- those; re-check right before merge (CLAUDE.md 0A rule 3).
+-- Ledger: 20261213063100 is above the live ledger max (20261213063000, read 2026-12-13) and above every stamp open on main at that time;
+-- re-check right before merge (CLAUDE.md 0A rule 3).
 
 do $sp$
 declare

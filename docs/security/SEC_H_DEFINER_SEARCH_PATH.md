@@ -1,6 +1,6 @@
 # SEC-H: temp-table shadowing in SECURITY DEFINER functions
 
-Migration `20261212194720_definer_search_path_pg_temp.sql` (rollback `supabase/rollbacks/20261212194720_rollback_definer_search_path_pg_temp.sql`).
+Migration `20261213063100_definer_search_path_pg_temp.sql` (rollback `supabase/rollbacks/20261213063100_rollback_definer_search_path_pg_temp.sql`).
 Proof: `bash scripts/verify-definer-search-path-sql.sh` (throwaway PostgreSQL), `bash scripts/mutate-definer-search-path-sql.sh` (each broken copy must fail it), `supabase/tests/definer_search_path/live_batch.sql` (rolled back on live; result in `PROOF_RESULT.txt`), `src/lib/__tests__/definerSearchPath.test.js`.
 
 Every claim below is tagged **[verified]** (read or run, 2026-12-13), **[reported]** (stated by the independent reviewer of PR #1288, reproduced here only on a model) or **[inferred]** (follows from the code, not run).
@@ -88,4 +88,4 @@ Evaluated, left out. [verified facts, inferred conclusion]
 
 ## Ledger / ordering
 
-Live ledger max read 2026-12-13: `20261212194700` (#1475). This stamp, `20261212194720`, is above it and **below** the open bucket stack (`…194800`, `…194900`, `…195000`, `…195100`, #1480/#1481/#1485/#1490) and below #1497 (`20261213002000`), so this PR must merge before those four or they will be refused behind it; if any of them merges first, re-stamp this file above the new ledger max. Re-read the ledger and the open PR stamps right before merge (CLAUDE.md section 0A rule 3). #1495 carries `20261212192000`, which is now **below** the live ledger max: it will be refused until its owner re-stamps it.
+Live ledger max read 2026-12-13: `20261213063000` (`admin_certificate_files`). This stamp, `20261213063100`, is above it and above every open PR stamp seen that day. Re-read the ledger and the open PR stamps right before merge (CLAUDE.md section 0A rule 3). Other open PRs carry stamps below the live max (for example #1480 `20261212194800`, #1481 `20261212194900`, #1485 `20261212195000`, #1490 `20261212195100`, #1495 `20261212192000`, #1500 `20261212194750`, #1501 `20261212194760`) and will be refused until their owners re-stamp them; this PR does not touch them.

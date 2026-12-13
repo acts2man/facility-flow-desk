@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Mutation check for 20261212194720_definer_search_path_pg_temp: each deliberately broken copy of the migration (or rollback) must make
+# Mutation check for 20261213063100_definer_search_path_pg_temp: each deliberately broken copy of the migration (or rollback) must make
 # scripts/verify-definer-search-path-sql.sh FAIL. If a mutant passes, the proof is too weak. Nothing touches live.
 set -uo pipefail
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
-MIG0="$REPO/supabase/migrations/20261212194720_definer_search_path_pg_temp.sql"
-RB0="$REPO/supabase/rollbacks/20261212194720_rollback_definer_search_path_pg_temp.sql"
+MIG0="$REPO/supabase/migrations/20261213063100_definer_search_path_pg_temp.sql"
+RB0="$REPO/supabase/rollbacks/20261213063100_rollback_definer_search_path_pg_temp.sql"
 D="$(mktemp -d)"; chmod a+rx "$D"; trap 'rm -rf "$D"' EXIT
 mut() {  # name target(mig|rb) python-replace-old python-replace-new
   local name="$1" tgt="$2" old="$3" new="$4" src out

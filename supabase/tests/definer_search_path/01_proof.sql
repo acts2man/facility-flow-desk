@@ -1,4 +1,4 @@
--- Proof for 20261212194720_definer_search_path_pg_temp.sql and its rollback. Run AFTER both 00_fixture.sql files (see
+-- Proof for 20261213063100_definer_search_path_pg_temp.sql and its rollback. Run AFTER both 00_fixture.sql files (see
 -- scripts/verify-definer-search-path-sql.sh). One transaction that ends in ROLLBACK.
 --   :mig = the migration, :rb = the rollback, :lg = 20261212191500 (lease gate, #1351), :lp = 20261212191600 (lease payment gate, #1288)
 -- Every attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a subtransaction undone by a sentinel.
