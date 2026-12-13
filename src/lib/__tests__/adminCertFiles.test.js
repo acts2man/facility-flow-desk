@@ -14,7 +14,9 @@ vi.mock("@/lib/supabaseClient", () => {
     const done = (result) => { fake.log.push({ table: q.name, op: q.op, payload: q.payload, filters: q.filters }); return Promise.resolve(result); };
     const run = () => {
       if (q.name !== "admin_cert_file") return done({ data: [], error: null });
-      if (q.op === "select") return done({ data: fake.current, error: null });
+      // maybeSingle / single answer one row; an awaited list answers rows (the replace lookup reads a list since kinds
+      // were added, because other kinds are current too).
+      if (q.op === "select") return done({ data: q.single ? fake.current : (fake.current ? [{ is_current: true, ...fake.current }] : []), error: null });
       if (q.op === "update") {
         if (fake.failUpdate) return done({ data: null, error: fake.failUpdate });
         return done({ data: fake.zeroUpdate ? [] : [{ id: fake.current?.id }], error: null });
@@ -32,7 +34,7 @@ vi.mock("@/lib/supabaseClient", () => {
       eq: (c, v) => { q.filters.push(["eq", c, v]); return api; },
       in: (c, v) => { q.filters.push(["in", c, v]); return api; },
       order: () => api, limit: () => api,
-      maybeSingle: () => run(), single: () => run(),
+      maybeSingle: () => { q.single = true; return run(); }, single: () => { q.single = true; return run(); },
       then: (res, rej) => run().then(res, rej),
     };
     return api;

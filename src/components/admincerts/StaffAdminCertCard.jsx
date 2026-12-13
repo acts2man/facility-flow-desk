@@ -8,6 +8,7 @@ import { todayLA } from "@/lib/dateLA";
 import { formatDateOnly } from "@/lib/timezone";
 import { getStaffCertificateSummary, getSettings, listFacilities, openCertificateFile } from "@/lib/adminCertificatesData";
 import { expirationStatus, pickPrimaryCertificate, stageLabel, daysLeftText } from "@/lib/adminCertificates";
+import { currentCertFile } from "@/lib/adminCertFiles";
 import { ADMIN_CERT_KEY } from "@/hooks/useAdminCertData";
 import ExpirationBadge from "@/components/admincerts/ExpirationBadge";
 
@@ -16,7 +17,8 @@ import ExpirationBadge from "@/components/admincerts/ExpirationBadge";
  * viewer is one of the five seats. For anyone else it makes no request and renders nothing. No editing here: the link
  * opens the Administrator Certificates tab.
  *
- * "View certificate" shows only when the database returned a current file for the certificate on the card (a seat that
+ * "View certificate" shows only when the database returned a current CERTIFICATE-kind file that is not removed for the
+ * certificate on the card (a seat that
  * cannot read the file gets no row, so no link). It opens through a 60-second signed link; if that cannot be made the
  * card says so in one quiet line and nothing else happens. Uploading and replacing happen on the tab only.
  */
@@ -58,7 +60,8 @@ export default function StaffAdminCertCard({ staffId }) {
         const cert = pickPrimaryCertificate(certs, today);
         const status = expirationStatus(cert?.expiration_date ?? null, today, settings);
         const homeIds = cert ? [...new Set(data.homes.filter((h) => h.certificate_id === cert.id).map((h) => h.facility_id))] : [];
-        const file = cert ? (data.files || []).find((f) => f.certificate_id === cert.id && f.is_current) : null;
+        // The current CERTIFICATE file only: another kind (an approval email) or a removed file never shows here.
+        const file = cert ? currentCertFile((data.files || []).filter((f) => f.certificate_id === cert.id)) : null;
         const onRecord = cert ? data.homes.filter((h) => h.certificate_id === cert.id && h.is_on_record).map((h) => nameOf.get(h.facility_id) || "a home") : [];
         return (
           <Card key={person.id}>

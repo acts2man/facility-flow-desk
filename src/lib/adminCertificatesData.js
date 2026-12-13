@@ -15,13 +15,18 @@
  *     link, never a public link. A stored file is never replaced or removed (the bucket has no update or delete policy):
  *     replacing adds a new file and marks the old record replaced. admin_certificate.certificate_file_url (the old
  *     free-text link) is read for display only; nothing here writes it.
+ *  7. Other documents (state approval email, exam results, mailing receipt, other) are rows of their own kind; only the
+ *     certificate kind is limited to one current file. Removing a document is one call to admin_cert_file_remove(),
+ *     which the database allows only for executive_director / app_manager; it hides the row and keeps the stored file.
+ *     File rows are read with select("*") and filtered here, so a tab still works on the schema from before kinds.
  */
 
 import { supabase } from "@/lib/supabaseClient";
 import { blankToNull } from "@/lib/adminCertificates";
 import {
   ADMIN_CERT_FILES_BUCKET, CERT_FILE_SIGNED_URL_SECONDS, buildCertFilePath, certFileType, validateCertFile,
-  certFileRecordFailureMessage,
+  certFileRecordFailureMessage, currentCertFile, normalizeCertNote, validateCertNote,
+  validateRemoveReason,
 } from "@/lib/adminCertFiles";
 
 export const ROW_LIMIT = 500;
@@ -228,17 +233,22 @@ export const ON_RECORD_CONFLICT = "23505";
 
 // ── Certificate files ────────────────────────────────────────────────────────
 
-const FILE_COLUMNS = "id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at";
+// "*" rather than a column list: before 20261213161200 the kind / note / removed_* columns do not exist, and naming them
+// would fail the whole read. A row without kind is a certificate (certDocKind). Row security returns removed rows to the
+// two executive seats only.
+const FILE_COLUMNS = "*";
 
-/** Every file ever uploaded for one certificate, newest first. */
+/** Every document ever uploaded for one certificate (removed ones only for an executive seat), newest first. */
 export const listCertificateFiles = async (certificateId) =>
   unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
     .eq("certificate_id", certificateId).order("uploaded_at", { ascending: false }).limit(ROW_LIMIT)) || [];
 
-/** The current file of each of these certificates (at most one per certificate). */
-export const listCurrentCertificateFiles = async (certificateIds) =>
-  unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
+/** The current CERTIFICATE file of each of these certificates (at most one each). Other kinds and removed rows are left out. */
+export async function listCurrentCertificateFiles(certificateIds) {
+  const rows = unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
     .in("certificate_id", certificateIds).eq("is_current", true).limit(ROW_LIMIT)) || [];
+  return certificateIds.map((id) => currentCertFile(rows.filter((r) => r.certificate_id === id))).filter(Boolean);
+}
 
 /**
  * Step 1 of an upload: the bytes. Checks type and size first, then stores the file at
@@ -273,8 +283,9 @@ export async function recordCertificateFile(pending) {
   };
   let hadCurrent = !!pending.replacedPrevious;
   try {
-    const current = unwrap(await supabase.from("admin_cert_file").select("id")
-      .eq("certificate_id", certificateId).eq("is_current", true).maybeSingle());
+    // Other kinds are current too, so the certificate's own current file is picked here, not with maybeSingle().
+    const current = currentCertFile(unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
+      .eq("certificate_id", certificateId).eq("is_current", true).limit(ROW_LIMIT)) || []);
     if (current?.id) {
       // Only is_current may be sent: every other column is refused, and replaced_at is stamped by the database.
       const marked = unwrap(await supabase.from("admin_cert_file").update({ is_current: false })
@@ -294,6 +305,39 @@ export async function recordCertificateFile(pending) {
     const reason = e.code === "23505" ? "someone else added a file for this certificate at the same moment" : e.message;
     throw fail("record", reason, hadCurrent);
   }
+}
+
+/**
+ * Step 2 of adding a DOCUMENT that is not the certificate itself (state approval email, exam results, mailing receipt,
+ * other). One insert; nothing is marked replaced, because these kinds may have many current files. The database stamps
+ * who and when. If it fails, the error carries `storagePath` and the caller may call this again with the same argument.
+ */
+export async function recordCertificateDocument(pending) {
+  const { certificateId, storagePath, fileName, mimeType, sizeBytes, kind, note } = pending;
+  if (!kind || kind === "certificate") throw new Error("Use Upload file / Replace file for the certificate itself.");
+  const noteProblem = validateCertNote(note);
+  if (noteProblem) throw new Error(noteProblem);
+  try {
+    return unwrap(await supabase.from("admin_cert_file").insert({
+      certificate_id: certificateId, storage_path: storagePath, file_name: fileName, mime_type: mimeType, size_bytes: sizeBytes,
+      kind, note: normalizeCertNote(note),
+    }).select(FILE_COLUMNS).single());
+  } catch (e) {
+    const err = new Error(certFileRecordFailureMessage({ stage: "record", storagePath, reason: e.message, hadCurrent: false }));
+    err.storagePath = storagePath;
+    err.stage = "record";
+    throw err;
+  }
+}
+
+/**
+ * Removes (hides) one document. The database allows this only for executive_director / app_manager, stamps who and when,
+ * keeps the stored file, and offers no way back. Throws with the database's code (42501, P0002, 22023).
+ */
+export async function removeCertificateFile(fileId, reason) {
+  const problem = validateRemoveReason(reason);
+  if (problem) { const e = new Error(problem); e.code = "22023"; throw e; }
+  return unwrap(await supabase.rpc("admin_cert_file_remove", { p_file_id: fileId, p_reason: String(reason).trim() }));
 }
 
 /** A 60-second signed link: the ONLY way a certificate file is opened. */
