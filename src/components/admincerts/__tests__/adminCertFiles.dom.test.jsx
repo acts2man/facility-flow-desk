@@ -122,7 +122,7 @@ describe("certificate card: no file yet", () => {
   });
   it("tells a login-only person (no staff record) that the file shows on this tab only", async () => {
     await mount(<CertificateFiles person={LOGIN_ONLY_PERSON} certificate={CERT} />);
-    expect(section().textContent).toContain("This person has no staff record, so the file shows on this tab only.");
+    expect(section().textContent).toContain("This person has no staff record, so the files show on this tab only.");
   });
 });
 
@@ -186,7 +186,8 @@ describe("certificate card: uploading and replacing", () => {
     expect(calls("listAuthorDirectory")[0][1]).toEqual(["uploader-1"]);
   });
 
-  it("there is no control that removes a file", async () => {
+  it("there is no control that removes a file for a seat that is not an executive (Remove is covered in adminCertDocKinds.dom.test.jsx)", async () => {
+    db.role = "home_director";
     db.files = [currentRow(), replacedRow()];
     await mount(<CertificateFiles person={STAFF_PERSON} certificate={CERT} />);
     const labels = [...section().querySelectorAll("button")].map((b) => b.textContent.trim().toLowerCase());
