@@ -1,0 +1,15 @@
+Rolled-back live proof, 2026-12-13 (batch = `bash supabase/tests/private_bucket_role_rules/assemble.sh`; ends in RAISE EXCEPTION, nothing persisted).
+Project ntkmjjfjlipdqxkykrtw; live ledger max 20261212194700 when run. Real INSERT / UPDATE / SELECT on storage.objects as `authenticated` (fixture login with its
+functional role switched per seat, and the 8 real home_overseer logins with their own claims) and as `anon`. rd = can see a sample object, add = INSERT accepted,
+rep = UPDATE touched the row. Samples: one object per bucket; care-home-files has a non-staff sample (chf_non) and a staff sample (chf_staff).
+
+CHANGED (BEFORE -> AFTER), everything else identical:
+  home_admin       comm read n->Y, discharge read n->Y, add comm n->Y, add discharge n->Y, replace comm n->Y, replace discharge n->Y
+                   (still: photos read/add Y; care-home-files non-staff read Y; staff documents n; delete untouched)
+  home_overseer    5 ACTIVE logins: communication-attachments read n->Y. 3 inactive logins: n->n. Still no add / replace anywhere, no discharge.
+UNCHANGED (BEFORE = AFTER): caregiver and care_home_staff: comm n, discharge n, resident-photos read+add Y, care-home-files non-staff read Y, staff docs n.
+  placement_agent, office_manager, executive_director, app_manager, accounting_manager, resident_services_coordinator, compliance_manager: all Y except
+  placement_agent staff docs n. home_director: comm n, discharge n, photos n, care-home-files Y/Y. it_department: comm Y, discharge n, photos n. anon: all n.
+Policies that differ afterwards: exactly the six comm / discharge select, insert and update policies; both delete policies and every other policy are byte-identical.
+New gates: anon and PUBLIC cannot execute them. storage.objects policy count unchanged at 60.
+Not covered: DELETE (storage.protect_delete blocks direct deletes; the policies are unchanged by text), real files through the Storage API.
