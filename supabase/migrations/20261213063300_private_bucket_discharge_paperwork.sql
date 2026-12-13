@@ -22,7 +22,7 @@
 -- ORDER OF DEPLOY. Merge ONLY after PR A (#1475) is merged and live and its screens have been checked with real logins. A browser tab opened before the code
 -- was published keeps the old code and shows the link as dead until reloaded.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261212194800_rollback_private_bucket_discharge_paperwork.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261213063300_rollback_private_bucket_discharge_paperwork.sql
 update storage.buckets
    set public = false
  where id = 'discharge-paperwork'
