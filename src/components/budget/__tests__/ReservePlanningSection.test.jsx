@@ -52,8 +52,13 @@ const llcs = ["LLC-0001", "LLC-0002", "LLC-0003"].map((id) => ({
 }));
 
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn() } }));
+// The seat looking at the page. Lease records are limited to five roles (migration 20261212191500); the first describes run as a seat that can read them,
+// exactly as before the change.
+const seat = vi.hoisted(() => ({ functionalRole: "executive_director" }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: seat.functionalRole }) }));
+const queryOptions = vi.hoisted(() => []);
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: { facilities: homes, llcs }, isPending: false, error: null }),
+  useQuery: (opts) => { queryOptions.push(opts); return { data: { facilities: homes, llcs }, isPending: false, error: null }; },
 }));
 
 const { default: ReservePlanningSection } = await import("../ReservePlanningSection.jsx");
@@ -87,5 +92,52 @@ describe("ReservePlanningSection facility filter", () => {
     expect(html).toContain("No reserve data for this home");
     expect(html).not.toContain("Monthly reserve");
     for (const l of llcs) expect(html).toContain(l.llc_id);
+  });
+});
+
+// ── Role ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// get_reserve_targets is SECURITY INVOKER and reads facility_lease. Measured on live (rolled-back dry run, 2026-12-02): for a role
+// that cannot read leases it returned 1 home instead of 29, so any list it gives such a role is partial. Those roles get one
+// sentence and nothing else, and the RPC is never requested.
+describe("ReservePlanningSection: a role that cannot read leases", () => {
+  const READERS = ["app_manager", "executive_director", "office_manager", "accounting_manager", "resident_services_coordinator"];
+  const BLIND = ["compliance_manager", "home_director", "placement_agent", "home_admin", "caregiver", "it_department", null, undefined, "not_a_role"];
+  const as = (role, props = {}) => { seat.functionalRole = role; queryOptions.length = 0; return render(props); };
+
+  it("a seat that can read leases sees exactly what it saw before and the query runs", () => {
+    for (const r of READERS) {
+      const html = as(r);
+      expect(html, r).not.toContain("not available for your role");
+      expect(homeRowCount(html)).toBe(29);
+      expect(html).toContain("28 of 29 homes");
+      expect(html).toContain("LLC Roll-Up");
+      expect(queryOptions[0].enabled).toBe(true);
+    }
+  });
+
+  it("every other seat gets the one sentence, no home, no LLC row, no table, no figure and no selector", () => {
+    for (const r of BLIND) {
+      const html = as(r);
+      expect(html, String(r)).toContain("Reserve planning is not available for your role.");
+      expect(html).toContain('data-testid="reserve-planning-unavailable"');
+      expect(homeRowCount(html)).toBe(0);
+      for (const text of ["LLC Roll-Up", "Monthly reserve", "3-month target", "Trailing", "<table", "$", "incomplete", "Insufficient data"]) {
+        expect(html, `${r}: ${text}`).not.toContain(text);
+      }
+      for (const l of llcs) expect(html).not.toContain(l.llc_id);
+    }
+  });
+
+  it("the query is DISABLED for those seats, so the partial answer is never requested", () => {
+    for (const r of BLIND) {
+      as(r);
+      expect(queryOptions[0].enabled, String(r)).toBe(false);
+    }
+  });
+
+  it("the facility filter does not bring the section back for a locked-out seat", () => {
+    const html = as("placement_agent", { facilityId: ABUNDANT_PEACE_ID });
+    expect(html).toContain("Reserve planning is not available for your role.");
+    expect(homeRowCount(html)).toBe(0);
   });
 });
