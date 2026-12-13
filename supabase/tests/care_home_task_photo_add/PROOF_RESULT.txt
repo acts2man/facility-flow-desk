@@ -1,0 +1,17 @@
+Rolled-back live proof, 2026-12-13 (batch = `bash supabase/tests/care_home_task_photo_add/assemble.sh`; always ends in RAISE EXCEPTION, nothing persisted).
+Project ntkmjjfjlipdqxkykrtw. Live ledger max when run: 20261212194700. Y = INSERT into storage.objects (bucket care-home-files,
+path care-home/<task uuid>/<epoch>-0.jpg, the path ChecklistTab/ToDoTab write) accepted as role `authenticated` with that login's claims; n = refused.
+
+BEFORE (today's live policies):
+  seats (fixture login, role switched in the transaction): home_admin=n caregiver=n care_home_staff=n placement_agent=n office_manager=Y
+    compliance_manager=Y executive_director=Y app_manager=Y accounting_manager=n resident_services_coordinator=n home_director=n it_department=n
+  home_admin bad shape=n not-a-uuid=n nested=n | anon=n
+  real overseer logins (8; 5 active, 3 inactive): own-home task = n for all 8, other-home task = n for all 8
+AFTER (migration 20261212194750 applied inside the same transaction):
+  home_admin=Y; caregiver=n care_home_staff=n placement_agent=n office_manager=Y compliance_manager=Y executive_director=Y app_manager=Y
+    accounting_manager=n resident_services_coordinator=n home_director=n it_department=n   (every other seat identical to BEFORE)
+  home_admin bad shape=n not-a-uuid=n nested=n staff-style path=n | anon=n
+  real overseer logins: the 5 ACTIVE ones (homes 1/3/4/4/3) own-home task = Y, other-home task = n; the 3 INACTIVE ones = n / n
+  helper execute: anon=false, PUBLIC=false, authenticated=true; storage.objects policy count unchanged at 60.
+Not covered by the probe: a dated cover row (overseer__home_ok reads overseer__work_homes(), which includes cover; no cover row was created
+  here), the upload of a real file through the Storage API, the follow-up ComplianceTask update that stores the link (task rules apply to it).

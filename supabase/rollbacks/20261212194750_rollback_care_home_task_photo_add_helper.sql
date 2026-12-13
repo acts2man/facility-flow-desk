@@ -1,0 +1,19 @@
+-- Rollback for 20261212194750_care_home_task_photo_add_helper.sql. Run by hand; never placed in supabase/migrations.
+-- Restores the care-home-files insert policy and overseer_can_add_object to the 2026-12-13 live definitions, then drops the helper.
+-- Order: the policy and the overseer function call the helper, so they are put back BEFORE it is dropped.
+
+drop policy if exists private_buckets_care_home_files_insert on storage.objects;
+create policy private_buckets_care_home_files_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'care-home-files'
+    and ((select public.storage_can_add_care_home_file(name)) or public.task_attachment_can_add(name)));
+
+create or replace function public.overseer_can_add_object(p_bucket text, p_name text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select case
+    when p_bucket = 'resident-documents' then public.overseer_can_access_resident(split_part(p_name, '/', 1))
+    when p_bucket = 'walkthrough-photos' then true
+    when p_bucket = 'task-attachments' then true   -- the permissive task_attachments_insert policy decides (a task she can see, exact path shape)
+    else false end
+$$;
+
+drop function if exists public.care_home_task_photo_can_add(text);
