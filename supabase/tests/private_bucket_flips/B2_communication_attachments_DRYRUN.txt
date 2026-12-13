@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261212194900_private_bucket_communication_attachments.sql (2026-12-12): see the result appended below.
+Rolled-back live dry run of 20261213063400_private_bucket_communication_attachments.sql (2026-12-12): see the result appended below.
 
 Result: storage.buckets rows updated=1; bucket flags changed in total=1; files untouched=1502; communication_attachment rows untouched=1397; still public afterwards: care-home-files, discharge-paperwork, resident-photos. Nothing persisted.
 Not covered: Resend fetching a real signed link (email sandbox rules), a real thread-view download in a browser.
