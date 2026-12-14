@@ -230,6 +230,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `balance = total - amount_paid - credits_applied - write_offs_applied`, always from scratch, never by delta.
   Spreading one deposit across invoices: `applyDepositAcrossInvoices.js` / `paymentCascade.js` (oldest first).
 - Online payments: `pay-portal` and `stripe-webhook` -> `record_portal_payment`.
+- Receipts: Email Receipt dialog -> edge function `render-payment-receipt` (PDF; callers must pass
+  `can_use_billing_money_tables()`). Since 2026-12-14 (TKT-01080) it emails the address typed in the dialog with a
+  bookkeeping BCC (`LIVE_EMAIL_APPROVED_IN_WRITING = true` in `_shared/receiptAccess.ts`); while
+  `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
@@ -273,7 +277,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    number (`TKT-NNNNN`) by trigger; replies are `ticket_message`. `ai-triage-ticket` writes the legacy `ai_diagnosis`.
 2. **Assess:** cron `ai-dev-assess-tickets` (every 10 min) calls edge function `ai-dev-assess`, which picks eligible
    tickets (`ai_dev_assess_candidates()`), redacts them (resident names become initials, then a fail-closed privacy
-   scan), and opens a GitHub issue through `ai-dev-github` (the CRM's GitHub App).
+   scan), and opens a GitHub issue through `ai-dev-github` (the CRM's GitHub App). Both functions are declared in
+   `supabase/config.toml` (ai-dev-assess since 2026-12-14), so a merge deploys the brief they bundle
+   (`_shared/githubHandoff.ts`).
    **Live data rides along:** the agent has no database connection, so `ai_dev_assess_prepare` attaches a
    `LIVE CRM DATA` block from `ai_dev_ticket_live_facts(ticket)`: for the residents the ticket names
    (`support_ticket.resident_id`, else a first + last name match in subject/description) their status, move-in,
