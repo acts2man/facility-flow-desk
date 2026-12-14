@@ -349,10 +349,13 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 
 ## 9. Known gaps found while building this map (2026-12-14)
 
-1. **Queued invoices are not being sent automatically.** The cron `invoice-resend-sweep` that calls `send-invoices` for
-   queued invoices is inactive. On 2026-12-14, 17 invoices were `queued` with a `scheduled_send_at` of Dec 10-11 that had
-   passed, and 6 more had a send date a year ahead (2027-10-31, 2027-11-30, 2027-12-01) for invoices dated a year
-   earlier. Turning the sweep on affects billing delivery, so it is Troy's decision.
+1. **Queued invoices are not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
+   queued invoices) last ran 2026-10-28 and is inactive. Since then a send happens only when someone clicks send. Effect:
+   `run_late_fees` adds a late fee and sets `delivery_status = 'queued'` with a send time 15 minutes out, so the updated
+   invoice is never re-sent. On 2026-12-14, 16 invoices dated 2026-11-20 were in that state (fee added Dec 11; 2 already
+   paid, 3 with no email). Six MasterCare Long-Term invoices were moved to a send date a year out in one change on
+   2026-12-01, apparently to keep them from being emailed. Whether to send them or turn the sweep back on is Troy's
+   decision (billing delivery).
 2. **CLAUDE.md §9 and §13 describe Base44-era functions** (`telnyxVoiceWebhook`, `processCallRecording`,
    `recurringBillingRun`, ...) that exist neither in the repo nor on live. The real equivalents are in §6 of this map.
 3. **CLAUDE.md §7 "known bugs" items 1, 2 and 4** (hold clipping, early `next_invoice_date` advance, duplicate-invoice
