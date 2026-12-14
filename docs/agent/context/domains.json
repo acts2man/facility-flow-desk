@@ -258,7 +258,6 @@
     "src/components/documents/**",
     "src/components/insurance/**",
     "src/components/insurancecheck/**",
-    "src/components/admincerts/**",
     "src/components/notes/**",
     "src/lib/document*.js",
     "src/lib/insurance*.js",
