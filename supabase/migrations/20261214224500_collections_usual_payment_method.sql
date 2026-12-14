@@ -38,7 +38,6 @@ revoke all on table public.collection_usual_payment_method from public, anon, au
 grant select on table public.collection_usual_payment_method to authenticated;
 grant all on table public.collection_usual_payment_method to service_role;
 
-drop policy if exists collection_usual_payment_method_select_finance on public.collection_usual_payment_method;
 create policy collection_usual_payment_method_select_finance on public.collection_usual_payment_method
   for select to authenticated
   using ((select public.can_use_billing_money_tables()));
