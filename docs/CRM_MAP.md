@@ -249,6 +249,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
   Not on the billing profile, and it changes no invoice, due date or late fee.
+- Bounced check (TKT-01068): the payment row's **Payment returned** action calls `record_returned_payment(...)` (money
+  seats, `can_use_billing_money_tables()`; dry run by default). It soft-voids the payment and every row it was cascaded
+  into (`soft_deleted_*` columns plus a `[VOIDED ...: returned unpaid MM/DD/YYYY (...)]` marker, so statements show it
+  as a returned check), recomputes each invoice's balance from its parts, optionally adds one "Returned Check Fee" line
+  ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
+  (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
+  leaves the bank deposit reconciled.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
