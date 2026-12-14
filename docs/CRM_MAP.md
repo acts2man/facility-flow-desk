@@ -274,6 +274,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 2. **Assess:** cron `ai-dev-assess-tickets` (every 10 min) calls edge function `ai-dev-assess`, which picks eligible
    tickets (`ai_dev_assess_candidates()`), redacts them (resident names become initials, then a fail-closed privacy
    scan), and opens a GitHub issue through `ai-dev-github` (the CRM's GitHub App).
+   **Live data rides along:** the agent has no database connection, so `ai_dev_assess_prepare` attaches a
+   `LIVE CRM DATA` block from `ai_dev_ticket_live_facts(ticket)`: for the residents the ticket names
+   (`support_ticket.resident_id`, else a first + last name match in subject/description) their status, move-in,
+   assignments, every billing profile with its billing fields and payer rules, every invoice (voided and hand-made
+   included, "made by a person / the system") and the last 10 `billing_audit_log` notes. Labels only (R1, R1P1,
+   invoice numbers), never uuids, names or contact fields. The agent must reason from it and never ask the reporter
+   what a record holds; questions are only for intent, what was seen, or the wanted outcome.
 3. The GitHub issue starts the Claude Code scheduled task running the `crm-engineer` agent (`.claude/agents/`,
    `.claude/skills/crm-assignment/`). An `assess` run answers a structured assessment; an `implement` run writes code and
    opens a draft PR on a `claude/` branch with `care-hub-ref:` in the body.
