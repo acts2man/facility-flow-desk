@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, Paperclip } from "lucide-react";
 import {
@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { previewReferral, sendReferral } from "@/lib/mcReferralSendApi";
-import { MAX_NOTE_CHARS, formatBytes, sendBlocker, sendButtonLabel, sizeMeter, splitNotice } from "@/lib/mcReferralSend";
+import { MAX_NOTE_CHARS, formatBytes, markedSentWarning, newSendId, sendBlocker, sendButtonLabel, sizeMeter, splitNotice } from "@/lib/mcReferralSend";
 import { mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 
 // The preview the dialog shows is the SERVER'S answer (mc-referral-send, action "preview"): the recipient, the CC and
@@ -39,6 +39,17 @@ export function SizeMeter({ preview }) {
       </div>
       <p className="text-xs text-muted-foreground">{m.text}</p>
     </div>
+  );
+}
+
+/** Amber warning (never a block): the track already says "referral sent" but no send from the CRM is on file. */
+export function ReferralMarkedSentNotice({ preview }) {
+  const text = markedSentWarning(preview);
+  if (!text) return null;
+  return (
+    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="marked-sent-warning">
+      {text}
+    </p>
   );
 }
 
@@ -92,6 +103,10 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
   const [testMode, setTestMode] = useState(false);
   const [resendConfirmed, setResendConfirmed] = useState(false);
   const [sendError, setSendError] = useState(null);
+  // One id per opening of the dialog (and a new one whenever the test checkbox changes), reused by every press in between:
+  // a retry of THIS send cannot email twice, and a test send never shares an id with a live send.
+  const sendIdRef = useRef(newSendId());
+  useEffect(() => { if (open) sendIdRef.current = newSendId(); }, [open]);
 
   useEffect(() => {
     if (!open) { setNote(""); setDebouncedNote(""); setTestMode(false); setResendConfirmed(false); setSendError(null); }
@@ -124,12 +139,15 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
   const sendM = useMutation({
     mutationFn: () => sendReferral({
       leadId, note: debouncedNote, testMode, documentId: preview?.parts?.[0]?.attachments?.[0]?.document_id, resend: resendConfirmed,
+      sendId: sendIdRef.current,
     }),
     onMutate: () => setSendError(null),
     onSuccess: (res) => {
       refresh();
       if (res.record_error) {
         toast({ title: "Email sent - NOT recorded", description: res.record_error, variant: "destructive" });
+      } else if (res.already_recorded) {
+        toast({ title: "Already sent", description: "This send was already recorded. Nothing was emailed again." });
       } else {
         const many = res.part_count > 1 ? ` (${res.part_count} emails)` : "";
         toast({
@@ -176,7 +194,11 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
             <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
               <input
                 type="checkbox" className="mt-1" checked={testMode} disabled={sendM.isPending}
-                onChange={(e) => { setTestMode(e.target.checked); setResendConfirmed(false); }}
+                onChange={(e) => {
+                  setTestMode(e.target.checked); setResendConfirmed(false);
+                  // A test email and a live email are different sends: never let them share an id (and so a send group / key).
+                  sendIdRef.current = newSendId();
+                }}
               />
               <span>
                 <strong>Owner test send.</strong> Email goes only to your own login address, with no copies, and
@@ -199,6 +221,7 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
             <>
               {preview.test_mode && <Badge className="border-0 bg-amber-100 text-amber-900">TEST - not sent to MasterCare</Badge>}
               <div className={previewCurrent ? "" : "opacity-60"}><ReferralPreviewBody preview={preview} /></div>
+              {!testMode && <ReferralMarkedSentNotice preview={preview} />}
               {preview.resume && !testMode && (
                 <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                   An earlier send stopped after email {preview.resume.parts_done} of {preview.resume.part_count}. Sending now

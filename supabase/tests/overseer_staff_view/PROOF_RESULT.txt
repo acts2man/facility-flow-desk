@@ -1,0 +1,81 @@
+Proof of 20261204014000_overseer_staff_directory_scope.sql
+Run on LIVE (project ntkmjjfjlipdqxkykrtw) on 2026-12-04, inside one batch that always ends in RAISE EXCEPTION, so nothing was kept.
+Built with: STRIP_COMMENTS=1 bash supabase/tests/overseer_staff_view/assemble_proof.sh (whole-line "--" comments of the migration are left out of the
+inlined copy; no statement differs). Ledger max read before the run: 20261203172000.
+History of this file (all three runs were on live, rolled back):
+  run 1: 42501 permission denied for function overseer__my_homes  -> a view cannot call it as a signed-in user; moved to overseer_schedule_homes().
+  run 2: 9 FAIL -> (a) get_pay_period() is SECURITY INVOKER and reads pay_cycle_setting, which an overseer cannot read, so "shift this pay period"
+         matched nobody (board names would have been missing: Kristine 4, Lyenna 2, Diana 1); fixed by writing the same arithmetic inline;
+         (b) a bug in this proof compared role-row ids with staff ids.
+  run 3 (below): 44 PASS, 0 FAIL.
+
+=== A. EVERY NON-OVERSEER SEAT: rows, column list, and a checksum of every value, before vs after ===
+PASS  app_manager                                staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 9.6->15.4
+PASS  executive_director                         staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.2->14.3
+PASS  office_manager                             staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.1->14.5
+PASS  compliance_manager                         staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.4->14.7
+PASS  home_director                              staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.3->14.1
+PASS  home_admin                                 staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.5->14.2
+PASS  accounting_manager                         staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.1->13.7
+PASS  placement_agent                            staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.3->14.3
+PASS  resident_services_coordinator (emulated)   staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.6->14.1
+PASS  caregiver (emulated)                       staff view rows 178->178 cols 31->31 | role view rows 202->202 cols 10->10 | every value identical: true / true | lock=false | ms 6.4->14.2
+PASS  views: owner, privileges (ACL), options unchanged on both views
+PASS  overseer_schedule_homes() answers an EMPTY list for all 10 non-overseer seats (0 seats got a home)
+PASS  overseer_schedule_homes(): signed-in users can run it (t), PUBLIC/anon cannot (anon=f), service_role can (t); it is SECURITY DEFINER (t)
+PASS  the inline pay-period formula in the view equals get_pay_period() for 121 dates around today (0 differ)
+INFO  view comments before: staff_directory=<none> | role_directory=<none>
+INFO  owner/options: staff_directory owner=postgres opts=[]; role_directory owner=postgres opts=[]; staff_directory acl={postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres,authenticated=r/postgres}
+(Seats: app manager, executive director, office manager, compliance manager, home director, home admin, accounting manager, placement agent are each a real active
+ login. resident services coordinator and caregiver have no active login on live: they are EMULATED by changing one login's functional_assignment role inside the
+ rolled-back transaction, measuring, and putting it back.)
+
+=== B. PILOT OVERSEERS: before (what she read) and after, then exactness against the base tables ===
+INFO  overseer Kristine (3 homes) BEFORE: staff_directory 178 rows / 31 cols; role_directory 202 rows | AFTER: staff_directory 16 rows / 31 cols; role_directory 12 rows (lock applies: true)
+PASS  overseer Kristine (3 homes): assigned_facility_id is shown ONLY when it is one of her homes (0 rows break that)
+PASS  overseer Kristine (3 homes): rows showing ANY of the 22 blanked columns = 0 (must be 0)
+PASS  overseer Kristine (3 homes): role-view rows showing ANY blanked column = 0 (must be 0)
+PASS  overseer Kristine (3 homes): the six board columns (id, first_name, last_name, aka_names, role, status) readable; rows with a missing id/first_name/status = 0
+INFO  overseer Kristine (3 homes): of 16 rows she reads, 14 have an email, 6 a phone, 16 a role, 16 aka names
+PASS  overseer Kristine (3 homes): real tables and editor views still return 0 rows to her (got 0)
+PASS  overseer Kristine (3 homes): staff_directory has no pay_rate column (and never did)
+PASS  overseer Kristine (3 homes): staff she reads = expected set exactly. expected 16 (assigned or active role row at her homes: 12; plus on a shift at her homes this pay period and not already counted: 4), read 16, missing 0, EXTRA FROM OTHER HOMES 0
+PASS  overseer Kristine (3 homes): scheduling board check - every caregiver on a shift at her homes this pay period (6 of them, 2026-11-28..2026-12-11) is readable by name (missing 0)
+PASS  overseer Kristine (3 homes): role-assignment view = active role rows at her homes exactly. expected 12, read 12, missing 0, extra 0
+PASS  overseer Kristine (3 homes): every role row she reads is at one of her homes and active (0 that are not)
+INFO  overseer Kristine (3 homes): 14 of the 22 blanked columns hold a real value for her people in the base table (so the blanking is a real test, not an empty column)
+INFO  overseer Kristine (3 homes): her people with a pay rate on file in the base table = 14 (she reads none of that; only the base table holds the amount)
+INFO  overseer Kristine (3 homes): HOW MANY PEOPLE SHE GETS = 16 (staff view), 12 (role-assignment view); her homes = 3; on the board this period = 6
+INFO  overseer Diana (4 homes) BEFORE: staff_directory 178 rows / 31 cols; role_directory 202 rows | AFTER: staff_directory 11 rows / 31 cols; role_directory 10 rows (lock applies: true)
+PASS  overseer Diana (4 homes): assigned_facility_id is shown ONLY when it is one of her homes (0 rows break that)
+PASS  overseer Diana (4 homes): rows showing ANY of the 22 blanked columns = 0 (must be 0)
+PASS  overseer Diana (4 homes): role-view rows showing ANY blanked column = 0 (must be 0)
+PASS  overseer Diana (4 homes): the six board columns (id, first_name, last_name, aka_names, role, status) readable; rows with a missing id/first_name/status = 0
+INFO  overseer Diana (4 homes): of 11 rows she reads, 8 have an email, 8 a phone, 11 a role, 11 aka names
+PASS  overseer Diana (4 homes): real tables and editor views still return 0 rows to her (got 0)
+PASS  overseer Diana (4 homes): staff_directory has no pay_rate column (and never did)
+PASS  overseer Diana (4 homes): staff she reads = expected set exactly. expected 11 (assigned or active role row at her homes: 10; plus on a shift at her homes this pay period and not already counted: 1), read 11, missing 0, EXTRA FROM OTHER HOMES 0
+PASS  overseer Diana (4 homes): scheduling board check - every caregiver on a shift at her homes this pay period (5 of them, 2026-11-28..2026-12-11) is readable by name (missing 0)
+PASS  overseer Diana (4 homes): role-assignment view = active role rows at her homes exactly. expected 10, read 10, missing 0, extra 0
+PASS  overseer Diana (4 homes): every role row she reads is at one of her homes and active (0 that are not)
+INFO  overseer Diana (4 homes): 14 of the 22 blanked columns hold a real value for her people in the base table (so the blanking is a real test, not an empty column)
+INFO  overseer Diana (4 homes): her people with a pay rate on file in the base table = 10 (she reads none of that; only the base table holds the amount)
+INFO  overseer Diana (4 homes): HOW MANY PEOPLE SHE GETS = 11 (staff view), 10 (role-assignment view); her homes = 4; on the board this period = 5
+INFO  overseer Lyenna (4 homes) BEFORE: staff_directory 178 rows / 31 cols; role_directory 202 rows | AFTER: staff_directory 16 rows / 31 cols; role_directory 12 rows (lock applies: true)
+PASS  overseer Lyenna (4 homes): assigned_facility_id is shown ONLY when it is one of her homes (0 rows break that)
+PASS  overseer Lyenna (4 homes): rows showing ANY of the 22 blanked columns = 0 (must be 0)
+PASS  overseer Lyenna (4 homes): role-view rows showing ANY blanked column = 0 (must be 0)
+PASS  overseer Lyenna (4 homes): the six board columns (id, first_name, last_name, aka_names, role, status) readable; rows with a missing id/first_name/status = 0
+INFO  overseer Lyenna (4 homes): of 16 rows she reads, 11 have an email, 12 a phone, 16 a role, 16 aka names
+PASS  overseer Lyenna (4 homes): real tables and editor views still return 0 rows to her (got 0)
+PASS  overseer Lyenna (4 homes): staff_directory has no pay_rate column (and never did)
+PASS  overseer Lyenna (4 homes): staff she reads = expected set exactly. expected 16 (assigned or active role row at her homes: 14; plus on a shift at her homes this pay period and not already counted: 2), read 16, missing 0, EXTRA FROM OTHER HOMES 0
+PASS  overseer Lyenna (4 homes): scheduling board check - every caregiver on a shift at her homes this pay period (5 of them, 2026-11-28..2026-12-11) is readable by name (missing 0)
+PASS  overseer Lyenna (4 homes): role-assignment view = active role rows at her homes exactly. expected 12, read 12, missing 0, extra 0
+PASS  overseer Lyenna (4 homes): every role row she reads is at one of her homes and active (0 that are not)
+INFO  overseer Lyenna (4 homes): 14 of the 22 blanked columns hold a real value for her people in the base table (so the blanking is a real test, not an empty column)
+INFO  overseer Lyenna (4 homes): her people with a pay rate on file in the base table = 14 (she reads none of that; only the base table holds the amount)
+INFO  overseer Lyenna (4 homes): HOW MANY PEOPLE SHE GETS = 16 (staff view), 12 (role-assignment view); her homes = 4; on the board this period = 5
+INFO  logins the overseer lock applies to (any home_overseer row, active or not) = 5; the pilots are 3 of them
+INFO  of those, logins that ALSO hold a different role (would be filtered too) = 0
+SUMMARY  PASS 44  FAIL 0

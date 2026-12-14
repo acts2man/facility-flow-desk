@@ -1,7 +1,7 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   Home as HomeIcon, Users, CheckSquare, CalendarDays, Bed,
-  Bell, Kanban, ShieldCheck, Receipt, FileText, MoreHorizontal,
+  Bell, Kanban, ShieldCheck, Receipt, FileText, MoreHorizontal, Building2,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
@@ -9,6 +9,7 @@ import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 // Approved role mapping (Phase 2):
 //   caregiver                                            -> Caregiver tabs
 //   home_admin                                           -> Administrator tabs
+//   home_overseer (Administrator Overseer)               -> Overseer tabs
 //   placement_agent, resident_services_coordinator       -> Placement tabs
 //   accounting_manager, office_manager, home_director    -> Accounting tabs
 //   app_manager, executive_director, compliance_manager,
@@ -55,7 +56,28 @@ const ACCOUNTING_TABS = [
 
 const EXECUTIVE_TABS = ADMINISTRATOR_TABS;
 
-function tabsForRole(functionalRole) {
+// Administrator Overseer (My Homes overseer portal). Every `to` must pass overseerCanOpen() (src/lib/overseerRoutes.js), the
+// same route check the router guard makes for her; src/lib/__tests__/overseerPhoneShell.dom.test.jsx fails otherwise. /tasks is
+// opened to every role by canAccess(); the other three paths are on OVERSEER_ROUTE_ALLOW_LIST.
+const OVERSEER_TABS = [
+  { key: "today",     label: "Today",     icon: HomeIcon,    to: "/" },
+  { key: "my-homes",  label: "My Homes",  icon: Building2,   to: "/care-home" },
+  { key: "residents", label: "Residents", icon: Users,       to: "/residents" },
+  { key: "tasks",     label: "Tasks",     icon: CheckSquare, to: "/tasks" },
+  DRAWER_TAB,
+];
+
+// Exported for tests only (the tab arrays are pinned there). Not used anywhere else.
+export const TAB_SETS = Object.freeze({
+  caregiver: CAREGIVER_TABS,
+  administrator: ADMINISTRATOR_TABS,
+  placement: PLACEMENT_TABS,
+  accounting: ACCOUNTING_TABS,
+  executive: EXECUTIVE_TABS,
+  overseer: OVERSEER_TABS,
+});
+
+export function tabsForRole(functionalRole) {
   switch (functionalRole) {
     case "caregiver":
       return CAREGIVER_TABS;
@@ -73,6 +95,8 @@ function tabsForRole(functionalRole) {
       return EXECUTIVE_TABS;
     case "home_admin":
       return ADMINISTRATOR_TABS;
+    case "home_overseer":
+      return OVERSEER_TABS;
     default:
       // Per Phase 2 brief: unknown / null functionalRole falls back to the
       // Administrator tab set so users always see something usable.

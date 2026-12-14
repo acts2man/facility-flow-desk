@@ -57,7 +57,6 @@ export default function PurgeTestResident() {
         auditLogs,
         leads,
         residentDocs,
-        residentNotes,
         collectionCases,
         holdEvents,
         residentAlerts,
@@ -72,7 +71,6 @@ export default function PurgeTestResident() {
         base44.entities.BillingAuditLog.filter({ resident_id: residentId }),
         base44.entities.Lead.filter({ converted_resident_id: residentId }),
         base44.entities.ResidentDocument.filter({ resident_id: residentId }),
-        base44.entities.ResidentNote.filter({ resident_id: residentId }),
         base44.entities.CollectionCase.filter({ resident_id: residentId }),
         base44.entities.ResidentHoldEvent.filter({ resident_id: residentId }),
         base44.entities.ResidentAlert.filter({ resident_id: residentId }),
@@ -107,7 +105,10 @@ export default function PurgeTestResident() {
       await deleteAll("Assignment", assignments);
       await deleteAll("SystemAlert", systemAlerts);
       await deleteAll("ResidentDocument", residentDocs);
-      await deleteAll("ResidentNote", residentNotes);
+      // Resident notes, note follow-ups and care notes are NOT deleted here. Signed-in logins have no
+      // DELETE policy on those tables (notes are soft-deleted only), so a direct delete would be refused
+      // and stop the purge half way. They go with the resident record below: the foreign keys are
+      // ON DELETE CASCADE, which the database runs as the table owner.
       await deleteAll("ResidentHoldEvent", holdEvents);
       await deleteAll("ResidentAlert", residentAlerts);
       await deleteAll("ResidentStatusHistory", statusHistory);
@@ -117,7 +118,7 @@ export default function PurgeTestResident() {
 
       // Delete the resident last
       await base44.entities.Resident.delete(residentId);
-      log.push("Deleted Resident record");
+      log.push("Deleted Resident record (notes, follow-ups and care notes removed with it)");
 
       setResult({ success: true, name: `${selected.first_name} ${selected.last_name}`, log });
     } catch (err) {

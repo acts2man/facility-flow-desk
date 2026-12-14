@@ -33,6 +33,7 @@ import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
 import ComplianceTab from "@/components/compliance/ComplianceTab";
 import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
+import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import InsuranceTab from "@/components/residents/InsuranceTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
@@ -50,6 +51,8 @@ import ReactivateResidentDialog from "@/components/residents/ReactivateResidentD
 import { isInactiveResident } from "@/lib/residentStatus";
 import LimitedResidentView from "@/components/residents/LimitedResidentView";
 import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
+import OverseerResidentView from "@/components/residents/OverseerResidentView";
+import { isOverseerResidentViewer } from "@/lib/overseerResident";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
@@ -564,6 +567,7 @@ function FullResidentDetail() {
         </TabsContent>
 
         <TabsContent value="documents">
+          <MissingDocumentsList kind="resident" id={id} />
           <ResidentDocumentsTab residentId={id} />
         </TabsContent>
 
@@ -769,6 +773,8 @@ function FullResidentDetail() {
 // Hooks run in the same order on every render; only the component rendered below differs.
 export default function ResidentDetail() {
   const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
+  // Administrator Overseer: her own resident page (own homes only, no billing / income / communications).
+  if (isOverseerResidentViewer(functionalRole)) return <OverseerResidentView />;
   if (isLimitedResidentViewer(functionalRole, user?.role, additionalRoles, tabAccess)) return <LimitedResidentView />;
   return <FullResidentDetail />;
 }

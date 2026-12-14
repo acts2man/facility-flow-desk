@@ -40,3 +40,16 @@ verify_jwt = true
 # called by the CRM with a signed-in user's token.
 [functions.ai-dev-github]
 verify_jwt = true
+
+# sensitive-doc-access: the only code path that touches the PRIVATE
+# resident-sensitive-documents and staff-sensitive-documents buckets (view /
+# upload / delete of PIN-locked documents, after the server-side PIN check).
+# Declared 2026-12-11 because it was NOT declared: a merge never deployed it, so
+# a change to which roles may upload (the Team Lead decision in PR #1454) would
+# have stayed off in production until someone deployed it by hand. Live version
+# 19 was byte-identical to main when this was declared; version 20 adds the
+# documents-only `can_access_docs` check. verify_jwt stays ON (matches live and
+# the function's own header); the function also re-checks the caller's PIN and
+# role in Postgres on every action. Do not add --no-verify-jwt for it.
+[functions.sensitive-doc-access]
+verify_jwt = true

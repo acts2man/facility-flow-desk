@@ -1,0 +1,53 @@
+01_live_rollback_test.sql — run on LIVE (project ntkmjjfjlipdqxkykrtw) 2026-12-10, one
+transaction that ended in RAISE EXCEPTION. Result: 22 pass, 0 fail, nothing kept.
+
+Live was re-read afterwards: public._can_access_ssn() does NOT contain
+'compliance_manager' and its definition md5 is b6f6d434d419c5fa253b0c8a788d0af9 —
+i.e. the migration rolled back cleanly and production is unchanged. The role only
+reaches live when this PR is merged to `main` and the Supabase integration applies
+the migration.
+
+  PASS  Team Lead (compliance_manager) vunimatanaratu@gmail.com -> t
+  PASS  Team Lead (compliance_manager) jvunimatana@gmail.com -> t
+  PASS  placement_agent mike_hawj@yahoo.com -> f
+  PASS  placement_agent jose.aranda23@gmail.com -> f
+  PASS  caregiver loveandserenity16@gmail.com -> f
+  PASS  home_overseer dianagarcialara@gmail.com -> f
+  PASS  home_overseer kristinegriffis.admin@gmail.com -> f
+  PASS  home_admin seranaitakan82@gmail.com -> f
+  PASS  home_overseer jackeeavant13@gmail.com -> f
+  PASS  home_overseer lyennabigelow@gmail.com -> f
+  PASS  home_director unaphyllis@gmail.com -> f
+  PASS  home_overseer acts238tn@aol.com -> f
+  PASS  app_manager troy@reputationguardians.net -> t
+  PASS  accounting_manager bookkeeping.department02@gmail.com -> t
+  PASS  office_manager tikotikocaesther@gmail.com -> t
+  PASS  executive_director csrreps@gmail.com -> t
+  PASS  executive_director loveandserenity1@gmail.com -> t
+  PASS  resident_services_coordinator sophi.3c09@gmail.com -> t
+  PASS  executive_director ninaj1984@gmail.com -> t
+  PASS  signed out -> false
+  PASS  _can_access_ssn is SECURITY INVOKER with no search_path
+  PASS  _can_access_sensitive_docs still excludes compliance_manager
+
+WHAT THIS PROOF DOES NOT COVER
+  - It proves the GATE. It does not prove an SSN is revealed on screen: the screens
+    first call get_ssn_pin_status(), whose `can_access` is _can_access_sensitive_docs()
+    (deliberately NOT changed), and reveal_ssn needs a PIN that set_ssn_pin() will not
+    let a Team Lead create for the same reason. See the PR body — that is an open
+    owner decision, not a defect in this migration.
+  - Only the two Team Lead logins that exist today were exercised; the gate is by role,
+    so a new Team Lead inherits it.
+  - The roles shown are whoever held them on live on 2026-12-10, one login per role
+    where several exist.
+
+=== PIN flags live proof, 2026-12-11 (files 04, 05, 06; each = BEGIN; CREATE OR REPLACE of the three functions; DO block; RAISE EXCEPTION; so nothing persists) ===
+Group 1, both Team Leads (compliance_manager): can_access=true can_access_docs=false; old docs gate false;
+  set_sensitive_doc_pin allowed (no PIN row, set inside the rolled-back txn); verify_sensitive_doc_pin = not_authorized; staff_sensitive_docs_list = not_authorized.
+Group 2, docs seats (RSC, Office Manager, Executive Directors x3, App Manager, Accounting Manager): can_access=true can_access_docs=true; old gate true (unchanged);
+  set allowed; verify reaches the PIN check (PIN_NOT_SET / INVALID_PIN); list returns.
+Group 3, non-seats (2 placement agents, home_overseer, home_admin, home_director, one staff login with no functional role): all false/false; set, verify and list = not_authorized.
+  Not covered: no active login has functional role caregiver; the no-functional-role staff login stands in for it.
+After the run (live re-read): md5 sensitive_doc_pin_status 80d0d335babbd071e2c72bec021c199e, set_sensitive_doc_pin 404b30cdae2b5c2ae679d036ab98b560,
+  _can_access_ssn b6f6d434d419c5fa253b0c8a788d0af9 (no compliance_manager), _can_access_sensitive_docs 77a2b86f50d3d3121dd7425ef010ecec; ledger max 20261209044500; no row for either Team Lead in sensitive_doc_pin. Nothing persisted.
+Note: both migrations must ship together; with only 20261211060758 applied, Team Leads still get can_access=false because _can_access_ssn() lacks compliance_manager.

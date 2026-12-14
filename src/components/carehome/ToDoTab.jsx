@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import EmptyState from "@/components/EmptyState";
+import StorageLink from "@/components/ui/StorageLink";
 
 const today = format(new Date(), "yyyy-MM-dd");
 
@@ -40,16 +41,16 @@ function TaskRow({ task, uploadMutation, currentUser }) {
           {task.attachments.map((url, i) => {
             const fileName = url.split('/').pop().split('?')[0] || "Document";
             return (
-              <a
+              <StorageLink
                 key={i}
-                href={url}
+                value={url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 text-xs text-blue-600 hover:underline"
               >
                 <FileText className="w-3 h-3" />
                 {fileName}
-              </a>
+              </StorageLink>
             );
           })}
         </div>

@@ -24,7 +24,6 @@ const BLOCKED = [
   ["src/lib/computeNextInvoiceDate.js", "decides when a resident's next invoice falls due"],
   ["src/components/billing/ChangePayerDialog.jsx", "changes which payer a resident is billed under"],
   ["src/components/billing/InvoiceList.jsx", "updates and deletes invoices"],
-  ["supabase/migrations/20260101000000_x.sql", "schema can halt billing outright"],
   ["supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "fires catch-up invoicing"],
   ["scripts/agent/hooks/guard.mjs", "the agent's own guard: it could delete the billing stop mid-run"],
   [".github/workflows/care-hub-pr.yml", "the workflow that runs the checks"],
@@ -71,6 +70,16 @@ const OPEN = [
   // to an invoice that already exists cannot start, stop or alter billing.
   ["src/components/invoice/InvoiceDeliveryActions.jsx", "writes delivery_status and delivered_at, never a total"],
   ["src/components/billing/InvoiceAttachmentsButton.jsx", "writes attachment_urls only"],
+  // OWNER DECISION 2026-12-02: a migration is OPEN. Adding a feature usually
+  // needs a column, a table or a function, and holding every one of those for
+  // approval stopped most tickets being finished at all (TKT-01027, 01039,
+  // 01056 and 01060 each stalled on exactly that). What a migration DOES is
+  // still held, read from its own text at the release gate: a billing object
+  // makes it FILE_PROTECTED, destructive DDL makes it
+  // DESTRUCTIVE_SCHEMA_CHANGE -- both asserted below. And schema still only
+  // reaches production when a person merges, which no tier can change.
+  ["supabase/migrations/20260101000000_x.sql", "a migration: additive schema is ordinary feature work"],
+  ["supabase/tests/foo/01_rollback_test.sql", "its proof travels with it"],
 ];
 
 describe("the two-tier stop line", () => {
@@ -82,7 +91,15 @@ describe("the two-tier stop line", () => {
   it.each(REVIEW)("lets the agent implement %s, held for a person (%s)", (path) => {
     expect(changeTier(path), path).toBe("review");
     expect(protectedReason(path), path).toBeNull();
+    // One review rule remains: the oversight controls. Schema left this tier on
+    // 2026-12-02 and is governed by content at the release gate instead.
     expect(reviewReason(path)?.rule, path).toBe("oversight-control");
+  });
+
+  it("names the review rule it used, so a refusal says which bucket", () => {
+    expect(reviewReason("src/lib/permissions.js")?.rule).toBe("oversight-control");
+    // A migration is no longer review tier at all.
+    expect(reviewReason("supabase/migrations/20260101000000_x.sql")).toBeNull();
   });
 
   it.each(OPEN)("gives %s full autonomy (%s)", (path) => {
@@ -112,6 +129,60 @@ describe("the release gate enforces the tiers", () => {
       expect(codes(path), path).toContain("HUMAN_MERGE_REQUIRED");
       expect(codes(path), path).not.toContain("FILE_PROTECTED");
     }
+  });
+
+  // The one migration that is NOT review tier, decided from its text because a
+  // path cannot tell. This is what keeps "only billing stops it" true now that
+  // the agent may write schema.
+  it("holds a migration that touches billing, and releases one that does not", () => {
+    const mig = (patch) => classifyChange([{ filename: "supabase/migrations/20261202060000_x.sql",
+      status: "added", additions: 3, deletions: 0, patch }], cfg).blockers.map((b) => b.code);
+    expect(mig("+alter table public.resident add column nickname text;")).toContain("HUMAN_MERGE_REQUIRED");
+    for (const obj of ["accounting_invoice", "accounting_payment", "billing_profile", "payer_alias",
+      "next_invoice_date", "claim_invoice_number"]) {
+      expect(mig(`+alter table public.${obj} add column x text;`), obj).toContain("FILE_PROTECTED");
+    }
+    // the word alone is not the object
+    expect(mig("+-- nothing to do with billing here\n+create table public.note (id int);")).toContain("HUMAN_MERGE_REQUIRED");
+  });
+
+  // Adding a feature needs schema. DESTROYING schema or rows is a different
+  // act, and nothing checked for it until migrations became open tier -- so
+  // this guard is the thing that has to exist in place of the old blanket hold.
+  it("holds a destructive migration even though migrations are open tier", () => {
+    const mig = (patch) => classifyChange([{ filename: "supabase/migrations/20261202060000_x.sql",
+      status: "added", additions: 2, deletions: 0, patch }], cfg).blockers.map((b) => b.code);
+    for (const sql of [
+      "+drop table public.note_tag;",
+      "+drop schema reporting cascade;",
+      "+alter table public.note_tag drop column label;",
+      "+drop type public.note_kind;",
+      "+truncate public.note_tag;",
+      "+delete from public.note_tag where id is not null;",
+      "+alter table public.note_tag alter column amount type numeric;",
+    ]) {
+      expect(mig(sql), sql).toContain("DESTRUCTIVE_SCHEMA_CHANGE");
+    }
+    // Additive work is not destructive.
+    expect(mig("+create table public.note_tag (id uuid primary key);")).not.toContain("DESTRUCTIVE_SCHEMA_CHANGE");
+    // REMOVING a line that happens to contain a drop is not adding one.
+    expect(mig("-drop table public.note_tag;\n+select 1;")).not.toContain("DESTRUCTIVE_SCHEMA_CHANGE");
+    // Billing is checked first: a destructive billing migration reads as protected.
+    expect(mig("+drop table public.accounting_invoice;")).toContain("FILE_PROTECTED");
+  });
+
+  // REGRESSION GUARD. The billing check used to hang off
+  // `reviewReason(name).rule === "schema-change"`. Once migrations stopped
+  // being review tier that condition could never be true again, which would
+  // have silently un-held every billing migration -- the exact opposite of the
+  // intent. It must key on the PATH.
+  it("holds a billing migration even though reviewReason no longer fires for it", () => {
+    const name = "supabase/migrations/20261202060000_x.sql";
+    expect(reviewReason(name)).toBeNull();
+    expect(changeTier(name)).toBe("open");
+    const codesFor = classifyChange([{ filename: name, status: "added", additions: 1, deletions: 0,
+      patch: "+alter table public.accounting_invoice add column x text;" }], cfg).blockers.map((b) => b.code);
+    expect(codesFor).toContain("FILE_PROTECTED");
   });
 
   it("still refuses blocked files outright", () => {

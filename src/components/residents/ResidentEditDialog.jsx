@@ -24,6 +24,7 @@ import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
+import SignedImage from "@/components/ui/SignedImage";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
@@ -482,7 +483,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                     </div>
                     <input type="file" accept="image/*" onChange={handlePhotoUpload} disabled={photoUploading} className="hidden" />
                   </label>
-                  {form.profile_image_url && <img src={form.profile_image_url} alt="Preview" className="w-10 h-10 rounded object-cover" />}
+                  {form.profile_image_url && <SignedImage src={form.profile_image_url} alt="Preview" className="w-10 h-10 rounded object-cover" />}
                 </div>
               </div>
             </div>

@@ -1,0 +1,276 @@
+-- Maintenance choice on the walkthrough: ONE rolled-back batch, run on live data and ALWAYS ends in RAISE EXCEPTION.
+-- Assembled by assemble.sh in this order (the people are passed as arguments, so no name is written in this file):
+--   [A prelude, below]  +  the migration  +  [B proof, below]  +  the rollback file  +  [C final report, below]
+-- It acts through the real `authenticated` role as a real pilot overseer, edits the Maintenance group through the real
+-- maintenance_member_* functions as an administrator, and prints every task, task_event, system_alert,
+-- overseer_repair_state and overseer_urgent_outbox row it caused. Nothing persists; a SEPARATE select afterwards proves that.
+-- Tokens: @@OVERSEER@@ @@FACILITY@@ @@PRIMARY@@ @@MEMBER_A@@ @@MEMBER_B@@ @@ADMIN@@ (uuids).
+
+----- [A] prelude --------------------------------------------------------------------------------------------------------
+create or replace function pg_temp.as_user(u uuid) returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+end $$;
+create or replace function pg_temp.nm(u uuid) returns text language sql as $$
+  select coalesce((select btrim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) from public.user_profile where id = u), '(nobody)')
+$$;
+create temp table tt (i serial, line text);
+create temp table pre (k text primary key, v text);
+insert into pre
+  select 'md5:' || p.proname, md5(pg_get_functiondef(p.oid)) from pg_proc p
+  where p.pronamespace = 'public'::regnamespace and p.proname in ('walkthrough_save_answers', 'walkthrough_get', 'walkthrough_submit');
+insert into pre values
+  ('has_col', exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'walkthrough_answer' and column_name = 'maintenance_route')::text),
+  ('has_trg', exists (select 1 from pg_trigger where tgname = 'trg_task_walkthrough_item_clear_urgent_alert')::text),
+  ('ledger', (select max(version) from supabase_migrations.schema_migrations)),
+  ('counts', (select count(*) from public.walkthrough) || '/' || (select count(*) from public.walkthrough_answer) || '/'
+          || (select count(*) from public.task where task_type = 'walkthrough_item') || '/' || (select count(*) from public.system_alert) || '/'
+          || (select count(*) from public.maintenance_group_member) || '/' || (select count(*) from public.overseer_urgent_outbox)
+          || '/' || (select count(*) from public.overseer_repair_state));
+
+----- [B] proof ----------------------------------------------------------------------------------------------------------
+do $proof$
+declare
+  v_over uuid := '@@OVERSEER@@'; v_fac uuid := '@@FACILITY@@'; v_pio uuid := '@@PRIMARY@@';
+  v_ma uuid := '@@MEMBER_A@@'; v_mb uuid := '@@MEMBER_B@@'; v_adm uuid := '@@ADMIN@@';
+  res text[] := '{}'; v_today date; r jsonb; w1 uuid; w2 uuid; sim text; cnt int;
+  i_p14 uuid; i_p18 uuid; i_p22 uuid; i_p33 uuid; i_p34 uuid; i_p40 uuid; i_p01 uuid;
+  a_p33 uuid; a_p40 uuid; a_p34 uuid; a_p22 uuid; a_p14 uuid; a_p18 uuid; a_p01 uuid;
+  t_p33 uuid; t_p40 uuid; t_p22 uuid; t_p34 uuid; t_p01 uuid; t_p14 uuid; t_p22b uuid;
+  c1 text; c2 text; n_before text; n_after text; x record; okk boolean; fake_alert uuid;
+  rolealert_a jsonb; rolealert_b jsonb;
+begin
+  v_today := public.overseer__today();
+  select id into i_p14 from public.walkthrough_item where code = 'P14'; select id into i_p18 from public.walkthrough_item where code = 'P18';
+  select id into i_p22 from public.walkthrough_item where code = 'P22'; select id into i_p33 from public.walkthrough_item where code = 'P33';
+  select id into i_p34 from public.walkthrough_item where code = 'P34'; select id into i_p40 from public.walkthrough_item where code = 'P40';
+  select id into i_p01 from public.walkthrough_item where code = 'P01';
+  res := res || ('INFO|pilot overseer = ' || pg_temp.nm(v_over) || ' at ' || (select name from public.facility where id = v_fac)
+                 || '; portal_open=' || public.overseer__portal_open() || '; today(PT)=' || v_today);
+
+  -- ── Maintenance group: the real functions an administrator uses, then who owns a forwarded repair ──
+  res := res || ('INFO|repair owner BEFORE group edit = ' || pg_temp.nm(public.overseer__repair_owner()) || ' ('
+                 || (select count(*) from public.maintenance_group_member where active) || ' active members)');
+  perform pg_temp.as_user(v_adm);
+  r := public.maintenance_member_add(v_pio);          res := res || ('INFO|add Primary-to-be: ' || r::text);
+  r := public.maintenance_member_set_primary(v_pio);  res := res || ('INFO|set Primary: ' || r::text);
+  r := public.maintenance_member_add(v_ma);           res := res || ('INFO|add member A: ' || r::text);
+  r := public.maintenance_member_add(v_mb);           res := res || ('INFO|add member B: ' || r::text);
+  reset role;
+  res := res || ('INFO|repair owner AFTER group edit  = ' || pg_temp.nm(public.overseer__repair_owner()));
+  res := res || ((case when public.overseer__repair_owner() = v_pio then 'PASS' else 'FAIL' end) || '|repair owner is the Primary after the group edit');
+  for x in select m.user_id, m.is_primary, m.active from public.maintenance_group_member m order by m.is_primary desc, pg_temp.nm(m.user_id) loop
+    res := res || ('ROW|group|' || pg_temp.nm(x.user_id) || ' primary=' || x.is_primary || ' active=' || x.active);
+  end loop;
+
+  -- ── Walkthrough W1 (this week) as the overseer ──
+  perform pg_temp.as_user(v_over);
+  r := public.walkthrough_start(v_fac, v_today, gen_random_uuid()); w1 := (r->'walkthrough'->>'id')::uuid;
+  r := public.walkthrough_stamp_arrival(w1, w1 || '/' || gen_random_uuid() || '.jpg');
+  r := public.walkthrough_stamp_departure(w1, w1 || '/' || gen_random_uuid() || '.jpg');
+
+  -- (e1) an invalid value is refused
+  r := public.walkthrough_save_answers(w1, jsonb_build_array(jsonb_build_object('item_id', i_p34, 'status', 'needs_attention', 'maintenance_route', 'everyone')));
+  res := res || ((case when r->>'ok' = 'false' then 'PASS' else 'FAIL' end) || '|(e) invalid route value refused: ' || coalesce(r->>'error', r::text));
+
+  -- drafts save with NO pick; the second answer on P40 is urgent and left without a pick on purpose
+  r := public.walkthrough_save_answers(w1, jsonb_build_array(
+    jsonb_build_object('item_id', i_p34, 'status', 'needs_attention', 'maintenance_route', 'refer'),
+    jsonb_build_object('item_id', i_p22, 'status', 'not_met',         'maintenance_route', 'self'),
+    jsonb_build_object('item_id', i_p33, 'status', 'needs_attention', 'maintenance_route', 'self',  'urgent', true),
+    jsonb_build_object('item_id', i_p40, 'status', 'not_met',                                       'urgent', true),
+    jsonb_build_object('item_id', i_p01, 'status', 'not_met',         'maintenance_route', 'refer'),
+    jsonb_build_object('item_id', i_p18, 'status', 'needs_attention', 'maintenance_route', 'self')));
+  res := res || ((case when (r->>'ok')::boolean then 'PASS' else 'FAIL' end) || '|(c) draft saved with one maintenance finding still unpicked: ' || r::text);
+  -- (e2) flipping back to Met clears the pick (even though the client sends one)
+  r := public.walkthrough_save_answers(w1, jsonb_build_array(jsonb_build_object('item_id', i_p18, 'status', 'met', 'maintenance_route', 'self')));
+  r := public.walkthrough_get(w1);
+  res := res || ('INFO|walkthrough_get answers: ' || (select string_agg(a->>'code' || '=' || (a->>'status') || '/route=' || coalesce(a->>'maintenance_route', 'NULL'), '; ' order by a->>'code')
+                                                    from jsonb_array_elements(r->'answers') a));
+  res := res || ((case when (select a->>'maintenance_route' from jsonb_array_elements(r->'answers') a where a->>'code' = 'P18') is null then 'PASS' else 'FAIL' end)
+                 || '|(e) flipping back to Met clears the pick');
+  res := res || ((case when (select a->>'maintenance_route' from jsonb_array_elements(r->'answers') a where a->>'code' = 'P01') is null then 'PASS' else 'FAIL' end)
+                 || '|(e) a route sent on a NON-maintenance item (P01, safety) is stored as nothing');
+
+  -- (c) Submit refused until every maintenance finding has a pick, naming what is missing; nothing is created
+  r := public.walkthrough_submit(w1);
+  res := res || ((case when r->>'ok' = 'false' and r->>'error' like '%Still missing: Are heat%' then 'PASS' else 'FAIL' end) || '|(c) Submit refused with no pick on P40: ' || coalesce(r->>'error', r::text));
+  reset role;
+  select count(*) into cnt from public.walkthrough_answer where walkthrough_id = w1 and task_id is not null;
+  res := res || ((case when cnt = 0 and (select status from public.walkthrough where id = w1) = 'draft' then 'PASS' else 'FAIL' end) || '|(c) the refusal created nothing and the walkthrough stays a draft');
+
+  -- pick on P40, then a real Submit
+  perform pg_temp.as_user(v_over);
+  r := public.walkthrough_save_answers(w1, jsonb_build_array(jsonb_build_object('item_id', i_p40, 'status', 'not_met', 'maintenance_route', 'refer', 'urgent', true)));
+  r := public.walkthrough_submit(w1);
+  res := res || ('INFO|Submit result: ' || r::text);
+  res := res || ((case when (r->>'ok')::boolean and (r->>'tasks_created')::int = 5 and (r->>'urgent_alerts')::int = 2 then 'PASS' else 'FAIL' end) || '|Submit creates 5 tasks (P34 P22 P33 P40 P01) and 2 urgent alerts (P33 P40)');
+  reset role;
+
+  select id into a_p34 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p34; select id into a_p22 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p22;
+  select id into a_p33 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p33; select id into a_p40 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p40;
+  select id into a_p01 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p01; select id into a_p18 from public.walkthrough_answer where walkthrough_id = w1 and item_id = i_p18;
+  select task_id into t_p34 from public.walkthrough_answer where id = a_p34; select task_id into t_p22 from public.walkthrough_answer where id = a_p22;
+  select task_id into t_p33 from public.walkthrough_answer where id = a_p33; select task_id into t_p40 from public.walkthrough_answer where id = a_p40;
+  select task_id into t_p01 from public.walkthrough_answer where id = a_p01;
+
+  -- (a) Forward -> the Primary, one repair row.  (b) I'll handle it -> hers, no repair row, no Maintenance alert.
+  res := res || ((case when (select assigned_to from public.task where id = t_p34) = v_pio and (select assigned_to from public.task where id = t_p40) = v_pio then 'PASS' else 'FAIL' end)
+                 || '|(a) Forward to leadership: P34 and P40 tasks are assigned to the Primary (' || pg_temp.nm((select assigned_to from public.task where id = t_p34)) || ')');
+  res := res || ((case when (select count(*) from public.overseer_repair_state where task_id in (t_p34, t_p40)) = 2 then 'PASS' else 'FAIL' end) || '|(a) a repair row exists for each forwarded task');
+  res := res || ((case when (select assigned_to from public.task where id = t_p22) = v_over and (select assigned_to from public.task where id = t_p33) = v_over then 'PASS' else 'FAIL' end)
+                 || '|(b) I''ll handle it: P22 and P33 tasks are the overseer''s');
+  res := res || ((case when (select count(*) from public.overseer_repair_state where task_id in (t_p22, t_p33)) = 0 then 'PASS' else 'FAIL' end) || '|(b) NO repair row for the tasks she handles');
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_type = 'walkthrough_answer' and source_entity_id = a_p33::text and assigned_to_user_id is not null) = 0
+                        and (select count(*) from public.overseer_urgent_outbox o join public.maintenance_group_member m on m.user_id = o.recipient_user_id
+                              where o.answer_id = a_p33 and m.user_id not in (select up.id from public.functional_assignment fa join public.user_profile up on lower(up.email) = lower(fa.user_email) where fa.assigned_role in ('home_director', 'compliance_manager'))) = 0
+                       then 'PASS' else 'FAIL' end) || '|(b) no Maintenance-group alert and no Maintenance-group notice behind the urgent item she handles');
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_type = 'walkthrough_answer' and source_entity_id = a_p40::text and assigned_to_user_id is not null) = 2 then 'PASS' else 'FAIL' end)
+                 || '|(a) the forwarded urgent repair alerts the two non-lead Maintenance members, as before');
+  res := res || ((case when (select assigned_to from public.task where id = t_p01) = v_over and not exists (select 1 from public.overseer_repair_state where task_id = t_p01) then 'PASS' else 'FAIL' end)
+                 || '|(e) the safety item (P01) task is hers with no repair row, whatever route was sent');
+  res := res || ((case when not exists (select 1 from public.walkthrough_answer where id = a_p18 and task_id is not null) then 'PASS' else 'FAIL' end) || '|(e) no task for the item flipped back to Met (P18)');
+
+  -- (d) the same red alert with either box
+  select to_jsonb(q) into rolealert_a from (select alert_type, alert_domain, severity, assigned_role, notify_roles, facility_id, description, source_entity_type
+                                             from public.system_alert where context_key = 'walkthrough_urgent:' || a_p33) q;
+  select to_jsonb(q) into rolealert_b from (select alert_type, alert_domain, severity, assigned_role, notify_roles, facility_id, description, source_entity_type
+                                             from public.system_alert where context_key = 'walkthrough_urgent:' || a_p40) q;
+  res := res || ((case when rolealert_a is not null and rolealert_a = rolealert_b then 'PASS' else 'FAIL' end) || '|(d) the red alert to the home director and team leads is identical for I''ll handle it and Forward: ' || coalesce(rolealert_a::text, 'MISSING'));
+
+  -- every row Submit caused (W1)
+  for x in select i.code, a.maintenance_route rt, a.urgent, pg_temp.nm(t.assigned_to) who, t.status, t.priority, t.due_date, t.id,
+                  replace(right(t.description, 70), E'\n', ' / ') dsc
+             from public.walkthrough_answer a join public.walkthrough_item i on i.id = a.item_id join public.task t on t.id = a.task_id
+            where a.walkthrough_id = w1 order by i.sort loop
+    res := res || ('ROW|task|' || x.code || ' route=' || coalesce(x.rt, 'NULL') || ' urgent=' || x.urgent || ' -> ' || x.who || ' ' || x.status || '/' || x.priority || ' due ' || x.due_date || ' desc=...' || x.dsc);
+  end loop;
+  for x in select i.code, e.event, e.to_status, e.detail from public.task_event e join public.walkthrough_answer a on a.task_id = e.task_id join public.walkthrough_item i on i.id = a.item_id
+            where a.walkthrough_id = w1 order by i.sort, e.created_at loop
+    res := res || ('ROW|task_event|' || x.code || ' ' || x.event || '->' || coalesce(x.to_status, '') || ' : ' || coalesce(x.detail, ''));
+  end loop;
+  for x in select i.code, al.alert_type, al.severity, coalesce(al.assigned_role, 'user:' || pg_temp.nm(al.assigned_to_user_id::uuid)) who, al.resolved_at is null as open
+             from public.system_alert al join public.walkthrough_answer a on a.id::text = al.source_entity_id and al.source_entity_type = 'walkthrough_answer'
+             join public.walkthrough_item i on i.id = a.item_id where a.walkthrough_id = w1 order by i.sort, who loop
+    res := res || ('ROW|system_alert|' || x.code || ' ' || x.alert_type || ' ' || x.severity || ' to ' || x.who || ' open=' || x.open);
+  end loop;
+  for x in select i.code, pg_temp.nm(t.assigned_to) who from public.overseer_repair_state s join public.walkthrough_answer a on a.id = s.answer_id join public.walkthrough_item i on i.id = a.item_id
+             join public.task t on t.id = s.task_id where a.walkthrough_id = w1 order by i.sort loop
+    res := res || ('ROW|overseer_repair_state|' || x.code || ' owner=' || x.who);
+  end loop;
+  for x in select i.code, pg_temp.nm(o.recipient_user_id) who, o.sent_at is null as waiting from public.overseer_urgent_outbox o join public.walkthrough_answer a on a.id = o.answer_id join public.walkthrough_item i on i.id = a.item_id
+            where a.walkthrough_id = w1 order by i.sort, who loop
+    res := res || ('ROW|overseer_urgent_outbox|' || x.code || ' notice for ' || x.who || ' waiting=' || x.waiting);
+  end loop;
+
+  -- (e) a second Submit changes nothing
+  n_before := (select count(*) from public.task where task_type = 'walkthrough_item') || '/' || (select count(*) from public.task_event e join public.walkthrough_answer a on a.task_id = e.task_id where a.walkthrough_id = w1)
+           || '/' || (select count(*) from public.system_alert) || '/' || (select count(*) from public.overseer_urgent_outbox) || '/' || (select count(*) from public.overseer_repair_state);
+  perform pg_temp.as_user(v_over); r := public.walkthrough_submit(w1); reset role;
+  n_after := (select count(*) from public.task where task_type = 'walkthrough_item') || '/' || (select count(*) from public.task_event e join public.walkthrough_answer a on a.task_id = e.task_id where a.walkthrough_id = w1)
+           || '/' || (select count(*) from public.system_alert) || '/' || (select count(*) from public.overseer_urgent_outbox) || '/' || (select count(*) from public.overseer_repair_state);
+  res := res || ((case when n_before = n_after and (r->>'already_submitted')::boolean and (r->>'tasks_created')::int = 0 then 'PASS' else 'FAIL' end) || '|(e) a second Submit changes nothing (' || n_before || ' = ' || n_after || ')');
+
+  -- ── (d) closing the task clears the alert; it stays while the task is open ──
+  insert into public.system_alert (alert_type, alert_domain, severity, assigned_role, facility_id, triggered_at, context_key, title, source_entity_type, source_entity_id)
+    values ('walkthrough_urgent', 'walkthrough', 'critical', 'home_director', v_fac, now(), 'zz_unrelated:' || w1, 'unrelated control alert', 'walkthrough_answer', gen_random_uuid()::text) returning id into fake_alert;
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_id = a_p33::text and resolved_at is null) > 0 then 'PASS' else 'FAIL' end) || '|(d) the red alert for P33 is OPEN while her task is open');
+  -- closing a DIFFERENT task of hers (P22, no alert) leaves P33's alert open
+  perform pg_temp.as_user(v_over);
+  update public.task set status = 'approved', reviewed_at = now(), closed_at = now(), last_activity_at = now() where id = t_p22;
+  get diagnostics cnt = row_count;
+  reset role;
+  res := res || ((case when cnt = 1 and (select status from public.task where id = t_p22) = 'approved' then 'PASS' else 'FAIL' end) || '|(e) she can close her own task (P22), written the way Mark done writes it');
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_id = a_p33::text and resolved_at is null) > 0 then 'PASS' else 'FAIL' end) || '|(d) closing another task leaves P33''s alert open');
+  -- she cannot close the repair that was forwarded
+  begin
+    perform pg_temp.as_user(v_over);
+    update public.task set status = 'approved', reviewed_at = now(), closed_at = now() where id = t_p40;
+    get diagnostics cnt = row_count;
+    reset role;
+    res := res || ((case when cnt = 0 then 'PASS' else 'FAIL' end) || '|(a) she cannot close the forwarded repair (0 rows)');
+  exception when others then
+    reset role;
+    res := res || ('PASS|(a) she cannot close the forwarded repair: ' || sqlerrm);
+  end;
+  res := res || ((case when (select status from public.task where id = t_p40) = 'pending' then 'PASS' else 'FAIL' end) || '|(a) the forwarded repair is still open');
+  -- now she closes the urgent task she handles
+  perform pg_temp.as_user(v_over);
+  update public.task set status = 'approved', reviewed_at = now(), closed_at = now(), last_activity_at = now() where id = t_p33;
+  get diagnostics cnt = row_count;
+  reset role;
+  res := res || ((case when cnt = 1 then 'PASS' else 'FAIL' end) || '|(d) she closes the task behind the urgent alert (P33)');
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_id = a_p33::text and resolved_at is null) = 0
+                        and (select resolved_by from public.system_alert where context_key = 'walkthrough_urgent:' || a_p33) = 'walkthrough_task_closed' then 'PASS' else 'FAIL' end)
+                 || '|(d) closing her task CLEARED the P33 alert from leadership (resolved_by=walkthrough_task_closed)');
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_id = a_p40::text and resolved_at is null) = 3 then 'PASS' else 'FAIL' end) || '|(d) the P40 alerts (1 role + 2 member) are still OPEN: its task is not closed');
+  res := res || ((case when (select resolved_at is null from public.system_alert where id = fake_alert) then 'PASS' else 'FAIL' end) || '|(d) an unrelated walkthrough_urgent alert was not touched');
+  -- the Primary closes the forwarded repair with the existing Maintenance close
+  perform pg_temp.as_user(v_pio);
+  r := public.maintenance_close(t_p40, 'dry run: fixed');
+  reset role;
+  res := res || ('INFO|Primary closes the forwarded repair: ' || r::text);
+  res := res || ((case when (select count(*) from public.system_alert where source_entity_id = a_p40::text and resolved_at is null) = 0 then 'PASS' else 'FAIL' end) || '|(d) closing the forwarded repair also clears its alerts (role + members)');
+  for x in select i.code, al.alert_type, coalesce(al.assigned_role, 'user:' || pg_temp.nm(al.assigned_to_user_id::uuid)) who, al.resolved_at is null as open, al.resolved_by
+             from public.system_alert al join public.walkthrough_answer a on a.id::text = al.source_entity_id and al.source_entity_type = 'walkthrough_answer'
+             join public.walkthrough_item i on i.id = a.item_id where a.walkthrough_id = w1 order by i.sort, who loop
+    res := res || ('ROW|system_alert AFTER CLOSE|' || x.code || ' to ' || x.who || ' open=' || x.open || ' resolved_by=' || coalesce(x.resolved_by, '-'));
+  end loop;
+
+  -- ── (c, safety net) W2 last week: nothing picked -> refused; then a SIMULATED old no-pick row ──
+  perform pg_temp.as_user(v_over);
+  r := public.walkthrough_start(v_fac, v_today - 7, gen_random_uuid()); w2 := (r->'walkthrough'->>'id')::uuid;
+  r := public.walkthrough_stamp_arrival(w2, w2 || '/' || gen_random_uuid() || '.jpg');
+  r := public.walkthrough_stamp_departure(w2, w2 || '/' || gen_random_uuid() || '.jpg');
+  r := public.walkthrough_save_answers(w2, jsonb_build_array(
+    jsonb_build_object('item_id', i_p14, 'status', 'needs_attention'), jsonb_build_object('item_id', i_p22, 'status', 'not_met')));
+  r := public.walkthrough_submit(w2);
+  res := res || ((case when r->>'ok' = 'false' and r->>'error' like '%Still missing: Check home phone%' then 'PASS' else 'FAIL' end) || '|(c) real Submit refuses two unpicked maintenance findings: ' || coalesce(r->>'error', r::text));
+  reset role;
+  -- The real function cannot be made to reach its safety net (the refusal comes first), so run a COPY of the live body with only that one
+  -- clause switched off. The copy is created inside this rolled-back batch and is named in the report; it is not the real function.
+  sim := pg_get_functiondef('public.walkthrough_submit(uuid)'::regprocedure);
+  if (length(sim) - length(replace(sim, 'if v_miss_n > 0 then', ''))) / length('if v_miss_n > 0 then') <> 1
+     or (length(sim) - length(replace(sim, 'public.walkthrough_submit(', ''))) / length('public.walkthrough_submit(') <> 1 then
+    raise exception 'the simulated copy could not be made exactly: refusal clause or name not found exactly once';
+  end if;
+  sim := replace(replace(sim, 'if v_miss_n > 0 then', 'if false and v_miss_n > 0 then'), 'public.walkthrough_submit(', 'public.zz_sim_submit_no_refusal(');
+  execute sim;
+  execute 'grant execute on function public.zz_sim_submit_no_refusal(uuid) to authenticated';
+  perform pg_temp.as_user(v_over);
+  r := public.zz_sim_submit_no_refusal(w2);
+  reset role;
+  res := res || ('INFO|SIMULATED old no-pick row (copy of the live body, refusal clause off): ' || r::text);
+  select task_id into t_p14 from public.walkthrough_answer where walkthrough_id = w2 and item_id = i_p14;
+  res := res || ((case when (select assigned_to from public.task where id = t_p14) = v_over then 'PASS' else 'FAIL' end) || '|(c) a no-pick maintenance finding goes to the OVERSEER, never leadership');
+  res := res || ((case when (select description from public.task where id = t_p14) like '%Decide: handle it yourself or forward it to leadership.' then 'PASS' else 'FAIL' end) || '|(c) its task text says "Decide: handle it yourself or forward it to leadership."');
+  res := res || ((case when exists (select 1 from public.task_event where task_id = t_p14 and detail like '%Decide: handle it yourself or forward it to leadership.%') then 'PASS' else 'FAIL' end) || '|(c) its task_event says the same');
+  res := res || ((case when not exists (select 1 from public.overseer_repair_state s join public.walkthrough_answer a on a.id = s.answer_id where a.walkthrough_id = w2) then 'PASS' else 'FAIL' end) || '|(c) no repair row and no Maintenance alert for it');
+  for x in select i.code, pg_temp.nm(t.assigned_to) who, t.status, replace(right(t.description, 78), E'\n', ' / ') dsc from public.walkthrough_answer a join public.walkthrough_item i on i.id = a.item_id join public.task t on t.id = a.task_id where a.walkthrough_id = w2 order by i.sort loop
+    res := res || ('ROW|task (W2)|' || x.code || ' -> ' || x.who || ' ' || x.status || ' desc=...' || x.dsc);
+  end loop;
+  for x in select i.code, e.event, e.detail from public.task_event e join public.walkthrough_answer a on a.task_id = e.task_id join public.walkthrough_item i on i.id = a.item_id where a.walkthrough_id = w2 order by i.sort loop
+    res := res || ('ROW|task_event (W2)|' || x.code || ' ' || x.event || ' : ' || coalesce(x.detail, ''));
+  end loop;
+
+  insert into tt (line) select unnest(res);
+end $proof$;
+
+----- [C] final report (after the rollback file has been applied inside the same batch) -----------------------------------
+do $final$
+declare out text; n_pass int; n_fail int; md text; fn_name text;
+begin
+  for fn_name in select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('walkthrough_save_answers', 'walkthrough_get', 'walkthrough_submit') order by 1 loop
+    select md5(pg_get_functiondef(p.oid)) into md from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = fn_name;
+    insert into tt (line) values ((case when md = (select v from pre where pre.k = 'md5:' || fn_name) then 'PASS' else 'FAIL' end) || '|ROLLBACK FILE restores ' || fn_name || ' byte for byte (md5 equals the live body captured before the migration)');
+  end loop;
+  insert into tt (line) values
+    ((case when (select v from pre where k = 'has_col') = 'false' and not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'walkthrough_answer' and column_name = 'maintenance_route') then 'PASS' else 'FAIL' end) || '|ROLLBACK FILE removes the column'),
+    ((case when not exists (select 1 from pg_trigger where tgname = 'trg_task_walkthrough_item_clear_urgent_alert') and (select v from pre where k = 'has_trg') = 'false' then 'PASS' else 'FAIL' end) || '|ROLLBACK FILE removes the trigger');
+  select count(*) filter (where line like 'PASS|%'), count(*) filter (where line like 'FAIL|%') into n_pass, n_fail from tt;
+  out := format(E'DRY RUN, ROLLED BACK ON PURPOSE\nPASS=%s FAIL=%s\nledger max seen inside the batch (must equal the live max): %s\n', n_pass, n_fail, (select v from pre where k = 'ledger'));
+  out := out || coalesce((select string_agg(line, E'\n' order by i) from tt where line like 'FAIL|%'), '(no FAIL lines)') || E'\n---\n'
+             || (select string_agg(line, E'\n' order by i) from tt where line not like 'FAIL|%');
+  raise exception '%', out;
+end $final$;

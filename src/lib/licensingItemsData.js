@@ -27,7 +27,7 @@ export const ROW_LIMIT = 500;
 /** Editable licensing_item columns (Overview tab / Add item). llc_id is derived when a facility is set. */
 export const ITEM_FIELDS = [
   "kind", "nickname", "description", "enforcement_action_type", "facility_id", "llc_id", "licensee_name",
-  "ccld_number", "address", "status_summary", "responsible_person", "next_deadline_date", "target_date",
+  "ccld_number", "address", "status_summary", "responsible_person", "responsible_user_id", "next_deadline_date", "target_date",
   "review_every_days", "review_weekday", "notes", "resolution_text",
 ];
 
@@ -138,14 +138,19 @@ export async function removeItem({ itemId, reason }) {
   return unwrap(await supabase.rpc("licensing_item_remove", { p_item_id: itemId, p_reason: reason || null }));
 }
 
-// ── Writes (direct, RLS-gated) ───────────────────────────────────────────────
+// ── Writes ───────────────────────────────────────────────
 
+/**
+ * Overview "Save" → licensing_item_update. An RPC, not a table write: the
+ * responsible person and the two dates each own a task, and the RPC keeps the
+ * tasks in step (the database refuses a direct write of those columns).
+ */
 export async function updateItem(id, fields) {
   const patch = clean(fields);
   delete patch.kind; // fixed after creation (the database refuses a change)
   delete patch.stage;
   delete patch.stage_reached_on;
-  return unwrap(await supabase.from("licensing_item").update(patch).eq("id", id).select("*").maybeSingle());
+  return unwrap(await supabase.rpc("licensing_item_update", { p_item_id: id, p_fields: patch }));
 }
 
 // ── Documents ────────────────────────────────────────────────────────────────

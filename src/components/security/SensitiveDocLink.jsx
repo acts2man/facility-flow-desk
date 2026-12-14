@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
-import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE, canOpenLockedDocType } from "@/lib/pinPolicy";
 import { describePinError } from "@/lib/pinLockedDocsApi";
 import StorageLink from "@/components/ui/StorageLink";
 import { openStorageFile } from "@/lib/storageUrls";
@@ -90,7 +90,9 @@ export default function SensitiveDocLink({
       toast({ title: "Could not check PIN status", description: err.message, variant: "destructive" });
       return;
     }
-    if (!status?.can_access) {
+    // Cheema packet / Social Security Card carry an SSN, so a Team Lead may open them;
+    // ACH / Credit Card forms and staff ACH files stay locked to her (canOpenLockedDocType).
+    if (!canOpenLockedDocType(status, documentType)) {
       toast({ title: "You don't have permission to view this document.", variant: "destructive" });
       return;
     }

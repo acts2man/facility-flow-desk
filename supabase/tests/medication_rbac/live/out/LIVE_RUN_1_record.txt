@@ -1,0 +1,29 @@
+LIVE RUN 1 of the medication RBAC dry-run batch (v1). Production project ntkmjjfjlipdqxkykrtw, 2026-12-02. Recorded from what reached the author.
+Sent: the batch built at repo commit 7c39892d, 62,190 bytes on disk (62,088 characters), whole-file md5 cd4aa266982315187186c95302db1df9. One query.
+
+ENDING (VERIFIED): the tool returned ERROR P0777 "MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)".
+WHAT REACHED THE AUTHOR: the start of the report (pre-flight, hashes, set-up counts, the first 6.5 rows of the S0 matrix) and the tail (a copy of the statement
+that raised the error). The tool cut 21,975 characters out of the middle: the S0 matrix from its 7th row on, the whole S2 matrix, the change grid, the audit
+re-check and the catalogue were NOT seen. (Cause: the error carried a ~15 KB copy of the statement that raised it. Fixed in v2: the error is raised from the
+top level, the report is 6.9 KB and is ordered answers first.)
+
+SEEN (VERIFIED, read inside the batch on production):
+  all 9 embedded texts: md5 and sha256 equal the constants, each re-checked again right before it ran (the six migration texts "hash re-checked, ok")
+  current_user / session_user: postgres / postgres
+  other sessions holding or waiting for locks on medication, medication_log, functional_assignment: 0
+  medication rows 0; medication_log rows 1; ledger max 20261202110000 (my stamp 20261204000000)
+  borrowable logins 8; real homes with an active resident 28; login seats 18; passes 3; homes used 2 and 31; unplaced resident: a real resident with no active assignment
+  REAL functional_assignment rows of the 8 borrowed logins: 8; REAL user_facility_access rows of the 8 borrowed logins: 89; user_profile rows written: 0
+  elapsed 1.0 s
+  set-up writes summed over the 7 relabels: functional_assignment -42 +36, user_facility_access -93 +5 (all rolled back)
+  S0 (production today), seats 1-6 (exec, appmgr, homedir, teamlead, rsc, office) and the start of seat 7 (overseerA): every cell open
+  (r3 ok ok ok n1 n1 n1 n1 n1 n1 | r3 ok ok ok ok n1 n1 n1 n1 n1 n1 | L.sel_all r4)
+
+DELIVERED-TEXT HASH DID NOT MATCH THE FILE: the server reported 62,196 characters, md5 35b3b5089106ddd659094f8e9b2f7733; the file has 62,088 characters, md5
+cd4aa266982315187186c95302db1df9: 108 more characters than the file. Not explained by a trailing newline (+1) or CRLF line endings (+769). Every HASHED text matched,
+so the difference is in the unhashed parts (part 0, the insert wrappers, the bootstrap) or in text the tool added. v2 prints a diagnostic that separates the two.
+
+POST-RUN CHECK (VERIFIED, separate read-only query afterwards): nothing persisted. Policies on the two tables: still the two authenticated_all; overseer and
+medication_access_level functions: 0; medication_audit tables and schema rbac_t: 0; triggers on the two tables: 0; rows 0 / 1; no rbac-test rows; DELETE still granted to
+authenticated; the 8 real functional_assignment rows and 89 real user_facility_access rows are back; no home_overseer / care_home_staff test roles remain; ledger max
+20261202110000; no other session holding locks.

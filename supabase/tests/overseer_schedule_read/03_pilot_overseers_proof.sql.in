@@ -1,0 +1,108 @@
+-- Pilot-overseer proof for 20261204011000_overseer_schedule_read.sql. ONE DO block, run on live; it always ends in RAISE EXCEPTION, so nothing is
+-- kept. Built by `UNATTENDED=1 assemble_proof.sh OUT.sql pilot` (the migration text is inlined, minus its two no-op `drop policy` lines).
+-- For each pilot overseer (two active home_overseer logins with 4 assigned homes each) it prints:
+--   * how many homes overseer_schedule_homes() returns for her, against her REAL assigned homes read a second way (user_facility_access joined to
+--     active main facilities, as the owner, not through any overseer helper); the two sets must be equal
+--   * the number of rows in schedule_assignment_overseer at homes that are NOT hers (must be 0), and her rows per home against the owner's count
+--   * caregivers on shifts at her homes in the current pay period (the board's window) counted as her through the view and, independently, as the
+--     owner from the table; and how many people the board's narrowed staff read returns for those ids, how many of them are not on her shifts
+--     (must be 0), the columns returned, and the leak probe (rows of other homes handed to a cheap leaky function must be 0)
+do $proof$
+declare
+  pilots constant uuid[] := array['bfbe687a-fc4e-4089-a85c-ed788e33f0f2', 'ee98cddc-9d87-403a-8aca-85ce4a9064f1']::uuid[];
+  narrow_sql constant text := 'select id, first_name, last_name, aka_names, role, status from public.staff_directory where id = any($1)';
+  p uuid; r text := ''; fails int := 0; nm text;
+  assigned uuid[]; got uuid[]; n_got int; n_assigned int; n_other bigint; n_mine bigint; n_mine_owner bigint; n_all bigint;
+  pp record; ids uuid[]; ids_owner uuid[]; n_ids int; n_ids_owner int; n_found bigint; n_not_on bigint; st_cols text[]; n_dir bigint; n_leak bigint;
+  per_home text; owner_per_home text; n_dir_not_on bigint;
+begin
+  execute $mig$
+@@MIGRATION@@
+  $mig$;
+  r := r || E'\n--- migration 20261204011000 applied inside this block ---';
+  execute $f$create function public._leak_probe(f uuid) returns boolean language plpgsql cost 0.0000001 as $b$
+    begin
+      if f <> all (string_to_array(current_setting('leak.homes'), ',')::uuid[]) then
+        perform set_config('leak.other', (current_setting('leak.other')::int + 1)::text, true);
+      end if;
+      return true;
+    end $b$$f$;
+  execute 'grant execute on function public._leak_probe(uuid) to authenticated';
+
+  foreach p in array pilots loop
+    select coalesce(up.display_name, up.first_name || ' ' || up.last_name) into nm from public.user_profile up where up.id = p and up.is_active;
+    if nm is null then raise exception 'SETUP: pilot % not found or inactive', p; end if;
+    -- her REAL assigned homes, as the owner, from the access table itself (not through any overseer helper)
+    select array_agg(distinct f.id order by f.id) into assigned
+      from public.user_facility_access u join public.facility f on f.id = u.facility_id and f.facility_type = 'main' and f.status = 'active'
+      where u.user_id = p or lower(coalesce(u.user_email, '')) = (select lower(email) from public.user_profile where id = p);
+    n_assigned := coalesce(array_length(assigned, 1), 0);
+    select count(*) into n_all from public.schedule_assignment;
+
+    perform set_config('request.jwt.claims', json_build_object('sub', p, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    select public.overseer_schedule_homes() into got;
+    n_got := coalesce(array_length(got, 1), 0);
+    r := r || format(E'\n== %s ==\nreal assigned homes (user_facility_access, active main) = %s; overseer_schedule_homes() returns %s', nm, n_assigned, n_got);
+    if n_got <> n_assigned or n_assigned = 0 or not (got <@ assigned and assigned <@ got) then
+      fails := fails + 1; r := r || ' FAIL(homes returned are not her real assigned homes)'; end if;
+
+    select count(*) filter (where not facility_id = any(assigned)), count(*) filter (where facility_id = any(assigned))
+      into n_other, n_mine from public.schedule_assignment_overseer;
+    execute 'reset role';
+    select count(*) into n_mine_owner from public.schedule_assignment where facility_id = any(assigned);
+    r := r || format(E'\nview rows at OTHER homes = %s (must be 0); view rows at her homes = %s; owner count of table rows at her homes = %s (must be equal)', n_other, n_mine, n_mine_owner);
+    if n_other <> 0 or n_mine <> n_mine_owner then fails := fails + 1; r := r || ' FAIL(view rows)'; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', p, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    select string_agg(format('%s:%s', left(facility_id::text, 8), c), ', ' order by facility_id) into per_home from (select facility_id, count(*) c from public.schedule_assignment_overseer group by 1) x;
+    execute 'reset role';
+    select string_agg(format('%s:%s', left(facility_id::text, 8), c), ', ' order by facility_id) into owner_per_home from (select facility_id, count(*) c from public.schedule_assignment where facility_id = any(assigned) group by 1) x;
+    r := r || format(E'\nrows per home through the view:  %s\nrows per home as owner (table): %s', per_home, owner_per_home);
+    if per_home is distinct from owner_per_home then fails := fails + 1; r := r || ' FAIL(per-home rows differ)'; end if;
+
+    -- current pay period (the board's window), as her
+    perform set_config('request.jwt.claims', json_build_object('sub', p, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    select * into pp from public.get_pay_period((now() at time zone 'America/Los_Angeles')::date);
+    select array_agg(distinct staff_id) into ids from public.schedule_assignment_overseer
+      where staff_id is not null and service_date between pp.period_start and pp.period_end;
+    n_ids := coalesce(array_length(ids, 1), 0);
+    execute 'reset role';
+    select array_agg(distinct staff_id) into ids_owner from public.schedule_assignment
+      where facility_id = any(assigned) and staff_id is not null and service_date between pp.period_start and pp.period_end;
+    n_ids_owner := coalesce(array_length(ids_owner, 1), 0);
+    r := r || format(E'\npay period %s..%s: caregivers on shifts at her homes = %s (through the view); owner count from the table = %s (must be equal)', pp.period_start, pp.period_end, n_ids, n_ids_owner);
+    if pp.period_start is null or n_ids <> n_ids_owner or not (coalesce(ids, '{}') <@ coalesce(ids_owner, '{}') and coalesce(ids_owner, '{}') <@ coalesce(ids, '{}')) then
+      fails := fails + 1; r := r || ' FAIL(caregiver sets differ)'; end if;
+
+    -- the board's narrowed staff read, as her
+    perform set_config('request.jwt.claims', json_build_object('sub', p, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    execute 'select count(*), count(*) filter (where not (q.id = any($1))) from (' || narrow_sql || ') q' into n_found, n_not_on using ids;
+    execute 'select array_agg(distinct k) from (' || narrow_sql || ') q, jsonb_object_keys(to_jsonb(q)) k' into st_cols using ids;
+    select count(*), count(*) filter (where not (id = any(coalesce(ids, '{}')))) into n_dir, n_dir_not_on from public.staff_directory;
+    r := r || format(E'\nnarrowed staff read returns %s people for %s caregivers on her shifts; people returned who are NOT on her shifts = %s (must be 0); columns=%s',
+      n_found, n_ids, n_not_on, st_cols);
+    r := r || format(E'\nwhole directory = %s people; %s people NOT on her shifts are left out of the board''s read (the old board read carried their phone and email)', n_dir, n_dir_not_on);
+    if n_not_on <> 0 or n_found <> n_ids then fails := fails + 1; r := r || ' FAIL(narrowed read)'; end if;
+    if st_cols is distinct from array['aka_names', 'first_name', 'id', 'last_name', 'role', 'status']
+       or exists (select 1 from unnest(st_cols) c where c ~* 'phone|email|bounce|rehire|pay|payment|payout|tax|notes') then
+      fails := fails + 1; r := r || ' FAIL(columns)'; end if;
+    execute 'reset role';
+
+    -- leak probe with her homes
+    perform set_config('leak.homes', array_to_string(assigned, ','), true);
+    perform set_config('leak.other', '0', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', p, 'role', 'authenticated')::text, true);
+    execute 'set local role authenticated';
+    select count(*) into n_leak from public.schedule_assignment_overseer where public._leak_probe(facility_id);
+    r := r || format(E'\nleak probe: rows returned=%s, rows of OTHER homes handed to the probe=%s (must be 0)', n_leak, current_setting('leak.other'));
+    if current_setting('leak.other')::int <> 0 or n_leak <> n_mine_owner then fails := fails + 1; r := r || ' FAIL(barrier)'; end if;
+    execute 'reset role';
+  end loop;
+
+  r := r || E'\nFAILURES: ' || fails;
+  raise exception 'DRY RUN, ROLLED BACK ON PURPOSE%', r;
+end
+$proof$;

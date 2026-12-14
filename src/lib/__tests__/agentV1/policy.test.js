@@ -24,7 +24,7 @@ describe("patch policy (pure)", () => {
     // secrets: disclosed on push, before any human sees the pull request
     [".env.local", "hard-deny"], ["deploy/key.pem", "hard-deny"],
     // code that directly drives resident billing
-    ["supabase/migrations/20261105000000_x.sql", "billing-core"], ["src/lib/computeNextInvoiceDate.js", "billing-core"],
+    ["src/lib/computeNextInvoiceDate.js", "billing-core"],
     ["src/components/billing/ChangePayerDialog.jsx", "billing-core"], ["src/components/billing/AdjustInvoiceDialog.jsx", "billing-core"],
     ["src/pages/InvoiceAutomation.jsx", "billing-core"],
     // dependencies and build config are not in any task allowlist
@@ -81,7 +81,7 @@ describe("patch policy (pure)", () => {
     // Writes invoices, payments, profiles, payer rules, the due date, or schema.
     for (const p of ["src/lib/computeNextInvoiceDate.js", "src/lib/autoApplyFunds.js", "src/lib/applyDepositAcrossInvoices.js",
       "src/components/billing/CreditMemoDialog.jsx", "src/components/billing/BillingProfileSection.jsx",
-      "src/components/insurance/CoverageLapseDialog.jsx", "supabase/migrations/x.sql", "a/b/c.sql"]) {
+      "src/components/insurance/CoverageLapseDialog.jsx"]) {
       expect(protectedReason(p)?.rule, p).toBe("billing-core");
     }
     // Same folders and the same "invoice" prefix, but no billing effect:
@@ -176,9 +176,10 @@ describe("change set from real git repos", () => {
     const files = changedFiles({ cwd: dir, base: sha, head: "INDEX" });
     const added = addedLinesByFile({ cwd: dir, base: sha, head: "INDEX", files });
     expect(added["src/lib/a.js"]).toEqual([{ line: 2, text: "two" }]);
-    // The migration is refused as billing-core now rather than hard-deny: a
-    // migration can halt billing outright, so it is inside the stop line.
-    expect(rules(evaluatePatch({ files, task, added }))).toEqual(expect.arrayContaining(["billing-core", "not-allowed"]));
+    // The migration is no longer refused by PATH at all - it is review tier, so
+    // the agent may write it and a person merges it. The outside-allowlist file
+    // is still refused, which is what this case is really about.
+    expect(rules(evaluatePatch({ files, task, added }))).toContain("not-allowed");
   });
   it("rejects malformed raw output", () => {
     expect(() => parseRawZ("garbage\0")).toThrow();

@@ -241,8 +241,11 @@ export const BILLING_CORE_GLOBS = [
   // Verified false positives, deliberately NOT protected: these only NAME the
   // billing functions - AutomationHealthMonitor.jsx in monitoring labels,
   // invoiceDeliveryErrors.js in a comment, CRMDocumentation.jsx in prose.
-  // the server side of billing, and schema
-  "supabase/migrations/**", "**/*.sql",
+  // A .sql file that is NOT a migration is a function snapshot - including
+  // supabase/functions-snapshot/run_recurring_billing.sql, the engine itself.
+  // Migrations are handled before this in protectedReason, so this does not
+  // catch them; everything else .sql stays blocked.
+  "**/*.sql",
   // Named one by one, NOT globbed on "invoice" / "billing" / "payment". The
   // name does not track the effect in either direction: a glob on *invoice*
   // catches render-invoice-pdf, which only draws a PDF, while the function that
@@ -328,6 +331,12 @@ export function protectedReason(path) {
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
   if (requiresManualBillingReview(path) || ROUTINE_FINANCE_REPORT_PATHS.has(path)) return null;
+  // A migration is OPEN tier (see MIGRATION_PATH_GLOBS). It must not be caught
+  // by the blanket "**/*.sql" rule below, which exists for function snapshots.
+  // What a migration DOES is still held, from its own text, at the release gate:
+  // a billing object makes it FILE_PROTECTED, destructive DDL makes it
+  // DESTRUCTIVE_SCHEMA_CHANGE. A path cannot tell any of that apart.
+  if (matchesAny(MIGRATION_PATH_GLOBS, path)) return null;
   if (matchesAny(BILLING_CORE_GLOBS, path) || matchesAny(BILLING_CORE_GLOBS.map((g) => g.toLowerCase()), path.toLowerCase())) {
     return { rule: "billing-core", why: "this code directly drives resident billing (invoices, payments, billing profiles, payer rules, hold evaluation or schema); a person must make this change" };
   }
@@ -368,6 +377,51 @@ export function protectedReason(path) {
  * BILLING_FIELD_WRITE). The day one of them needs to set a total, it stops
  * being delivery code and the gate says so.
  */
+/**
+ * Migrations are REVIEW tier, not blocked (owner decision, 2026-12-02).
+ *
+ * Every migration used to be blocked, which sounded prudent and in practice
+ * meant the agent could never finish anything. Measured on the live queue:
+ * TKT-01027 and TKT-01039 were both re-assessed under the current rules, both
+ * correctly found that nothing they touch reaches invoice generation, and both
+ * still stopped - because each needs a column or a database function, and
+ * schema was blocked outright. Most real features need schema. "Blocked on all
+ * migrations" is "blocked on most work".
+ *
+ * A migration is not billing. It is, however, the one kind of change that
+ * reaches production on merge (section 0A), so the human merge is a real gate -
+ * which is exactly what review tier means. CI already runs lint-migrations,
+ * lint-secure-by-default and lint-definer-grants on the pull request before
+ * anyone reads it.
+ *
+ * What stays BLOCKED is a migration that touches resident billing. A path
+ * cannot tell, so the release gate decides it from CONTENT
+ * (MIGRATION_BILLING_OBJECT in releasePolicy.mjs): a migration naming an
+ * invoice, payment, billing-profile or payer object, or the billing engine's
+ * functions, is held exactly as before.
+ */
+// supabase/tests/** is here too: a migration is expected to arrive with its
+// rolled-back proof (section 0A), and holding the proof while allowing the
+// migration would mean the agent could change schema but not evidence it.
+//
+// OWNER DECISION 2026-12-02: a migration no longer needs a person just for
+// being a migration. Adding a feature usually needs a column, a table or a
+// function, and holding every one of those for approval stopped most tickets
+// from ever being finished (TKT-01027, 01039, 01056 and 01060 all stalled on
+// exactly this). What still holds a migration is what it DOES, read from its
+// own text at the release gate:
+//   - it names a billing object  -> FILE_PROTECTED (resident billing)
+//   - it is destructive          -> DESTRUCTIVE_SCHEMA_CHANGE
+// and schema still only reaches production when a person merges the pull
+// request (CLAUDE.md section 0A), which no tier here can change. The
+// secure-by-default and definer-grant CI guards still run on every migration,
+// and both live on protected paths the agent cannot edit.
+export const MIGRATION_PATH_GLOBS = ["supabase/migrations/**", "supabase/tests/**"];
+
+// Kept so an older import keeps resolving. The name is a lie now -- a migration
+// is OPEN tier -- so new code should use MIGRATION_PATH_GLOBS.
+export const MIGRATION_REVIEW_GLOBS = MIGRATION_PATH_GLOBS;
+
 export const BILLING_DELIVERY_GLOBS = [
   "src/components/invoice/InvoiceDeliveryActions.jsx",
   "src/components/billing/InvoiceAttachmentsButton.jsx",

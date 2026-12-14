@@ -7,14 +7,19 @@
  * section can move another.
  */
 
-import { isSystemUser } from "@/lib/userVisibility";
+import { isSystemUser, isAssignable, resolveUserRole } from "@/lib/userVisibility";
 
 export const KINDS = [
   { value: "application",    label: "Application (new RCFE license)" },
   { value: "license_change", label: "License change" },
   { value: "enforcement",    label: "Enforcement (CCLD)" },
+  { value: "appeal",         label: "Appeals" },
+  { value: "annual_visit",   label: "Annual Visits" },
 ];
-export const KIND_SHORT = { application: "Application", license_change: "License change", enforcement: "Enforcement" };
+export const KIND_SHORT = {
+  application: "Application", license_change: "License change", enforcement: "Enforcement",
+  appeal: "Appeals", annual_visit: "Annual Visits",
+};
 
 /**
  * THE stage list per kind — a PROPOSAL pending confirmation. The database
@@ -40,6 +45,20 @@ export const STAGES_BY_KIND = {
     { value: "response_submitted", label: "Response submitted" },
     { value: "monitoring",         label: "Monitoring" },
     { value: "probation",          label: "Probation" },
+    { value: "closed",             label: "Closed" },
+  ],
+  appeal: [
+    { value: "preparing",          label: "Preparing" },
+    { value: "filed",              label: "Filed" },
+    { value: "hearing_scheduled",  label: "Hearing scheduled" },
+    { value: "decision_pending",   label: "Decision pending" },
+    { value: "decided",            label: "Decided" },
+  ],
+  annual_visit: [
+    { value: "scheduled",          label: "Scheduled" },
+    { value: "visit_completed",    label: "Visit completed" },
+    { value: "report_received",    label: "Report received" },
+    { value: "corrections_due",    label: "Corrections due" },
     { value: "closed",             label: "Closed" },
   ],
 };
@@ -90,13 +109,22 @@ export const LICENSING_DUE_URL = `/licensing?${DUE_PARAM}=${DUE_PARAM_VALUE}`;
 export const SYSTEM_AUTHOR_LABEL = "CRM Admin";
 
 const labelFrom = (list) => (value) => list.find((o) => o.value === value)?.label || value || "—";
-const ALL_STAGES = [...APPLICATION_STAGES, ...STAGES_BY_KIND.enforcement];
+const ALL_STAGES = Object.values(STAGES_BY_KIND).flat();
 /** Stage values are unique across kinds, so a label needs no kind. */
 export const stageLabel = labelFrom(ALL_STAGES);
 export const kindLabel = (k) => KIND_SHORT[k] || k || "—";
 export const outcomeLabel = labelFrom(OUTCOMES);
 export const documentTypeLabel = labelFrom(DOCUMENT_TYPES);
 export const weekdayLabel = (n) => WEEKDAYS.find((w) => w.value === Number(n))?.label || "—";
+
+/**
+ * Every stage of every kind, once per value (the "All kinds" stage filter).
+ * 'preparing' and 'closed' belong to more than one kind and share a label.
+ */
+export function allStageOptions() {
+  const seen = new Set();
+  return KINDS.flatMap((k) => stagesFor(k.value)).filter((s) => (seen.has(s.value) ? false : (seen.add(s.value), true)));
+}
 
 /** The stage list for a kind ([] for an unknown kind). */
 export function stagesFor(kind) {
@@ -184,6 +212,35 @@ export function makeLicensingAuthorLabel(userById = {}, roleSource = []) {
     if (isSystemUser(u, roleSource)) return SYSTEM_AUTHOR_LABEL;
     return personName(u);
   };
+}
+
+// ── Responsible person ──────────────────────────────────────────────────────
+
+/**
+ * Who may be NAMED as the responsible person: primary role executive_director,
+ * home_director or compliance_manager. Twin of public.licensing_assignable_user(),
+ * which re-checks it in the database. A system-role login (app_manager /
+ * it_department) is never offered, and is never shown by name anywhere.
+ */
+export const RESPONSIBLE_ROLES = ["executive_director", "home_director", "compliance_manager"];
+
+export const licensingPersonName = personName;
+
+/**
+ * The people the "Responsible person" dropdown offers. Built from the SAME inputs
+ * as the Tasks "Assign to" list (active users, not opted out of task assignment,
+ * isAssignable from userVisibility) and then narrowed to RESPONSIBLE_ROLES.
+ * @param {Array<object>} users  active user_profile rows
+ * @param {Array<object>} assignments  functional_assignment rows
+ * @returns {Array<{id:string,name:string,role:string}>} sorted by name
+ */
+export function licensingResponsibleCandidates(users, assignments) {
+  return (users || [])
+    .filter((u) => u?.is_active !== false && !u?.exclude_from_task_assignment)
+    .filter((u) => isAssignable(u, assignments) && !isSystemUser(u, assignments))
+    .map((u) => ({ id: u.id, name: personName(u), role: resolveUserRole(u, assignments) }))
+    .filter((p) => RESPONSIBLE_ROLES.includes(p.role))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // ── Facility / LLC ──────────────────────────────────────────────────────────

@@ -76,6 +76,7 @@ const TIER_STYLES = {
  *          "Current period" / "Last period" quick toggle; the active one is
  *          highlighted off the period's orientation to today.
  */
+// onPrev / onNext are optional: without one, that arrow is not drawn (the overseer's view-only board shows the current period only).
 export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext, onCurrentPeriod, onLastPeriod }) {
   // Re-render every 30s so the countdown stays live without a manual refresh.
   const [, setTick] = useState(0);
@@ -116,16 +117,18 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext, on
           </div>
         )}
         <div className="flex items-center gap-2">
+          {onPrev && (
           <Button
-            variant="outline"
-            size="icon"
-            className="h-8 w-8"
-            onClick={onPrev}
-            disabled={loading}
-            aria-label="Previous pay period"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
+              variant="outline"
+              size="icon"
+              className="h-8 w-8"
+              onClick={onPrev}
+              disabled={loading}
+              aria-label="Previous pay period"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+          )}
           <div className="flex items-center gap-2">
             <CalendarDays className="h-5 w-5 text-muted-foreground" />
             <div>
@@ -152,16 +155,18 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext, on
               </div>
             </div>
           </div>
+          {onNext && (
           <Button
-            variant="outline"
-            size="icon"
-            className="h-8 w-8"
-            onClick={onNext}
-            disabled={loading}
-            aria-label="Next pay period"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
+              variant="outline"
+              size="icon"
+              className="h-8 w-8"
+              onClick={onNext}
+              disabled={loading}
+              aria-label="Next pay period"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          )}
         </div>
 
         <div className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium ${TIER_STYLES[c.tier]}`}>

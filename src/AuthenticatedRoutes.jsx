@@ -14,6 +14,7 @@ import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
 import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
+import OverseerPagesGate from '@/components/residents/OverseerPagesGate';
 import MobileResidents from '@/pages/MobileResidents';
 import MobileResidentDetail from '@/pages/MobileResidentDetail';
 import Assignments from '@/pages/Assignments';
@@ -123,6 +124,7 @@ import CodedTransactions from '@/pages/CodedTransactions';
 import DepositMatching from '@/pages/DepositMatching';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
+import OverseerCareHomeRoute from '@/components/mobile/overseer/OverseerCareHomeRoute';
 import BedLease from '@/pages/BedLease';
 import BedLeaseDetail from '@/pages/BedLeaseDetail';
 import BedLeasePayoutDashboard from '@/pages/BedLeasePayoutDashboard';
@@ -139,6 +141,7 @@ import InvoiceAutomation from '@/pages/InvoiceAutomation';
 import RevenueLedger from '@/pages/RevenueLedger';
 import FinanceCollections from '@/pages/FinanceCollections';
 import FinanceReports from '@/pages/FinanceReports';
+import CareHomeReports from '@/pages/CareHomeReports';
 import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
@@ -161,6 +164,7 @@ import BillingHierarchyAudit from '@/pages/BillingHierarchyAudit';
 import BankAccounts from '@/pages/BankAccounts';
 import BankConnections from '@/pages/BankConnections';
 import CardholdersManagement from '@/pages/CardholdersManagement';
+import CardCheckout from '@/pages/CardCheckout';
 import ReceiptSubmission from '@/pages/ReceiptSubmission';
 import ProfitabilityReport from '@/pages/ProfitabilityReport';
 import FinanceAlerts from '@/pages/FinanceAlerts';
@@ -209,6 +213,7 @@ import PermitsProjects from '@/pages/PermitsProjects';
 import PermitDetail from '@/pages/PermitDetail';
 import Licensing from '@/pages/Licensing';
 import LicensingDetail from '@/pages/LicensingDetail';
+import AdministratorCertificates from '@/pages/AdministratorCertificates';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -349,7 +354,9 @@ export default function AuthenticatedRoutes() {
           path="/facilities/:id"
           element={<ResponsiveContainer mobileView={<MobileFacilityDetail />} desktopView={<FacilityDetail />} />}
         />
-        <Route path="/care-home" element={<CareHomeDetail />} />
+        {/* Administrator Overseer only: on a phone, /care-home with no home chosen (her "My Homes" tab) lists her homes.
+            Everyone else, and every /care-home address that names a home, gets the care-home page as before. */}
+        <Route path="/care-home" element={actualFunctionalRole === 'home_overseer' ? <OverseerCareHomeRoute /> : <CareHomeDetail />} />
         <Route path="/bed-lease" element={<BedLease />} />
         <Route path="/bed-lease/payouts" element={<BedLeasePayoutDashboard />} />
         <Route path="/bed-lease-detail" element={<BedLeaseDetail />} />
@@ -357,16 +364,16 @@ export default function AuthenticatedRoutes() {
         <Route path="/rooms/:id" element={<RoomDetail />} />
         <Route
           path="/residents"
-          element={<ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><Residents /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
         />
         <Route
           path="/residents/:id"
-          element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentDetail /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
         {/* Printable face sheet. Same single layout on mobile and desktop (it is
             a document, not a screen), and gated by the same role check as the
             resident profile — see ROLE_NAV_ACCESS in src/lib/permissions.js. */}
-        <Route path="/residents/:residentId/face-sheet" element={<ResidentFaceSheet />} />
+        <Route path="/residents/:residentId/face-sheet" element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentFaceSheet /></OverseerPagesGate> : <ResidentFaceSheet />} />
         <Route path="/assignments" element={<Assignments />} />
         <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />
@@ -439,6 +446,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/permits-projects/:id" element={<PermitDetail />} />
         <Route path="/licensing" element={<Licensing />} />
         <Route path="/licensing/:id" element={<LicensingDetail />} />
+        {/* Workforce > Administrator Certificates. Five seats only: canAccess() resolves it from the primary role (ADMIN_CERT_ROLES), and the tables are RLS-gated by is_admin_cert_access(). */}
+        <Route path="/administrator-certificates" element={<AdministratorCertificates />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />
@@ -523,6 +532,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
         <Route path="/agent-metrics" element={<PlacementReports />} />
+        <Route path="/care-home-reports" element={<CareHomeReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />
@@ -537,6 +547,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-accounts" element={<BankAccounts />} />
         <Route path="/bank-connections" element={<BankConnections />} />
         <Route path="/cardholders" element={<CardholdersManagement />} />
+        <Route path="/card-checkout" element={<CardCheckout />} />
         <Route path="/submit-receipt/:token" element={<ReceiptSubmission />} />
         <Route path="/profitability" element={<ProfitabilityReport />} />
         <Route path="/finance-alerts" element={<FinanceAlerts />} />

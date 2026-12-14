@@ -10,6 +10,11 @@ import { codeStatusLabel } from "@/lib/codeStatus";
 import { logFaceSheetGenerated } from "@/lib/faceSheetAudit";
 import { formatPlainDate, calcAgePlain, policyDisplayName, faceSheetContactRows } from "@/lib/faceSheetFormat";
 import { getResidentStatus } from "@/lib/residentStatus";
+import { useAuth } from "@/lib/AuthContext";
+import { useFacilityAccess } from "@/lib/facilityAccess";
+import { isOverseerResidentViewer, OVERSEER_DENIED_TEXT } from "@/lib/overseerResident";
+import { limitedResidentAccess } from "@/lib/limitedResidentView";
+import SignedImage from "@/components/ui/SignedImage";
 
 /**
  * Resident Face Sheet — one-page printable PHI summary used for internal
@@ -158,21 +163,45 @@ export default function ResidentFaceSheet() {
     [allPolicies],
   );
 
+  // Administrator Overseer: the face sheet opens only for a resident active in one of her own homes. Every other seat is
+  // unaffected (overseerPending / overseerDenied are false for them).
+  const { functionalRole } = useAuth();
+  const { allowedFacilityIds, isReady: facilityAccessReady } = useFacilityAccess();
+  const isOverseer = isOverseerResidentViewer(functionalRole);
+  const overseerPending = isOverseer && (!facilityAccessReady || !placement);
+  const overseerAccess = isOverseer && !overseerPending
+    ? limitedResidentAccess({
+        functionalRole: "home_overseer",
+        resident,
+        homeId: placement?.assignment ? placement?.facility?.id || null : null,
+        allowedFacilityIds,
+      })
+    : { ok: true };
+  const overseerDenied = isOverseer && !overseerPending && !overseerAccess.ok;
+
   // One audit row per generation. The ref keeps a re-render (or a background
   // refetch) from logging the same view twice.
   const audited = useRef(null);
   useEffect(() => {
     if (!resident?.id) return;
+    if (overseerPending || overseerDenied) return;
     if (audited.current === resident.id) return;
     audited.current = resident.id;
     logFaceSheetGenerated({ residentId: resident.id });
-  }, [resident?.id]);
+  }, [resident?.id, overseerPending, overseerDenied]);
 
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
   if (isError || !resident) {
     return <div className="text-center py-16 text-muted-foreground">Resident not found.</div>;
+  }
+
+  if (overseerPending) {
+    return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+  if (overseerDenied) {
+    return <div className="text-center py-16 text-muted-foreground">{OVERSEER_DENIED_TEXT[overseerAccess.reason]}</div>;
   }
 
   const facility = placement?.facility || null;
@@ -331,7 +360,7 @@ export default function ResidentFaceSheet() {
         <Section number="1" title="Resident">
           <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
             {resident.profile_image_url && (
-              <img src={resident.profile_image_url} alt="" className="fs-photo" />
+              <SignedImage src={resident.profile_image_url} alt="" className="fs-photo" />
             )}
             <div className="fs-grid" style={{ flex: 1 }}>
               <Field label="Full Name" value={fullName} className="fs-span-2" />

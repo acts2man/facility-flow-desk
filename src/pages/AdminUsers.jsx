@@ -22,13 +22,13 @@ import TaskRoutingConfigCard from "@/components/tasks/TaskRoutingConfigCard";
 // Roles that require facility assignment
 // home_director / care_home_director removed: they are all-facility back-office
 // roles now, so the "Facility Access" picker no longer shows for them.
-const FACILITY_SCOPED_ROLES = new Set(["caregiver", "home_admin", "care_home_admin"]);
+const FACILITY_SCOPED_ROLES = new Set(["caregiver", "home_admin", "care_home_admin", "home_overseer"]);
 
 const FUNCTIONAL_ROLES = [
   "caregiver", "home_admin", "home_director",
   "placement_agent", "accounting_manager", "care_home_admin",
   "care_home_director", "executive_director", "office_manager", "app_manager", "compliance_manager",
-  "resident_services_coordinator", "it_department"
+  "resident_services_coordinator", "it_department", "home_overseer"
 ];
 
 // Tokens that may ONLY be held as an additional role — never as the primary

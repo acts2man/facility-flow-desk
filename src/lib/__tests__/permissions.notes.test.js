@@ -10,6 +10,8 @@ const ALL_ROLES = [
 const FULL_ACCESS = [
   "accounting_manager", "home_admin", "home_director", "office_manager",
   "executive_director", "app_manager", "resident_services_coordinator",
+  // compliance_manager (Team Lead) joined this list 2026-12-10 by owner decision.
+  "compliance_manager",
 ];
 
 describe("canAccessNoteType — full role × type × action matrix", () => {
@@ -30,11 +32,14 @@ describe("canAccessNoteType — full role × type × action matrix", () => {
     for (const t of NOTE_TYPES) expect(canAccessNoteType("placement_agent", t)).toBe(true);
   });
 
-  it("compliance_manager: explicitly excluded from everything", () => {
+  it("compliance_manager (Team Lead): all five types, read and write (owner decision 2026-12-10)", () => {
     for (const t of NOTE_TYPES) {
-      expect(canAccessNoteType("compliance_manager", t, "read")).toBe(false);
-      expect(canAccessNoteType("compliance_manager", t, "write")).toBe(false);
+      expect(canAccessNoteType("compliance_manager", t, "read")).toBe(true);
+      expect(canAccessNoteType("compliance_manager", t, "write")).toBe(true);
     }
+    // The grant is view + add. It is NOT a delete grant: that lives in
+    // notesAccess.js and is asserted there.
+    expect(NOTE_TYPE_MATRIX.compliance_manager).toEqual(NOTE_TYPES);
   });
 
   it("it_department: no note access (not in matrix)", () => {

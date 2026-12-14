@@ -19,6 +19,7 @@ import {
 } from "@/lib/licensingItems";
 import { createItem, moveStage, resolveItem, removeItem } from "@/lib/licensingItemsData";
 import { invalidateLicensingQueries } from "@/components/licensing/LogUpdateDialog";
+import ResponsiblePersonField from "@/components/licensing/ResponsiblePersonField";
 
 const NONE = "__none__";
 
@@ -107,7 +108,7 @@ export function ItemFields({ f, set, setF, llcs, facilities, idPrefix }) {
       <Field label="Status (one line)" htmlFor={id("status")} className="sm:col-span-2">
         <Input id={id("status")} maxLength={200} value={f.status_summary} onChange={set("status_summary")} />
       </Field>
-      <Field label="Responsible person" htmlFor={id("resp")}><Input id={id("resp")} value={f.responsible_person} onChange={set("responsible_person")} /></Field>
+      <Field label="Responsible person" htmlFor={id("resp")}><ResponsiblePersonField id={id("resp")} f={f} setF={setF} /></Field>
       <Field label="Next deadline (e.g. response due)" htmlFor={id("deadline")}>
         <Input id={id("deadline")} type="date" value={f.next_deadline_date} onChange={set("next_deadline_date")} />
       </Field>
@@ -134,7 +135,7 @@ export function ItemFields({ f, set, setF, llcs, facilities, idPrefix }) {
 const EMPTY_ITEM = {
   kind: "", nickname: "", description: "", enforcement_action_type: "", licensee_name: "", ccld_number: "",
   address: "", facility_id: "", llc_id: "", stage: "", stage_reached_on: "", status_summary: "",
-  responsible_person: "", next_deadline_date: "", target_date: "", review_every_days: 7, review_weekday: 1,
+  responsible_person: "", responsible_user_id: "", next_deadline_date: "", target_date: "", review_every_days: 7, review_weekday: 1,
 };
 
 /** Add item → licensing_item_create (the item, its first stage event and its ONE review task). */
@@ -155,7 +156,7 @@ export function AddItemDialog({ open, onOpenChange, llcs, facilities, onCreated 
     }),
     onSuccess: (row) => {
       invalidateLicensingQueries(qc, row?.id);
-      toast({ title: "Item added", description: "A weekly review task was created for the licensing team." });
+      toast({ title: "Item added", description: f.responsible_user_id ? "A weekly review task was created and assigned." : "A weekly review task was created for the licensing team." });
       onOpenChange(false);
       onCreated?.(row);
     },

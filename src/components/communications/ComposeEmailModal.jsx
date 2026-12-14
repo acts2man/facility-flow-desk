@@ -16,8 +16,10 @@ import RecipientAutocomplete from "./RecipientAutocomplete";
 import SaveAsContactOptions from "./SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
 import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emailRecipients";
+import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
+import { signLinksForServerFetch } from "@/lib/storageUrls";
 
 export default function ComposeEmailModal({
   open,
@@ -356,7 +358,8 @@ export default function ComposeEmailModal({
         throw new Error(llcIdentity?.reason || "This LLC inbox cannot send email yet.");
       }
 
-      const html = editorRef.current?.innerHTML || plainText;
+      // Only the copy that leaves the client is cleaned; the editor and drafts are untouched.
+      const html = sanitizeOutgoingEmailHtml(editorRef.current?.innerHTML || plainText);
       const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
 
       // Derive thread fields from the actual From address — NOT from the
@@ -443,7 +446,7 @@ export default function ComposeEmailModal({
         subject: subject.trim(),
         cc: ccList || undefined,
         bcc: bccList || undefined,
-        attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+        attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
       });
       assertCrmSendOk(sendResult);
 

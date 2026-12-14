@@ -226,6 +226,18 @@ gated, a placement agent can still change a payment's amount through `edit_payme
 live body verbatim with a gate prepended and md5-verifying it (the `suggest_billing_rate` pattern); that needs its own review and
 the owner's choice of gate per function. Not done here.
 
+**Update 2026-12-12 (security audit; draft PR, not live until merged).** Migration `20261212180000_money_rpc_caller_gate.sql` closes
+the money-ledger part of this list and widens it: the audit found the same defect on `unreconcile_deposit`,
+`reconcile_deposit_to_payment(s)`, `match_mastercare_remittance`, `run_collections_automation`, `apply_cash_allocation(_pni)`,
+`cascade_payment_to_oldest`, `record_portal_payment` and seven more. Ten server-only functions lose `authenticated` EXECUTE
+(cron, definer triggers and the two service-key edge functions keep working); eight client-called ones are renamed to
+`<name>__impl` and wrapped by a gate (`money_rpc_caller_ok`: `can_use_billing_money_tables()` for payments, deposits and
+collections; `can_write_billing_data()` for `claim_invoice_number`). No body is edited, so this does NOT need the md5 reproduction
+this item asked for. **Still open from this item:** `get_billing_rate_history`, `payment_plan_period_status`,
+`sync_resident_billing_flags`, `ensure_mc_lt_billing_on_wrap` and the Bed Lease RPCs (owner decisions), plus the read-only
+report functions (`get_pni_outstanding`, `get_mastercare_*`, `get_collections_performance`, `get_remittance_match_candidates`).
+Proof: `runuser -u postgres -- bash scripts/verify-money-rpc-gate-sql.sh` (191 checks, four deliberately broken migrations each fail it).
+
 ## 10. `transfer_resident` / `discharge_resident` have no gate of their own, and a refusal inside them is silent or partial (2026-11-28)
 
 Read from live 2026-11-28 and shown by a rolled-back dry run (`supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql`).

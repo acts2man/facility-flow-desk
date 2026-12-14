@@ -7,6 +7,7 @@ import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
 import RideDestinationFields from "@/components/residents/RideDestinationFields";
 import TransportPayerDialog from "@/components/residents/TransportPayerDialog";
+import DeleteRideDialog from "@/components/residents/DeleteRideDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,7 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { Plus, Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
+import { Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format, addDays } from "date-fns";
 import { hasPermission } from "@/lib/permissions";
@@ -26,10 +27,13 @@ import {
   TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE,
   transportType, isPrivateAppointment,
 } from "@/lib/transportationType";
+import { exportCSV } from "@/lib/reportExporters";
+import { buildTransportRidesCsv } from "@/lib/transportRidesCsvModel";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import TransportRideDriverFields from "@/components/residents/TransportRideDriverFields";
 import TransportDriverRatesDialog from "@/components/residents/TransportDriverRatesDialog";
 import StorageLink from "@/components/ui/StorageLink";
+import AddAppointmentButton from "@/components/transportation/AddAppointmentButton";
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
@@ -171,6 +175,8 @@ export default function TransportationTab({ residentId, resident }) {
   const { toast } = useToast();
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  // The ride whose trash icon was tapped; nothing is deleted until "Delete ride" is pressed in DeleteRideDialog.
+  const [rideToDelete, setRideToDelete] = useState(null);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [zipDraft, setZipDraft] = useState("");
@@ -561,6 +567,13 @@ export default function TransportationTab({ residentId, resident }) {
 
   return (
     <div className="space-y-4">
+      <DeleteRideDialog
+        ride={rideToDelete}
+        resident={resident}
+        onConfirm={(ride) => deleteMutation.mutate(ride.id)}
+        onClose={() => setRideToDelete(null)}
+      />
+
       {/* ── PCP (moved here from ResidentOverviewCard — PCP & Transportation) ── */}
       <PCPSection
         resident={resident}
@@ -609,13 +622,18 @@ export default function TransportationTab({ residentId, resident }) {
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h3 className="text-base font-semibold text-foreground">Transportation Appointments</h3>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={appointments.length === 0}
+            onClick={() => exportCSV({
+              filename: `transportation-rides-${new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })}`,
+              ...buildTransportRidesCsv(appointments, driversById),
+            })}>
+            Export CSV
+          </Button>
           {canEditRates && drivers.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setRatesOpen(true)}>Driver rates</Button>
           )}
           {canManageTransportation && (
-            <Button size="sm" onClick={handleNew}>
-              <Plus className="w-4 h-4 mr-1.5" />Add Appointment
-            </Button>
+            <AddAppointmentButton onAdd={handleNew} />
           )}
         </div>
       </div>
@@ -712,10 +730,8 @@ export default function TransportationTab({ residentId, resident }) {
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
-                        if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
-                        deleteMutation.mutate(appt.id);
-                      }}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label="Delete this ride"
+                      onClick={() => setRideToDelete(appt)}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>

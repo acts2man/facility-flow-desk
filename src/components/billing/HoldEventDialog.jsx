@@ -32,6 +32,9 @@ export default function HoldEventDialog({
   resident,
   activeHoldEvent,
   billingProfiles = [],
+  // Optional. Only the Administrator Overseer's page passes it (she cannot read payer_alias); staff pass nothing and the
+  // dialog reads payer_alias exactly as before.
+  payerAliases: payerAliasesProp,
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -62,10 +65,12 @@ export default function HoldEventDialog({
   const [editHoldStart, setEditHoldStart] = useState("");
   const [editHoldEnd, setEditHoldEnd] = useState("");
 
-  const { data: payerAliases = [] } = useQuery({
+  const { data: fetchedPayerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
     queryFn: () => base44.entities.PayerAlias.list("alias"),
+    enabled: !payerAliasesProp,
   });
+  const payerAliases = payerAliasesProp || fetchedPayerAliases;
 
   const activeBillingProfile =
     billingProfiles.find((p) => p.status === "active" && p.is_primary) ||
