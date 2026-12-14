@@ -316,6 +316,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
+  on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
+  `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
+  (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
+  groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
+  CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
 
 ---
 
