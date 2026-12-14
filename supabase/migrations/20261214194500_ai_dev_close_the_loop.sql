@@ -24,7 +24,8 @@
 -- ── 1. Resident names become initials before any text leaves the CRM ───────────────────────────────────────────────────────
 -- Same matching rule as the dispatcher's scan (supabase/functions/_shared/githubHandoff.ts `sensitiveFindings`): the full
 -- "first last" name, case-insensitive, where the characters between and around the words are anything that is not a letter,
--- digit, apostrophe or hyphen. A name the scan would count is a name this replaces, so the scan then finds nothing.
+-- digit, apostrophe or hyphen. A name the scan would count is a name this replaces, so the scan then finds nothing. A
+-- possessive ("Maria Lopez's") is replaced too, though the scan would not count it.
 create or replace function public.ai_developer_redact_resident_names(p_text text)
 returns text
 language plpgsql
@@ -55,7 +56,7 @@ begin
         || regexp_replace(n.f, '([^[:alnum:][:space:]])', '\\\1', 'g')
         || '[^[:alnum:]''-]+'
         || regexp_replace(n.l, '([^[:alnum:][:space:]])', '\\\1', 'g')
-        || '(?=$|[^[:alnum:]''-])',
+        || '(?=$|[^[:alnum:]''-]|''s($|[^[:alnum:]]))',
       '\1' || upper(left(n.f, 1)) || '.' || upper(left(n.l, 1)) || '.',
       'gi');
   end loop;
