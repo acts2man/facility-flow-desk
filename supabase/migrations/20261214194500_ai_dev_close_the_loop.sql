@@ -108,6 +108,9 @@ begin
          order by tm.created_at desc limit 40) m), '[]'::jsonb));
 end $function$;
 
+-- Same grants as before (20261130013000): server-side only.
+revoke all on function public.ai_developer_thread_context_raw(uuid, boolean) from public, anon, authenticated;
+
 -- Tickets blocked ONLY because they named a resident can now be sent as initials, so the block is lifted. A block for any
 -- other kind of finding (email, phone, record id, ...) is left exactly as it is.
 with lifted as (
