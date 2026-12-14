@@ -1,4 +1,4 @@
-import { listAll } from "@/lib/paginatedFetch";
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import { useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -136,7 +136,7 @@ export function useCollectionsWorklist() {
   // ── Supporting records ───────────────────────────────────────────────────
   const casesQuery = useQuery({
     queryKey: ["collection-cases", "all"],
-    queryFn: () => base44.entities.CollectionCase.filter({}, "-last_activity_at", 500),
+    queryFn: () => filterAll("CollectionCase", {}, "-last_activity_at"),
     staleTime: 30_000,
   });
 
