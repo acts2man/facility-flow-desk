@@ -188,6 +188,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
    `submit-wrap-packet`.
+   **Activated before move-in:** the catch-up at activation refuses a future start date. Daily cron
+   `admission-catchup-retry-daily` (12:40 UTC) runs `run_pending_admission_catchups()`, which calls the same
+   `generate_admission_catchup_for_profile` once the move-in date arrives (calendar-based, automatic payers, profile
+   created before its start date, start within the last 45 days, no invoice yet, placed, not on hold). Each invoice it
+   makes gets a `billing_audit_log` row and an info alert (`admission_catchup_retried`).
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
 
@@ -313,6 +318,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 ## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
 
 Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `run-recuperative-autostop-daily` 12:30,
+`admission-catchup-retry-daily` 12:40,
 `refresh-compliance-alerts-daily` 14:00, `sync-payer-auth-tasks-daily` 14:10, `run-collections-automation-daily` 14:30,
 `check-wrapped-unbilled-mc-lt-daily` 14:35, `resolve-promises-daily` 14:40, collections worklist 14:44-14:50,
 `notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00, `close-lapsed-pay-periods` 15:15,
