@@ -245,6 +245,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
+  recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
+  tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
+  Not on the billing profile, and it changes no invoice, due date or late fee.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
