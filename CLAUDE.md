@@ -7,6 +7,8 @@
 
 > **⚠️ Base44 is RETIRED.** This app no longer runs on Base44. The live backend is **Supabase**, and the frontend is built and published by **Netlify** on every merge to `main`. All Base44-specific text below and in `docs/BASE44_PLATFORM_GUIDE.md` is **historical context only** — do NOT follow it as current instructions. It is kept for archaeology (old incidents, migration provenance), not operation.
 
+**Read [`docs/CRM_MAP.md`](docs/CRM_MAP.md) first.** It is the end-to-end map of how the CRM works (modules, data model, every main flow from screen to database to scheduled job, and the business rules to decide how to build something), checked against the code and live Supabase. This file holds the binding rules and the dated decision log; the map tells you where things are and how they connect. **Any PR that changes how the CRM behaves (a module, a flow, a table or RPC a flow depends on, a role rule, a scheduled job, a business rule) updates the affected section of `docs/CRM_MAP.md` in the same PR.**
+
 **Current stack in one line:** React + Tailwind + shadcn/ui frontend, data layer on **Supabase (Postgres)**, frontend deployed by **Netlify** (auto-publishes on merge to `main`).
 
 Rules that apply today:
@@ -349,6 +351,8 @@ SUM(invoice.total) // ignores payments already made
 
 ## 7. KNOWN BUGS & ISSUES TO FIX
 
+> **Status (checked 2026-12-14):** items 1, 2 and 4 are handled by the live `generate_invoices_for_profile` (holds clipped per segment, `next_invoice_date` advances only when every segment is created or covered, overlap/exact-period checks). Item 3 is per profile, not per run. See `docs/CRM_MAP.md` §6.2 and §9.
+
 ### CRITICAL — Billing Engine
 
 1. **Hold logic not clipped to segments** — Hold adjustments must be clipped to each assignment segment's date range. If hold is Apr 5–12 and a transfer happened Apr 10, Facility A gets hold Apr 5–10, Facility B gets hold Apr 11–12.
@@ -441,6 +445,8 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 ---
 
 ## 9. TELNYX / IVR RULES
+
+> **Stale (checked 2026-12-14):** no `telnyxVoiceWebhook` or `processCallRecording` exists in the repo or on live; these endpoints describe the retired Base44 setup. Only the IVR configuration screens remain, and SMS is not connected. See `docs/CRM_MAP.md` §6.7.
 
 **Webhook endpoint:** `https://sacseniorcarecrm.com/api/functions/telnyxVoiceWebhook`
 **Recording endpoint:** `https://sacseniorcarecrm.com/api/functions/processCallRecording`
@@ -1534,6 +1540,8 @@ Migration `20261201012000_mc_lt_referral_send.sql`, edge function `supabase/func
 ---
 
 ## 13. BACKEND FUNCTIONS — KEY ONES
+
+> **Stale (checked 2026-12-14):** the names below are Base44-era names. They survive only as route keys in `FUNCTION_ROUTES` (`src/api/base44Client.js`) or not at all. The live equivalents (`run_recurring_billing()` / `generate_invoices_for_profile()` in Postgres, the `send-invoices`, `resend-inbound` and `crm-send-messages` edge functions, ...) are mapped in `docs/CRM_MAP.md` §6.
 
 ```javascript
 // Billing Engine

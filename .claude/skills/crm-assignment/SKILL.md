@@ -25,6 +25,7 @@ An assessment is a READ: change no file, create no branch, open no pull request.
 Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->` (`mode=assess` is section 0a). "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
 
 ## 2. Investigate (every mode)
+0. Read `docs/CRM_MAP.md` (how the CRM works end to end) and decide how to build this from how the neighbouring flows already work.
 1. Restate the goal in one sentence.
 2. Locate the code: `node scripts/agent/arch-index.mjs --search "<terms>"`, `rg`, and the domain's docs in `docs/agent/context/domains.json`.
 2a. Ask the knowledge system before you reason about the database or about a rule (`docs/agent/KNOWLEDGE_SYSTEM.md`):
@@ -57,6 +58,7 @@ Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, th
 8. Post the result comment (first line exactly `<!-- care-hub:result v1 ref=UUID -->`): what changed, the commands you ran and their real outcome, the PR link, what a reviewer should look at. Stop. The CRM shows "Draft PR ready" from GitHub's own event and test results from GitHub Actions, not from anything you write.
 
 ## 4a. Leave the knowledge behind (autonomous and implement runs)
+If your change alters how the CRM behaves (a screen or module, a flow, a table or RPC a flow depends on, a role rule, a scheduled job, a business rule), update the affected section of `docs/CRM_MAP.md` in the same pull request.
 Before the draft PR, record what you verified that was not already in the store, one record per finding, so the next run does not have to re-derive it:
 `node scripts/agent/knowledge.mjs add --id <kebab-id> --topic <topic> --provenance verified_code --evidence <files you actually read> --tables <tables> --domains <domain ids> --by "issue #<N>" --statement "<one or two sentences>"`.
 Use `--provenance assumption --how-to-verify "..."` when you believe it but did not prove it, and `--provenance open_question --what-would-answer-it "..."` for a hole you hit. If a record you relied on came back `unverified` because its evidence had changed, re-read it and `node scripts/agent/knowledge.mjs repin --id <id>`. **Before you open the draft pull request, run `node scripts/agent/knowledge.mjs check --changed-since origin/main`: if you changed a file a record cites, that record must be re-read and re-pinned or CI fails the pull request.** Re-pinning means the claim still holds - if it does not, edit the statement or set `--provenance open_question` instead. Then `node scripts/agent/knowledge.mjs check` must pass. Commit the store with your change.
