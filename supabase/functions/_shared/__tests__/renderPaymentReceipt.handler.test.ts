@@ -192,13 +192,15 @@ describe("render-payment-receipt: the email path", () => {
       expect(h.fetches).toEqual([]);
     }
   });
-  it("sandbox OFF → 'email delivery is not enabled', before any payment is read and with nothing sent", async () => {
+  it("sandbox OFF (live, approved 2026-12-14 for TKT-01080) → sent to the address typed, bookkeeping BCC'd, not marked sandbox", async () => {
     h.rows.app_config = [{ key: "email_sandbox", value: "off" }];
     const { res, json } = await call(EMAIL, FINANCE);
     expect(res.status).toBe(200);
-    expect(json).toEqual(EMAIL_NOT_ENABLED_BODY);
-    expect(h.fetches).toEqual([]);
-    expect(h.events).not.toContain("service:from:accounting_payment");
+    expect(json).toMatchObject({ ok: true, sent: true, sandboxed: false, to: ["family@example.com"] });
+    expect(h.fetches).toHaveLength(1);
+    expect(h.fetches[0].body.to).toEqual(["family@example.com"]);
+    expect(h.fetches[0].body.bcc).toEqual(["ninaj1984@gmail.com", "reputationanalysts@gmail.com"]);
+    expect(h.fetches[0].body.subject.startsWith("[SANDBOX]")).toBe(false);
   });
   it("sandbox ON → the receipt goes to the bookkeeping inboxes, not to the address typed", async () => {
     h.rows.app_config = [{ key: "email_sandbox", value: "on" }];

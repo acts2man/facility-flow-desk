@@ -53,3 +53,23 @@ verify_jwt = true
 # role in Postgres on every action. Do not add --no-verify-jwt for it.
 [functions.sensitive-doc-access]
 verify_jwt = true
+
+# ai-dev-assess: the AI developer's dispatcher (cron 'ai-dev-assess-tickets'
+# turns eligible tickets into GitHub assessment / implementation assignments).
+# It bundles _shared/githubHandoff.ts, the assignment brief the engineering run
+# reads. Declared 2026-12-14 for the same reason as ai-dev-github above: it was
+# hand-deployed, and live version 12 still served an older brief (it lacked the
+# three-tier / "a migration is not protected" text and the "research the CRM's
+# own records before asking the reporter" rule). Owner approved deploying it.
+# verify_jwt = false matches live: pg_cron sends no Authorization header; the
+# function refuses any call whose cron_token does not match its CRON_TOKEN.
+[functions.ai-dev-assess]
+verify_jwt = false
+
+# render-payment-receipt: payment receipt PDF / email (Billing). Declared
+# 2026-12-14 so the TKT-01080 change (LIVE_EMAIL_APPROVED_IN_WRITING = true in
+# _shared/receiptAccess.ts, owner decision) reaches production on merge.
+# verify_jwt stays ON (matches live version 67); the function also checks the
+# caller is active and passes can_use_billing_money_tables().
+[functions.render-payment-receipt]
+verify_jwt = true
