@@ -494,6 +494,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
 - Outbound: `crm-send-messages` (Resend email). **SMS is not connected**: `_shared/smsProvider.ts` is a Telnyx-shaped
   adapter with no credential, so a text is refused with `sms_provider_not_configured`.
+- **Signatures follow the From mailbox** (`src/lib/mailboxSignatures.js`, pinned by `mailboxSignatures.test.js`):
+  Resident Services (and Alyssa Kerswell's mailbox) sign "Thank you, / Resident Services / (916) 538-6066 Office";
+  Billing, Accounting and Desiree Morales's mailbox sign "Thank you, / Accounting Department / (916) 538-6066 Office";
+  other departments sign "Thank you," + their display name; LLC mailboxes use `buildLlcSignatureHtml()` (LLC name);
+  any other address uses the sender's saved signature. No signature says "Sacramento Senior Care" and none carries
+  the old Resident Services cell number (owner rule 2026-10-20; checked live 2026-12-15: no saved signature or draft
+  holds it). The MasterCare Outstanding Report email (sent from billing@) signs with the Accounting block too.
 - Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by
   `email_recipient_access()`; the thread tables themselves are open to any signed-in login. CLAUDE.md §8.
 - IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording

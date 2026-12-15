@@ -71,3 +71,20 @@ describe("signatureBlockHtml", () => {
     expect(signatureBlockHtml("   ")).toBe("");
   });
 });
+
+describe("hard-coded email sign-offs", () => {
+  it("the MasterCare Outstanding Report email signs as the Accounting Department, not Sacramento Senior Care", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync("src/pages/MastercareOutstandingReport.jsx", "utf8");
+    expect(src).not.toMatch(/Thank you,<br>Sacramento Senior Care/);
+    expect(src).toContain("Thank you,<br><br>Accounting Department<br>(916) 538-6066 Office");
+  });
+
+  it("no source file carries the retired Resident Services cell number", async () => {
+    const { execSync } = await import("node:child_process");
+    const hits = execSync("git grep -l -E '494[^0-9]{0,3}9033' -- src supabase/functions || true", { encoding: "utf8" })
+      .split("\n")
+      .filter((f) => f && !f.includes("__tests__"));
+    expect(hits).toEqual([]);
+  });
+});
