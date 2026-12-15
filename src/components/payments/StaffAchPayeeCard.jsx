@@ -1,12 +1,21 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Landmark, Loader2, AlertTriangle, Save } from "lucide-react";
+import { Landmark, Loader2, AlertTriangle, Save, Pencil, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
-import { fetchAchEnrollmentsForStaff, savePayeeNameAtBank, describeWriteError, normalizePayeeName } from "@/lib/achEnrollmentData";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { useAuth } from "@/lib/AuthContext";
+import { canAccessAchSetup } from "@/lib/permissions";
+import {
+  fetchAchEnrollmentsForStaff, saveEnrollmentBanking, describeWriteError,
+  sanitizeLast4Input, bankingMixupWarnings, buildBankingUpdatePayload,
+} from "@/lib/achEnrollmentData";
 import { getLlcsForMatching } from "@/lib/paymentsData";
 import { llcNamer, comparePayeeName } from "@/lib/paymentDecisions";
 
@@ -21,16 +30,16 @@ const STATUS_BADGE = {
  * company, because the bank approves a payee per funding company).
  *
  * WHAT IS EDITABLE HERE
- * Only payee_name_at_bank, and only on an ACTIVE enrollment. That column is
- * what the bank's own payee list shows for the account — "Peti, Ateilaite",
- * letters transposed, is correct if that is what the statement will say. It is
- * the one fact the payment dialog cannot answer for itself, so it must be
- * settable somewhere the operator lands anyway. Most rows are blank
- * (the column was never capturable from any screen); this is where they get
- * filled in as they come up.
+ * Bank name, payee name and the last 4 of the account, on every card whatever
+ * its status (pending, active, inactive), through the Edit button. Only a
+ * platform admin sees Edit (canAccessAchSetup, the same people who approve
+ * payees on the ACH Setups screen); the database refuses the same change from
+ * anyone else on an active row (guard_ach_enrollment_banking_fields).
+ * An edit never touches status or approved_on, and every edit is audited by
+ * the database trigger on the table (who, when, field, old, new).
  *
- * Status, dates and bank details are read-only here: they are set from the
- * ACH Setups screen, where the enrollment's lifecycle lives.
+ * Status and dates stay read-only here: they are set from the ACH Setups
+ * screen, where the enrollment's lifecycle lives.
  *
  * Rendered only under the profile's payroll gate (the parent checks
  * canAccessPayroll before mounting it).
@@ -49,6 +58,15 @@ export default function StaffAchPayeeCard({ staffId, staffName, akaNames = [] })
     staleTime: 5 * 60 * 1000,
   });
   const llcLabelFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  const { user } = useAuth();
+  const canEdit = canAccessAchSetup(user?.role);
+  // Never show a bare LLC code: while companies load, or if one cannot be
+  // found, say so in words. llcNamer falls back to the code itself.
+  const companyNameFor = (llcId) => {
+    if (llcQ.isLoading) return "Loading company…";
+    const label = llcLabelFor(llcId);
+    return !label || label === llcId ? "Company name not found" : label;
+  };
 
   const rows = enrolQ.data || [];
 
@@ -73,13 +91,15 @@ export default function StaffAchPayeeCard({ staffId, staffName, akaNames = [] })
             <p className="text-xs text-muted-foreground mb-3">
               The payee name is what the bank's payee list shows for the account — copy it exactly,
               including the order and any misspelling. It is what appears on the statement.
+              {canEdit ? " Use Edit to correct the bank name, payee name or last 4." : ""}
             </p>
             <ul className="divide-y">
               {rows.map((row) => (
                 <PayeeRow
                   key={row.id || `${row.staff_id}::${row.llc_id}`}
                   row={row}
-                  companyName={llcLabelFor(row.llc_id)}
+                  companyName={companyNameFor(row.llc_id)}
+                  canEdit={canEdit}
                   staffId={staffId}
                   staffName={staffName}
                   akaNames={akaNames}
@@ -99,45 +119,62 @@ function fmtDate(iso) {
   return m ? `${m[2]}/${m[3]}/${m[1]}` : null;
 }
 
-function PayeeRow({ row, companyName, staffId, staffName, akaNames }) {
+function PayeeRow({ row, companyName, canEdit, staffId, staffName, akaNames }) {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const stored = row.payee_name_at_bank || "";
-  const [draft, setDraft] = useState(stored);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({ bank_name: "", payee_name_at_bank: "", account_last4: "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [confirm, setConfirm] = useState(null); // { built } while the last-4 confirm is open
 
-  // Keep the field in step with the record when a refetch brings a new value
-  // (a name recorded from the payment dialog while this profile was open).
-  const [seenStored, setSeenStored] = useState(stored);
-  if (stored !== seenStored) {
-    setSeenStored(stored);
-    setDraft(stored);
-  }
-
-  const editable = row.status === "active";
-  const dirty = normalizePayeeName(draft) !== normalizePayeeName(stored);
+  const stored = row.payee_name_at_bank || "";
+  const isApproved = row.status === "active";
   const cmp = comparePayeeName(staffName, stored, akaNames);
   const approved = fmtDate(row.approved_on);
   const submitted = fmtDate(row.submitted_on);
+  const warnings = editing ? bankingMixupWarnings(draft) : [];
+  const idp = `ach-${row.id || row.llc_id}`;
 
-  async function save() {
-    if (!dirty || saving) return;
+  function startEdit() {
+    setDraft({
+      bank_name: row.bank_name || "",
+      payee_name_at_bank: row.payee_name_at_bank || "",
+      account_last4: row.account_last4 || "",
+    });
+    setError(null);
+    setEditing(true);
+  }
+  function cancel() { setEditing(false); setConfirm(null); setError(null); }
+
+  async function commit(built) {
     setSaving(true); setError(null);
     try {
-      const saved = await savePayeeNameAtBank({ staff_id: staffId, llc_id: row.llc_id, payee_name_at_bank: draft });
+      await saveEnrollmentBanking({ id: row.id, payload: built.payload });
       await qc.invalidateQueries({ queryKey: ["staff-ach-enrollments", staffId] });
       qc.invalidateQueries({ queryKey: ["payments-ach-enrolment", staffId, row.llc_id] });
       qc.invalidateQueries({ queryKey: ["ach-enrollments"] });
       toast({
-        title: saved.payee_name_at_bank ? "Payee name recorded" : "Payee name cleared",
-        description: `${companyName}${saved.payee_name_at_bank ? ` · ${saved.payee_name_at_bank}` : ""}`,
+        title: "ACH details updated",
+        description: `${companyName} · ${built.changes.map((c) => c.field === "account_last4" ? "last 4" : c.field === "bank_name" ? "bank name" : "payee name").join(", ")}`,
       });
+      setEditing(false);
     } catch (e) {
       setError(describeWriteError(e));
     } finally {
       setSaving(false);
+      setConfirm(null);
     }
+  }
+
+  function save() {
+    if (saving) return;
+    const built = buildBankingUpdatePayload(draft, row);
+    if (!built.ok) { setError(built.error); return; }
+    if (built.changes.length === 0) { setEditing(false); return; }
+    const last4Change = built.changes.find((c) => c.field === "account_last4");
+    if (isApproved && last4Change) { setConfirm({ built, last4Change }); return; }
+    commit(built);
   }
 
   return (
@@ -148,56 +185,101 @@ function PayeeRow({ row, companyName, staffId, staffName, akaNames }) {
         <Badge className={`text-xs border-0 ${STATUS_BADGE[row.status] || "bg-gray-100 text-gray-600"}`}>
           {row.status === "active" ? "Active" : row.status === "pending" ? "Awaiting bank approval" : String(row.status || "inactive")}
         </Badge>
-      </div>
-      <div className="text-xs text-muted-foreground mt-0.5 ml-5.5">
-        {[
-          row.bank_name || null,
-          row.account_last4 ? `…${row.account_last4}` : null,
-          approved ? `approved ${approved}` : submitted ? `submitted ${submitted}` : null,
-        ].filter(Boolean).join(" · ") || "No bank details on file"}
+        {canEdit && !editing && (
+          <Button type="button" size="sm" variant="outline" className="h-7 ml-auto" onClick={startEdit}>
+            <Pencil className="h-3 w-3 mr-1" /> Edit
+          </Button>
+        )}
       </div>
 
-      <div className="mt-2 ml-5.5">
-        <label className="text-xs text-muted-foreground" htmlFor={`payee-${row.llc_id}`}>
-          Payee name as it reads at the bank
-        </label>
-        {editable ? (
-          <div className="mt-1 flex items-center gap-2 max-w-md">
-            <Input
-              id={`payee-${row.llc_id}`}
-              className="h-8 text-sm"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save(); } }}
-              placeholder="Not recorded"
-              disabled={saving}
-              autoComplete="off"
-            />
-            <Button type="button" size="sm" variant="outline" className="h-8 shrink-0" disabled={!dirty || saving} onClick={save}>
+      {!editing && (
+        <>
+          <div className="text-xs text-muted-foreground mt-0.5 ml-5.5">
+            {[
+              row.bank_name || null,
+              row.account_last4 ? `…${row.account_last4}` : null,
+              approved ? `approved ${approved}` : submitted ? `submitted ${submitted}` : null,
+            ].filter(Boolean).join(" · ") || "No bank details on file"}
+          </div>
+          <div className="mt-2 ml-5.5">
+            <div className="text-xs text-muted-foreground">Payee name as it reads at the bank</div>
+            <div className="mt-1 text-sm">{stored || <span className="text-muted-foreground">Not recorded</span>}</div>
+            {cmp === "blank" && isApproved && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Not recorded — the payment dialog will ask for it on the next ACH.
+              </p>
+            )}
+            {cmp === "different" && (
+              <p className="mt-1 flex items-start gap-1 text-xs text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
+                <span>Bank payee reads "{stored}" for {staffName}. Confirm this is the right account.</span>
+              </p>
+            )}
+          </div>
+        </>
+      )}
+
+      {editing && (
+        <div className="mt-2 ml-5.5 max-w-md space-y-3">
+          <div>
+            <label className="text-xs text-muted-foreground" htmlFor={`${idp}-bank`}>Bank name</label>
+            <Input id={`${idp}-bank`} className="h-8 text-sm mt-1" value={draft.bank_name} disabled={saving} autoComplete="off"
+              placeholder="Example: Wells Fargo"
+              onChange={(e) => setDraft((d) => ({ ...d, bank_name: e.target.value }))} />
+          </div>
+          <div>
+            <label className="text-xs text-muted-foreground" htmlFor={`${idp}-payee`}>Payee name as it reads at the bank</label>
+            <Input id={`${idp}-payee`} className="h-8 text-sm mt-1" value={draft.payee_name_at_bank} disabled={saving} autoComplete="off"
+              placeholder="Example: Last, First"
+              onChange={(e) => setDraft((d) => ({ ...d, payee_name_at_bank: e.target.value }))} />
+          </div>
+          <div>
+            <label className="text-xs text-muted-foreground" htmlFor={`${idp}-last4`}>Last 4 of the account</label>
+            <Input id={`${idp}-last4`} className="h-8 text-sm mt-1 w-24" value={draft.account_last4} disabled={saving} autoComplete="off"
+              inputMode="numeric" maxLength={4} placeholder="1234"
+              onChange={(e) => setDraft((d) => ({ ...d, account_last4: sanitizeLast4Input(e.target.value) }))} />
+            <p className="mt-1 text-xs text-muted-foreground">Exactly 4 digits, numbers only.</p>
+          </div>
+          {warnings.map((w) => (
+            <p key={w} className="flex items-start gap-1 text-xs text-amber-800 dark:text-amber-300" role="alert">
+              <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" /><span>{w}</span>
+            </p>
+          ))}
+          {isApproved && (
+            <p className="text-xs text-muted-foreground">
+              This payee is approved. Editing keeps it approved and keeps the approval date; the change is recorded in the audit log.
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" className="h-8" disabled={saving} onClick={save}>
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Save className="h-3.5 w-3.5 mr-1" /> Save</>}
             </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-8" disabled={saving} onClick={cancel}>
+              <X className="h-3.5 w-3.5 mr-1" /> Cancel
+            </Button>
           </div>
-        ) : (
-          <div className="mt-1 text-sm">
-            {stored || <span className="text-muted-foreground">Not recorded</span>}
-            <span className="block text-xs text-muted-foreground">
-              Editable once the bank has approved the payee. Until then it is set from the ACH Setups screen.
-            </span>
-          </div>
-        )}
-        {editable && !dirty && cmp === "blank" && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            Not recorded — the payment dialog will ask for it on the next ACH.
-          </p>
-        )}
-        {!dirty && cmp === "different" && (
-          <p className="mt-1 flex items-start gap-1 text-xs text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
-            <span>Bank payee reads "{stored}" for {staffName}. Confirm this is the right account.</span>
-          </p>
-        )}
-        {error && <p className="mt-1 text-xs text-red-700">{error}</p>}
-      </div>
+        </div>
+      )}
+      {error && <p className="mt-1 ml-5.5 text-xs text-red-700">{error}</p>}
+
+      <AlertDialog open={!!confirm} onOpenChange={(open) => { if (!open && !saving) setConfirm(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change the account on an approved payee?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Changing the account on an approved payee. Old: {confirm?.last4Change.old ? `…${confirm.last4Change.old}` : "(none)"}{" "}
+              New: {confirm?.last4Change.new ? `…${confirm.last4Change.new}` : "(none)"}. Continue?
+              The payee stays approved and the approval date does not change.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Go back</AlertDialogCancel>
+            <AlertDialogAction disabled={saving} onClick={(e) => { e.preventDefault(); commit(confirm.built); }}>
+              Continue
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </li>
   );
 }

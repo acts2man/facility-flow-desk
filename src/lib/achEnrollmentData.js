@@ -303,6 +303,124 @@ export async function fetchAchEnrollmentsForStaff(staffId) {
   return data || [];
 }
 
+/* ─────────────── Edit bank name / payee name / last 4 (staff profile card) ─────────────── */
+
+/** Digits only, at most four: what the last-4 box lets through as the user types. */
+export function sanitizeLast4Input(value) {
+  return String(value ?? "").replace(/\D/g, "").slice(0, 4);
+}
+
+// Names a person is likely to type into the payee box by mistake when they meant
+// the BANK. Compared after lower-casing and stripping punctuation and a trailing
+// "bank" / "n a". Deliberately short: the check is a nudge, never a block.
+const KNOWN_BANK_NAMES = new Set([
+  "wells fargo", "chase", "jpmorgan chase", "jp morgan chase", "jpmorgan", "bank of america", "bofa",
+  "us bank", "u s bank", "citibank", "citi", "capital one", "pnc", "td", "td bank", "truist", "ally",
+  "usaa", "navy federal", "golden 1", "golden one", "schools first", "sacramento credit union",
+  "american river", "river city", "union bank", "wescom", "chime", "sofi", "discover",
+]);
+
+function bankKey(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\b(bank|n a|na)\s*$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * True when the payee box holds just a bank (no "Last, First" comma): "Wells
+ * Fargo", "Chase Bank", "Golden 1 Credit Union".
+ */
+export function looksLikeBankName(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || raw.includes(",")) return false;
+  const key = bankKey(raw);
+  if (KNOWN_BANK_NAMES.has(key) || KNOWN_BANK_NAMES.has(bankKey(`${raw} bank`))) return true;
+  return /\bcredit union\b/i.test(raw) || /\bbank\b\s*$/i.test(raw);
+}
+
+/**
+ * The bank-name / payee-name mix-up check. Warnings only — nothing here blocks a save.
+ *
+ * @returns {string[]}
+ */
+export function bankingMixupWarnings({ bank_name, payee_name_at_bank } = {}) {
+  const out = [];
+  if (String(bank_name ?? "").includes(",")) {
+    out.push("Bank name has a comma, which usually means a person's name (Last, First). Check the two boxes are not swapped.");
+  }
+  if (looksLikeBankName(payee_name_at_bank)) {
+    out.push("Payee name looks like a bank, not a person. It should read the way the bank lists the payee, such as Last, First.");
+  }
+  return out;
+}
+
+/**
+ * Build the UPDATE for an edit of the three banking fields.
+ *
+ * Only fields that actually changed are included, and status / approved_on /
+ * submitted_on are never in the payload, so an edit cannot move the approval.
+ * Last 4 must be exactly four digits (a blank is allowed only when it is
+ * already blank). Bank and payee names are trimmed; blank clears to null.
+ *
+ * @param {{bank_name?:string, payee_name_at_bank?:string, account_last4?:string}} draft
+ * @param {{bank_name?:string|null, payee_name_at_bank?:string|null, account_last4?:string|null}} stored
+ * @returns {{ok:true, payload:object, changes:Array<{field:string, old:string|null, new:string|null}>}
+ *   |{ok:false, error:string}}
+ */
+export function buildBankingUpdatePayload(draft = {}, stored = {}) {
+  const clean = (v) => { const s = String(v ?? "").trim(); return s || null; };
+  const next = {
+    bank_name: clean(draft.bank_name),
+    payee_name_at_bank: clean(draft.payee_name_at_bank),
+    account_last4: clean(draft.account_last4),
+  };
+  const prev = {
+    bank_name: clean(stored.bank_name),
+    payee_name_at_bank: clean(stored.payee_name_at_bank),
+    account_last4: clean(stored.account_last4),
+  };
+  if (next.account_last4 ? !isValidLast4(next.account_last4) : prev.account_last4) {
+    return { ok: false, error: "Last 4 of the account must be exactly four digits (numbers only)." };
+  }
+  const payload = {};
+  const changes = [];
+  for (const field of ["bank_name", "payee_name_at_bank", "account_last4"]) {
+    if (next[field] !== prev[field]) {
+      payload[field] = next[field];
+      changes.push({ field, old: prev[field], new: next[field] });
+    }
+  }
+  return { ok: true, payload, changes };
+}
+
+/**
+ * Save an edit of the banking fields on one enrollment, addressed by its id.
+ * UPDATE only; never creates a row and never writes status or any date. The
+ * audit row is written by the database trigger on this table, not here.
+ * Throws if the row is gone or the database refuses the change.
+ *
+ * @param {{id:string, payload:object}} args  payload from buildBankingUpdatePayload
+ */
+export async function saveEnrollmentBanking({ id, payload }) {
+  if (!id) throw new Error("This enrollment has no id.");
+  const forbidden = ["status", "approved_on", "submitted_on", "staff_id", "llc_id", "id"];
+  if (!payload || Object.keys(payload).length === 0 || Object.keys(payload).some((k) => forbidden.includes(k))) {
+    throw new Error("Nothing to save, or the change touches a field this screen may not edit.");
+  }
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update(payload)
+    .eq("id", id)
+    .select("id, staff_id, llc_id, status, approved_on, bank_name, account_last4, payee_name_at_bank")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("This ACH enrollment no longer exists.");
+  return data;
+}
+
 /**
  * Group gap rows by paying company (llc_name — never the raw code).
  *
