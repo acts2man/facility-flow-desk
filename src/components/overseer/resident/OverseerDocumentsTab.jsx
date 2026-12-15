@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
 import { MONTH_OPTIONS, yearOptions, resolveMonthYear, formatMonthYear } from "@/lib/documentMonthYear";
@@ -160,6 +161,12 @@ export default function OverseerDocumentsTab({ resident }) {
     onError: (err) => toast({ title: "Upload failed", description: err.message, variant: "destructive" }),
   });
 
+  // A stray tap outside the box must not drop a chosen file or typed name: only X or Cancel closes it, asking first.
+  const uploadGuard = useDiscardGuard({
+    dirty: !!(form.file || form.document_name.trim()),
+    onDiscard: () => { setOpen(false); setForm(EMPTY); },
+  });
+
   if (l1 || l2) {
     return <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
@@ -171,8 +178,8 @@ export default function OverseerDocumentsTab({ resident }) {
   return (
     <>
       <OverseerDocumentsView residentDocs={residentDocs} careHomeFiles={careHomeFiles} onUpload={OVERSEER_DOCUMENT_UPLOAD_ENABLED ? () => setOpen(true) : undefined} />
-      <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setForm(EMPTY); }}>
-        <DialogContent className="max-w-sm">
+      <Dialog open={open} onOpenChange={(v) => { if (!v) uploadGuard.requestClose(); else setOpen(v); }}>
+        <DialogContent className="max-w-sm" {...BLOCK_OUTSIDE_CLOSE}>
           <DialogHeader><DialogTitle>Upload Document</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <div>
@@ -211,13 +218,14 @@ export default function OverseerDocumentsTab({ resident }) {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={uploadGuard.requestClose}>Cancel</Button>
             <Button onClick={() => saveMutation.mutate()} disabled={disabled}>
               {uploading ? "Uploading..." : saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {uploadGuard.prompt}
     </>
   );
 }

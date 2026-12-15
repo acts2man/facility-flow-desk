@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
+import { todayLA } from "@/lib/dateLA";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
@@ -37,7 +38,7 @@ import AddAppointmentButton from "@/components/transportation/AddAppointmentButt
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
-  payerLabel, ridesNeedingPayer,
+  payerLabel, ridesNeedingPayer, isHomeCovered, ridesToRecover, amountToRecover,
 } from "@/lib/transportRides";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
@@ -225,6 +226,18 @@ export default function TransportationTab({ residentId, resident }) {
     qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
     qc.invalidateQueries({ queryKey: ["pni-outstanding-row", residentId] });
   };
+  // TKT-01086: mark a home-covered ride's charge recovered (or undo it). The
+  // ride and its amount are left as they are.
+  const recoverRide = useMutation({
+    mutationFn: ({ id, recovered }) => base44.entities.ResidentTransportation.update(id, {
+      covered_recovered_on: recovered ? todayLA() : null,
+    }),
+    onSuccess: (_d, { recovered }) => {
+      refreshRidesAndPni();
+      toast({ title: recovered ? "Marked recovered" : "Back on the to-recover total" });
+    },
+    onError: (err) => toast({ title: "Could not save", description: err?.message, variant: "destructive" }),
+  });
   const handlePayerSaved = (saved) => {
     setPayerRide(null);
     setPayerRequired(false);
@@ -665,8 +678,24 @@ export default function TransportationTab({ residentId, resident }) {
         </div>
       )}
 
+      {/* TKT-01086: rides the home is covering for a resident with no PNI
+          account, kept apart so the amount to recover is visible. */}
+      {ridesToRecover(appointments).length > 0 && (
+        <div className="rounded-lg border border-violet-300 bg-violet-50 px-4 py-2 text-xs text-violet-900">
+          <span className="font-semibold">Home is covering {USD.format(amountToRecover(appointments))}</span> on{" "}
+          {ridesToRecover(appointments).length} ride{ridesToRecover(appointments).length === 1 ? "" : "s"}, still to recover.
+          Mark each ride recovered once the money comes in.
+        </div>
+      )}
+
+      {[
+        { key: "home", title: "Home is covering (no PNI account)", rides: appointments.filter(isHomeCovered) },
+        { key: "rest", title: appointments.some(isHomeCovered) ? "Other rides" : null, rides: appointments.filter(a => !isHomeCovered(a)) },
+      ].filter(g => g.rides.length > 0).map(group => (
+      <div key={group.key} className="space-y-2">
+        {group.title && <h4 className="text-sm font-semibold text-muted-foreground">{group.title}</h4>}
       <div className="grid gap-4">
-        {appointments.map((appt) => {
+        {group.rides.map((appt) => {
           const isPrivate = isPrivateAppointment(appt);
           const pcsDone = PCS_STEPS.filter(([k]) => appt[k]).length;
           const { onFileValid, onFileExpired } = pcsOnFileState(appt);
@@ -709,6 +738,13 @@ export default function TransportationTab({ residentId, resident }) {
                   {appt.who_pays && (
                     <Badge className="bg-slate-50 text-slate-700 border text-xs">Paid by {payerLabel(appt)}</Badge>
                   )}
+                  {isHomeCovered(appt) && appt.covered_charge != null && (
+                    <Badge className={`text-xs ${appt.covered_recovered_on ? "bg-emerald-100 text-emerald-700" : "bg-violet-100 text-violet-800"}`}>
+                      {USD.format(Number(appt.covered_charge))} {appt.covered_recovered_on
+                        ? `recovered ${format(new Date(appt.covered_recovered_on + "T12:00:00"), "MMM d")}`
+                        : "to recover"}
+                    </Badge>
+                  )}
                   {appt.driver_id && PAYOUT_STATUS_BADGE[appt.payout_status] && (
                     <Badge className={`text-xs ${PAYOUT_STATUS_BADGE[appt.payout_status].className}`}>
                       {PAYOUT_STATUS_BADGE[appt.payout_status].label}
@@ -725,6 +761,12 @@ export default function TransportationTab({ residentId, resident }) {
                       <Button variant={appt.who_pays ? "ghost" : "destructive"} size="sm" className="h-7 text-xs"
                         onClick={() => { setPayerRequired(false); setPayerRide(appt); }}>
                         {appt.who_pays ? "Change payer" : "Set payer"}
+                      </Button>
+                    )}
+                    {isHomeCovered(appt) && appt.status !== "cancelled" && (
+                      <Button variant="ghost" size="sm" className="h-7 text-xs" disabled={recoverRide.isPending}
+                        onClick={() => recoverRide.mutate({ id: appt.id, recovered: !appt.covered_recovered_on })}>
+                        {appt.covered_recovered_on ? "Undo recovered" : "Mark recovered"}
                       </Button>
                     )}
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
@@ -827,6 +869,8 @@ export default function TransportationTab({ residentId, resident }) {
           );
         })}
       </div>
+      </div>
+      ))}
 
       <TransportDriverRatesDialog open={ratesOpen} onOpenChange={setRatesOpen} drivers={drivers} />
 
