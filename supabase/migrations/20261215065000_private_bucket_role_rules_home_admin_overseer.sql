@@ -19,10 +19,10 @@
 -- storage_can_use_communications() / can_open_resident_records()). storage_can_use_communications() and can_open_resident_records() are
 -- NOT edited: the second is shared with resident-document screens and must not gain home_admin.
 -- No bucket is made private here; no table, grant or other policy changes. WHO READS / WRITES: see above; the proof lists every seat.
--- MERGE ORDER: stamped 20261213063200, above the live ledger max read 2026-12-13 (20261213063000) and above #1499's 20261213063100, so it must be
+-- MERGE ORDER: stamped 20261215065000, above the live ledger max read 2026-12-13 (20261213063000) and above #1499's 20261213063100, so it must be
 --   applied after #1499 (which appends pg_temp to every definer function by rule; the three gates here already end in pg_temp) and BEFORE the four
 --   flips, #1480 / #1481 / #1485 / #1490 (20261213063300 - 20261213063600). Re-read the ledger max right before merging (section 0A rule 3).
--- ROLLBACK: supabase/rollbacks/20261213063200_rollback_private_bucket_role_rules_home_admin_overseer.sql
+-- ROLLBACK: supabase/rollbacks/20261215065000_rollback_private_bucket_role_rules_home_admin_overseer.sql
 -- PROOF: supabase/tests/private_bucket_role_rules/ (rolled-back batch).
 
 do $$
