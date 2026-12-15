@@ -798,9 +798,9 @@ export default function StaffDetail() {
 
 function Row({ label, value }) {
   return (
-    <div className="flex justify-between text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium text-foreground">{value}</span>
+    <div className="flex justify-between gap-3 text-sm">
+      <span className="text-muted-foreground shrink-0">{label}</span>
+      <span className="font-medium text-foreground text-right min-w-0 [overflow-wrap:anywhere]">{value}</span>
     </div>
   );
 }

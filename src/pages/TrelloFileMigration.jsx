@@ -185,7 +185,7 @@ export default function TrelloFileMigration() {
         ))}
       </div>
 
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-3 gap-4 max-md:grid-cols-1">
         {/* Entity Selector */}
         <Card>
           <CardHeader>

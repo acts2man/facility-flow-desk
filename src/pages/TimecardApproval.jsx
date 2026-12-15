@@ -347,10 +347,10 @@ export default function TimecardApproval() {
                 }`}
               >
                 <CardContent className="pt-6">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex-1 space-y-4">
+                  <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
+                    <div className="flex-1 space-y-4 min-w-0">
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-sm font-bold text-blue-700">
+                        <div className="w-10 h-10 shrink-0 rounded-full bg-blue-100 flex items-center justify-center text-sm font-bold text-blue-700">
                           {(row.caregiverName || "?").substring(0, 2).toUpperCase()}
                         </div>
                         <div>
@@ -483,7 +483,7 @@ export default function TimecardApproval() {
 
                     {/* FIX 1 — the full Timesheets action set: View, Approve, Reject,
                         Edit, and the timecard document (signed PDF). */}
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-2 max-md:grid max-md:grid-cols-2">
                       <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)} title="Preview the full timecard on screen (no download)">
                         <Eye className="w-4 h-4 mr-1" />View
                       </Button>

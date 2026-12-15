@@ -209,8 +209,8 @@ export default function MobileFacilityDetail() {
       </div>
 
       {/* Legend — rendered from the shared color source. */}
-      <div className="-mx-1 px-1 overflow-x-auto mobile-scroll mb-3">
-        <div className="flex gap-2 min-w-max text-[10px]">
+      <div className="mb-3">
+        <div className="flex flex-wrap gap-1.5 text-[10px]">
           {legend.map(s => (
             <span
               key={s.status}

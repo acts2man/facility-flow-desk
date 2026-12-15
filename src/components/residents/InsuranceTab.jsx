@@ -427,7 +427,7 @@ export default function InsuranceTab({ residentId, resident }) {
               (policy.policy_name_custom || "").toLowerCase().includes("medicare"));
           return (
             <Card key={policy.id} className="border">
-              <CardHeader className="pb-2 flex flex-row items-start justify-between">
+              <CardHeader className="pb-2 flex flex-row items-start justify-between max-md:flex-col max-md:gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <CardTitle className="text-base">
                     {policy.policy_name === "Other" && policy.policy_name_custom ? policy.policy_name_custom : policy.policy_name}
@@ -461,7 +461,7 @@ export default function InsuranceTab({ residentId, resident }) {
                   })()}
                 </div>
                 {(canManageInsurance || (isMediCal && canVerifyAddress)) && (
-                  <div className="flex gap-1 items-center">
+                  <div className="flex gap-1 items-center flex-wrap">
                     {canManageInsurance && (
                       <>
                         <Button

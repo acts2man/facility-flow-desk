@@ -121,9 +121,9 @@ export default function LIC602Section({ residentId }) {
     <div className="space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between max-md:flex-col max-md:items-start max-md:gap-2">
             <CardTitle className="text-base">LIC 602 Status</CardTitle>
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
               {latest && (
                 <Button
                   size="sm"

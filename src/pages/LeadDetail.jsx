@@ -669,9 +669,9 @@ export default function LeadDetail() {
 function Row({ label, value, capitalize, children }) {
   if (!children && !value) return null;
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      {children || <span className={`text-sm font-medium text-foreground ${capitalize ? "capitalize" : ""}`}>{value}</span>}
+    <div className="flex items-center justify-between max-md:items-start max-md:gap-3">
+      <span className="text-sm text-muted-foreground max-md:shrink-0">{label}</span>
+      {children || <span className={`text-sm font-medium text-foreground max-md:text-right max-md:min-w-0 max-md:break-words ${capitalize ? "capitalize" : ""}`}>{value}</span>}
     </div>
   );
 }

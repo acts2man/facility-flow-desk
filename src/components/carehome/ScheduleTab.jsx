@@ -34,7 +34,7 @@ export default function ScheduleTab({ careHome }) {
         ))}
       </div>
 
-      <div className="grid lg:grid-cols-3 gap-6">
+      <div className="grid lg:grid-cols-3 gap-6 max-md:[&>*]:min-w-0">
         {/* Staff list */}
         <div className="lg:col-span-2">
           <Card>
@@ -52,7 +52,7 @@ export default function ScheduleTab({ careHome }) {
                         <Badge className={`text-xs ${ROLE_COLORS[s.role] || ""}`}>{ROLE_LABELS[s.role] || s.role}</Badge>
                         {isFloat(s) && <Badge className="text-xs bg-amber-50 text-amber-700">Float</Badge>}
                       </div>
-                      <div className="flex gap-3 mt-0.5 text-xs text-muted-foreground">
+                      <div className="flex gap-3 mt-0.5 text-xs text-muted-foreground max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-0.5 max-md:[overflow-wrap:anywhere]">
                         {s.user_email && <span className="flex items-center gap-1"><Mail className="w-3 h-3" />{s.user_email}</span>}
                         {s.phone && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{s.phone}</span>}
                       </div>
@@ -74,7 +74,7 @@ export default function ScheduleTab({ careHome }) {
           <Card>
             <CardHeader className="pb-2"><CardTitle className="text-sm">Coverage Heatmap</CardTitle></CardHeader>
             <CardContent>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" data-phone-table="grid">
                 <table className="w-full text-xs">
                   <thead>
                     <tr>
@@ -88,7 +88,7 @@ export default function ScheduleTab({ careHome }) {
                         <td className="pr-2 py-1.5 text-muted-foreground font-medium whitespace-nowrap">{shift}</td>
                         {DAYS.map(d => (
                           <td key={d} className="text-center py-1.5 px-1">
-                            <span className="inline-block w-7 h-7 rounded bg-muted text-muted-foreground flex items-center justify-center text-xs">—</span>
+                            <span className="inline-block w-7 h-7 max-md:w-6 max-md:h-6 rounded bg-muted text-muted-foreground flex items-center justify-center text-xs">—</span>
                           </td>
                         ))}
                       </tr>
