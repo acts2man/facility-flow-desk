@@ -286,6 +286,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
   (`notify_delivery_queues` cron reminds the team three times a day).
 - The scheduled sweep cron `invoice-resend-sweep` is **inactive** (see §9, finding 1).
+- **Auto-send kill switch (2026-12-15, migration `20261215175000`, doc `docs/INVOICE_AUTO_SEND_KILL_SWITCH.md`).**
+  `app_config.invoice_auto_send_paused`; fails closed. While `'true'` the blanket sweep, automatic reminders and every
+  real `send-collections-reminders` batch run (also one a person starts, since that run sends with the service key) send
+  nothing. A person's single send from an invoice is never blocked. Trigger `invoice_auto_send_watch` sets it when one
+  invoice is accepted twice by automation within 24 h and alerts `accounting_manager`; only an executive_director /
+  app_manager can set it back (`can_write_app_config()`). `send-invoices` and `send-collections-reminders` are declared
+  in `supabase/config.toml`, so a merge that touches them deploys them.
 
 ### 6.4 Payments, deposits and A/R
 - A payment is entered from the invoice / resident billing screens or `/post-payment` (mobile). Code writes
