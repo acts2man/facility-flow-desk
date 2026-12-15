@@ -1,0 +1,63 @@
+# Pull request automation: the protected-code review check, and auto-merge of labelled Claude session pull requests.
+# What it does and why: scripts/agent/pr-automation.mjs (header) and scripts/agent/lib/autoMergePolicy.mjs.
+#
+# TRUST MODEL (same as the release gate)
+#   * Runs only from the DEFAULT BRANCH (workflow_run / schedule / workflow_dispatch). A pull request cannot change this file or the scripts it
+#     runs, and the auto-merge refuses any pull request that changes .github/** or the auto-merge code.
+#   * It never installs or executes pull-request code: the pull request's commits are fetched and READ by the base-branch policy script.
+#   * The only write credential is this run's GITHUB_TOKEN (this repository, expires with the run).
+#   * Why not pull_request_target: GitHub blocks it by default in public repositories since 2026-12-02, and this repository is public.
+name: PR automation (protected-code review + auto-merge)
+on:
+  workflow_run:
+    workflows:
+      - "care-hub PR checks"
+      - "verify-migrations (pre-merge)"
+      - "lint-fetch-limits (pre-merge)"
+      - "lint-import-cycles (pre-merge)"
+    types: [completed]
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number (empty = every open pull request)"
+        required: false
+      dry_run:
+        description: "Decide and print only; change nothing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: pr-automation
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: read
+  checks: write
+  statuses: read
+
+jobs:
+  automate:
+    name: PR automation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the DEFAULT branch (trusted scripts only; never the pull request)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Review protected files and merge labelled pull requests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          INPUT_PR: ${{ github.event.inputs.pr || '' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: node scripts/agent/pr-automation.mjs
