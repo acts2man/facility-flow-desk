@@ -283,6 +283,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    resident's `wrap_packet_submitted` / `_at` / `_by` (only if not already set); the carried-over Wrap documents keep
    their types, so they fill the resident's Wrap packet section.
    Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
+   The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
+   Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
+   the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
+   Who sees it is decided by those tables' read gate, `can_read_placement_assessment_documents()`.
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
