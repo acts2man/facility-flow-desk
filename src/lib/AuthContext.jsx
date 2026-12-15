@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabaseClient';
 // would create a circular dependency. permissions.js has no such back-edge.
 import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
+import { clearAllDrafts } from '@/lib/assessmentDraft';
 
 const AuthContext = createContext();
 
@@ -141,6 +142,7 @@ export const AuthProvider = ({ children }) => {
       } else {
         // SIGNED_OUT / no session — clear auth state.
         lastBootstrappedUserId.current = null;
+        clearAllDrafts(); // device-only assessment drafts must not outlive the session
         setActualUser(null);
         setIsAuthenticated(false);
         setIsLoadingAuth(false);
