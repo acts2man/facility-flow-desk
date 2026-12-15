@@ -1,4 +1,4 @@
--- ROLLBACK for 20261213002000_invoice_period_overlap_guard.sql (NOT in supabase/migrations on purpose:
+-- ROLLBACK for 20261215174500_invoice_period_overlap_guard.sql (NOT in supabase/migrations on purpose:
 -- it must never run by itself on a merge).
 --
 -- Restores the four generator functions to the bodies that were live on 2026-12-13 and drops the four

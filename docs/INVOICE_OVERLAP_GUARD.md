@@ -1,7 +1,7 @@
 # Invoice overlap guard (Build 1)
 
-Migration `20261213002000_invoice_period_overlap_guard.sql` (draft; not live until merged and applied by the merge deploy).
-Rollback `supabase/rollbacks/20261213002000_rollback_invoice_period_overlap_guard.sql` (outside `supabase/migrations` on purpose).
+Migration `20261215174500_invoice_period_overlap_guard.sql` (draft; not live until merged and applied by the merge deploy).
+Rollback `supabase/rollbacks/20261215174500_rollback_invoice_period_overlap_guard.sql` (outside `supabase/migrations` on purpose).
 Proof `supabase/tests/invoice_overlap_guard/` (`PROOF_RESULT.txt`: 21 PASS, 0 FAIL, every row shown). Pins: `src/lib/__tests__/invoiceOverlapGuard.test.js`, `transferFinalInvoice.test.js`.
 
 ## Why

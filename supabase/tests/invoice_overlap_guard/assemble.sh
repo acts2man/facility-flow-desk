@@ -6,8 +6,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-mig="$repo/supabase/migrations/20261213002000_invoice_period_overlap_guard.sql"
-rb="$repo/supabase/rollbacks/20261213002000_rollback_invoice_period_overlap_guard.sql"
+mig="$repo/supabase/migrations/20261215174500_invoice_period_overlap_guard.sql"
+rb="$repo/supabase/rollbacks/20261215174500_rollback_invoice_period_overlap_guard.sql"
 python3 - "$here" "$mig" "$rb" <<'PY'
 import sys, pathlib
 here, mig, rb = (pathlib.Path(a) for a in sys.argv[1:4])

@@ -1,4 +1,4 @@
-// Pins migration 20261213002000 (invoice period overlap guard) so the guard cannot be removed
+// Pins migration 20261215174500 (invoice period overlap guard) so the guard cannot be removed
 // or weakened quietly. Reads the migration text; the behaviour itself is proven by the
 // rolled-back batch in supabase/tests/invoice_overlap_guard/.
 import { describe, it, expect } from "vitest";
@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(__dirname, "../../..");
-const sql = fs.readFileSync(path.join(root, "supabase/migrations/20261213002000_invoice_period_overlap_guard.sql"), "utf8");
+const sql = fs.readFileSync(path.join(root, "supabase/migrations/20261215174500_invoice_period_overlap_guard.sql"), "utf8");
 const fn = (name) => {
   const start = sql.indexOf(`create or replace function public.${name}(`);
   expect(start, `${name} is defined`).toBeGreaterThan(-1);

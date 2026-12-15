@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261213002000_invoice_period_overlap_guard.sql.
+-- Rolled-back proof for 20261215174500_invoice_period_overlap_guard.sql.
 --
 -- HOW IT RUNS: the migration text goes FIRST in the same call, then this file. The call is one
 -- implicit transaction that ends in an unconditional RAISE EXCEPTION, so NOTHING persists (not the
