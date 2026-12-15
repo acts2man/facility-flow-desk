@@ -119,7 +119,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   return (
     <Card className="overflow-hidden">
       {/* Top banner */}
-      <div className="bg-gradient-to-r from-primary/10 to-primary/5 px-6 pt-6 pb-4">
+      <div className="bg-gradient-to-r from-primary/10 to-primary/5 px-6 pt-6 pb-4 max-md:px-4 max-md:pt-4">
         <div className="flex items-start gap-4">
           {/* Photo or avatar */}
           <div className="shrink-0">
@@ -141,9 +141,9 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 </div>
               </div>
               {activeFacility?.address && (
-                <div className="text-right shrink-0">
+                <div className="text-right shrink-0 max-md:text-left max-md:shrink max-md:min-w-0 max-md:w-full">
                   <p className="text-xs text-muted-foreground uppercase tracking-wide font-semibold mb-0.5">Facility Address</p>
-                  <p className="text-sm text-foreground font-medium">{activeFacility.address}</p>
+                  <p className="text-sm text-foreground font-medium break-words">{activeFacility.address}</p>
                   {/* Facility phone — secondary line under the address, tappable
                       on mobile via tel:. Rendered ONLY when public.facility.phone
                       holds a dialable value; NULL / "" / whitespace (common for
