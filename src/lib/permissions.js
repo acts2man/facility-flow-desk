@@ -1027,6 +1027,25 @@ export function isWeeklyInsuranceCheckPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === WEEKLY_INSURANCE_CHECK_PATH;
 }
 
+// Check Deposits (/check-deposits): every posted check waits for a mobile deposit, then an audit. By PRIMARY
+// functional role only (additional_roles, tab_access and platform 'admin' do not widen it). Client twin of
+// public.can_use_check_deposits() (migration 20261215163300_check_deposit_queue.sql), which every RPC and the private
+// receipt bucket enforce; checkDeposits.test.js checks this list matches the migration's array.
+export const CHECK_DEPOSITS_PATH = "/check-deposits";
+export const CHECK_DEPOSIT_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Check Deposits. */
+export function canUseCheckDeposits(functionalRole) {
+  return CHECK_DEPOSIT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Check Deposits route (case-insensitive, trailing slash ignored). */
+export function isCheckDepositsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
+}
+
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
 // (additional_roles do not count). Client twin of public.can_change_room_type(),
 // which public.set_room_type() enforces — hiding the button is not the gate.
@@ -2143,6 +2162,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Check Deposits — same shape, its own rule (canUseCheckDeposits).
+  if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

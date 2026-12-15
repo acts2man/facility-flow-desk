@@ -1,0 +1,19 @@
+Check deposit queue: rolled-back live proof, 2026-12-15
+
+Ran on live (project ntkmjjfjlipdqxkykrtw) as one batch: the migration text, then 01_rolled_back_proof.sql,
+which always ends in RAISE EXCEPTION, so nothing is kept.
+
+Result line: CHECK_DEPOSIT_PROOF pass=18 fail=0 outsider=t
+
+Checked: a 2-row check group posted by Desiree makes ONE item (expected $150.25, expected account ...3746) and
+one pending task for Esther; Esther cannot Mark done the task; a direct table read is refused; a seat outside
+the four roles is refused by check_deposit_list; Esther records a receipt to ...3856 -> wrong account flagged,
+amount matches, task closed; Esther cannot audit her own deposit; Desiree cannot approve a flagged item without a
+note; problem -> re-record to ...3746 -> approve; 5 history events; a check without a check number that is voided
+before deposit drops off and its task is cancelled; an ACH payment is not queued.
+
+Afterwards: to_regclass('public.check_deposit') is null and the bucket does not exist (nothing persisted).
+
+Limits: the batch run on live was a compacted copy of the migration (check_deposit_remove, the storage
+policies and some revokes were left out to fit the call); those parts are covered by the lint guards and unit
+tests, not by this run. The phone screen was not driven in a browser against live data.
