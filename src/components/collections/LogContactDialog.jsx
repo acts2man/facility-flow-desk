@@ -13,7 +13,9 @@ import { useToast } from "@/components/ui/use-toast";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { describeFollowup, fmtFollowUpDate } from "@/lib/collectionsFollowup";
 import { todayLA } from "@/lib/dateLA";
-import { Paperclip, X, AlertTriangle, CalendarClock, CheckCircle2 } from "lucide-react";
+import { Paperclip, X, AlertTriangle, CalendarClock, CheckCircle2, DollarSign } from "lucide-react";
+import PostPaymentFromCaseDialog from "@/components/collections/PostPaymentFromCaseDialog";
+import { effortFromPostedPayment } from "@/lib/collectionsPostPayment";
 
 /**
  * LogContactDialog
@@ -69,7 +71,7 @@ const DISPOSITIONS = [
   { value: "text_sent",        label: "Text sent",                 method: "text",     outcome: "other",                                                actionType: "other" },
   { value: "promised",         label: "Promised to pay",           method: "phone",    outcome: "payment_promised",                                     actionType: "called", promptsPTP: true },
   { value: "arranged",         label: "Payment arranged",          method: "phone",    outcome: "payment_promised",                                     actionType: "called", promptsPTP: true },
-  { value: "partial_payment",  label: "Partial payment received",  method: "other",    outcome: "payment_received",                                     actionType: "other",  promptsAmount: true },
+  { value: "partial_payment",  label: "Payment received",          method: "other",    outcome: "payment_received",                                     actionType: "other",  promptsAmount: true },
   { value: "disputed",         label: "Disputed",                  method: "phone",    outcome: "disputed",                                             actionType: "called" },
   { value: "refused",          label: "Refused to pay",            method: "phone",    outcome: "refused",                                              actionType: "called" },
   { value: "bad_contact",      label: "Wrong number / bad contact",method: "phone",    outcome: "bad_contact",                                          actionType: "called" },
@@ -126,6 +128,8 @@ export default function LogContactDialog({
   });
   const [attachments, setAttachments] = useState([]); // [{file, name, uploading, url}]
   const [submitError, setSubmitError] = useState(null);
+  // "Payment received" -> Post Payment, prefilled with this case's resident and payer.
+  const [postPaymentOpen, setPostPaymentOpen] = useState(false);
 
   // What the database decided, read back after the effort committed. While this
   // is null the dialog is a form; once it is set the dialog is a receipt.
@@ -207,14 +211,17 @@ export default function LogContactDialog({
   };
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (overrides) => {
       setSubmitError(null);
+      // Overrides come from Post Payment: the amount, method and reference that
+      // were actually posted, so the effort records the real payment.
+      const f = overrides ? { ...form, ...overrides } : form;
       if (disposition.promptsPTP) {
-        if (!form.amount_promised || parseFloat(form.amount_promised) <= 0) throw new Error("Promised amount is required");
-        if (!form.promise_date) throw new Error("Promise date is required");
+        if (!f.amount_promised || parseFloat(f.amount_promised) <= 0) throw new Error("Promised amount is required");
+        if (!f.promise_date) throw new Error("Promise date is required");
       }
       if (disposition.promptsAmount) {
-        if (!form.amount_collected || parseFloat(form.amount_collected) <= 0) throw new Error("Payment amount is required");
+        if (!f.amount_collected || parseFloat(f.amount_collected) <= 0) throw new Error("Payment amount is required");
       }
 
       // The contact date, pinned in PACIFIC TIME and sent explicitly. The RPC
@@ -245,10 +252,10 @@ export default function LogContactDialog({
           payer_alias_id: null,
           payer_name: null,
           llc_id: collectionCase.llc_id,
-          amount: parseFloat(form.amount_promised),
-          promise_date: form.promise_date,
+          amount: parseFloat(f.amount_promised),
+          promise_date: f.promise_date,
           status: "pending",
-          notes: form.notes || undefined,
+          notes: f.notes || undefined,
         });
       }
 
@@ -270,26 +277,26 @@ export default function LogContactDialog({
       const payload = {
         collection_case_id: collectionCase.id,
         action_type: disposition.actionType,
-        contact_method: form.contact_method,
+        contact_method: f.contact_method,
         contact_date: contactDate,
-        contact_name: form.contact_name || undefined,
-        contact_relationship: form.contact_relationship || undefined,
-        contact_phone: form.contact_phone || undefined,
-        contact_email: form.contact_email || undefined,
+        contact_name: f.contact_name || undefined,
+        contact_relationship: f.contact_relationship || undefined,
+        contact_phone: f.contact_phone || undefined,
+        contact_email: f.contact_email || undefined,
         outcome: disposition.outcome,
-        notes: form.notes || undefined,
+        notes: f.notes || undefined,
       };
       if (disposition.promptsPTP) {
-        payload.amount_promised = parseFloat(form.amount_promised);
-        payload.promise_date = form.promise_date;
+        payload.amount_promised = parseFloat(f.amount_promised);
+        payload.promise_date = f.promise_date;
       }
       if (disposition.promptsAmount) {
-        payload.amount_collected = parseFloat(form.amount_collected);
-        payload.payment_method = form.payment_method || undefined;
-        payload.payment_reference = form.payment_reference || undefined;
+        payload.amount_collected = parseFloat(f.amount_collected);
+        payload.payment_method = f.payment_method || undefined;
+        payload.payment_reference = f.payment_reference || undefined;
       }
-      if (disposition.outcome === "disputed" && form.dispute_reason) {
-        payload.dispute_reason = form.dispute_reason;
+      if (disposition.outcome === "disputed" && f.dispute_reason) {
+        payload.dispute_reason = f.dispute_reason;
       }
 
       // Commit (not a preview): p_dry_run:false makes the RPC actually insert the
@@ -349,7 +356,7 @@ export default function LogContactDialog({
         readError: readErr ? readErr.message || String(readErr) : null,
         contactDate,
         outcome: disposition.outcome,
-        contactMethod: form.contact_method,
+        contactMethod: f.contact_method,
         attachmentWarning,
       };
     },
@@ -478,6 +485,17 @@ export default function LogContactDialog({
           {/* Partial payment fields (conditional) */}
           {disposition.promptsAmount && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-emerald-50 border border-emerald-200 rounded-md">
+              <div className="col-span-full flex flex-wrap items-center gap-2 text-xs text-emerald-900">
+                <Button type="button" size="sm" onClick={() => setPostPaymentOpen(true)} disabled={saveMutation.isPending}>
+                  <DollarSign className="w-3.5 h-3.5 mr-1" /> Post the payment
+                </Button>
+                <span>
+                  Opens Post Payment with this resident and payer filled in. Once it posts, this
+                  contact is logged for you with the amount posted. A full payment of what is past
+                  due closes the case; a partial one keeps it open. Already posted elsewhere? Type the
+                  amount below instead.
+                </span>
+              </div>
               <div>
                 <Label className="text-sm">Amount received <span className="text-red-500">*</span></Label>
                 <Input type="number" min="0" step="0.01" className="mt-1" value={form.amount_collected} onChange={e => setForm({ ...form, amount_collected: e.target.value })} placeholder="0.00" />
@@ -643,6 +661,26 @@ export default function LogContactDialog({
           )}
         </DialogFooter>
       </DialogContent>
+      {collectionCase && (
+        <PostPaymentFromCaseDialog
+          open={postPaymentOpen}
+          onOpenChange={setPostPaymentOpen}
+          collectionCase={collectionCase}
+          onPosted={(res) => {
+            const posted = effortFromPostedPayment(res);
+            if (!posted.posted_in_crm) return;
+            const note = "Payment posted in the CRM from the collections queue.";
+            const overrides = {
+              amount_collected: posted.amount_collected,
+              payment_method: posted.payment_method,
+              payment_reference: posted.payment_reference,
+              notes: form.notes ? `${form.notes}\n${note}` : note,
+            };
+            setForm((prev) => ({ ...prev, ...overrides }));
+            saveMutation.mutate(overrides);
+          }}
+        />
+      )}
     </Dialog>
   );
 }
