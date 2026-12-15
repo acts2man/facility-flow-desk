@@ -301,8 +301,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
    `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
-   them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it). The rate
-   form's rate boxes are still blank: its template has only name / home / date tokens.
+   them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it).
+   **Rate form dialog** (added 2026-12-15): picking the Rate Disclosure & Change Addendum, on the lead card or in
+   Documents > Admission Packet, first opens `RateFormDialog` (type of addendum, correction details, responsible party,
+   original admission date, reasons for that version of the form, effective date, previous and new rate with per day /
+   month, program portion and funding source on Program-Funded, basis for the new rate). Its answers go to the
+   function as `rate_form`; `supabase/functions/_shared/rateForm.ts` checks them (the dialog runs the same checks
+   first) and ticks the boxes / fills the blanks of the rendered document by matching each line's label text, before
+   the signature-name patch. If any answer cannot be placed (a template was changed), the form is refused, never
+   saved half-filled. "Generate it blank instead" sends no `rate_form` (the old behaviour). Answers are not stored
+   anywhere: leads and residents have no rate columns for them.
    (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
    2026-12-15; it returned resident data.)
    **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches

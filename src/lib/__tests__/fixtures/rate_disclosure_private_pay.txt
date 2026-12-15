@@ -1,0 +1,46 @@
+RESIDENTIAL CARE FACILITY FOR THE ELDERLY
+Rate Disclosure & Change Addendum
+PRIVATE PAY RESIDENTS
+This Addendum documents a change or correction to the Resident’s rate and is incorporated into and becomes part of the Resident’s executed LIC 604 Admission Agreement. Only this Addendum needs to be signed to document a rate change or correction; the original Admission Agreement and Admissions Agreement Addendum remain in effect.
+Type of Addendum
+Check one:
+☐  Initial Rate Disclosure — initial disclosure of rates at admission (no prior signed rate document)
+☐  Rate Change — a new or adjusted rate going forward
+☐  Rate Correction — correcting a previously incorrectly recorded rate
+If Rate Correction is checked, identify the document being corrected:
+☐  Original Admission Agreement
+☐  Admissions Agreement Addendum
+☐  Prior Rate Disclosure & Change Addendum
+Dated:  ____________________
+Nature of the error being corrected:  ____________________________________________________________
+Resident Information
+Resident Name:  {{resident_name}}
+Responsible Party (if any):  ____________________________________________________________
+Facility:  {{facility_name}}
+Original Admission Date:  ____________________________________________________________
+Reason for Disclosure, Rate Change, or Correction
+Check the applicable reason:
+☐  General rate increase — across-the-board increase. Requires at least sixty (60) days’ prior written notice (Health & Safety Code §1569.655(a)).
+☐  Level-of-care increase — based on reassessment of the Resident’s care needs. Written notice provided within two (2) business days of providing the new level of care (Health & Safety Code §1569.655(b)).
+☐  Change in accommodation — change in room type or unit (e.g., shared to private room) resulting in a different rate.
+☐  Other: ____________________________________________________________
+Effective Date
+This addendum takes effect on:  ____________________________________________________________
+(For a general rate increase, the effective date must be at least sixty (60) days after written notice. For a level-of-care increase, written notice is provided within two (2) business days of providing the new level of care. For a correction, state the date the corrected rate applies.)
+Rate Details
+Previous Rate:
+Resident’s portion:  $ _______________  per  ☐ day    ☐ month
+Total monthly rate:  $ _______________
+New / Corrected Rate (effective on date above):
+Resident’s portion:  $ _______________  per  ☐ day    ☐ month
+Total monthly rate:  $ _______________
+Notice and Effect
+For a general rate increase, the Resident/Responsible Party has been provided written notice at least sixty (60) days prior to the effective date, including the amount of the increase, the reason for the increase, and a general description of any additional costs, as required by Health & Safety Code §1569.655(a).
+For a level-of-care increase, written notice has been or will be provided within two (2) business days of providing service at the new level of care, including a detailed explanation of the additional services and an itemization of the charges, as required by Health & Safety Code §1569.655(b).
+The rate change takes effect on the stated effective date following proper written notice, regardless of whether this Addendum is signed. Continued residency after the effective date constitutes acceptance of the new rate. Failure to pay the applicable rate within ten (10) days of the due date constitutes nonpayment and is grounds for eviction under Health & Safety Code §1569.682(a)(1).
+Continuing Terms
+All other terms of the original LIC 604 Admission Agreement, Admissions Agreement Addendum, and Optional Services & Fee Schedule remain in full force and effect. Payment of the new rate is due on or before the first of each month (or as otherwise specified in the original Admission Agreement).
+Signatures
+Resident Signature: ________________________________________  Date: ____________________
+Responsible Party Signature: _________________________________  Date: ____________________
+Administrator Signature: ____________________________________  Date: ____________________

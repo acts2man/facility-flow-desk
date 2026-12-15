@@ -49,11 +49,13 @@ export async function invokeLeadPacket(body) {
 
 export const previewLeadPacket = (leadId) => invokeLeadPacket({ lead_id: leadId, preview: true });
 
-export const generateLeadPacket = (leadId, forms, { replace_confirmed = false, replace_reason = "", uploaded_by } = {}) =>
+// rate_form: the rate form dialog's answers (fills the Rate Disclosure & Change Addendum); null/absent = blank.
+export const generateLeadPacket = (leadId, forms, { replace_confirmed = false, replace_reason = "", uploaded_by, rate_form } = {}) =>
   invokeLeadPacket({
     lead_id: leadId,
     forms: orderedForms(forms),
     replace_confirmed,
     replace_reason,
     ...(uploaded_by ? { uploaded_by } : {}),
+    ...(rate_form ? { rate_form } : {}),
   });

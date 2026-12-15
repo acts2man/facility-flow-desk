@@ -14,6 +14,7 @@ import StorageLink from "@/components/ui/StorageLink";
 import { useToast } from "@/components/ui/use-toast";
 import { useActor } from "@/hooks/useActor";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import RateFormDialog from "@/components/documents/RateFormDialog";
 import {
   PACKET_FORMS,
   ALL_PACKET_FORM_KEYS,
@@ -38,6 +39,9 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
   const [replaceState, setReplaceState] = useState(null);
   const [replaceReason, setReplaceReason] = useState("");
   const [pendingForms, setPendingForms] = useState([]);
+  const [pendingRateForm, setPendingRateForm] = useState(null);
+  // Forms waiting on the rate form dialog (set when the rate form is among them).
+  const [rateDialogForms, setRateDialogForms] = useState(null);
 
   // Re-ask when the fields the packet is built from change.
   const previewQ = useQuery({
@@ -60,8 +64,15 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
 
   async function run(forms, opts = {}) {
     if (!forms.length) return;
+    // The rate form needs its answers first: the dialog asks them, then calls run again with rate_form set
+    // (an object, or null for "generate it blank").
+    if (forms.includes("rate_disclosure") && opts.rate_form === undefined) {
+      setRateDialogForms(forms);
+      return;
+    }
     setGenerating(true);
     setPendingForms(forms);
+    setPendingRateForm(opts.rate_form || null);
     try {
       const data = await generateLeadPacket(leadId, forms, {
         ...opts,
@@ -134,7 +145,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
             </label>
           ))}
           <p className="text-[11px] text-muted-foreground">
-            The rate form is generated with its rate boxes blank for now; fill those in by hand.
+            Picking the rate form opens a few questions (type, reason, rates, effective date) so it comes out filled in.
           </p>
         </div>
 
@@ -178,6 +189,20 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
         )}
       </CardContent>
 
+      <RateFormDialog
+        open={!!rateDialogForms}
+        onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
+        variant={preview?.variant}
+        defaults={{
+          type: "initial",
+          effective_date: lead?.expected_move_in_date || "",
+          original_admission_date: lead?.expected_move_in_date || "",
+        }}
+        busy={generating}
+        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); run(f, { rate_form: rateForm }); }}
+        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); run(f, { rate_form: null }); }}
+      />
+
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Replace existing document{(replaceState?.existing_forms?.length || 0) > 1 ? "s" : ""}?</DialogTitle></DialogHeader>
@@ -199,7 +224,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
             <Button variant="ghost" onClick={() => { setReplaceState(null); setReplaceReason(""); }}>Cancel</Button>
             <Button
               disabled={!replaceReason.trim() || generating}
-              onClick={() => run(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim() })}
+              onClick={() => run(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & generate"}
             </Button>
