@@ -152,7 +152,9 @@ describe("kill switch: automatic reminders", () => {
     expect(dry.skipped).toBeUndefined();
   });
 
-  it("send-collections-reminders: a real run started by a signed-in PERSON is not blocked by the switch", async () => {
+  it("send-collections-reminders: a real run started by a signed-in PERSON is stopped too while paused, and claims nothing", async () => {
+    // send-collections-reminders sends through send-invoices with the service key, which send-invoices refuses while paused.
+    // Letting the person's batch go on only left 'claimed' rows and "outcome unknown" alerts (review of #1498).
     setSwitch("true");
     (h.db as any).auth = { getUser: async () => ({ data: { user: { email: "accounting@example.com" } }, error: null }) };
     Object.assign(inv1(), { due_date: "2026-12-21", delivery_status: "sent" });
@@ -162,8 +164,28 @@ describe("kill switch: automatic reminders", () => {
       body: JSON.stringify({ dry_run: false, trigger: "manual", work_date: "2026-12-14" }),
     }));
     const out = await res.json();
-    expect(out.skipped).toBeUndefined();
-    expect(h.db.tables.collections_reminder_log.length).toBeGreaterThan(0);
+    expect(out).toMatchObject({ ok: true, skipped: "auto_send_paused", sent: 0 });
+    expect(out.note).toMatch(/paused/);
+    expect(h.db.tables.collections_reminder_log ?? []).toHaveLength(0);
+    expect((h.db.tables.system_alert ?? []).filter((a: any) => a.alert_type === "reminder_outcome_unknown")).toHaveLength(0);
+    expect(h.resendCalls).toHaveLength(0);
+  });
+
+  it("send-collections-reminders: if sending is paused between its check and the send, it releases its claims and raises no 'outcome unknown' alert", async () => {
+    // Switch reads 'false' for the collections check, then 'true' when send-invoices reads it.
+    h.db.tables.app_config = h.db.tables.app_config.filter((r) => r.key !== "invoice_auto_send_paused");
+    let reads = 0;
+    const row: any = { key: "invoice_auto_send_paused" };
+    Object.defineProperty(row, "value", { enumerable: true, get: () => (reads++ === 0 ? "false" : "true") });
+    h.db.tables.app_config.push(row);
+    Object.assign(inv1(), { due_date: "2026-12-21", delivery_status: "sent" });
+    const out = await h.callCollections({ dry_run: false, trigger: "auto", work_date: "2026-12-14" });
+    expect(out).toMatchObject({ ok: true, skipped: "auto_send_paused", sent: 0 });
+    expect(h.resendCalls).toHaveLength(0);
+    const rows = h.db.tables.collections_reminder_log;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r: any) => r.status === "skipped_paused")).toBe(true);
+    expect((h.db.tables.system_alert ?? []).filter((a: any) => a.alert_type === "reminder_outcome_unknown")).toHaveLength(0);
   });
 
   it("send-collections-reminders FAILS CLOSED when the switch row is missing", async () => {
