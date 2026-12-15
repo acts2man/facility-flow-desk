@@ -377,9 +377,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   security decides which rows a login sees; cancelled tasks hidden). Checklist = every task grouped by kind; To-Do = open
   tasks, oldest due first. "Add photo" uploads to `care-home-files` at `care-home/<task id>/<ms>-0.<image ext>` (the path
   `care_home_task_photo_can_add()` accepts) and appends the URL to `task.attachments`; it never closes the task (done on
-  `/tasks?task=<id>`). Before this they read the retired `ComplianceTask` / `care_home_id` and always showed nothing. Rules:
-  `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`. Other old care-home tabs (Meals, Appointments, Staff Association,
-  Maintenance, Licensing list, Daily Ops, the old Weekly Walkthrough tab) still read `ComplianceTask` and show nothing.
+  `/tasks?task=<id>`). Rules: `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`.
+- **Other old care-home tabs rewired (2026-12-15).** They all read the retired `ComplianceTask` table and showed nothing:
+  Meals & Diet Menus = `facility_document` (entity `general`) of types `meal_plan` / `diet_order` (overseer views only; the
+  table refuses her inserts); Staff Association = types `staff_association` / `lic500` (migration `20261215073200` added the
+  three types); Appointments = `resident_transportation` for residents placed in the home (`residentsInHome`, Assignment
+  chain), filters Upcoming / Needs outcome / Completed / Cancelled; Maintenance = walkthrough repair tasks + the
+  `facility_maintenance` log; Daily Operations = tasks due today, today's appointments, incidents reported today
+  (`incident_report`). Still on `ComplianceTask`: the Licensing list in `FacilityLicensingTab`, the old-attachments list in
+  `FacilityInformationTab` and the old Weekly
+  Walkthrough tab (hidden for overseers).
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments

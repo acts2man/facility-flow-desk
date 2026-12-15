@@ -16,6 +16,7 @@ import PhotosTab from "@/components/carehome/PhotosTab";
 import TimeCardsTab from "@/components/carehome/TimeCardsTab";
 import ChecklistTab from "@/components/carehome/ChecklistTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
+import { residentsInHome } from "@/lib/careHomeAppointments";
 import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
 import MealsTab from "@/components/carehome/MealsTab";
@@ -267,6 +268,12 @@ export default function CareHomeDetail() {
     return { occupied, total, pct, roomIds, facilityBeds, facilityBedIds };
   }, [rooms, allBeds, activeAssignments]);
 
+  // Residents placed in this home (Assignment -> Bed -> Room -> Facility), for Appointments and Daily Operations.
+  const homeResidents = useMemo(
+    () => residentsInHome(facilityResidents, activeAssignments, occupancyStats.facilityBedIds),
+    [facilityResidents, activeAssignments, occupancyStats],
+  );
+
   const isLoading = loadingCareHome || loadingFacility || loadingLinked || creating;
 
   if (isLoading) {
@@ -460,7 +467,7 @@ export default function CareHomeDetail() {
           // Overseer: the existing scheduling board for this home (view only), not the old placeholder.
           ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
           : <ScheduleTab careHome={resolved} />)}
-        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
+        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} residents={homeResidents} />}
         {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
         {currentTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
@@ -481,7 +488,7 @@ export default function CareHomeDetail() {
         )}
         {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
         {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
-        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
+        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} residents={homeResidents} />}
         {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}

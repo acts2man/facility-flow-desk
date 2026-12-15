@@ -97,7 +97,7 @@ function TaskRow({ task, today, showKind, onPhoto, uploading }) {
  * kind); otherwise a flat list (To-Do). A photo is added to the task's
  * attachments and never closes the task.
  */
-export default function CareHomeTaskList({ careHome, grouped = false, defaultFilter = "all", emptyText }) {
+export default function CareHomeTaskList({ careHome, grouped = false, defaultFilter = "all", emptyText, taskTypes = null, dueOn = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [filter, setFilter] = useState(defaultFilter);
@@ -105,7 +105,7 @@ export default function CareHomeTaskList({ careHome, grouped = false, defaultFil
   const facilityId = careHome?.facility_id || null;
   const today = todayLA();
 
-  const { data: tasks = [], isLoading, isError } = useQuery({
+  const { data: allTasks = [], isLoading, isError } = useQuery({
     queryKey: ["care-home-tasks", facilityId],
     queryFn: () => loadHomeTasks(facilityId),
     enabled: !!facilityId,
@@ -134,6 +134,10 @@ export default function CareHomeTaskList({ careHome, grouped = false, defaultFil
     return <EmptyState icon={AlertTriangle} title="Could not load tasks" description="Please reload the page." />;
   }
 
+  // taskTypes narrows to some kinds (Maintenance = walkthrough repairs); dueOn to one day (Daily Operations).
+  const tasks = allTasks.filter((t) =>
+    (!taskTypes || taskTypes.includes(t.task_type)) &&
+    (!dueOn || String(t.due_date || "").slice(0, 10) === dueOn));
   const counts = countTasks(tasks, today);
   const shown = sortByDue(filterTasks(tasks, filter, today));
   const pct = counts.total > 0 ? Math.round((counts.done / counts.total) * 100) : 0;
