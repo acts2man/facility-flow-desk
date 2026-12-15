@@ -28,6 +28,7 @@ const DETAIL_PAGES = [
 const EXTRA_TITLES = {
   "/": "Home",
   "/alerts": "Alerts",
+  "/communications": "Inbox",
   "/account/security": "Sign-in security",
   "/post-payment": "Record payment",
 };
