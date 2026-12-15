@@ -303,6 +303,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
    them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it). The rate
    form's rate boxes are still blank: its template has only name / home / date tokens.
+   A service-role-only `{ inspect: true }` call (optionally with `resident_id`) returns the current templates and a
+   filled copy of each form as base64 without saving anything; signed-in users are refused. It is how template changes
+   are checked from the database (`pg_net` with the vault `service_role_key`).
    The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
    Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
    the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
