@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback, useRef } from "react";
+import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,8 @@ import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
 import RecordArrangementDialog from "./RecordArrangementDialog";
 import CloseItemsDialog from "./CloseItemsDialog";
+import DayReviewDialog, { fetchCollectorDay } from "./DayReviewDialog";
+import { myDayLine } from "@/lib/collectorReport";
 import { SECTION_ORDER, SECTION_META, sumAmount, CARRY_STALE_DAYS } from "@/lib/collectionsWorklist";
 import { sortGroups, DEFAULT_GROUP_SORT } from "@/lib/collectionsGroups";
 import {
@@ -242,6 +245,34 @@ export default function TodayWorklist({
   // the collector logs what she did or says why nothing was needed.
   const [closeOpen, setCloseOpen] = useState(false);
   const [closeItems, setCloseItems] = useState([]);
+
+  // "My day": the collector's own counts for today, and the end-of-day review
+  // that opens by itself the moment the list is cleared (once per day).
+  const dayQ = useQuery({
+    queryKey: ["collector-day", today],
+    queryFn: () => fetchCollectorDay(today),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const wasClear = useRef(null);
+  const remainingNow = progress.remaining;
+  const totalNow = progress.total;
+  useEffect(() => {
+    const clear = totalNow > 0 && remainingNow === 0;
+    if (wasClear.current === false && clear) {
+      const key = `collections-day-review-shown:${today}`;
+      try {
+        if (!window.localStorage.getItem(key)) {
+          window.localStorage.setItem(key, "1");
+          setReviewOpen(true);
+        }
+      } catch {
+        setReviewOpen(true);
+      }
+    }
+    wasClear.current = clear;
+  }, [remainingNow, totalNow, today]);
   const itemByRowId = useMemo(() => {
     const m = new Map();
     for (const i of items) if (i?.rowId) m.set(i.rowId, i);
@@ -511,6 +542,19 @@ export default function TodayWorklist({
           <div>
             <h2 className="text-base font-semibold">Today in collections</h2>
             <p className="text-xs text-muted-foreground mt-0.5">{fmtLong(today)}</p>
+            {dayQ.data && (
+              <p className="text-xs mt-1">
+                <span className="font-medium">My day:</span> {myDayLine(dayQ.data)}
+                {" · "}
+                <button
+                  type="button"
+                  className="text-primary hover:underline"
+                  onClick={() => setReviewOpen(true)}
+                >
+                  Review my day
+                </button>
+              </p>
+            )}
           </div>
           <div className="text-right">
             <p className={`text-2xl font-bold ${allClear ? "text-emerald-600" : ""}`}>
@@ -790,6 +834,13 @@ export default function TodayWorklist({
           if (!failed || failed.length === 0) clearSelection();
           else setSelectedIds(new Set(failed.map((f) => f.id)));
         }}
+      />
+
+      <DayReviewDialog
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        day={today}
+        cleared={allClear && progress.total > 0}
       />
 
       <CloseItemsDialog

@@ -258,6 +258,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   and never credited. The collector's end-of-day note: `collections_daily_review` via `collections_daily_review_save`.
   `get_collections_performance` counts attempts only (resends shown separately). Friday 23:30 UTC cron
   `collections-weekly-owner-summary` writes one in-app alert per week to executive_director / app_manager.
+- My day / end-of-day review: `get_collector_day(date)` (queue seats, own login only, last 31 days) returns the
+  collector's attempts by type, queue due / worked / closed with a reason / still open, the carried-to-tomorrow list,
+  and her other CRM work from `_collector_work()` (payments she posted by `accounting_payment.created_by_id`, MasterCare
+  split out; invoice total changes and invoice creates/deletes from `audit_log`; tasks she closed). The worklist header
+  shows a "My day" line (printable report at `/collector-report`, same seats as `/collector-performance`) and
+  `DayReviewDialog` opens once when the list is cleared. No grade is stored. The Friday summary adds the week-before
+  comparison, workdays with no attempts, open non-MasterCare accounts with no attempt in 14+ days and that work.
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
