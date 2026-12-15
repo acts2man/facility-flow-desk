@@ -192,8 +192,8 @@ A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & 
 4. Commit with a clear descriptive message
 5. Push to the feature branch only
 6. Open a PR to main
-7. Report the PR URL so it can be reviewed and merged
-8. NEVER merge your own PR — always leave it for manual review
+7. Add the `automerge` label (see "Auto-merge" below) unless the PR needs Troy's decision, then report the PR URL
+8. Do not call the merge API yourself: the auto-merge workflow merges a labelled PR once every check is green
 
 ### PR Requirements
 Every PR must include:
@@ -201,8 +201,19 @@ Every PR must include:
 - A bullet list of every change made
 - A test checklist so the reviewer knows what to verify after merging
 
-### Auto-merge behavior & commit stranding
-This repo has **no auto-merge bot** — no GitHub Actions, no Mergify, no Kodiak. All merges are performed manually by Troy (acts2man). Merge timing is variable (seconds to hours, sometimes longer); do not assume instant merge.
+### Auto-merge (added 2026-12-15) and commit stranding
+**Claude session PRs merge themselves.** `.github/workflows/pr-automation.yml` (every 5 minutes and after each PR check workflow, always from `main`) merges a PR when ALL hold (rules: `scripts/agent/lib/autoMergePolicy.mjs`, pinned by `src/lib/__tests__/autoMerge.test.js`):
+- it carries the **`automerge` label**, added by the repository owner's account (Claude sessions act as that account), and was opened by it;
+- open, not a draft, base `main`, a `claude/` branch in this repository (never a fork);
+- no `care-hub-ref:` line in the body (AI Developer assignments stay with the release gate, which asks the CRM);
+- it changes nothing under `.github/` and not the auto-merge code (those still need Troy's tap; GITHUB_TOKEN cannot merge a workflow change anyway);
+- GitHub says it merges cleanly, and every check run and commit status on the head commit has finished green (the four required ones: `care-hub tests (vitest and build)`, `lint (fetch-limit guard)`, `lint (import cycles + TDZ)`, `lint (migration guards)`; the Netlify deploy preview included). It merges that exact head commit (merge commit).
+
+The **protected-code review is informational for a labelled PR**: it still runs and still names protected files, but Troy's standing approval covers merging protected files, so its failure does not hold the PR.
+
+**How a session labels its PR:** right after opening it, `gh api -X POST repos/acts2man/facility-flow-desk/issues/<n>/labels -f 'labels[]=automerge'`. **Do not label** a PR that needs Troy's decision: one that directly stops automatic billing or changes the billing cycle, deletes data or cannot be undone, or that you want him to look at. Leave it unlabelled (or a draft) and ask him. To stop a labelled PR, remove the label or convert it to a draft. A failed check is fixed by pushing to the branch; the next run re-evaluates the new head.
+
+**The protected-code review moved here too.** GitHub blocks `pull_request_target` by default in public repositories since 2026-12-02, and this repository went public on 2026-12-15 (~18:07 UTC); from then on the `pull_request_target` run of `care-hub-pr.yml` ended in `startup_failure` and the review never ran. The same workflow now runs the same base-branch `scripts/agent/pr-policy-check.mjs` against every open PR's head (fetched and read, never executed) and publishes a check run with the SAME name, so the CRM and the release gate read it as before.
 
 The real risk is **commit stranding**: once a PR is opened, commits pushed to its branch afterward will NOT be included in that PR if it has already been merged. This is standard Git/GitHub behavior, not a repo quirk — the merge commit captures the snapshot at merge time, and subsequent branch updates are invisible to it.
 
