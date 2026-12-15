@@ -580,3 +580,10 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 4. Edge functions on live but not in the repo: `deactivate-paid-payment-links`, `migrate-files`,
    `migrate-resident-photos`, `send-mc-notification`, `send-contact`, `stripe-ping`, `alert-portal-invoices`,
    `send-support-notification`. Their source can only be read from live.
+5. **Password reset emails come from Supabase Auth's built-in sender** (`noreply@mail.app.supabase.io`, seen in the auth
+   logs on 2026-11-30), which has a low hourly limit. Several requests in a row hit "email rate limit exceeded", and each
+   new request cancels the earlier links. Sign-in (`Login.jsx`, "Forgot password") and the reset page
+   (`ResetPassword.jsx`, shown by `PreAuthBoot.jsx` for a recovery link) now say this in plain words: a rejected link
+   (`#error=...` in the URL, or "Auth session missing" on save) shows "This reset link no longer works" with a "Send a
+   new reset link" button (`/?forgot=1`), never a password form that cannot save. Rules: `src/lib/passwordReset.js`.
+   Moving Auth email to the CRM's Resend domain (custom SMTP) is a Supabase dashboard setting, not in the repo.
