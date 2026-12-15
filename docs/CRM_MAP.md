@@ -251,6 +251,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12).
+   **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
+   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
+   role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
+   functional role at run time (`lead_followup_recipients()`; department map placement -> placement_agent,
+   resident_services -> resident_services_coordinator, accounting -> accounting_manager, admin -> executive_director),
+   one copy each, reviewer = assignee; one copy done closes the rest. A new update replaces the open ones, no date
+   cancels them, and a lead that becomes placed / closed_lost cancels them. The choice is saved on the lead
+   (`followup_route_kind` / `_value`, NULL = placement). Pipeline seats only (`can_access_pipeline()`). No alert or email
+   from here; the usual task reminders apply. MasterCare Long-Term follow-ups stay on their own engine (below).
    **Follow-up tasks (migration `20261215193500`):** `mc_lt_followup_sync()` (weekday cron `mc-lt-followup-daily`
    15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
    referral sent but not accepted, or Wrap submitted with no Navigator, is due 2 work days after the step or the newest
@@ -297,6 +306,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    A service-role-only `{ inspect: true }` call (optionally with `resident_id`) returns the current templates and a
    filled copy of each form as base64 without saving anything; signed-in users are refused. It is how template changes
    are checked from the database (`pg_net` with the vault `service_role_key`).
+   The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
+   Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
+   the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
+   Who sees it is decided by those tables' read gate, `can_read_placement_assessment_documents()`.
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
