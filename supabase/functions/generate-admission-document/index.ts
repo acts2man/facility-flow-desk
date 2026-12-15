@@ -45,6 +45,13 @@
  * nothing.
  *
  * CONTRACT
+ * LEAD MODE (added 2026-12-15): send { lead_id } instead of resident_id. The caller must pass
+ * public.can_access_pipeline() (asked of the database with the caller's token). The packet is filled from the
+ * lead card (home = target_facility_id, required; DOB; admission/effective date = expected_move_in_date; variant
+ * from the lead's Primary + Secondary Payer) and saved as lead_document rows under <lead_id>/ in the
+ * resident-documents bucket, so the carry-over at conversion copies them to the resident. Rules:
+ * supabase/functions/_shared/leadAdmissionPacket.ts. Called from src/components/leads/LeadAdmissionPacketCard.jsx.
+ *
  *   Request  : { resident_id: uuid, forms?: string[], preview?: bool,
  *                replace_confirmed?: bool, replace_reason?: string, uploaded_by?: string }
  *   Response : {
@@ -68,6 +75,13 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import PizZip from "https://esm.sh/pizzip@3.1.7";
 import Docxtemplater from "https://esm.sh/docxtemplater@3.50.0";
+import {
+  deriveLeadVariant,
+  leadAsSubject,
+  leadDocumentPath,
+  leadPacketBlocker,
+  type LeadRow,
+} from "../_shared/leadAdmissionPacket.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -128,6 +142,8 @@ const residentFullName = (r: Record<string, unknown>) =>
 const safeName = (s: string) => s.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Resident";
 
 const todayISODate = () => new Date().toISOString().slice(0, 10);
+// Pacific calendar date (CLAUDE.md rule 10); used by the lead path.
+const todayLA = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date());
 
 // Format a Postgres `date` ('YYYY-MM-DD') as MM/DD/YYYY with NO timezone shift
 // (parse the date parts directly — never `new Date('YYYY-MM-DD')`, which is UTC
@@ -340,11 +356,226 @@ const FORM_HANDLERS: Record<
 // Canonical packet order: 604, Addendum, Fee Schedule, Rate Disclosure, House Rules.
 const PACKET_ORDER = ["lic_604", "admissions_addendum", "fee_schedule", "rate_disclosure", "house_rules"];
 
+// ---------------------------------------------------------------------------
+// LEAD MODE
+// ---------------------------------------------------------------------------
+// Fill a template for one form and return the bytes, or an error message.
+async function fillTemplate(
+  supa: Supa,
+  handler: (typeof FORM_HANDLERS)[string],
+  templateVariant: string,
+  tokens: Record<string, string>,
+): Promise<{ bytes?: Uint8Array; error?: string }> {
+  const { data: tpl, error: tErr } = await supa
+    .from("document_template")
+    .select("*")
+    .eq("form_type", handler.form_type)
+    .eq("variant", templateVariant)
+    .eq("is_current", true)
+    .limit(1)
+    .maybeSingle();
+  if (tErr) throw tErr;
+  if (!tpl) return { error: `No current template for ${handler.form_type} / ${templateVariant}. Upload + seed it first.` };
+  const bucket = tpl.storage_bucket || TEMPLATE_BUCKET_DEFAULT;
+  const { data: tplBlob, error: dlErr } = await supa.storage.from(bucket).download(tpl.storage_path);
+  if (dlErr || !tplBlob) {
+    return { error: `Template file not found in bucket '${bucket}' at '${tpl.storage_path}'. ${dlErr?.message || ""}`.trim() };
+  }
+  try {
+    const zip = new PizZip(new Uint8Array(await tplBlob.arrayBuffer()));
+    const doc = new Docxtemplater(zip, {
+      delimiters: { start: "{{", end: "}}" },
+      paragraphLoop: true,
+      linebreaks: true,
+      nullGetter: () => "",
+    });
+    doc.render(tokens);
+    return { bytes: doc.getZip().generate({ type: "uint8array" }) };
+  } catch (fillErr) {
+    return { error: `Template fill failed: ${(fillErr as Error)?.message || String(fillErr)}` };
+  }
+}
+
+// The caller must pass the pipeline gate (public.can_access_pipeline(), the gate every lead RPC uses). Asked of the
+// DATABASE with the caller's own token, so the browser cannot claim it.
+async function callerCanUsePipeline(req: Request, supabaseUrl: string): Promise<boolean> {
+  const auth = req.headers.get("Authorization") || "";
+  const anon = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!auth.startsWith("Bearer ") || !anon) return false;
+  try {
+    const userClient = createClient(supabaseUrl, anon, { global: { headers: { Authorization: auth } } });
+    const { data, error } = await userClient.rpc("can_access_pipeline");
+    return !error && data === true;
+  } catch {
+    return false;
+  }
+}
+
+async function handleLead(req: Request, payload: Record<string, unknown>) {
+  const leadId = String(payload.lead_id || "");
+  const forms: string[] = Array.isArray(payload.forms) && (payload.forms as unknown[]).length
+    ? (payload.forms as string[])
+    : ["lic_604"];
+  const replaceConfirmed = payload.replace_confirmed === true;
+  const replaceReason = String(payload.replace_reason || "").trim();
+  const uploadedBy = payload.uploaded_by ? String(payload.uploaded_by) : null;
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!supabaseUrl || !serviceKey) {
+    return json({ success: false, error: "Server misconfigured: missing Supabase service-role env." });
+  }
+  if (!(await callerCanUsePipeline(req, supabaseUrl))) {
+    return json({ success: false, error: "You don't have access to the placement pipeline." });
+  }
+  const supa = createClient(supabaseUrl, serviceKey);
+
+  const { data: lead } = await supa
+    .from("lead")
+    .select("id, first_name, last_name, date_of_birth, status, converted_resident_id, target_facility_id, expected_move_in_date, payer_alias_id, secondary_payer_alias_id, payer_not_known")
+    .eq("id", leadId)
+    .maybeSingle();
+  const blocker = leadPacketBlocker(lead as LeadRow | null);
+
+  // Variant from the lead's payers (even when blocked, so the screen can show it).
+  const aliasIds = [lead?.payer_alias_id, lead?.secondary_payer_alias_id].filter(Boolean) as string[];
+  let payers: { canonical?: string | null; alias?: string | null }[] = [];
+  if (aliasIds.length) {
+    const { data: aliases, error: aErr } = await supa.from("payer_alias").select("id, canonical, alias").in("id", aliasIds);
+    if (aErr) throw aErr;
+    payers = aliasIds.map((id) => (aliases || []).find((a) => a.id === id)).filter(Boolean) as typeof payers;
+  }
+  const variantInfo = deriveLeadVariant(payers, lead?.payer_not_known === true);
+  const variantFields = {
+    variant: variantInfo.variant,
+    variant_reason: variantInfo.reason,
+    variant_confidence: variantInfo.confidence,
+    active_payers: variantInfo.active_payers,
+  };
+
+  if (payload.preview === true) {
+    return json({ success: !blocker, preview: true, blocker, ...variantFields, ...(blocker ? { error: blocker } : {}) });
+  }
+  if (blocker) return json({ success: false, error: blocker, ...variantFields });
+
+  const subject = leadAsSubject(lead as LeadRow);
+  const personName = residentFullName(subject);
+  const facility = (await supa.from("facility").select("*").eq("id", lead!.target_facility_id).single()).data;
+  if (!facility) return json({ success: false, error: "The home picked on the lead card was not found.", ...variantFields });
+
+  const orderedForms = [...forms].sort((a, b) => {
+    const ia = PACKET_ORDER.indexOf(a);
+    const ib = PACKET_ORDER.indexOf(b);
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  });
+
+  // Packet-aware replace guard over the LEAD's documents (same rule as the resident path).
+  const existingByForm: Record<string, Record<string, unknown>> = {};
+  for (const formKey of orderedForms) {
+    const handler = FORM_HANDLERS[formKey];
+    if (!handler) continue;
+    const { data: rows, error: exErr } = await supa
+      .from("lead_document")
+      .select("id, document_name, file_url, uploaded_at, created_at")
+      .eq("lead_id", leadId)
+      .eq("document_type", handler.document_type)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (exErr) throw exErr;
+    if (rows && rows[0]) existingByForm[formKey] = rows[0];
+  }
+  const existingFormKeys = orderedForms.filter((f) => existingByForm[f]);
+  if (existingFormKeys.length > 0 && !replaceConfirmed) {
+    return json({
+      success: false,
+      requires_replace_confirmation: true,
+      existing_forms: existingFormKeys.map((fk) => {
+        const h = FORM_HANDLERS[fk];
+        const ex = existingByForm[fk];
+        return {
+          form: fk,
+          document_type: h.document_type,
+          label: h.label,
+          document_name: ex.document_name,
+          file_url: ex.file_url,
+          uploaded_at: ex.uploaded_at || ex.created_at,
+        };
+      }),
+      ...variantFields,
+    });
+  }
+
+  const results: Record<string, unknown>[] = [];
+  for (const formKey of orderedForms) {
+    const handler = FORM_HANDLERS[formKey];
+    if (!handler) {
+      results.push({ form: formKey, status: "skipped", error: `Unsupported form '${formKey}'.` });
+      continue;
+    }
+    const templateVariant = handler.variant_source === "shared" ? "shared" : variantInfo.variant;
+    const filled = await fillTemplate(supa, handler, templateVariant, handler.buildTokens(subject, facility));
+    if (!filled.bytes) {
+      results.push({ form: formKey, status: "error", error: filled.error });
+      continue;
+    }
+    const path = leadDocumentPath(leadId, handler.document_type, safeName(personName), Date.now());
+    const up = await supa.storage.from(OUTPUT_BUCKET).upload(path, filled.bytes, { contentType: DOCX_MIME, upsert: false });
+    if (up.error) {
+      results.push({ form: formKey, status: "error", error: `Upload failed: ${up.error.message}` });
+      continue;
+    }
+    const fileUrl = supa.storage.from(OUTPUT_BUCKET).getPublicUrl(path).data.publicUrl;
+    const existing = existingByForm[formKey];
+    let documentName = `${handler.label} — ${personName} — ${todayLA()}`;
+    if (replaceConfirmed && existing && replaceReason) documentName += ` (replaces prior; reason: ${replaceReason})`;
+    const { data: inserted, error: insErr } = await supa
+      .from("lead_document")
+      .insert({
+        lead_id: leadId,
+        document_type: handler.document_type,
+        document_name: documentName,
+        file_url: fileUrl,
+        storage_path: path,
+        uploaded_at: new Date().toISOString(),
+        ...(uploadedBy ? { uploaded_by: uploadedBy } : {}),
+      })
+      .select("id")
+      .single();
+    if (insErr) {
+      results.push({ form: formKey, status: "error", error: `Record insert failed: ${insErr.message}` });
+      continue;
+    }
+    results.push({
+      form: formKey,
+      status: "generated",
+      document_type: handler.document_type,
+      file_url: fileUrl,
+      lead_document_id: inserted.id,
+      replaced: !!(replaceConfirmed && existing),
+    });
+  }
+
+  const primary = results.find((r) => r.status === "generated");
+  const anyError = results.every((r) => r.status !== "generated");
+  return json({
+    success: !anyError,
+    ...variantFields,
+    file_url: primary?.file_url,
+    lead_document_id: primary?.lead_document_id,
+    document_type: primary?.document_type,
+    results,
+    ...(anyError ? { error: results.map((r) => r.error).filter(Boolean).join("; ") || "Generation failed." } : {}),
+  });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
   try {
     const payload = await req.json().catch(() => ({}));
+    // Lead mode (added 2026-12-15): a lead_id and no resident_id fills the packet from the lead card and saves it as
+    // lead documents. The resident path below is unchanged.
+    if (payload?.lead_id && !payload?.resident_id) return await handleLead(req, payload);
     const residentId = payload?.resident_id;
     const forms: string[] = Array.isArray(payload?.forms) && payload.forms.length
       ? payload.forms

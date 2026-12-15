@@ -93,3 +93,12 @@ verify_jwt = true
 
 [functions.send-collections-reminders]
 verify_jwt = true
+
+# generate-admission-document: admission packet (LIC 604 + forms). Declared
+# 2026-12-15 with the lead mode (generate from a lead before move-in). Before
+# this it was hand-deployed only (live v66, deployed 2026-07-06 from commit
+# b159b145, whose resident path is unchanged here). Merging DEPLOYS it.
+# verify_jwt stays ON, matching live; lead mode also asks the database
+# can_access_pipeline() with the caller's token.
+[functions.generate-admission-document]
+verify_jwt = true
