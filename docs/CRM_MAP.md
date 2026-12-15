@@ -152,10 +152,8 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
   `<ResponsiveContainer mobileView desktopView>` (as `/`, `/residents`, `/pipeline` do). The help assistant has no
   floating button on phones (the top bar's Ask AI opens it full screen).
-- **Checking a screen at phone width:** `npx vite build && npx vite preview --port 4173 --host 127.0.0.1`, then
-  `node scripts/mobile-audit/shoot.mjs --role <functional_role> --out /tmp/shots /route ...` (needs Playwright on
-  `NODE_PATH`). It signs in a fake user against a fake Supabase built from `db-baseline.json` columns, screenshots each
-  route at 390x844 and prints `WIDE +Npx` for any page that scrolls sideways. No real data is read.
+- **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
+  wide) and make sure no page scrolls sideways.
 
 ---
 
