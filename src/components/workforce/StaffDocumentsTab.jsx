@@ -248,13 +248,13 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   return (
     <Card>
       <CardHeader className="pb-0 pt-3 px-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex items-center justify-between gap-3 mb-3 max-md:flex-wrap">
           <CardTitle className="text-sm flex items-center gap-2">
             <FileText className="w-4 h-4 text-primary" />
             Documents ({files.length + lockedDocs.length})
           </CardTitle>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:flex-wrap">
             {lockedType && (
               <StaffLockedUpload
                 staffId={staffId}
