@@ -20,6 +20,8 @@ import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
 import CreditMemoDialog from "./CreditMemoDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import ApplyPaymentDialog from "./ApplyPaymentDialog";
+import RefundCashDialog from "./RefundCashDialog";
+import { canRefundCashOnAccount } from "@/lib/cashRefundApi";
 import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
 import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
@@ -118,6 +120,13 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   // that invoice; the header button opens it with no prefill. null = no prefill.
   const [splitPrefillInvoice, setSplitPrefillInvoice] = useState(null);
   const [applyPaymentOpen, setApplyPaymentOpen] = useState(false);
+  const [refundCashOpen, setRefundCashOpen] = useState(false);
+  // Refund Cash on Account (TKT-01057): shown only to logins the database lets refund (has_finance_access()).
+  const { data: canRefundCash = false } = useQuery({
+    queryKey: ["can-refund-cash-on-account"],
+    queryFn: canRefundCashOnAccount,
+    staleTime: 5 * 60 * 1000,
+  });
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -420,6 +429,11 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
                   <DollarSign className="w-3.5 h-3.5 mr-1.5" />Apply Payment
                 </Button>
               )}
+              {availablePayments > 0 && canRefundCash && (
+                <Button size="sm" variant="outline" onClick={() => setRefundCashOpen(true)} className="text-amber-700 border-amber-200 hover:bg-amber-50">
+                  <DollarSign className="w-3.5 h-3.5 mr-1.5" />Refund Cash
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={() => setIssueCreditOpen(true)} className="text-purple-700 border-purple-200 hover:bg-purple-50">
                 <CreditCard className="w-3.5 h-3.5 mr-1.5" />Issue Credit
               </Button>
@@ -566,6 +580,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
       <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={(o) => { setSplitPaymentOpen(o); if (!o) setSplitPrefillInvoice(null); }} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} prefillInvoice={splitPrefillInvoice} />
       <ApplyPaymentDialog open={applyPaymentOpen} onOpenChange={setApplyPaymentOpen} openInvoices={openInvoicesForApply} heldPayments={heldPayments} residentId={residentId} />
+      <RefundCashDialog open={refundCashOpen} onOpenChange={setRefundCashOpen} heldPayments={heldPayments} residentId={residentId} />
     </>
   );
 }

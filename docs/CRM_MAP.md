@@ -249,6 +249,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
   Not on the billing profile, and it changes no invoice, due date or late fee.
+- Cash on account = a resident's `accounting_payment` rows with `invoice_id` null, not soft-deleted, status not
+  `reversed`; `apply_held_cash_to_invoice` draws it onto new invoices oldest first. **Refund Cash on Account**
+  (TKT-01057, resident billing tab, finance seats = `has_finance_access()`): `refund_cash_on_account(...)` (dry run by
+  default) refuses more than is held, marks the refunded part `reversed` oldest first (splitting like the apply path:
+  the original row keeps its deposit link), writes one `check_register` refund (category 970, no vendor, payee in memo
+  and allocation) and a `billing_audit_log` row; links in `resident_cash_refund(_part)`. Voiding that check puts the
+  money back on account (`trg_check_register_void_cash_refund`). The billing engine is unchanged.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
