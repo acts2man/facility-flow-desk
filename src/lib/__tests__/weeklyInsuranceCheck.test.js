@@ -76,7 +76,7 @@ describe("launch switch (app_config weekly_insurance_check_visible_to)", () => {
     expect(DEFAULT_VISIBLE_TO).toBe("troy@reputationguardians.net,ninaj1984@gmail.com");
     expect(v(null, "troy@reputationguardians.net")).toBe(true);
     expect(v(undefined, "NinaJ1984@gmail.com", "executive_director")).toBe(true);
-    expect(v(null, "sophi.3c09@gmail.com", "resident_services_coordinator")).toBe(false);
+    expect(v(null, "rsc@x.test", "resident_services_coordinator")).toBe(false);
   });
 
   it("a listed value is trimmed and case-insensitive", () => {
@@ -96,10 +96,10 @@ describe("launch switch (app_config weekly_insurance_check_visible_to)", () => {
 
 describe("worklist helpers", () => {
   const rows = [
-    { resident_id: "1", resident_name: "Ann Webb", home_name: "#20 Abounding Peace", week_status: "done", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
-    { resident_id: "2", resident_name: "Craig Devine", home_name: "#10 Golden Residence", week_status: "not_checked", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false, scope_source: RECUPERATIVE_ONLY_SOURCE },
-    { resident_id: "3", resident_name: "Robert Single", home_name: "#10 Golden Residence", week_status: "unable_to_verify", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
-    { resident_id: "4", resident_name: "Mark Feister", home_name: "#27 Legacy", week_status: "reopened", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "1", resident_name: "Frankie Kestrel", home_name: "#20 Abounding Peace", week_status: "done", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "2", resident_name: "Parker Fairholt", home_name: "#10 Golden Residence", week_status: "not_checked", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false, scope_source: RECUPERATIVE_ONLY_SOURCE },
+    { resident_id: "3", resident_name: "Ellis Dunmore", home_name: "#10 Golden Residence", week_status: "unable_to_verify", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "4", resident_name: "Wren Elmsworth", home_name: "#27 Legacy", week_status: "reopened", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
   ];
 
   it("counts", () => {

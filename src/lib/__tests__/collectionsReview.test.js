@@ -223,7 +223,7 @@ describe("recently recovered", () => {
     expect(hasQualifyingRecoveryEffort([{ contact_date: "2026-10-02" }], "2026-10-02", "2026-10-02")).toBe(false);
     expect(hasQualifyingRecoveryEffort([{ contact_date: "2026-07-21" }], "2026-10-02", "2026-10-02")).toBe(false);
   });
-  it("Grace Nojiri case: only in-window effort is the same day as her 10/2 payment → not recovered", () => {
+  it("Blake Hollins case: only in-window effort is the same day as her 10/2 payment → not recovered", () => {
     const rec = buildCollectionsReview({
       invoices: [inv({ id: "g1", resident_id: "rg", payer_alias_id: "pp", due_date: "2026-07-04", balance: 1173.67 })],
       payments: [{ id: "pg", invoice_id: "g1", resident_id: "rg", amount: 25, payment_date: "2026-10-02", status: "completed" }],

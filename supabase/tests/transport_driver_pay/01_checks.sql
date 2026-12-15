@@ -41,12 +41,12 @@ begin
   res := res || format('C2  Pio ride: status=%s ride_total=%s payout_amount=%s PNI charge=%s (want excluded 150 0 150)%s',
                        rd.payout_status, rd.ride_total, rd.payout_amount, v_pni, E'\n');
 
-  -- C3 Ginnings ride: charged 150, driver pay 50 -> payable for 50
+  -- C3 Res088 ride: charged 150, driver pay 50 -> payable for 50
   select id into v_gin from public.resident_transportation where driver_other_name = '.' and appointment_date = '2026-11-25';
   update public.resident_transportation set driver_pay_amount = 50 where id = v_gin;
   select * into rd from public.resident_transportation where id = v_gin;
   select amount into v_pni from public.pni_transaction where id = rd.pni_transaction_id and voided_at is null and deleted_at is null;
-  res := res || format('C3  Ginnings ride: status=%s ride_total=%s payout_amount=%s PNI charge=%s (want unpaid 150 50 150)%s',
+  res := res || format('C3  Res088 ride: status=%s ride_total=%s payout_amount=%s PNI charge=%s (want unpaid 150 50 150)%s',
                        rd.payout_status, rd.ride_total, rd.payout_amount, v_pni, E'\n');
 
   -- C4 the payout function pays driver pay, not the resident charge

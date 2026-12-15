@@ -74,7 +74,7 @@ export function looksLikeCheckNumber(ref) {
  *
  * Legacy imports carry no check_group_id even when one physical check paid
  * several residents' invoices: the live $2,901.53 Abundant Peace deposit
- * (2026-05-13) is two rows — Richard Peltier $1,481.46 and Linda Golsong
+ * (2026-05-13) is two rows — R.P. $1,481.46 and L.G.
  * $1,420.07 — both dated 2026-05-13, both ref 1416149, both check_group_id
  * NULL. Neither matches the deposit alone; together they match it exactly. The
  * only thing that ties them is the shared (llc_id, reference_number,
@@ -84,7 +84,7 @@ export function looksLikeCheckNumber(ref) {
  * number on one date means one piece of paper. It is WRONG for every other
  * method: an ACH row's reference_number holds a bank account number or a
  * Bill.com batch id that many separate transfers share. Live failure: three
- * MasterCare ACH payments to Mary McCracken, all 2026-01-12, all $4,356.46,
+ * MasterCare ACH payments to M.M., all 2026-01-12, all $4,356.46,
  * all ref "Acct 1364", LLC-0002 — three separate $4,356.46 deposits on that
  * date — were merged into one $13,069.38 card that exceeded every deposit, so
  * the "this amount or smaller" filter hid it and the operator saw no candidate
