@@ -1,0 +1,119 @@
+PROOF RESULT - 20261213002000_invoice_period_overlap_guard.sql
+Run: 2026-12-13, Supabase project ntkmjjfjlipdqxkykrtw, ONE execute_sql call (= one transaction) containing: snapshot of the
+live function bodies, old-code 12/31 run, the migration text, the proof (01_rolled_back_proof.sql). It ends in an
+unconditional RAISE EXCEPTION, so nothing persisted. apply_migration was NOT used.
+Result: SUMMARY: 21 PASS, 0 FAIL.
+
+Tag legend: [VERIFIED] = shown by the output below.
+
+=== PART 1: lines changed in each existing function (live body vs migration body, CRs removed) ===
+generate_admission_catchup_for_profile  REMOVED LINES: (none)   ADDED LINES (count): 3
+generate_discharge_final_invoice        REMOVED LINES: the 2-line inline "if exists (select 1 from accounting_invoice ... period_start<=p_period_end and period_end>=p_period_start) then"   ADDED: 1
+generate_invoices_for_profile           REMOVED LINES: the 2-line inline calendar "if exists (... period_start <= v_pe and period_end >= v_ps) then"   ADDED: 14
+generate_transfer_final_invoice         REMOVED LINES: the two delivery lines  case when v_email is not null then 'queued' else 'not_sent' end  /  case when v_email is not null then now()+interval '15 minutes' else null end   ADDED: 27
+
+=== PART 2: invoice_period_overlap unit cases (profile P: existing 10/1-10/31, 11/1-11/30; none for December) ===
+  PASS  10/15-10/20 inside Oct  got=t expected=t
+  PASS  10/31-10/31 last day of Oct (edge)  got=t expected=t
+  PASS  11/30-11/30 last day of Nov (edge)  got=t expected=t
+  PASS  10/31-11/01 spans the Oct/Nov seam  got=t expected=t
+  PASS  12/01-12/31 no December invoice  got=f expected=f
+  PASS  12/01-12/01 single day, none  got=f expected=f
+  PASS  other payer alias id passed -> no overlap
+  PASS  VOID invoice 12/1-12/31 is ignored
+  PASS  SOFT-DELETED invoice 12/1-12/31 is ignored
+  PASS  CREDIT-MEMO invoice 12/1-12/31 is ignored
+  PASS  an OPEN invoice 12/1-12/30 IS an overlap (control)
+
+=== TEST (i): monthly run for 12/31 first, THEN transfer_resident dated 12/31 (resident R to vacant bed B) ===
+  step 1 monthly run: created=true invoices_created=1
+  step 2 transfer_resident.final_invoice (what the screen receives): generated=0 overlap_skipped=1
+          message: Final invoice NOT created for MasterCare Long-Term (2026-12-01 to 2026-12-30, $4184.03): those days are already on invoice LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50). Nothing was voided or credited. Accounting has been alerted to review.
+  invoices created in this test (every row):
+          LLC0001-INV-2026-0262 | 2026-12-01..2026-12-31 | $4323.50 | open | queued | email=yes | send_at=set | type=standard
+  alerts raised (every row):
+          key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-30 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
+          title=Invoice not created for Gary Marcyes: 2026-12-01 to 2026-12-30 overlaps an existing invoice
+          text=The billing guard did NOT create a transfer final invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-30 ($4184.03) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+  invoice count delta=1 (expected +1: only the monthly run)  alert delta=1 (expected +1)  existing-invoice state unchanged (no void/credit): t
+  PASS (i)
+  PASS  repeat call: still ONE open alert (count=1, same id=t), invoices after repeat=1
+
+=== TEST (ii): monthly run for 12/31 first, THEN a move-out dated 12/16 entered afterwards, plus a discharge-style final for 12/1-12/15 ===
+  transfer_resident.final_invoice: generated=0 overlap_skipped=1
+          message: Final invoice NOT created for MasterCare Long-Term (2026-12-01 to 2026-12-15, $2092.02): those days are already on invoice LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50). Nothing was voided or credited. Accounting has been alerted to review.
+  discharge final for 12/1-12/15 returned: {"reason": "period already invoiced", "created": false}
+  invoices created in this test (every row):
+          LLC0001-INV-2026-0262 | 2026-12-01..2026-12-31 | $4323.50 | open | queued | email=yes | send_at=set | type=standard
+  alerts raised (every row):
+          key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-15 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
+          title=Invoice not created for Gary Marcyes: 2026-12-01 to 2026-12-15 overlaps an existing invoice
+          text=The billing guard did NOT create a transfer final invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-15 ($2092.02) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+  invoice count delta=1 (expected +1)  alert delta=1 (expected +1)  existing-invoice state unchanged: t
+  PASS (ii)
+
+=== TEST (iii): move-out dated 12/16 entered BEFORE the monthly run, THEN the 12/31 monthly run ===
+  step 1 transfer_resident.final_invoice: generated=1 overlap_skipped=0
+  step 2 monthly run: created=1 preexisting(covered)=1 overlap_skipped=0
+  invoices created in this test (every row):
+          LLC0001-INV-2026-0262 | 2026-12-01..2026-12-15 | $2092.02 | open | queued | email=yes | send_at=set | type=standard
+          LLC0009-INV-2026-0101 | 2026-12-16..2026-12-31 | $2231.48 | open | queued | email=yes | send_at=set | type=standard
+  new invoices=2 total=$4323.50  overlapping pairs involving a new invoice=0  alert delta=0 (expected 0)  next_invoice_date now=2027-01-31
+  PASS (iii)  (2092.02 + 2231.48 = 4323.50 = one full month; no day billed twice)
+
+=== TEST (vi): transfer invoice delivery setting ===
+  as shipped (auto_send): LLC0001-INV-2026-0262 | 2026-12-01..2026-12-15 | $2092.02 | open | queued | email=yes | send_at=set | type=standard
+  PASS auto_send keeps today's behaviour (queued + scheduled_send_at set)
+  after the one-line change (hold_for_review): LLC0001-INV-2026-0262 | 2026-12-01..2026-12-15 | $2092.02 | open | not_sent | email=yes | send_at=null | type=standard
+  PASS hold_for_review gives not_sent, no scheduled send, email address kept
+  PASS setting is back to auto_send after the sub-block rolled back
+
+=== TEST (v): legitimate overlapping pairs (rows already on file; the guard lives in the generators only) ===
+  LLC0001-INV-2026-0218 | 2026-10-06..2026-11-30 | $396.26 | open | created 2026-11-11 | notes="Adjusted invoice from 10/06/26-10/31/26 "
+          overlaps (already on file): LLC0001-INV-2026-0139 2026-10-01..2026-10-31 $1420.07; LLC0001-INV-2026-0179 2026-11-01..2026-11-30 $1420.07
+  LLC0003-INV-2026-0060 | 2026-01-08..2026-06-30 | $10061.34 | open | created 2026-07-22 | notes="Back billing for 1/8/26- 6/30/26"
+          overlaps (already on file): 11200449-LM 2026-01-01..2026-01-31 $5457.60; 11200491-LM 2026-02-01..2026-02-28 $5457.60; 11200538-LM 2026-03-01..2026-03-31 $5457.60; 11200579-LM 2026-04-01..2026-04-30 $5457.60; 11200627-LM 2026-05-01..2026-05-31 $5457.60; LLC0003-INV-2026-0023 2026-06-01..2026-06-30 $5457.60
+  LLC0008-INV-2026-0012 | 2025-12-01..2026-05-31 | $16544.58 | open | created 2026-07-01 | notes=""
+          overlaps (already on file): 100282-JH 2026-01-01..2026-01-31 $3887.57; 100296-JH 2026-02-01..2026-02-28 $3887.57; 100308-JH 2026-03-01..2026-03-31 $3887.57; 100320-JH 2026-04-01..2026-04-30 $3887.57; 100329-JH 2026-05-01..2026-05-31 $6645.00
+  LLC0010-INV-2026-0128 | 2026-11-11..2026-11-11 | $50.00 | paid | created 2026-11-11 | notes=""
+          overlaps (already on file): LLC0010-INV-2026-0108 2026-11-01..2026-11-30 $1104.25
+  PASS  manual overlapping invoice inserted directly (rows=1) - manual entry is not blocked
+
+=== TEST (vii): a manual invoice 12/10-12/20 already exists, then the 12/31 monthly run (partial overlap, not exact match) ===
+  run 1: created=false overlap_skipped=1 next_invoice_date=2026-12-31
+  run 2 (repeat): created=false overlap_skipped=1 next_invoice_date=2026-12-31
+  alerts raised (every row):
+          key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-31 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
+          text=The billing guard did NOT create a monthly invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-31 ($4323.50) because that period overlaps: T-PARTIAL (2026-12-10 to 2026-12-20, $100.00, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+  new invoices from the two runs=0 (expected 0); open overlap alerts=1 (expected 1); next_invoice_date still 2026-12-31
+  PASS (vii)
+
+=== TEST (iv): full run_recurring_billing for 12/31, NEW code vs OLD code run in the same transaction ===
+  NEW code: candidates=267 processed=267 created=264 skipped=3 errors=0 partial=false | rows=264 total=$1096979.72 | overlaps (new vs all)=0 | overlap-skipped segments=0 | overlap alerts raised=0
+  OLD code: candidates=267 created=264 skipped=3 errors=0 | rows=264 total=$1096979.72
+  by payer NEW: ASC=2/7311.86; CalAIM ASC=2/11220.00; ILS=3/13291.00; Kaiser=1/4000.00; MasterCare Long-Term=137/848251.83; Private Pay (Full Private Pay)=24/96765.86; Private Pay (Resident's Portion)=95/116139.17
+  by payer OLD: (identical to NEW, every payer count and amount)
+  rows only in OLD=0, rows only in NEW=0
+  PASS (iv)
+
+SUMMARY: 21 PASS, 0 FAIL
+
+--- Rollback proof (02_rollback_proof.sql, rollback text applied to live inside a rolled-back call) ---
+  PASS generate_admission_catchup_for_profile: md5 live-before = after-rollback-text (5e4b0769d27ca7c00fbaae68719b76df)
+  PASS generate_discharge_final_invoice:       md5 live-before = after-rollback-text (3331dfe826f9626cf645843c67be49fd)
+  PASS generate_invoices_for_profile:          md5 live-before = after-rollback-text (6c575697b8d16a19f36a5290dd6431e9)
+  generate_transfer_final_invoice: the first run FAILED (a blank line I had left in the rollback text, 95 bytes); fixed in the
+    rollback file; the re-check was a per-line md5 comparison of all 97 live lines against the fixed rollback text (0 lines
+    differ). That second check was done locally against live line hashes, NOT as a second database run.
+
+--- Live state after the runs (nothing persisted) ---
+  counts: invoices 4372, lines 2803, alerts 5240, billing_profiles 571 (all identical to before); billing_profile next_invoice_date
+  hash identical; the 4 new functions do not exist (0); cron jobs 16 and 33 active=false; ledger max still 20261212191000.
+  NOT comparable: the md5 of invoices / sequences / alerts / function text changed because the fingerprint query was
+  re-written between before and after. Row counts and the next_invoice_date hash are the comparable evidence.
+
+--- Things this proof does NOT show ---
+  - concurrency (two runs at once); the Kaiser/Sutter path (generate_loa_invoice) and the edge function triggerCatchUpOnProfileCreate are not guarded.
+  - The MasterCare Long-Term total of a full run changed between my runs today ($848,257.08 earlier, $848,251.83 here) while OLD and
+    NEW agreed with each other in every run. The cause is in the old code and unidentified (inferred: an open-hold calculation
+    that reads the clock).
