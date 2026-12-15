@@ -4,6 +4,7 @@ import {
   Image as ImageIcon, FileText, FileSpreadsheet,
   File as FileIcon,
 } from "lucide-react";
+import SignedImage from "@/components/ui/SignedImage";
 
 /**
  * AttachmentPreviewList — renders pending + uploaded outbound attachments
@@ -69,7 +70,7 @@ function ImageThumb({ item, index, onRemove }) {
       }}
     >
       {src ? (
-        <img
+        <SignedImage
           src={src}
           alt={item.name}
           style={{

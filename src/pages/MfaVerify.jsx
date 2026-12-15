@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Lock } from "lucide-react";
 import sscLogo from "@/assets/ssc-logo.png";
+import { MFA_CODE_INTRO, WRONG_CODE_MESSAGE } from "@/lib/mfaText";
 
 // Second-factor (TOTP) verification screen. Rendered by PreAuthBoot whenever
 // the current session is aal1 but the account requires aal2. Visually mirrors
@@ -37,12 +38,12 @@ export default function MfaVerify({ onVerified, onCancel }) {
         code,
       });
       if (verifyErr) {
-        setError("That code didn't match — check your app and try again.");
+        setError(WRONG_CODE_MESSAGE);
         return;
       }
       onVerified?.();
     } catch (err) {
-      setError(err?.message || "That code didn't match — check your app and try again.");
+      setError(err?.message || WRONG_CODE_MESSAGE);
     } finally {
       setSubmitting(false);
     }
@@ -52,8 +53,10 @@ export default function MfaVerify({ onVerified, onCancel }) {
     if (e.key === "Enter" && code.length === 6 && !submitting) handleVerify();
   };
 
+  // "Back to login" signs out THIS device only. A global sign-out (the default) also ended her other phone's and computer's sessions, so
+  // backing out of the code screen on one device could knock her out on another.
   const handleBack = async () => {
-    try { await supabase.auth.signOut(); } catch { /* noop */ }
+    try { await supabase.auth.signOut({ scope: "local" }); } catch { /* noop */ }
     onCancel?.();
   };
 
@@ -125,7 +128,7 @@ export default function MfaVerify({ onVerified, onCancel }) {
               marginTop: "10px",
             }}
           >
-            Enter the 6-digit code from your authenticator app.
+            {MFA_CODE_INTRO}
           </p>
 
           <div className="space-y-6">

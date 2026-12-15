@@ -24,6 +24,8 @@ import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import ArrangementCard from "@/components/collections/ArrangementCard";
+import UsualPaymentMethodCard from "@/components/collections/UsualPaymentMethodCard";
+import { residentPayerIds } from "@/lib/usualPaymentMethod";
 import RecordArrangementDialog from "@/components/collections/RecordArrangementDialog";
 import { useResidentArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
@@ -593,6 +595,14 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
           </div>
         )}
       </div>
+
+      {/* Usual payment method (TKT-01039): a payer that always pays on its own
+          is not chased before the due date or inside grace. */}
+      <UsualPaymentMethodCard
+        residentId={residentId}
+        payerIds={residentPayerIds({ invoices, cases })}
+        aliasNameById={aliasNameById}
+      />
 
       {/* Payment arrangement. Above the invoices deliberately: it is the thing
           that explains why this account behaves the way it does, and it used to

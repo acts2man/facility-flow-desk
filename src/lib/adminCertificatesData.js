@@ -11,10 +11,18 @@
  *  3. The dated updates log is append-only. The author and time are stamped by the database; this module sends neither.
  *  4. No portal passwords or other secrets are read or written anywhere in this feature.
  *  5. Staff are read from staff_directory (no pay columns), the view every seat in the gate may read.
+ *  6. Certificate FILES live in the private bucket admin-certificate-files and are opened only through a 60-second signed
+ *     link, never a public link. A stored file is never replaced or removed (the bucket has no update or delete policy):
+ *     replacing adds a new file and marks the old record replaced. admin_certificate.certificate_file_url (the old
+ *     free-text link) is read for display only; nothing here writes it.
  */
 
 import { supabase } from "@/lib/supabaseClient";
 import { blankToNull } from "@/lib/adminCertificates";
+import {
+  ADMIN_CERT_FILES_BUCKET, CERT_FILE_SIGNED_URL_SECONDS, buildCertFilePath, certFileType, validateCertFile,
+  certFileRecordFailureMessage,
+} from "@/lib/adminCertFiles";
 
 export const ROW_LIMIT = 500;
 
@@ -91,7 +99,13 @@ export async function getStaffCertificateSummary(staffId) {
     ? unwrap(await supabase.from("admin_cert_home").select("certificate_id, facility_id, is_on_record")
       .in("certificate_id", certs.map((c) => c.id)).limit(ROW_LIMIT)) || []
     : [];
-  return { people, certs, homes };
+  // Current certificate files, for the read-only "View certificate" link. A failure here (the file table not applied
+  // yet, or a seat that cannot read it) leaves the card as it was, with no link.
+  let files = [];
+  if (certs.length) {
+    try { files = await listCurrentCertificateFiles(certs.map((c) => c.id)); } catch { files = []; }
+  }
+  return { people, certs, homes, files };
 }
 
 /** { facility_id: { legal_name, display_name } } for every home that has an administrator on record. Usually a handful of rows. */
@@ -112,7 +126,7 @@ export async function listAdministratorsOnRecord() {
 const PERSON_FIELDS = ["staff_id", "user_profile_id", "legal_name", "display_name", "aka_names", "dob", "contact_email", "active"];
 const CERT_FIELDS = [
   "person_id", "cert_number", "stage", "blocked_reason", "issued_date", "expiration_date", "expiration_option",
-  "application_submitted_date", "exam_fee_paid", "application_fee_paid", "certificate_file_url", "notes",
+  "application_submitted_date", "exam_fee_paid", "application_fee_paid", "notes",
 ];
 
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]));
@@ -211,3 +225,98 @@ export async function saveSettings(fields) {
 
 /** The database's wording for "that home already has an administrator on record" (partial unique index). */
 export const ON_RECORD_CONFLICT = "23505";
+
+// ── Certificate files ────────────────────────────────────────────────────────
+
+const FILE_COLUMNS = "id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at";
+
+/** Every file ever uploaded for one certificate, newest first. */
+export const listCertificateFiles = async (certificateId) =>
+  unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
+    .eq("certificate_id", certificateId).order("uploaded_at", { ascending: false }).limit(ROW_LIMIT)) || [];
+
+/** The current file of each of these certificates (at most one per certificate). */
+export const listCurrentCertificateFiles = async (certificateIds) =>
+  unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
+    .in("certificate_id", certificateIds).eq("is_current", true).limit(ROW_LIMIT)) || [];
+
+/**
+ * Step 1 of an upload: the bytes. Checks type and size first, then stores the file at
+ * `<certificateId>/<timestamp>-<safe file name>`. Never overwrites (upsert false). Returns what the record needs.
+ */
+export async function uploadCertificateObject(certificateId, file) {
+  const problem = validateCertFile(file);
+  if (problem) throw new Error(problem);
+  const mimeType = certFileType(file);
+  const storagePath = buildCertFilePath(certificateId, file.name);
+  const { error } = await supabase.storage.from(ADMIN_CERT_FILES_BUCKET)
+    .upload(storagePath, file, { upsert: false, contentType: mimeType });
+  if (error) throw new Error(`The file did not upload: ${error.message}`);
+  return { certificateId, storagePath, fileName: file.name || "file", mimeType, sizeBytes: file.size };
+}
+
+/**
+ * Step 2 of an upload: the record. Marks the certificate's current file replaced (if it has one), then adds the new
+ * file as the current one. The database stamps who and when, and refuses a second current file (23505).
+ *
+ * These are two writes, not one transaction. If the second fails after the first worked, the certificate has no
+ * current file until this is run again; the error thrown says so and carries `storagePath` and `stage`, and the
+ * caller can call this function again with the same argument (nothing is uploaded twice).
+ */
+export async function recordCertificateFile(pending) {
+  const { certificateId, storagePath, fileName, mimeType, sizeBytes } = pending;
+  const fail = (stage, reason, hadCurrent) => {
+    const err = new Error(certFileRecordFailureMessage({ stage, storagePath, reason, hadCurrent }));
+    err.storagePath = storagePath;
+    err.stage = stage;
+    return err;
+  };
+  let hadCurrent = !!pending.replacedPrevious;
+  try {
+    const current = unwrap(await supabase.from("admin_cert_file").select("id")
+      .eq("certificate_id", certificateId).eq("is_current", true).maybeSingle());
+    if (current?.id) {
+      // Only is_current may be sent: every other column is refused, and replaced_at is stamped by the database.
+      const marked = unwrap(await supabase.from("admin_cert_file").update({ is_current: false })
+        .eq("id", current.id).eq("is_current", true).select("id")) || [];
+      if (!marked.length) throw new Error("the earlier file's record did not change");
+      hadCurrent = true;
+      pending.replacedPrevious = true;
+    }
+  } catch (e) {
+    throw fail("replace", e.message, false);
+  }
+  try {
+    return unwrap(await supabase.from("admin_cert_file").insert({
+      certificate_id: certificateId, storage_path: storagePath, file_name: fileName, mime_type: mimeType, size_bytes: sizeBytes,
+    }).select(FILE_COLUMNS).single());
+  } catch (e) {
+    const reason = e.code === "23505" ? "someone else added a file for this certificate at the same moment" : e.message;
+    throw fail("record", reason, hadCurrent);
+  }
+}
+
+/** A 60-second signed link: the ONLY way a certificate file is opened. */
+export async function getCertificateFileSignedUrl(fileRow) {
+  if (!fileRow?.storage_path) throw new Error("This record has no file.");
+  const { data, error } = await supabase.storage.from(ADMIN_CERT_FILES_BUCKET)
+    .createSignedUrl(fileRow.storage_path, CERT_FILE_SIGNED_URL_SECONDS);
+  if (error) throw new Error(error.message);
+  if (!data?.signedUrl) throw new Error("Could not open this file.");
+  return data.signedUrl;
+}
+
+/**
+ * Opens a certificate file in a new tab. The tab is opened first (so a popup blocker allows it), then pointed at the
+ * signed link. Throws when the link cannot be made; the empty tab is closed first.
+ */
+export async function openCertificateFile(fileRow) {
+  const win = typeof window !== "undefined" ? window.open("", "_blank") : null;
+  try {
+    const url = await getCertificateFileSignedUrl(fileRow);
+    if (win) win.location.href = url; else window.location.assign(url);
+  } catch (e) {
+    if (win) win.close();
+    throw e;
+  }
+}

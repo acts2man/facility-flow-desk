@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { listStaffSensitiveDocs } from "@/lib/pinLockedDocsApi";
 import { staffLockedDocType } from "@/lib/staffSensitiveDocTypes";
 import { StaffLockedUpload, StaffLockedList } from "@/components/workforce/StaffLockedDocs";
+import StorageLink from "@/components/ui/StorageLink";
 
 const DOC_CATEGORIES = [
   "Time Cards",
@@ -247,13 +248,13 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   return (
     <Card>
       <CardHeader className="pb-0 pt-3 px-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex items-center justify-between gap-3 mb-3 max-md:flex-wrap">
           <CardTitle className="text-sm flex items-center gap-2">
             <FileText className="w-4 h-4 text-primary" />
             Documents ({files.length + lockedDocs.length})
           </CardTitle>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:flex-wrap">
             {lockedType && (
               <StaffLockedUpload
                 staffId={staffId}
@@ -372,15 +373,15 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
             {activeFiles.map(f => (
               <div key={f.id} className="flex items-center gap-2 p-2 rounded-md hover:bg-accent group">
                 <FileIcon fileType={f.file_type} />
-                <a
-                  href={f.file_url}
+                <StorageLink
+                  value={f.file_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-foreground hover:text-primary flex-1 min-w-0 truncate flex items-center gap-1"
                 >
                   {f.file_name}
                   <ExternalLink className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60" />
-                </a>
+                </StorageLink>
                 {/* Show date badge for time cards */}
                 {activeTab === "Time Cards" && f.document_date && (
                   <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded shrink-0">

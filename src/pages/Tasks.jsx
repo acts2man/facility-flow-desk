@@ -33,6 +33,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import {
   AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
   AlertDialogDescription, AlertDialogFooter,
@@ -53,6 +54,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
@@ -107,6 +109,7 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import PhoneCollapse from "@/components/mobile/PhoneCollapse";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
@@ -2810,6 +2813,12 @@ export default function Tasks() {
           the operations token. Shown to whoever can fix it (platform admins)
           and whoever works the reports, so a broken route is never just an
           event row nobody reads. Same check as System Health. */}
+      {(seesRoutingWarning || seesTaskRoutingWarning) && (
+        <PhoneCollapse
+          tone={seesRoutingWarning ? "red" : "amber"}
+          summary={`Task routing needs attention (${(seesRoutingWarning ? 1 : 0) + (seesTaskRoutingWarning ? routingRowIssues.length : 0)})`}
+        >
+        <>
       {seesRoutingWarning && (
         <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
@@ -2833,6 +2842,10 @@ export default function Tasks() {
             ))}
           </div>
         </div>
+      )}
+
+        </>
+        </PhoneCollapse>
       )}
 
       {/* One switch for the whole page. Off (the default), a snoozed task is
@@ -3522,6 +3535,7 @@ function sourceEntityRoute(type, _id, task) {
     const week = weekForTaskDueDate(task?.due_date);
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
+  if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
   return null;
 }
 
@@ -3540,6 +3554,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open the Weekly Birthday Report for this task's week",
     plain: "Weekly birthday list task",
   },
+  check_deposit: {
+    label: "Check deposit",
+    linked: "Open this check in Check Deposits",
+    plain: "Mobile deposit a posted check",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3547,7 +3566,8 @@ function SourceChip({ task }) {
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
   // Never offer a link straight into an Access Denied panel.
-  const to = task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole)
+  const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
+    || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole))
     ? null
     : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
@@ -4256,9 +4276,9 @@ function StandardQueueCard({
   const selfCloses = selfClosesOnSubmit(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4317,7 +4337,7 @@ function StandardQueueCard({
             {errorReport && <ErrorFacts task={task} />}
             <AttachmentsRow task={task} />
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0 items-end">
+          <div className="flex flex-col gap-2 flex-shrink-0 items-end max-md:w-full max-md:flex-row max-md:flex-wrap max-md:items-stretch max-md:[&>*]:flex-1">
             {!approval && !errorReport && !verification && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
@@ -4409,9 +4429,9 @@ function ReviewCard({
   const [asking, setAsking] = useState(false);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4449,7 +4469,7 @@ function ReviewCard({
               <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
             </button>
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0">
+          <div className="flex flex-col gap-2 flex-shrink-0 max-md:w-full max-md:flex-row max-md:flex-wrap max-md:[&>*]:flex-1">
             <Button size="sm" onClick={onApprove} disabled={busy} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
               <CheckCircle2 className="w-4 h-4" /> Approve
             </Button>
@@ -4892,7 +4912,7 @@ function ReassignmentPanel({
   }, [assignableUsers, userMap, task?.assigned_to]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 max-md:flex max-md:flex-col max-md:items-start max-md:gap-3 max-md:space-y-0 max-md:[&>div]:w-full">
       {request && (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm">
           <p className="font-medium text-amber-900 inline-flex items-center gap-1.5">
@@ -5189,9 +5209,9 @@ function ApprovalRequestCard({
 
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
                 {task.title}
@@ -5633,6 +5653,17 @@ const EMPTY_TASK_FORM = {
   // column — createMutation uploads them and stores task.attachments entries.
   attachment_files: [],
 };
+
+// The typed fields of a task form. Selects (type, priority, assignee, ...) alone are not worth a "Discard?" prompt.
+const TASK_TYPED_FIELDS = ["title", "description", "acceptance_criteria", "approval_amount", "error_what_wrong", "error_what_affected"];
+function taskFormTyped(form) {
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== "");
+}
+// An edit counts as changed when any typed field differs from the saved task.
+function taskFormChanged(form, task) {
+  if (!task) return false;
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== String(task?.[k] ?? "").trim());
+}
 
 // Required for EVERY task: title, due date, acceptance criteria. The
 // acceptance-criteria gate is the whole point of the module — save is blocked
@@ -6296,9 +6327,15 @@ function CreateTaskDialog({
     setForm((f) => (f.facility_id ? f : { ...f, facility_id: facilityId }));
   }, [open, seedResidentId, facilityForResident]);
 
+  // A stray tap outside the box, or Escape, must not throw away what was typed. Only X or Cancel closes it, and
+  // it asks "Discard?" first when anything was typed (see DiscardGuard).
+  const guard = useDiscardGuard({ dirty: taskFormTyped(form), onDiscard: () => onOpenChange(false) });
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) guard.requestClose(); else onOpenChange(v); }}>
       <DialogContent
+        {...BLOCK_OUTSIDE_CLOSE}
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
@@ -6352,7 +6389,7 @@ function CreateTaskDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             disabled={!canSubmit}
             onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
@@ -6364,6 +6401,8 @@ function CreateTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {guard.prompt}
+    </>
   );
 }
 
@@ -6447,12 +6486,15 @@ function EditTaskDialog({
     [errorMadeByUsers, userMap, task?.error_made_by],
   );
 
+  const editGuard = useDiscardGuard({ dirty: taskFormChanged(form, task), onDiscard: () => onOpenChange(false) });
+
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) editGuard.requestClose(); else onOpenChange(v); }}>
+      <DialogContent {...BLOCK_OUTSIDE_CLOSE} className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Edit Task</DialogTitle>
         </DialogHeader>
@@ -6480,7 +6522,7 @@ function EditTaskDialog({
         </p>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button variant="outline" onClick={editGuard.requestClose} disabled={saving}>Cancel</Button>
           <Button
             disabled={!canSave}
             onClick={async () => {
@@ -6498,6 +6540,8 @@ function EditTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {editGuard.prompt}
+    </>
   );
 }
 

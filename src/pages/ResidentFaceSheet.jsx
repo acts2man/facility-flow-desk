@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { isOverseerResidentViewer, OVERSEER_DENIED_TEXT } from "@/lib/overseerResident";
 import { limitedResidentAccess } from "@/lib/limitedResidentView";
+import SignedImage from "@/components/ui/SignedImage";
 
 /**
  * Resident Face Sheet — one-page printable PHI summary used for internal
@@ -256,6 +257,12 @@ export default function ResidentFaceSheet() {
         #face-sheet-root .fs-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 14px; }
         #face-sheet-root .fs-span-2 { grid-column: span 2; }
         #face-sheet-root .fs-span-4 { grid-column: 1 / -1; }
+        @media screen and (max-width: 767px) {
+          #face-sheet-root .fs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          #face-sheet-root .fs-grid-2 { grid-template-columns: minmax(0, 1fr); }
+          #face-sheet-root .fs-span-2 { grid-column: 1 / -1; }
+          #face-sheet-root .fs-value { overflow-wrap: anywhere; }
+        }
         #face-sheet-root .fs-label {
           font-size: 8px; text-transform: uppercase; letter-spacing: .06em;
           color: #6b7280; font-weight: 700;
@@ -359,7 +366,7 @@ export default function ResidentFaceSheet() {
         <Section number="1" title="Resident">
           <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
             {resident.profile_image_url && (
-              <img src={resident.profile_image_url} alt="" className="fs-photo" />
+              <SignedImage src={resident.profile_image_url} alt="" className="fs-photo" />
             )}
             <div className="fs-grid" style={{ flex: 1 }}>
               <Field label="Full Name" value={fullName} className="fs-span-2" />

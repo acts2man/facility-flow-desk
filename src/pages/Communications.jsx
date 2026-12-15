@@ -22,6 +22,7 @@ import PopoutCompose from "@/components/communications/workspace/PopoutCompose";
 import ThreadComposer from "@/components/communications/composer/ThreadComposer";
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 
@@ -1069,6 +1070,9 @@ function NarrowLayout({
   llcSenders = [], activeLlcId, onSelectLlc, isLlcView, activeLlcSender,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // On a phone the shell sits between the top bar and the bottom tab bar
+  // (main has 16px padding there, not 24px, and the tab bar overlays it).
+  const isPhone = useIsMobile();
 
   return (
     <>
@@ -1095,7 +1099,9 @@ function NarrowLayout({
 
       <div className={commsThemeClass} style={{
         display: "flex", flexDirection: "column",
-        height: "calc(100vh - 4rem)", margin: "-1.5rem",
+        ...(isPhone
+          ? { height: "calc(100dvh - 57px - 65px - env(safe-area-inset-bottom))", margin: "-1rem -1rem -24px" }
+          : { height: "calc(100vh - 4rem)", margin: "-1.5rem" }),
         overflow: "hidden", background: "hsl(var(--background))",
         position: "relative",
       }}>
@@ -1224,7 +1230,6 @@ function NarrowLayout({
                 onReplyAll={onReplyAll}
                 onForward={onForward}
                 contactPanelOpen={contactPanelOpen}
-                onToggleContactPanel={() => setContactPanelOpen(v => !v)}
               />
             )}
             <GHLThreadPanel

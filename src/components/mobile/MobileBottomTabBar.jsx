@@ -1,26 +1,45 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   Home as HomeIcon, Users, CheckSquare, CalendarDays, Bed,
-  Bell, Kanban, ShieldCheck, Receipt, FileText, MoreHorizontal, Building2,
+  Bell, Kanban, MoreHorizontal, Building2, Mail, HandCoins, ClipboardCheck, UserX,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
+import { canAccess } from "@/lib/permissions";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 
-// Approved role mapping (Phase 2):
-//   caregiver                                            -> Caregiver tabs
-//   home_admin                                           -> Administrator tabs
-//   home_overseer (Administrator Overseer)               -> Overseer tabs
-//   placement_agent, resident_services_coordinator       -> Placement tabs
-//   accounting_manager, office_manager, home_director    -> Accounting tabs
-//   app_manager, executive_director, compliance_manager,
-//     it_department                                      -> Executive tabs
-//   null / unrecognized                                  -> Administrator tabs (safe default)
+// Phone tab bar, by PRIMARY functional role (2026-12-15 redesign: every office
+// seat gets Tasks, the seats that live in email get the Inbox, and no seat is
+// handed tabs for another department's work):
+//   caregiver                                  -> Caregiver tabs (sections of /)
+//   home_overseer (Administrator Overseer)     -> Overseer tabs
+//   placement_agent                            -> Placement: Home, Leads, Occupancy, Tasks
+//   resident_services_coordinator              -> Resident services: Home, Residents, Leads, Tasks
+//   accounting_manager                         -> Accounting: Home, Tasks, Collections, Inbox
+//   app_manager, executive_director,
+//     office_manager, it_department            -> Executive: Home, Tasks, Inbox, Residents
+//   home_director, home_admin,
+//     compliance_manager, null / unrecognized  -> Administrator: Home, Residents, Tasks, Occupancy
+// Every set ends with More (the full menu). The bar shows only the tabs the
+// person's role can open (canAccess, the same check the router makes), and
+// fills a refused slot from FALLBACK_TABS, so a tab never leads to "Access
+// Denied". Tabs change NAVIGATION only; nobody's access changes here.
 //
 // Each tab is { key, label, icon, to } where `to` is either a route path or
 // the sentinel "__drawer__" which opens the MobileDrawer instead of navigating.
 // `to` may include a query string (e.g. "/?section=todo") for caregiver
 // sections.
 const DRAWER_TAB = { key: "more", label: "More", icon: MoreHorizontal, to: "__drawer__" };
+
+const HOME = { key: "home", label: "Home", icon: HomeIcon, to: "/" };
+const TASKS = { key: "tasks", label: "Tasks", icon: CheckSquare, to: "/tasks" };
+const INBOX = { key: "inbox", label: "Inbox", icon: Mail, to: "/communications" };
+const RESIDENTS = { key: "residents", label: "Residents", icon: Users, to: "/residents" };
+const OCCUPANCY = { key: "occupancy", label: "Occupancy", icon: Bed, to: "/occupancy" };
+const LEADS = { key: "leads", label: "Leads", icon: Kanban, to: "/pipeline" };
+const COLLECTIONS = { key: "collections", label: "Collections", icon: HandCoins, to: "/finance-collections" };
+const ALERTS = { key: "alerts", label: "Alerts", icon: Bell, to: "/alerts" };
+const TIMECARDS = { key: "timecards", label: "Timecards", icon: ClipboardCheck, to: "/timecard-approval" };
+const ATTENDANCE = { key: "attendance", label: "Attendance", icon: UserX, to: "/attendance-alerts" };
 
 const CAREGIVER_TABS = [
   { key: "home",      label: "Home",      icon: HomeIcon,     to: "/?section=overview" },
@@ -30,31 +49,15 @@ const CAREGIVER_TABS = [
   DRAWER_TAB,
 ];
 
-const ADMINISTRATOR_TABS = [
-  { key: "home",      label: "Home",      icon: HomeIcon, to: "/" },
-  { key: "residents", label: "Residents", icon: Users,    to: "/residents" },
-  { key: "occupancy", label: "Occupancy", icon: Bed,      to: "/occupancy" },
-  { key: "alerts",    label: "Alerts",    icon: Bell,     to: "/alerts" },
-  DRAWER_TAB,
-];
+const ADMINISTRATOR_TABS = [HOME, RESIDENTS, TASKS, OCCUPANCY, DRAWER_TAB];
+const PLACEMENT_TABS = [HOME, LEADS, OCCUPANCY, TASKS, DRAWER_TAB];
+const RESIDENT_SERVICES_TABS = [HOME, RESIDENTS, LEADS, TASKS, DRAWER_TAB];
+const ACCOUNTING_TABS = [HOME, TASKS, COLLECTIONS, INBOX, DRAWER_TAB];
+const EXECUTIVE_TABS = [HOME, TASKS, INBOX, RESIDENTS, DRAWER_TAB];
 
-const PLACEMENT_TABS = [
-  { key: "home",      label: "Home",      icon: HomeIcon, to: "/" },
-  { key: "leads",     label: "Leads",     icon: Kanban,   to: "/pipeline" },
-  { key: "occupancy", label: "Occupancy", icon: Bed,      to: "/occupancy" },
-  { key: "residents", label: "Residents", icon: Users,    to: "/residents" },
-  DRAWER_TAB,
-];
-
-const ACCOUNTING_TABS = [
-  { key: "home",       label: "Home",       icon: HomeIcon, to: "/" },
-  { key: "approvals",  label: "Approvals",  icon: ShieldCheck, to: "/PendingApprovals" },
-  { key: "receipts",   label: "Receipts",   icon: Receipt,  to: "/expense-coding" },
-  { key: "statements", label: "Statements", icon: FileText, to: "/finance-dashboard" },
-  DRAWER_TAB,
-];
-
-const EXECUTIVE_TABS = ADMINISTRATOR_TABS;
+// A slot the role cannot open is filled from here, in order, skipping any
+// tab already on the bar.
+export const FALLBACK_TABS = Object.freeze([TASKS, ALERTS, RESIDENTS, OCCUPANCY, TIMECARDS, ATTENDANCE]);
 
 // Administrator Overseer (My Homes overseer portal). Every `to` must pass overseerCanOpen() (src/lib/overseerRoutes.js), the
 // same route check the router guard makes for her; src/lib/__tests__/overseerPhoneShell.dom.test.jsx fails otherwise. /tasks is
@@ -72,6 +75,7 @@ export const TAB_SETS = Object.freeze({
   caregiver: CAREGIVER_TABS,
   administrator: ADMINISTRATOR_TABS,
   placement: PLACEMENT_TABS,
+  residentServices: RESIDENT_SERVICES_TABS,
   accounting: ACCOUNTING_TABS,
   executive: EXECUTIVE_TABS,
   overseer: OVERSEER_TABS,
@@ -82,26 +86,47 @@ export function tabsForRole(functionalRole) {
     case "caregiver":
       return CAREGIVER_TABS;
     case "placement_agent":
-    case "resident_services_coordinator":
       return PLACEMENT_TABS;
+    case "resident_services_coordinator":
+      return RESIDENT_SERVICES_TABS;
     case "accounting_manager":
-    case "office_manager":
-    case "home_director":
       return ACCOUNTING_TABS;
     case "app_manager":
     case "executive_director":
-    case "compliance_manager":
+    case "office_manager":
     case "it_department":
       return EXECUTIVE_TABS;
-    case "home_admin":
-      return ADMINISTRATOR_TABS;
     case "home_overseer":
       return OVERSEER_TABS;
+    case "home_admin":
+    case "home_director":
+    case "compliance_manager":
     default:
-      // Per Phase 2 brief: unknown / null functionalRole falls back to the
-      // Administrator tab set so users always see something usable.
+      // Unknown / null functionalRole falls back to the Administrator tab set
+      // so users always see something usable.
       return ADMINISTRATOR_TABS;
   }
+}
+
+// The tabs actually drawn: the role's set with every tab the person cannot
+// open replaced from FALLBACK_TABS (or dropped when nothing fits). Caregiver
+// and overseer sets are drawn as they are: their paths are checked by their
+// own tests and route guards.
+// `canOpen(path)` answers the router's question for this person.
+export function visibleTabs(functionalRole, canOpen) {
+  const base = tabsForRole(functionalRole);
+  if (base === CAREGIVER_TABS || base === OVERSEER_TABS) return base;
+  const pathOf = (t) => t.to.split("?")[0];
+  const own = base.filter((t) => t !== DRAWER_TAB);
+  const allowed = new Set(own.filter((t) => canOpen(pathOf(t))).map((t) => t.key));
+  const chosen = [];
+  for (const tab of own) {
+    if (allowed.has(tab.key)) { chosen.push(tab); continue; }
+    const spare = FALLBACK_TABS.find((t) =>
+      !allowed.has(t.key) && !chosen.some((c) => c.key === t.key) && canOpen(pathOf(t)));
+    if (spare) chosen.push(spare);
+  }
+  return [...chosen, DRAWER_TAB];
 }
 
 // Matches a tab's `to` against the current location. Exact-match for "/" and
@@ -127,36 +152,42 @@ function isTabActive(tab, location) {
 // match so content never sits behind the bar.
 export default function MobileBottomTabBar() {
   const location = useLocation();
-  const { functionalRole } = useAuth();
+  const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
   const { openDrawer } = useMobileDrawer();
-  const tabs = tabsForRole(functionalRole);
+  const tabs = visibleTabs(functionalRole, (path) =>
+    canAccess(functionalRole, user?.role, path, additionalRoles, tabAccess));
 
   return (
     <nav
       aria-label="Primary"
-      className="fixed bottom-0 inset-x-0 z-40 bg-card border-t border-border"
+      className="fixed bottom-0 inset-x-0 z-40 border-t border-border bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
-      <ul className="flex h-16 items-stretch">
+      <ul className="flex h-16 items-stretch px-1">
         {tabs.map(tab => {
           const Icon = tab.icon;
           const active = isTabActive(tab, location);
-          const labelClass = active
-            ? "text-primary font-medium"
-            : "text-muted-foreground";
-          const iconClass = active ? "text-primary" : "text-muted-foreground";
+          const body = (
+            <>
+              <span
+                className={`flex h-8 w-14 items-center justify-center rounded-full transition-colors ${
+                  active ? "bg-primary/10 text-primary" : "text-muted-foreground"
+                }`}
+              >
+                <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 2} />
+              </span>
+              <span className={`text-[11px] leading-none ${active ? "text-primary font-semibold" : "text-muted-foreground"}`}>
+                {tab.label}
+              </span>
+            </>
+          );
+          const cell = "w-full h-full flex flex-col items-center justify-center gap-1 active:opacity-70";
 
           if (tab.to === "__drawer__") {
             return (
               <li key={tab.key} className="flex-1">
-                <button
-                  type="button"
-                  onClick={openDrawer}
-                  aria-label="More navigation"
-                  className="w-full h-full flex flex-col items-center justify-center gap-0.5"
-                >
-                  <Icon className={`w-5 h-5 ${iconClass}`} />
-                  <span className={`text-[11px] leading-none ${labelClass}`}>{tab.label}</span>
+                <button type="button" onClick={openDrawer} aria-label="More navigation" className={cell}>
+                  {body}
                 </button>
               </li>
             );
@@ -164,13 +195,8 @@ export default function MobileBottomTabBar() {
 
           return (
             <li key={tab.key} className="flex-1">
-              <Link
-                to={tab.to}
-                aria-current={active ? "page" : undefined}
-                className="w-full h-full flex flex-col items-center justify-center gap-0.5"
-              >
-                <Icon className={`w-5 h-5 ${iconClass}`} />
-                <span className={`text-[11px] leading-none ${labelClass}`}>{tab.label}</span>
+              <Link to={tab.to} aria-current={active ? "page" : undefined} className={cell}>
+                {body}
               </Link>
             </li>
           );
