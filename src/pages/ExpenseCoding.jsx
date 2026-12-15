@@ -24,8 +24,9 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
 import CategoryPicker from "@/components/common/CategoryPicker";
+import StaffPicker from "@/components/common/StaffPicker";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
-import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
+import { byResidentName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
 import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
@@ -223,7 +224,6 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
   const workerMissing = giftCardRowMissingWorker(categories, alloc);
   const sortedFacilities = [...facilities].sort(byFacilityOrder);
   const sortedResidents = [...residents].sort(byResidentName);
-  const sortedStaff = [...staff].filter(s => s.status === "active").sort(byStaffName);
 
   // expense_category is GLOBAL (no llc/status column — column is `active`); the
   // fetch already returns active rows. CategoryPicker dedupes by code+name and
@@ -281,20 +281,13 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
             <Label className={`text-xs mb-2 block font-semibold ${needsWorker ? (workerMissing ? "text-red-600" : "text-foreground") : ""}`}>
               Staff / Contractor {needsWorker ? "(Required for 1099)" : "(Optional)"}
             </Label>
-            <Select
-              value={alloc.staff_id || "none"}
-              onValueChange={v => onChange({ ...alloc, staff_id: v === "none" ? null : v, resident_id: v !== "none" ? null : alloc.resident_id })}
-            >
-              <SelectTrigger className={`h-9 text-sm ${workerMissing ? "border-red-400 ring-1 ring-red-300" : ""}`}><SelectValue placeholder="None" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">None</SelectItem>
-                {sortedStaff.map(s => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.full_name || `${s.first_name} ${s.last_name}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <StaffPicker
+              value={alloc.staff_id || ""}
+              onChange={id => onChange({ ...alloc, staff_id: id || null, resident_id: id ? null : alloc.resident_id })}
+              staff={staff}
+              invalid={workerMissing}
+              buttonClassName="h-9 text-sm"
+            />
             {workerMissing && (
               <p className="text-[11px] text-red-600 mt-1">
                 Gift card/cash is 1099-reportable — select the worker it was for.
