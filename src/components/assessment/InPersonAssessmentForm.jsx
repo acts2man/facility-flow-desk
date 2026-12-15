@@ -382,7 +382,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh]">
         <DialogHeader className="px-4 pt-4 shrink-0 space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-baseline justify-between gap-2 max-md:pr-8">
             <DialogTitle>Full Assessment</DialogTitle>
             <span className="text-sm text-muted-foreground">{residentName}{age != null ? ` · ${age} yrs` : ""}</span>
           </div>
@@ -398,13 +398,13 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               <AlertTriangle className="w-3 h-3" />Under 60 — DSS-determined compatible needs required; flag for review
             </Badge>
           )}
-          <div className="flex gap-1 overflow-x-auto pb-1">
+          <div className="flex gap-1 overflow-x-auto pb-1 phone-no-scrollbar max-md:-mx-4 max-md:px-4">
             {SECTIONS.map((s, i) => {
               const needs = missingTabs.includes(s);
               const done = !needs && tabComplete(i);
               return (
                 <button key={s} onClick={() => setSection(i)}
-                  className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap transition-colors inline-flex items-center gap-1 ${i === section ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:border-primary"}`}>
+                  className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1 ${i === section ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:border-primary"}`}>
                   {s}
                   {done && <Check className="w-3 h-3 text-emerald-500" aria-label="complete" />}
                   {needs && <span className="text-red-500" aria-label="required field missing">●</span>}
