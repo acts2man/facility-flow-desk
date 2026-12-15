@@ -159,6 +159,12 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   shows the resident's name, the in-page Back link is hidden, the quick actions are one sideways-swipe row
   (`.phone-swipe-row` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
   Edit. Incidents are still reported from the care home's Incidents tab and the caregiver home screen.
+- **Phone home screen** (`MobileHome.jsx` `pickVariant`, by primary role): caregiver, placement (placement_agent,
+  resident_services_coordinator), accounting (accounting_manager, office_manager), executive (app_manager,
+  executive_director, it_department), administrator (home_admin, home_director, compliance_manager, unknown roles), and
+  the overseer's Today. A home card links only when the person's role may open that page, and the + button lists only
+  pages they may open (no "coming soon" items); both ask `useCanOpen()` (`src/hooks/useCanOpen.js`, the router's
+  `canAccess`). Display only.
 - **Pipeline and lead pages are the same on every screen size.** `/pipeline` and `/leads/:id` render `Pipeline` and
   `LeadDetail` on phones too (the old `MobilePipeline` / `MobileLeadDetail` were read-only summaries and are no longer
   routed). So a placement agent on a phone has the stage menu, SLA chips, Work list / Focus / Board, Call / Text / Email,
