@@ -1,4 +1,4 @@
-// Auto-merge of labelled Claude session pull requests (scripts/agent/lib/autoMergePolicy.mjs) and the workflow that runs it.
+// Auto-merge of Claude session pull requests (eligible by default; `hold` or draft opts out) (scripts/agent/lib/autoMergePolicy.mjs) and the workflow that runs it.
 // No network: every fact is a plain object.
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
@@ -17,15 +17,15 @@ const green = () => [
   run("care-hub protected-code review required (fails when protected files change)", "skipped", 23),
 ];
 const facts = (over = {}) => ({
-  repo: REPO, owner: "acts2man", labeledBy: "acts2man", filesComplete: true, files: ["src/pages/Thing.jsx", "docs/CRM_MAP.md"],
+  repo: REPO, owner: "acts2man", filesComplete: true, files: ["src/pages/Thing.jsx", "docs/CRM_MAP.md"],
   checks: green(), statuses: [{ context: "netlify/sacramentocrm/deploy-preview", state: "success" }],
   ...over,
   pr: { state: "open", draft: false, base_ref: "main", head_repo: REPO, head_ref: "claude/project-thread-x", head_sha: SHA, user: "acts2man",
-    labels: ["automerge"], body: "summary", mergeable: true, mergeable_state: "clean", ...(over.pr ?? {}) },
+    labels: [], body: "summary", mergeable: true, mergeable_state: "clean", ...(over.pr ?? {}) },
 });
 const decide = (over) => decideAutoMerge(facts(over));
 
-describe("merges only a labelled, green Claude session pull request", () => {
+describe("merges a green Claude session pull request unless it is held", () => {
   it("everything green -> merge", () => expect(decide()).toEqual({ action: "merge", reasons: [] }));
 
   it("a FAILED protected-code review does not hold it (the owner's standing approval covers protected files)", () => {
@@ -34,14 +34,14 @@ describe("merges only a labelled, green Claude session pull request", () => {
   });
 
   it.each([
-    ["no label", { pr: { labels: [] } }],
+    ["a hold label", { pr: { labels: ["hold"] } }],
+    ["a hold label among others", { pr: { labels: ["automerge", "hold"] } }],
     ["a draft", { pr: { draft: true } }],
     ["another base", { pr: { base_ref: "release" } }],
     ["a fork", { pr: { head_repo: "someone/facility-flow-desk" } }],
     ["not a claude/ branch", { pr: { head_ref: "fix/x" } }],
     ["opened by someone else", { pr: { user: "stranger" } }],
-    ["label added by someone else", { labeledBy: "stranger" }],
-    ["label added by nobody we can see", { labeledBy: null }],
+    ["opened by an unknown owner", { owner: null }],
     ["an AI Developer assignment (release gate owns it)", { pr: { body: "x\ncare-hub-ref: 123e4567-e89b-42d3-a456-426614174000\n" } }],
     ["a workflow change", { files: [".github/workflows/care-hub-pr.yml"] }],
     ["a change to the auto-merge itself", { files: ["scripts/agent/lib/autoMergePolicy.mjs"] }],
@@ -69,10 +69,16 @@ describe("merges only a labelled, green Claude session pull request", () => {
     expect(summarizeChecks([run("x", "failure", 1), run("x", "success", 2)])).toEqual([{ name: "x", state: "success" }]);
   });
 
-  it("only labelled claude/ branches of this repository are candidates", () => {
+  it("needs no label: any other label (or the old automerge one) changes nothing", () => {
+    expect(decide({ pr: { labels: ["automerge", "enhancement"] } }).action).toBe("merge");
+  });
+
+  it("claude/ branches of this repository are candidates unless held or draft", () => {
     const pr = facts().pr;
     expect(isAutoMergeCandidate(pr, REPO)).toBe(true);
-    expect(isAutoMergeCandidate({ ...pr, labels: [] }, REPO)).toBe(false);
+    expect(isAutoMergeCandidate({ ...pr, labels: ["hold"] }, REPO)).toBe(false);
+    expect(isAutoMergeCandidate({ ...pr, draft: true }, REPO)).toBe(false);
+    expect(isAutoMergeCandidate({ ...pr, head_ref: "fix/x" }, REPO)).toBe(false);
     expect(isAutoMergeCandidate({ ...pr, head_repo: "x/y" }, REPO)).toBe(false);
   });
 });

@@ -6,14 +6,14 @@
 // Two jobs, in this order, for every open pull request (or just --pr N):
 //
 // 1. PROTECTED-CODE REVIEW. Since 2026-12-02 GitHub blocks `pull_request_target` by default in public repositories, and this repository
-//    became public on 2026-12-15 (about 18:07 UTC). From then on every `pull_request_target` run of care-hub-pr.yml ended in
+//    has been public since 2026-06-05; after a repository settings change on 2026-12-15 (about 18:07 UTC) every `pull_request_target` run of care-hub-pr.yml ended in
 //    startup_failure, so the protected-code review check never ran: the CRM saw no verdict and the release gate, which requires it,
 //    could release nothing. This step runs the SAME base-branch script (scripts/agent/pr-policy-check.mjs) against the pull request's
 //    commits - fetched and read, never executed - and publishes the result as a check run with the SAME name on the head commit, so
 //    every consumer (the CRM, the release gate, a person) sees exactly what it saw before. It is skipped when that commit already has
 //    a real (non-skipped) run of the check.
 //
-// 2. AUTO-MERGE of Claude session pull requests labelled `automerge` (rules: scripts/agent/lib/autoMergePolicy.mjs).
+// 2. AUTO-MERGE of Claude session pull requests: every claude/ pull request unless it is a draft or labelled `hold` (rules: scripts/agent/lib/autoMergePolicy.mjs).
 import fs from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { AUTO_MERGE, decideAutoMerge, isAutoMergeCandidate } from "./lib/autoMergePolicy.mjs";
@@ -71,18 +71,16 @@ async function ensureReview(pr) {
 
 // ---- 2. auto-merge ----------------------------------------------------------------------------------------------------------------
 async function tryMerge(pr) {
-  const events = await paged(`/repos/${repo}/issues/${pr.number}/events`, (j) => j, 5);
-  const labeled = events.filter((e) => e.event === "labeled" && e.label?.name === AUTO_MERGE.label);
   const files = await paged(`/repos/${repo}/pulls/${pr.number}/files`, (j) => j.map((f) => f.filename), 30);
   const status = await get(`/repos/${repo}/commits/${pr.head_sha}/status`);
-  const facts = { repo, owner, pr, labeledBy: labeled.at(-1)?.actor?.login ?? null, files, filesComplete: files.length === pr.changed_files,
+  const facts = { repo, owner, pr, files, filesComplete: files.length === pr.changed_files,
     checks: await checkRuns(pr.head_sha), statuses: (status.statuses ?? []).map((s) => ({ context: s.context, state: s.state })) };
   const d = decideAutoMerge(facts);
   if (d.action !== "merge") return `${d.action}: ${d.reasons.join("; ")}`;
   if (dryRun) return "would merge";
   const m = await call("PUT", `/repos/${repo}/pulls/${pr.number}/merge`, { merge_method: AUTO_MERGE.mergeMethod, sha: pr.head_sha,
     commit_title: `Merge pull request #${pr.number} from ${pr.head_repo.split("/")[0]}/${pr.head_ref}`,
-    commit_message: `${pr.title}\n\nMerged automatically: labelled ${AUTO_MERGE.label}, every check green.` });
+    commit_message: `${pr.title}\n\nMerged automatically: claude/ branch, no ${AUTO_MERGE.holdLabel} label, every check green.` });
   if (!m.ok) return `merge refused (${m.status}): ${String(m.json?.message ?? "").slice(0, 160)}`;
   return `MERGED ${m.json?.sha ?? ""}`;
 }
