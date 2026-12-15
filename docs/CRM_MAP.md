@@ -367,6 +367,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   the device and to the server as it goes). Every pop-up an overseer can type into (MAR, repair close, Tasks create / edit,
   Add Care Note, document upload) uses `BLOCK_OUTSIDE_CLOSE` + `useDiscardGuard` (`src/components/common/DiscardGuard.jsx`):
   an outside tap or Escape does nothing, and X / Cancel asks "Discard?" once something is typed. New typing pop-ups follow it.
+- **7-day grace (2026-12-15, `20261215070000`).** Taking a home off an overseer in Admin Users is logged in
+  `user_facility_access_removal`; for 7 days `overseer__my_homes()` still returns it, so she can finish open work there.
+  Duty, appointment, past-due time-report, birthday and ranking functions use `overseer__current_homes()` (no grace).
+- **Switches turned on 2026-12-15 (owner):** `page_open.my_reports`, `duty_alerts_enabled` + cron `overseer-duty-engine-daily`,
+  `walkthrough_escalation_enabled` + cron `walkthrough-task-escalation-daily` (in-app alerts only). Still off:
+  `document_requirements_enabled` (every requirement row is an unreviewed proposal) and `page_open.verify` (not built).
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
