@@ -411,7 +411,7 @@ export default function StaffDetail() {
                   {showPayroll && (() => {
                     const lbl = homeRateLabel(ra, staff);
                     return (
-                      <span className={`whitespace-nowrap ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
+                      <span className={`whitespace-nowrap max-md:whitespace-normal ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
                         {lbl.text}
                         {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
                       </span>

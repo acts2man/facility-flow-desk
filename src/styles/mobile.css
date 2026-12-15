@@ -77,3 +77,30 @@
     white-space: nowrap;
   }
 }
+
+@media (max-width: 767px) {
+  /* Toolbars: a row that holds two or more buttons side by side wraps onto a
+     second line on a phone instead of pushing the page sideways. A row with a
+     truncating label, a stretching field or a dropdown keeps its one-line
+     layout, and so do action buttons inside table cells. */
+  main .flex:not(td *, th *):is(:has(> button + button), :has(> a + button), :has(> button + a)):not(:has(> .truncate, > .flex-1, > [role="combobox"])),
+  [role="dialog"] .flex:has(> button + button):not(:has(> .truncate, > .flex-1, > [role="combobox"])) {
+    flex-wrap: wrap;
+  }
+
+  /* Fixed-width search boxes and selects never exceed the screen. */
+  main input,
+  main [role="combobox"] {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 767px) {
+  /* Page headers: a title block with a button beside it puts the button on its
+     own line when both do not fit. Only rows whose first block holds a
+     heading count, so list rows (name + button) keep their one-line layout. */
+  main .flex.justify-between:has(> div > :is(h1, h2, h3)):is(:has(> button), :has(> a), :has(> div > button)) {
+    flex-wrap: wrap;
+  }
+
+}
