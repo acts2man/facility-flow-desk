@@ -3,7 +3,7 @@ import {
   reviewBucket, isReviewPastDue, payerGroupOf, minusDays,
   buildCollectionsReview, collectionsReviewCsvRows,
   effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
-  hasQualifyingRecoveryEffort, recoveredSummary, isResendEffort,
+  hasQualifyingRecoveryEffort, recoveredSummary, isResendEffort, noEffortLabel,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -451,5 +451,33 @@ describe("effort ↔ payment check, arrangements, promise evidence, last effort"
     expect(csv[0].payment_arrangement).toContain("pay down $50.00");
     expect(csv[0].promises).toContain("status as recorded: broken");
     expect(csv.find(r => r.effort_date === "2026-07-28").effort_flag).toBe("No matching payment found");
+  });
+});
+
+describe("first contact not due yet (payer contact floor)", () => {
+  const slowAlias = { ...aliasMap, ks: { id: "ks", alias: "Kaiser", canonical: "kaiser", collections_track: "program_slow" } };
+  const run = (dueDate) => buildCollectionsReview({
+    invoices: [inv({ id: "k1", resident_id: "rk", payer_alias_id: "ks", due_date: dueDate, balance: 1000 })],
+    payments: [], cases: [{ id: "ck", resident_id: "rk", payer_alias_id: "ks", status: "active" }],
+    efforts: [], promises: [], plans: [], aliasMap: slowAlias, today: TODAY,
+    contactFloorByTrack: { program_slow: 45, private_pay: 0 },
+  }).groups.flatMap(g => g.accounts).find(a => a.resident_id === "rk");
+
+  it("inside the floor: not flagged, shows when first contact is due", () => {
+    const a = run("2026-09-23"); // 23 days past due
+    expect(a.noEffort).toBe(false);
+    expect(a.firstContactDue).toBe("2026-11-07");
+    expect(noEffortLabel(a)).toBe("Not worked yet - first contact due 2026-11-07 (45 days past due)");
+  });
+  it("past the floor with no effort: NO EFFORT LOGGED", () => {
+    const a = run("2026-08-01"); // 76 days
+    expect(a.noEffort).toBe(true);
+    expect(a.firstContactDue).toBe(null);
+    expect(noEffortLabel(a)).toBe("NO EFFORT LOGGED");
+  });
+  it("no floor given: unchanged behaviour", () => {
+    const a = build(false).groups.flatMap(g => g.accounts).find(x => x.resident_id === "r2");
+    expect(a.noEffort).toBe(true);
+    expect(noEffortLabel(a)).toBe("NO EFFORT LOGGED");
   });
 });

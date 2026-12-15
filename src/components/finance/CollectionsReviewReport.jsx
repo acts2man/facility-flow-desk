@@ -16,7 +16,7 @@ import { isPromise } from "@/lib/ptpStatus";
 import {
   REVIEW_BUCKETS, LONG_NOTE_CHARS, buildCollectionsReview, collectionsReviewCsvRows, promiseLabel,
   planLabel, promiseLine, lastEffortLabel, followUpLabel, PROMISE_EVIDENCE_DAYS, EFFORT_PAYMENT_MATCH_DAYS,
-  recoveredSummary,
+  recoveredSummary, noEffortLabel,
 } from "@/lib/collectionsReview";
 
 /**
@@ -85,8 +85,11 @@ const amountText = (v) => (v != null ? money(v) : "—");
  * table from `sm` up. Notes always wrap in full in both; only notes over
  * LONG_NOTE_CHARS get the "Show full note" expander.
  */
-function EffortTable({ efforts, payerOf = null }) {
+function EffortTable({ efforts, payerOf = null, acc = null }) {
   if (efforts.length === 0) {
+    if (acc?.firstContactDue) {
+      return <p className="text-xs text-muted-foreground px-1 py-2">{noEffortLabel(acc)}</p>;
+    }
     return <p className="text-xs font-bold text-red-700 px-1 py-2">NO EFFORT LOGGED</p>;
   }
   return (
@@ -195,6 +198,7 @@ function AccountFlags({ acc }) {
     <>
       {acc.plans?.length > 0 && <Badge variant="outline" className="bg-indigo-600 text-white border-indigo-700">PAYMENT ARRANGEMENT</Badge>}
       {acc.noEffort && <Badge variant="outline" className="bg-red-600 text-white border-red-700">NO EFFORT LOGGED</Badge>}
+      {acc.firstContactDue && <Badge variant="outline" className="bg-gray-50 text-gray-700 border-gray-300">First contact due {safeFormat(acc.firstContactDue)}</Badge>}
       {acc.caseFlag && <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300">{acc.caseFlag}</Badge>}
       {acc.holdUntil && <Badge variant="outline" className="bg-sky-50 text-sky-800 border-sky-200">Hold until {safeFormat(acc.holdUntil)}</Badge>}
     </>
@@ -251,7 +255,7 @@ function PastDueAccount({ acc, n, payerOf }) {
       </div>
       <div className="mt-2">
         <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
-        <EffortTable efforts={acc.efforts} />
+        <EffortTable efforts={acc.efforts} acc={acc} />
         <OtherPayerEfforts acc={acc} payerOf={payerOf} />
       </div>
     </div>
@@ -283,7 +287,7 @@ function RecoveredAccount({ acc, n, payerOf }) {
       </div>
       <div className="mt-2">
         <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
-        <EffortTable efforts={acc.efforts} />
+        <EffortTable efforts={acc.efforts} acc={acc} />
         <OtherPayerEfforts acc={acc} payerOf={payerOf} />
       </div>
     </div>
@@ -342,8 +346,8 @@ function RecoveredSummaryLine({ model }) {
 // ── print ──
 
 function printHtml(model, namesOf, filterLine, payerOf) {
-  const effortRows = (efforts) => efforts.length === 0
-    ? `<p class="flag">NO EFFORT LOGGED</p>`
+  const effortRows = (efforts, acc = null) => efforts.length === 0
+    ? (acc?.firstContactDue ? `<p class="sub">${escapeHtml(noEffortLabel(acc))}</p>` : `<p class="flag">NO EFFORT LOGGED</p>`)
     : `<table><thead><tr><th>Date</th><th>Method</th><th>Outcome</th><th>By</th><th>Collected</th><th>Promised</th><th>Follow-up</th><th>Notes</th></tr></thead><tbody>${
       efforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td>${e.amount_collected != null ? money(e.amount_collected) : ""}${e.noMatchingPayment ? `<br/><span class="warn">No matching payment found</span>` : ""}</td><td>${e.promised_amount != null ? money(e.promised_amount) : ""}</td><td>${escapeHtml(e.follow_up_date || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
     }</tbody></table>`;
@@ -353,7 +357,7 @@ function printHtml(model, namesOf, filterLine, payerOf) {
     }</tbody></table>`;
   const head = (acc) => {
     const n = namesOf(acc);
-    const flags = [acc.plans?.length && "PAYMENT ARRANGEMENT", acc.noEffort && "NO EFFORT LOGGED", acc.caseFlag, acc.holdUntil && `Hold until ${acc.holdUntil}`].filter(Boolean);
+    const flags = [acc.plans?.length && "PAYMENT ARRANGEMENT", acc.noEffort && "NO EFFORT LOGGED", acc.firstContactDue && `First contact due ${acc.firstContactDue}`, acc.caseFlag, acc.holdUntil && `Hold until ${acc.holdUntil}`].filter(Boolean);
     return `<h3>${escapeHtml(n.resident)} ${flags.map(f => `<span class="flag">${escapeHtml(f)}</span>`).join(" ")}</h3>
       <p class="sub">${escapeHtml(n.payer)} · ${escapeHtml(n.homes)} · ${escapeHtml(n.llcs)}<br/>Plan / promise: ${escapeHtml(promiseLabel(acc))}</p>
       ${(acc.plans || []).map(pl => `<p class="note"><b>Payment arrangement:</b> ${escapeHtml(planLabel(pl))}</p>`).join("")}
@@ -366,12 +370,12 @@ function printHtml(model, namesOf, filterLine, payerOf) {
     g.shownAccounts.map(acc => `<div class="acc">${head(acc)}
       <p><b>${money(acc.total)}</b> past due · oldest due ${escapeHtml(acc.oldestDue)} · bucket ${acc.bucket}</p>
       <p class="sub">${acc.invoices.map(i => `${escapeHtml(i.number || "—")} due ${escapeHtml(i.due_date)} ${money(i.balance)}`).join(" · ")}</p>
-      ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
+      ${effortRows(acc.efforts, acc)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
   const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged in that window before the payment date)</h2>${
     g.accounts.map(acc => `<div class="acc">${head(acc)}
       <p>Paid ${money(acc.paidTotal)} in last 30 days · <b>${acc.recoveryStatus}</b>${acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}</p>
       <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
-      ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
+      ${effortRows(acc.efforts, acc)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>Collections Review ${escapeHtml(model.today)}</title>
     <style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:2px solid #333}
     h3{font-size:12px;margin:0 0 2px}.sub{color:#555;margin:2px 0}.acc{border:1px solid #ccc;padding:6px 8px;margin:6px 0;page-break-inside:avoid}
@@ -398,6 +402,11 @@ export default function CollectionsReviewReport({
   const casesQ = useQuery({ queryKey: ["collections-review", "cases"],    queryFn: () => listAll("CollectionCase", "-created_date") });
   const ptpQ   = useQuery({ queryKey: ["collections-review", "promises"], queryFn: () => listAll("PromiseToPay", "-created_date") });
   const plansQ = useQuery({ queryKey: ["collections-review", "plans"],    queryFn: () => listAll("CollectionPaymentPlan", "-created_at") });
+  const cadenceQ = useQuery({ queryKey: ["collections-review", "cadence"], queryFn: () => listAll("CollectionsCadence", "sort_order") });
+  const contactFloorByTrack = useMemo(
+    () => Object.fromEntries((cadenceQ.data || []).filter(c => c.enabled).map(c => [c.track, c.contact_floor_days || 0])),
+    [cadenceQ.data],
+  );
   const cases = casesQ.data || EMPTY;
   const ptpRows = ptpQ.data || EMPTY;
   const plans = plansQ.data || EMPTY;
@@ -415,9 +424,9 @@ export default function CollectionsReviewReport({
     .sort((a, b) => String(a.name).localeCompare(String(b.name))), [facilities, scopedCodes, llcCode]);
 
   const model = useMemo(() => buildCollectionsReview({
-    invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare,
+    invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare, contactFloorByTrack,
     filters: { llcCodes: scopedCodes, llcCode, facilityId, bucket, residentId },
-  }), [invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare, scopedCodes, llcCode, facilityId, bucket, residentId]);
+  }), [invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare, contactFloorByTrack, scopedCodes, llcCode, facilityId, bucket, residentId]);
 
   const payerOf = (id) => aliasMap[id]?.alias || "Unknown payer";
   const namesOf = (acc) => {
