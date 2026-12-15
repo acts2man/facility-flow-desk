@@ -571,96 +571,11 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// SERVICE-ROLE INSPECTION (added 2026-12-15)
-// ---------------------------------------------------------------------------
-// { inspect: true } returns every current template (base64; with xml: true also its word/document.xml) and, with a resident_id, the
-// filled forms for that resident as base64. It uploads nothing and inserts nothing. Only a caller holding the
-// service-role key may use it (verify_jwt has already checked the signature; the role claim is read here), so a
-// signed-in user cannot reach it. It exists so template changes can be checked from the database (pg_net), which
-// is the only route an engineering session has to the private document-templates bucket.
-function callerRole(req: Request): string {
-  const auth = req.headers.get("Authorization") || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  const part = token.split(".")[1];
-  if (!part) return "";
-  try {
-    const b64 = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
-    return String(JSON.parse(atob(b64))?.role || "");
-  } catch {
-    return "";
-  }
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(bin);
-}
-
-async function handleInspect(payload: Record<string, unknown>) {
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceKey) {
-    return json({ success: false, error: "Server misconfigured: missing Supabase service-role env." });
-  }
-  const supa = createClient(supabaseUrl, serviceKey);
-  const { data: tpls, error } = await supa
-    .from("document_template")
-    .select("form_type, variant, version, storage_bucket, storage_path")
-    .eq("is_current", true)
-    .order("form_type");
-  if (error) throw error;
-  const templates: Record<string, unknown>[] = [];
-  for (const t of tpls || []) {
-    const { data: blob, error: dlErr } = await supa.storage.from(t.storage_bucket || TEMPLATE_BUCKET_DEFAULT).download(t.storage_path);
-    if (dlErr || !blob) {
-      templates.push({ ...t, error: dlErr?.message || "not found" });
-      continue;
-    }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const entry: Record<string, unknown> = { ...t, docx_base64: toBase64(bytes) };
-    if (payload.xml === true) entry.document_xml = new PizZip(bytes).file("word/document.xml")?.asText() ?? null;
-    templates.push(entry);
-  }
-
-  const filled: Record<string, unknown>[] = [];
-  const residentId = payload.resident_id ? String(payload.resident_id) : "";
-  if (residentId) {
-    const { data: resident } = await supa.from("resident").select("*").eq("id", residentId).maybeSingle();
-    if (resident) {
-      const variantInfo = await deriveVariant(supa, residentId);
-      const facility = resident.assigned_facility_id
-        ? (await supa.from("facility").select("*").eq("id", resident.assigned_facility_id).single()).data
-        : null;
-      for (const formKey of PACKET_ORDER) {
-        const handler = FORM_HANDLERS[formKey];
-        const templateVariant = handler.variant_source === "shared" ? "shared" : variantInfo.variant;
-        const out = await fillTemplate(supa, handler, templateVariant, handler.buildTokens(resident, facility));
-        filled.push({
-          form: formKey,
-          variant: templateVariant,
-          error: out.error,
-          docx_base64: out.bytes ? toBase64(out.bytes) : undefined,
-          document_xml: payload.xml === true && out.bytes ? new PizZip(out.bytes).file("word/document.xml")?.asText() ?? null : undefined,
-        });
-      }
-    }
-  }
-  return json({ success: true, inspect: true, templates, filled });
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
   try {
     const payload = await req.json().catch(() => ({}));
-    if (payload?.inspect === true) {
-      if (callerRole(req) !== "service_role") return json({ success: false, error: "Not allowed." });
-      return await handleInspect(payload);
-    }
     // Lead mode (added 2026-12-15): a lead_id and no resident_id fills the packet from the lead card and saves it as
     // lead documents. The resident path below is unchanged.
     if (payload?.lead_id && !payload?.resident_id) return await handleLead(req, payload);
