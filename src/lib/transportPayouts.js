@@ -163,3 +163,22 @@ export const PAYOUT_METHODS = [
 export function isCardLast4(value) {
   return /^[0-9]{4}$/.test(String(value ?? "").trim());
 }
+
+/**
+ * The rides whose driver pay a correction changes: { ride_id: number } for every ride
+ * whose typed amount is a valid number different from what it was paid. Blank boxes
+ * are left out (unchanged). Returns { changes, invalid } where invalid lists ride ids
+ * whose box holds something that is not a positive amount with at most 2 decimals.
+ */
+export function correctionChanges(rides, typed) {
+  const changes = {};
+  const invalid = [];
+  for (const r of rides || []) {
+    const raw = String(typed?.[r.ride_id] ?? "").trim();
+    if (raw === "") continue;
+    if (!/^(\d+(\.\d{1,2})?|\.\d{1,2})$/.test(raw) || Number(raw) <= 0) { invalid.push(r.ride_id); continue; }
+    const v = Math.round(Number(raw) * 100) / 100;
+    if (v !== Math.round(Number(r.amount || 0) * 100) / 100) changes[r.ride_id] = v;
+  }
+  return { changes, invalid };
+}

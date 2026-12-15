@@ -531,6 +531,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `taxable_1099 = false` (the card processor reports it, so it stays out of the 1099-NEC total), and its rides are
   marked paid like any other payout; voiding it puts them back to unpaid. Rule: `isCardLast4` in
   `src/lib/transportPayouts.js`; migration `20261215183000`.
+- Correct this payout (2026-12-15): on the Paid tab, a recorded payout has "Correct this payout". Type the corrected
+  driver pay on any of its rides and a reason, Preview, then Save. `correct_transport_payout(payment, ride_pay, reason,
+  dry_run default true)` (payroll seats, `can_run_payout()`) changes the rides' `driver_pay_amount`, the payment's
+  gross / net and ride snapshot, and the check register entry's amount and coding together, and stamps a dated note
+  on the payment and the check memo. The resident charge and PNI charge never change. Refused once the check is
+  cleared, matched to a bank line or void (record a separate correcting entry then), for $0 pay (void and re-record
+  instead), and for a ride not on the payout. The paid-ride guards allow exactly those fields only while the
+  transaction-local flag `app.transport_payout_correct` is on. Migration `20261215190000`.
 
 ---
 
