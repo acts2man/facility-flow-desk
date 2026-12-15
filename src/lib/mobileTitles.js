@@ -31,6 +31,7 @@ const EXTRA_TITLES = {
   "/communications": "Inbox",
   "/account/security": "Sign-in security",
   "/post-payment": "Record payment",
+  "/care-home": "Care home",
 };
 
 let byPath = null;
@@ -52,5 +53,24 @@ export function mobilePageTitle(pathname = "") {
   if (EXTRA_TITLES[path]) return EXTRA_TITLES[path];
   const hit = DETAIL_PAGES.find(([re]) => re.test(path));
   if (hit) return hit[1];
-  return navTitles().get(path) || "";
+  return navTitles().get(path) || titleFromPath(path);
+}
+
+// Last resort, so a page that is not in the menu still names itself:
+// "/time-off" -> "Time off", "/scheduling/board" -> "Scheduling board".
+// Id-like parts (uuids, numbers) are dropped.
+const ACRONYMS = { hipaa: "HIPAA", ach: "ACH", ivr: "IVR", pcp: "PCP", llc: "LLC", sla: "SLA", crm: "CRM" };
+export function titleFromPath(path = "") {
+  const words = path
+    .split("/")
+    .filter((seg) => seg && !/^[0-9a-f-]{16,}$/i.test(seg) && !/^\d+$/.test(seg))
+    .join(" ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((w) => ACRONYMS[w.toLowerCase()] || w.toLowerCase());
+  if (!words.length) return "";
+  const first = words[0];
+  words[0] = first === first.toUpperCase() ? first : first[0].toUpperCase() + first.slice(1);
+  return words.join(" ");
 }

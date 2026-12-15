@@ -2,21 +2,70 @@ import * as React from "react"
 import * as TabsPrimitive from "@radix-ui/react-tabs"
 
 import { cn } from "@/lib/utils"
+import { useIsMobile } from "@/hooks/use-mobile"
+import PhoneSectionPicker from "@/components/mobile/PhoneSectionPicker"
 
-const Tabs = TabsPrimitive.Root
+// The current tab and a way to change it, so a TabsList can draw the phone
+// section picker below. Tabs keeps the value itself when the page does not.
+const TabsValueContext = React.createContext(null)
 
-const TabsList = React.forwardRef(({ className, ...props }, ref) => (
-  <TabsPrimitive.List
-    ref={ref}
-    className={cn(
-      "inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground",
-      // Phones: a row of tabs that swipes sideways instead of running off the
-      // screen, with taller tap targets.
-      "max-md:h-11 max-md:max-w-full max-md:justify-start max-md:overflow-x-auto max-md:overflow-y-hidden max-md:no-scrollbar",
-      className
-    )}
-    {...props} />
-))
+const Tabs = React.forwardRef(({ value, defaultValue, onValueChange, ...props }, ref) => {
+  const [inner, setInner] = React.useState(defaultValue)
+  const current = value !== undefined ? value : inner
+  const setValue = React.useCallback((v) => {
+    if (value === undefined) setInner(v)
+    onValueChange?.(v)
+  }, [value, onValueChange])
+  const ctx = React.useMemo(() => ({ value: current, setValue }), [current, setValue])
+  return (
+    <TabsValueContext.Provider value={ctx}>
+      <TabsPrimitive.Root ref={ref} value={current} onValueChange={setValue} {...props} />
+    </TabsValueContext.Provider>
+  )
+})
+Tabs.displayName = TabsPrimitive.Root.displayName
+
+// More tabs than this on a phone: show the section picker instead of a row.
+const PHONE_PICKER_MIN_TABS = 6
+
+function collectTriggers(children, out = []) {
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return
+    if (child.type === React.Fragment) collectTriggers(child.props.children, out)
+    else if (child.type === TabsTrigger) out.push(child)
+  })
+  return out
+}
+
+const TabsList = React.forwardRef(({ className, children, ...props }, ref) => {
+  const isMobile = useIsMobile()
+  const ctx = React.useContext(TabsValueContext)
+  const triggers = isMobile && ctx ? collectTriggers(children) : []
+  if (triggers.length >= PHONE_PICKER_MIN_TABS) {
+    return (
+      <PhoneSectionPicker
+        className="mb-1"
+        value={ctx.value}
+        onChange={ctx.setValue}
+        items={triggers.map((t) => ({ value: t.props.value, label: t.props.children, disabled: t.props.disabled }))}
+      />
+    )
+  }
+  return (
+    <TabsPrimitive.List
+      ref={ref}
+      className={cn(
+        "inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground",
+        // Phones: a few tabs wrap onto a second line instead of running off
+        // the screen or swiping sideways, with taller tap targets.
+        "max-md:h-auto max-md:min-h-11 max-md:max-w-full max-md:flex-wrap max-md:justify-start max-md:gap-1",
+        className
+      )}
+      {...props}>
+      {children}
+    </TabsPrimitive.List>
+  )
+})
 TabsList.displayName = TabsPrimitive.List.displayName
 
 const TabsTrigger = React.forwardRef(({ className, ...props }, ref) => (

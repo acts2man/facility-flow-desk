@@ -50,6 +50,8 @@ import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
 import { parseRepairReviewParams } from "@/lib/repairReviewLink";
 import MaintenanceGroupSettings from "@/components/overseer/MaintenanceGroupSettings";
+import PhoneSectionPicker from "@/components/mobile/PhoneSectionPicker";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -108,6 +110,7 @@ export default function CareHomeDetail() {
   // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
   const reviewLink = parseRepairReviewParams(window.location.search);
   const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
+  const isPhone = useIsMobile();
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
   // "Insurance" on a Documents-tab row. Cleared once the target tab has used it.
@@ -317,13 +320,20 @@ export default function CareHomeDetail() {
   // The overseer sees the Overview as read-only: no onUpdate means no editable fields and no Save button.
   const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
 
-  const tabButtons = (
-    <div className="flex gap-1 flex-wrap max-md:flex-nowrap phone-no-scrollbar max-md:-mx-4 max-md:px-4 mb-6 max-md:mb-4 border-b border-border pb-0 overflow-x-auto">
+  const tabButtons = isPhone ? (
+    <PhoneSectionPicker
+      className="mb-4"
+      value={currentTab}
+      onChange={setActiveTab}
+      items={visibleTabs.map(t => ({ value: t.id, label: t.label }))}
+    />
+  ) : (
+    <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0">
       {visibleTabs.map(t => (
         <button
           key={t.id}
           onClick={() => setActiveTab(t.id)}
-          className={`px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors -mb-px max-md:mb-0 ${
+          className={`px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors -mb-px ${
             currentTab === t.id
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"

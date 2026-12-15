@@ -150,3 +150,59 @@
   .phone-no-scrollbar { scrollbar-width: none; }
   .phone-no-scrollbar::-webkit-scrollbar { display: none; }
 }
+
+/* Phones: wide tables become one card per row (PhoneTableStacker.jsx adds
+   .phone-stack to a table's wrapper only when the table would not fit).
+   :where() keeps these rules weak, so a cell that a page hides on phones
+   (class "hidden") stays hidden. */
+@media (max-width: 767px) {
+  .phone-stack { overflow: visible !important; border: 0 !important; box-shadow: none !important; background: transparent !important; }
+  :where(.phone-stack) > table,
+  :where(.phone-stack) > table > tbody,
+  :where(.phone-stack) > table > tfoot { display: block; width: 100%; }
+  :where(.phone-stack) > table > thead { display: none; }
+  :where(.phone-stack) > table > tbody > tr,
+  :where(.phone-stack) > table > tfoot > tr {
+    display: block;
+    margin-bottom: 0.5rem;
+    padding: 0.375rem 0.875rem;
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.75rem;
+    background: hsl(var(--card));
+  }
+  :where(.phone-stack) > table > tbody > tr > td,
+  :where(.phone-stack) > table > tfoot > tr > td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    column-gap: 0.5rem;
+    row-gap: 0.25rem;
+    min-height: 2rem;
+    border: 0;
+  }
+  .phone-stack > table > tbody > tr > td,
+  .phone-stack > table > tfoot > tr > td {
+    width: auto !important;
+    max-width: none !important;
+    padding: 0.3rem 0 !important;
+    text-align: right !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+  .phone-stack > table > tbody > tr > td:empty { display: none; }
+  .phone-stack > table > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    margin-right: auto;
+    min-width: 0;
+    text-align: left;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    overflow-wrap: normal;
+  }
+  /* No label (checkbox or action column, or a message across all columns). */
+  .phone-stack > table > tbody > tr > td:not([data-label]) { justify-content: flex-start; text-align: left !important; }
+  .phone-stack > table > tbody > tr > td > * { min-width: 0; max-width: 100%; }
+}
