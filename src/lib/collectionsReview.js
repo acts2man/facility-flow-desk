@@ -223,7 +223,7 @@ function byDateDesc(a, b) {
  */
 export function buildCollectionsReview({
   invoices = [], payments = [], cases = [], efforts = [], promises = [], plans = [],
-  aliasMap = {}, today, includeMasterCare = false, filters = {},
+  aliasMap = {}, today, includeMasterCare = false, filters = {}, contactFloorByTrack = {},
 }) {
   const groupsShown = new Set(visibleGroups(includeMasterCare));
   const { llcCodes = null, llcCode = "all", facilityId = "all", bucket = "all", residentId = null } = filters;
@@ -280,7 +280,19 @@ export function buildCollectionsReview({
       : accCases.every(c => c.status === "closed") ? "CASES CLOSED ONLY" : null;
     acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort);
     acc.noEffort = acc.efforts.length === 0;
-    acc.otherPayerEfforts = acc.noEffort ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort) : [];
+    // A payer track that is first worked N days past due (Kaiser / ILS / CalAIM:
+    // 45, MasterCare: 45, program fast: 14) is not "no effort" before that day:
+    // the queue has not handed it to anyone yet. Say when it will.
+    acc.firstContactDue = null;
+    if (acc.noEffort && acc.oldestDue) {
+      const floor = Number(contactFloorByTrack[aliasMap[acc.payer_alias_id]?.collections_track]) || 0;
+      if (floor > 0 && daysBetween(acc.oldestDue, today) < floor) {
+        acc.firstContactDue = minusDays(acc.oldestDue, -floor);
+        acc.firstContactFloor = floor;
+        acc.noEffort = false;
+      }
+    }
+    acc.otherPayerEfforts = acc.efforts.length === 0 ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort) : [];
     acc.noMatchingPaymentCount = acc.efforts.filter(e => e.noMatchingPayment).length;
     acc.promises = promisesFor(acc.resident_id, acc.payer_alias_id, caseIds);
     acc.promise = acc.promises[0] || null;
@@ -456,6 +468,17 @@ export function followUpLabel(acc) {
 }
 
 /**
+ * What to say for an account with no effort: red "NO EFFORT LOGGED", or, while
+ * the payer's first-contact day has not come, when that day is.
+ */
+export function noEffortLabel(acc) {
+  if (acc?.firstContactDue) {
+    return `Not worked yet - first contact due ${acc.firstContactDue} (${acc.firstContactFloor} days past due)`;
+  }
+  return "NO EFFORT LOGGED";
+}
+
+/**
  * CSV rows for the model: one row per effort (account columns repeated), or
  * one row with "NO EFFORT LOGGED", plus one row per effort logged under another
  * payer (effort_under_other_payer filled). Full notes, full arrangement terms
@@ -466,7 +489,7 @@ export function followUpLabel(acc) {
  */
 export function collectionsReviewCsvRows(model, names, otherPayerName = () => "") {
   const rows = [];
-  const effortCols = (e) => e ? {
+  const effortCols = (e, acc = null) => e ? {
     effort_date: e.contact_date || "",
     method: e.contact_method || "",
     outcome: e.outcome || "",
@@ -478,7 +501,7 @@ export function collectionsReviewCsvRows(model, names, otherPayerName = () => ""
     effort_under_other_payer: e.otherPayerId ? (otherPayerName(e.otherPayerId) || e.otherPayerId) : "",
     effort_flag: e.noMatchingPayment ? "No matching payment found" : "",
   } : {
-    effort_date: "", method: "", outcome: "NO EFFORT LOGGED", performed_by: "",
+    effort_date: "", method: "", outcome: noEffortLabel(acc), performed_by: "",
     amount_collected: "", promised_amount: "", follow_up_date: "", notes: "", effort_under_other_payer: "", effort_flag: "",
   };
   const push = (section, acc, extra) => {
@@ -497,7 +520,7 @@ export function collectionsReviewCsvRows(model, names, otherPayerName = () => ""
       next_follow_up: followUpLabel(acc),
       case_flag: acc.caseFlag || "",
     };
-    if (acc.efforts.length === 0) rows.push({ ...base, ...effortCols(null) });
+    if (acc.efforts.length === 0) rows.push({ ...base, ...effortCols(null, acc) });
     else for (const e of acc.efforts) rows.push({ ...base, ...effortCols(e) });
     for (const e of acc.otherPayerEfforts || []) rows.push({ ...base, ...effortCols(e) });
   };

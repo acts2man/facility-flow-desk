@@ -265,6 +265,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   shows a "My day" line (printable report at `/collector-report`, same seats as `/collector-performance`) and
   `DayReviewDialog` opens once when the list is cleared. No grade is stored. The Friday summary adds the week-before
   comparison, workdays with no attempts, open non-MasterCare accounts with no attempt in 14+ days and that work.
+- When an account first reaches the queue: `build_collections_worklist` follows `collections_cadence` per
+  `payer_alias.collections_track`. private_pay is queued from day 1 past due; program_fast (Alta, ASC, Sutter) from day
+  14; program_slow (Kaiser, ILS, CalAIM) and mastercare from day 45 (`contact_floor_days`). Before that floor an
+  account has no queue item by design. The Collections Review report (`buildCollectionsReview`, `contactFloorByTrack`
+  from `collections_cadence`) shows such an account as grey "First contact due <date>" instead of red "NO EFFORT LOGGED".
+  Done on a queue item requires an attempt or a skip reason (`collections_worklist_close_guard`, since #1537).
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
