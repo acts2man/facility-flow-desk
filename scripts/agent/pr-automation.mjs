@@ -13,7 +13,7 @@
 //    every consumer (the CRM, the release gate, a person) sees exactly what it saw before. It is skipped when that commit already has
 //    a real (non-skipped) run of the check.
 //
-// 2. AUTO-MERGE of Claude session pull requests: every claude/ pull request unless it is a draft or labelled `hold` (rules: scripts/agent/lib/autoMergePolicy.mjs).
+// 2. AUTO-MERGE of Claude session pull requests: every claude/ pull request from THIS Claude project unless it is a draft or labelled `hold` (rules: scripts/agent/lib/autoMergePolicy.mjs).
 import fs from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { AUTO_MERGE, decideAutoMerge, isAutoMergeCandidate } from "./lib/autoMergePolicy.mjs";

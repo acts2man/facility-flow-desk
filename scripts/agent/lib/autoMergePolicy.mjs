@@ -11,6 +11,7 @@
 // A pull request is merged only when ALL of these hold (decideAutoMerge):
 //   * open, not a draft, base `main`, head branch in THIS repository (never a fork) and named `claude/...`;
 //   * it does NOT carry the `hold` label, and it was opened by the repository owner (Claude sessions act as the owner's account);
+//   * its body carries THIS project's thread link (`projectMarker`): other Claude projects open claude/ branches too and are left alone;
 //   * it is NOT an AI Developer assignment (`care-hub-ref:` in the body): those belong to the release gate, which asks the CRM;
 //   * it changes nothing under `.github/` (a workflow change always needs a person; GITHUB_TOKEN cannot merge one anyway) and not the
 //     auto-merge code itself;
@@ -23,6 +24,9 @@
 
 export const AUTO_MERGE = Object.freeze({
   holdLabel: "hold",
+  // Only pull requests opened from THIS Claude project carry its link in the body. Other projects (Nina's included) open claude/
+  // branches too, from the same account, and must never be merged by this.
+  projectMarker: "code/project/chan_01BBSp2khKDvoXQK8gh3mtky",
   branchPrefix: "claude/",
   baseBranch: "main",
   mergeMethod: "merge",
@@ -67,6 +71,7 @@ export function summarizeStatuses(statuses) {
 
 export function isAutoMergeCandidate(pr, repo, policy = AUTO_MERGE) {
   return pr?.state === "open" && !pr.draft && !(pr.labels ?? []).includes(policy.holdLabel)
+    && String(pr.body ?? "").includes(policy.projectMarker)
     && String(pr.head_ref ?? "").startsWith(policy.branchPrefix) && pr.head_repo === repo;
 }
 
@@ -84,6 +89,7 @@ export function decideAutoMerge(facts, policy = AUTO_MERGE) {
   if (pr.head_repo !== facts.repo) skip.push("head branch is not in this repository");
   if (!String(pr.head_ref ?? "").startsWith(policy.branchPrefix)) skip.push(`branch is not ${policy.branchPrefix}...`);
   if ((pr.labels ?? []).includes(policy.holdLabel)) skip.push(`${policy.holdLabel} label`);
+  if (!String(pr.body ?? "").includes(policy.projectMarker)) skip.push("not opened from this Claude project");
   if (!facts.owner || pr.user !== facts.owner) skip.push("not opened by the repository owner");
   if (/^\s*care-hub-ref:/m.test(String(pr.body ?? ""))) skip.push("AI Developer assignment: the release gate decides");
   if (!facts.filesComplete) skip.push("could not read the full file list");

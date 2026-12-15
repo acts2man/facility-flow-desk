@@ -21,7 +21,7 @@ const facts = (over = {}) => ({
   checks: green(), statuses: [{ context: "netlify/sacramentocrm/deploy-preview", state: "success" }],
   ...over,
   pr: { state: "open", draft: false, base_ref: "main", head_repo: REPO, head_ref: "claude/project-thread-x", head_sha: SHA, user: "acts2man",
-    labels: [], body: "summary", mergeable: true, mergeable_state: "clean", ...(over.pr ?? {}) },
+    labels: [], body: "_Requested by **Troy** · [project thread](https://claude.ai/code/project/chan_01BBSp2khKDvoXQK8gh3mtky?thread=x)_\nsummary", mergeable: true, mergeable_state: "clean", ...(over.pr ?? {}) },
 });
 const decide = (over) => decideAutoMerge(facts(over));
 
@@ -35,6 +35,8 @@ describe("merges a green Claude session pull request unless it is held", () => {
 
   it.each([
     ["a hold label", { pr: { labels: ["hold"] } }],
+    ["another Claude project's PR (no project link)", { pr: { body: "summary from another project" } }],
+    ["another project's link", { pr: { body: "https://claude.ai/code/project/chan_SOMEONEELSE?thread=y" } }],
     ["a hold label among others", { pr: { labels: ["automerge", "hold"] } }],
     ["a draft", { pr: { draft: true } }],
     ["another base", { pr: { base_ref: "release" } }],
@@ -78,6 +80,7 @@ describe("merges a green Claude session pull request unless it is held", () => {
     expect(isAutoMergeCandidate(pr, REPO)).toBe(true);
     expect(isAutoMergeCandidate({ ...pr, labels: ["hold"] }, REPO)).toBe(false);
     expect(isAutoMergeCandidate({ ...pr, draft: true }, REPO)).toBe(false);
+    expect(isAutoMergeCandidate({ ...pr, body: "no project link" }, REPO)).toBe(false);
     expect(isAutoMergeCandidate({ ...pr, head_ref: "fix/x" }, REPO)).toBe(false);
     expect(isAutoMergeCandidate({ ...pr, head_repo: "x/y" }, REPO)).toBe(false);
   });
