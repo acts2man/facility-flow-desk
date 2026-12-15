@@ -239,6 +239,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12).
+   **Follow-up tasks (migration `20261215193500`):** `mc_lt_followup_sync()` (weekday cron `mc-lt-followup-daily`
+   15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
+   referral sent but not accepted, or Wrap submitted with no Navigator, is due 2 work days after the step or the newest
+   logged attempt; Navigator known but Wrap not approved is due 5 work days after. When due, every active
+   `placement_agent` gets a `mc_lt_followup` task and every active `resident_services_coordinator` a "Chase placement"
+   copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
+   2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
+   `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
 3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
