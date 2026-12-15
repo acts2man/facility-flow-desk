@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261213004500_invoice_auto_send_kill_switch.sql.
+-- Rolled-back proof for 20261215175000_invoice_auto_send_kill_switch.sql.
 -- ONE call = one transaction: snapshot -> migration text (inserted at the marker) -> tests -> unconditional RAISE.
 -- Nothing persists. apply_migration is never used.
 create temp table _before as

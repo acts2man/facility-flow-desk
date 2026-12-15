@@ -444,7 +444,7 @@ Deno.serve(async (req) => {
     // once, and say loudly if it still failed. Returns true when written.
     const writeDeliveryLog = async (row: Record<string, unknown>, number: string): Promise<boolean> => {
       let { error } = await supa.from("invoice_delivery_log").insert(row);
-      // `kind` is a new column (migration 20261213004500). If this function is ever running before that migration, the log row
+      // `kind` is a new column (migration 20261215175000). If this function is ever running before that migration, the log row
       // must still be written: retry once without `kind` rather than lose the record of an email that went out.
       if (error && /\bkind\b/i.test(String(error.message ?? ""))) {
         const { kind: _omit, ...withoutKind } = row;

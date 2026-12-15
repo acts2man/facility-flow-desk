@@ -24,7 +24,7 @@
 -- and only after Leadership says go), email_sandbox, RLS or grants of any existing table.
 --
 -- VERSION: re-check max(version) in supabase_migrations.schema_migrations right before the merge (CLAUDE.md 0A rule 3).
--- Written against ledger max 20261212191000. If the invoice overlap guard migration (20261213002000) is still
+-- Written against ledger max 20261212191000. If the invoice overlap guard migration (20261215174500) is still
 -- unmerged, merge that one first or re-stamp this one.
 
 -- 1. The switch ---------------------------------------------------------------------------------------------------

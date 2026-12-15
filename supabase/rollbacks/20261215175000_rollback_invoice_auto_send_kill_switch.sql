@@ -1,4 +1,4 @@
--- Rollback for 20261213004500_invoice_auto_send_kill_switch.sql (NOT in supabase/migrations on purpose; run by hand
+-- Rollback for 20261215175000_invoice_auto_send_kill_switch.sql (NOT in supabase/migrations on purpose; run by hand
 -- only on the owner's say-so, as a new forward migration or in the SQL editor).
 --
 -- The edge functions tolerate the missing column (send-invoices retries the log insert without `kind`), but they FAIL

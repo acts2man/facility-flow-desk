@@ -41,7 +41,7 @@ call `send-invoices` with `reminder:true` for 3 already-sent invoices. Record be
   ends in RAISE EXCEPTION). **Not yet run on live** (see PR).
 
 ## Rollback
-`supabase/rollbacks/20261213004500_rollback_invoice_auto_send_kill_switch.sql`; redeploy the saved function copies.
+`supabase/rollbacks/20261215175000_rollback_invoice_auto_send_kill_switch.sql`; redeploy the saved function copies.
 
 ## Not proven
 Concurrency of two simultaneous automatic sends; behaviour of the deployed functions on live; real Resend behaviour.

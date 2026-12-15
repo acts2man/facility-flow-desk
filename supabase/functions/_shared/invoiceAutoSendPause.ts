@@ -1,6 +1,6 @@
 // invoiceAutoSendPause — the kill switch every AUTOMATIC invoice email sender reads FIRST.
 //
-// app_config key 'invoice_auto_send_paused' (migration 20261213004500):
+// app_config key 'invoice_auto_send_paused' (migration 20261215175000):
 //   'false'  -> automatic senders run as before
 //   'true'   -> they send nothing and say why
 // It is set to 'true' by the database trigger invoice_auto_send_watch when one invoice is accepted twice by
