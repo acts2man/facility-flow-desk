@@ -73,3 +73,16 @@ verify_jwt = false
 # caller is active and passes can_use_billing_money_tables().
 [functions.render-payment-receipt]
 verify_jwt = true
+
+# send-invoices + send-collections-reminders: declared 2026-12-15 with the
+# invoice auto-send kill switch (PR #1498). Before this they were hand-deployed
+# only (live send-invoices v101, send-collections-reminders v25), and a hand
+# deploy from these sessions is refused, so without this the kill-switch check
+# added to both functions would never reach production. Merging therefore
+# DEPLOYS both. verify_jwt stays ON, matching both live versions. Cron jobs 16
+# and 33 (the only automatic callers) are off; deploying does not turn them on.
+[functions.send-invoices]
+verify_jwt = true
+
+[functions.send-collections-reminders]
+verify_jwt = true
