@@ -128,7 +128,7 @@ const refFile = `${OWN}/storage/v1/object/public/resident-documents/${LEAD}/refe
 
 function fixture(): Record<string, any[]> {
   return {
-    lead: [{ id: LEAD, first_name: "ann", last_name: "Webb-Smith", payer_alias_id: "pa-lt" }],
+    lead: [{ id: LEAD, first_name: "avery", last_name: "Testwood-Smith", payer_alias_id: "pa-lt" }],
     payer_alias: [
       { id: "pa-lt", canonical: "mastercare_long_term", wrap_packet_submission_email: ALIAS_EMAIL },
       { id: "pa-k", canonical: "kaiser", wrap_packet_submission_email: null },
@@ -136,7 +136,7 @@ function fixture(): Record<string, any[]> {
     mc_lt_track: [{ id: "t-1", lead_id: LEAD, stage: "referral_packet", referral_sent_at: null }],
     lead_document: [
       { id: OLD_DOC, lead_id: LEAD, document_type: "mc_referral", document_name: "old.pdf", file_url: refFile.replace("referral", "old"), uploaded_at: "2026-11-20T10:00:00Z" },
-      { id: DOC, lead_id: LEAD, document_type: "mc_referral", document_name: "MC Referral Ann Webb.pdf", file_url: refFile, uploaded_at: "2026-11-25T10:00:00Z" },
+      { id: DOC, lead_id: LEAD, document_type: "mc_referral", document_name: "MC Referral Avery Testwood.pdf", file_url: refFile, uploaded_at: "2026-11-25T10:00:00Z" },
       { id: "x", lead_id: LEAD, document_type: "h_and_p", document_name: "hp.pdf", file_url: refFile, uploaded_at: "2026-11-30T10:00:00Z" },
     ],
     user_profile: [
@@ -254,9 +254,9 @@ describe("preview: what is shown is what is sent", () => {
     expect(p.reply_to).toBe(REFERRAL_REPLY_TO);
     expect(p.part_count).toBe(1);
     expect(p.parts).toHaveLength(1);
-    expect(p.parts[0].subject).toBe("MC REFERRAL PACKET - ANN WEBB-SMITH");
+    expect(p.parts[0].subject).toBe("MC REFERRAL PACKET - AVERY TESTWOOD-SMITH");
     expect(p.parts[0].body).toBe("Hello,\n\nPlease find the attached packet for processing.\n\nTwo ADLs confirmed.\n\nThank you,\nMike Her");
-    expect(p.parts[0].attachments).toEqual([{ document_id: DOC, name: "MC Referral Ann Webb.pdf", size_bytes: 1000 }]);
+    expect(p.parts[0].attachments).toEqual([{ document_id: DOC, name: "MC Referral Avery Testwood.pdf", size_bytes: 1000 }]);
     expect(p.total_bytes).toBe(1000);
     expect(p.limit_bytes).toBe(18 * 1024 * 1024);
     expect(p.live_enabled).toBe(false);
@@ -340,10 +340,10 @@ describe("live send", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toMatchObject({
       to: [ALIAS_EMAIL], cc: [...REFERRAL_CC], reply_to: REFERRAL_REPLY_TO,
-      subject: "MC REFERRAL PACKET - ANN WEBB-SMITH",
+      subject: "MC REFERRAL PACKET - AVERY TESTWOOD-SMITH",
     });
     expect(sent[0].body.attachments).toHaveLength(1);
-    expect(sent[0].body.attachments[0].filename).toBe("MC Referral Ann Webb.pdf");
+    expect(sent[0].body.attachments[0].filename).toBe("MC Referral Avery Testwood.pdf");
     expect(sent[0].body.attachments[0].path).toMatch(/^https:\/\/own\.supabase\.co\/storage\/v1\/object\/sign\/resident-documents\//);
 
     const [dry, rec] = rpcState.calls;
@@ -450,7 +450,7 @@ describe("owner test mode: nothing reaches MasterCare", () => {
     expect(body.to).toEqual(["troy@example.com"]);
     expect(body.cc).toBeUndefined();
     expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|inbox\.sacseniorcarecrm/);
-    expect(body.subject).toBe("[TEST] MC REFERRAL PACKET - ANN WEBB-SMITH");
+    expect(body.subject).toBe("[TEST] MC REFERRAL PACKET - AVERY TESTWOOD-SMITH");
     expect(body.text).toMatch(/TEST SEND - NOT SENT TO MASTERCARE/);
 
     // recorded as a test, with what a live send would have used kept beside it

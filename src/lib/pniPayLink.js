@@ -126,7 +126,7 @@ export async function fetchPniPayLink(base44, residentId, recipientEmail = null)
  *
  * It needs no special "mint without an email" mode: the RPC already mints for a
  * resident with no address on file, which is exactly the case a printed PDF
- * cares about (Lindsay Crabb owes $299.41 with an empty recipient_email).
+ * cares about (L.C. owes $299.41 with an empty recipient_email).
  *
  * The URL is stable across statements: the RPC reuses the resident's existing
  * live token and mints only when there is none, so September's statement and
