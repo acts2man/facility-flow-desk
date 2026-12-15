@@ -1,8 +1,10 @@
-import { Menu, Bell } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Menu, Bell, Sparkles, ChevronLeft } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
-import ThemeToggle from "@/components/ThemeToggle";
+import { useAssistant } from "@/components/assistant/AssistantContext";
+import { useMyOpenQuestion } from "@/hooks/useMyOpenQuestion";
+import { mobilePageTitle, isDetailPath } from "@/lib/mobileTitles";
 import AlertBadge from "@/components/AlertBadge";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { useMobileTitleValue } from "@/contexts/MobileTitleContext";
@@ -11,27 +13,50 @@ import { useMobileTitleValue } from "@/contexts/MobileTitleContext";
 // Height 56px + env(safe-area-inset-top). Layout reserves this region.
 // Left: hamburger (opens MobileDrawer).
 // Center: page title from MobileTitleContext (set by individual pages via useMobileTitle).
+//        On a detail page (/residents/:id, /leads/:id, ...) the hamburger becomes a Back arrow.
+// Center: page title from MobileTitleContext (set by individual pages via useMobileTitle),
+//         else the page's menu name (src/lib/mobileTitles.js), so no page shows a blank bar.
 // Right: GlobalSearchBar (renders its mobile-icon variant at <md, opening a full-screen overlay)
-//        + notifications bell linking to /alerts with an AlertBadge dot.
+//        + Ask AI (opens the help assistant full screen; an amber dot when the AI developer
+//          has a question for this person) + notifications bell linking to /alerts.
+//        The light/dark switch lives in the menu (MobileDrawer) on phones.
 export default function MobileTopBar() {
   const { openDrawer } = useMobileDrawer();
-  const title = useMobileTitleValue();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const pageTitle = useMobileTitleValue();
+  const title = pageTitle || mobilePageTitle(location.pathname);
+  const showBack = isDetailPath(location.pathname);
+  const { open: openAssistant } = useAssistant();
+  const { question } = useMyOpenQuestion();
 
   return (
     <header
-      className="sticky top-0 z-40 bg-card border-b border-border"
+      className="sticky top-0 z-40 border-b border-border bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80"
       style={{ paddingTop: "env(safe-area-inset-top)" }}
     >
       <div className="h-14 flex items-center px-2 gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={openDrawer}
-          aria-label="Open navigation"
-          className="h-11 w-11"
-        >
-          <Menu className="w-5 h-5" />
-        </Button>
+        {showBack ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
+            aria-label="Back"
+            className="h-11 w-11"
+          >
+            <ChevronLeft className="w-6 h-6" />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={openDrawer}
+            aria-label="Open navigation"
+            className="h-11 w-11"
+          >
+            <Menu className="w-5 h-5" />
+          </Button>
+        )}
 
         <h1 className="flex-1 text-base font-semibold text-foreground truncate px-1">
           {title}
@@ -39,7 +64,18 @@ export default function MobileTopBar() {
 
         <GlobalSearchBar />
 
-        <ThemeToggle className="h-11 w-11" />
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={openAssistant}
+          aria-label={question ? "Ask AI (the AI developer has a question for you)" : "Ask AI"}
+          className="relative h-11 w-11"
+        >
+          <Sparkles className="w-5 h-5 text-primary" />
+          {question ? (
+            <span className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-card" />
+          ) : null}
+        </Button>
 
         <Link
           to="/alerts"

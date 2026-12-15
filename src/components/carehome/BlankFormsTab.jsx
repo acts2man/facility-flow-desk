@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { FileText, Download } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import EmptyState from "@/components/EmptyState";
+import StorageLink from "@/components/ui/StorageLink";
 
 function FormRow({ form }) {
   return (
@@ -14,16 +15,16 @@ function FormRow({ form }) {
       </div>
       <div className="shrink-0 flex gap-2">
         {form.attachments?.length > 0 && form.attachments.map((att, i) => (
-          <a
+          <StorageLink
             key={i}
-            href={att}
+            value={att}
             target="_blank"
             rel="noopener noreferrer"
             className="p-2 hover:bg-accent rounded-md transition-colors"
             title="Download form"
           >
             <Download className="w-4 h-4 text-primary" />
-          </a>
+          </StorageLink>
         ))}
       </div>
     </div>

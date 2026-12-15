@@ -44,6 +44,13 @@ export async function listItemSummaries() {
     .is("deleted_at", null).order("nickname").limit(ROW_LIMIT)) || [];
 }
 
+/** Open and resolved licensing items for one home (care-home Facility Licensing tab). Removed items excluded. */
+export async function listItemSummariesForFacility(facilityId) {
+  return unwrap(await supabase.from("licensing_item_summary").select("*")
+    .eq("facility_id", facilityId).is("deleted_at", null)
+    .order("next_deadline_date", { ascending: true, nullsFirst: false }).limit(ROW_LIMIT)) || [];
+}
+
 export async function getItem(id) {
   return unwrap(await supabase.from("licensing_item").select("*").eq("id", id).maybeSingle());
 }

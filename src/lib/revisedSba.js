@@ -24,6 +24,38 @@ import { format, parseISO } from "date-fns";
 
 export const REVISED_SBA_ALERT_TYPE = "revised_sba_needed";
 
+/**
+ * alert_type raised by a database trigger when a resident's placement_type
+ * changes from bed_lease to anything else. Unlike 'revised_sba_needed' nothing
+ * re-derives it nightly, so resolving it needs no resident-record write; the
+ * resolve flow must NOT touch sba_revised_for_move_in or sba_transfer_waived_*
+ * because those silence the separate transfer alert.
+ */
+export const SBA_REQUIRED_BED_LEASE_EXIT_ALERT_TYPE = "sba_required_bed_lease_exit";
+
+/** True for both alert types whose Resolve goes through the SBA dialog. */
+export function isSbaResolveAlertType(alertType) {
+  return alertType === REVISED_SBA_ALERT_TYPE || alertType === SBA_REQUIRED_BED_LEASE_EXIT_ALERT_TYPE;
+}
+
+/** Resident-record fields the dialog may write for an uploaded SBA. */
+export function sbaLinkPatch({ alertType, lastMoveIn, documentId, userEmail, now }) {
+  const patch = {
+    sba_revised_document_id: documentId,
+    sba_revised_at: now,
+    sba_revised_by: userEmail || null,
+  };
+  if (alertType !== SBA_REQUIRED_BED_LEASE_EXIT_ALERT_TYPE && lastMoveIn) {
+    patch.sba_revised_for_move_in = lastMoveIn;
+  }
+  return patch;
+}
+
+/** `system_alert.resolved_notes` for a documented waiver of a bed-lease-exit SBA. */
+export function bedLeaseExitWaiverNotes(note) {
+  return `No new SBA needed after leaving bed lease — ${(note || "").trim()}`;
+}
+
 /** ResidentDocument.document_type that holds an SBA. */
 export const SBA_DOCUMENT_TYPE = "sba";
 

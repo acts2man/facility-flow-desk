@@ -9,7 +9,7 @@ import { STAGES } from "@/lib/adminCertificates";
 
 export const emptyCertForm = () => ({
   cert_number: "", stage: "not_started", blocked_reason: "", issued_date: "", expiration_date: "", expiration_option: "",
-  application_submitted_date: "", exam_fee_paid: false, application_fee_paid: false, certificate_file_url: "", notes: "",
+  application_submitted_date: "", exam_fee_paid: false, application_fee_paid: false, notes: "",
 });
 
 export const certToForm = (c) => ({
@@ -17,7 +17,7 @@ export const certToForm = (c) => ({
   issued_date: c?.issued_date || "", expiration_date: c?.expiration_date || "", expiration_option: c?.expiration_option || "",
   application_submitted_date: c?.application_submitted_date || "",
   exam_fee_paid: !!c?.exam_fee_paid, application_fee_paid: !!c?.application_fee_paid,
-  certificate_file_url: c?.certificate_file_url || "", notes: c?.notes || "",
+  notes: c?.notes || "",
 });
 
 function Field({ label, error, children, htmlFor }) {
@@ -30,7 +30,11 @@ function Field({ label, error, children, htmlFor }) {
   );
 }
 
-/** The certificate inputs, shared by "Add person" (optional first certificate) and the certificate dialog. */
+/**
+ * The certificate inputs, shared by "Add person" (optional first certificate) and the certificate dialog. There is no
+ * file box here: the old free-text link box was removed and the form no longer carries that column, so a save
+ * never writes it. The file is uploaded on the person's certificate card.
+ */
 export default function CertificateFields({ form, setForm, errors = {} }) {
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   return (
@@ -71,11 +75,7 @@ export default function CertificateFields({ form, setForm, errors = {} }) {
           <Checkbox checked={form.application_fee_paid} onCheckedChange={(v) => setForm({ ...form, application_fee_paid: v === true })} aria-label="Application fee paid" /> Application fee paid
         </label>
       </div>
-      <div className="sm:col-span-2">
-        <Field label="Certificate file link" htmlFor="cert-file">
-          <Input id="cert-file" value={form.certificate_file_url} onChange={set("certificate_file_url")} placeholder="Link to the scanned certificate" />
-        </Field>
-      </div>
+      {/* The certificate FILE is not a form field: it is uploaded on the person's certificate card (CertificateFiles). */}
       <div className="sm:col-span-2">
         <Field label="Notes" htmlFor="cert-notes">
           <Textarea id="cert-notes" rows={3} value={form.notes} onChange={set("notes")} />

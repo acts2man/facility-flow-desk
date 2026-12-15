@@ -46,6 +46,9 @@ vi.mock("@/lib/FacilityContext", () => ({
     setActiveFacility: () => {},
   }),
 }));
+// The light/dark switch moved into the phone menu footer (2026-12-15); it
+// reads ThemeContext, which this harness does not mount.
+vi.mock("@/components/ThemeToggle", () => ({ default: () => null }));
 vi.mock("@/contexts/MobileDrawerContext", () => ({
   useMobileDrawer: () => ({ open: true, closeDrawer: () => {} }),
 }));

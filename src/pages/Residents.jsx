@@ -29,6 +29,7 @@ import { isDischargeStatus } from "@/lib/dischargeTypes";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
+import SignedImage from "@/components/ui/SignedImage";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
 
@@ -205,7 +206,7 @@ export default function Residents() {
     return (
       <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-muted flex items-center justify-center">
         {resident.profile_image_url ? (
-          <img src={resident.profile_image_url} alt={resident.first_name} className="w-full h-full object-cover" />
+          <SignedImage src={resident.profile_image_url} alt={resident.first_name} className="w-full h-full object-cover" />
         ) : (
           <User className="w-5 h-5 text-muted-foreground" />
         )}
