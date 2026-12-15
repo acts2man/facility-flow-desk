@@ -335,6 +335,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `departure_at`; nothing stored) and the leadership walkthrough viewer shows it. Every greyed check-out button shows one plain
   reason line; the save before the departure stamp waits 20 seconds, then shows "Try again". The sign-in code screen's
   "Back to login" signs out this device only.
+- **Guided visit steps can go back (2026-12-15).** "Previous step" on steps 2-5 returns one step on the screen only (no step
+  time is saved or changed; `visit_step_mark` keeps each step's first start and first end, so tapping Next again is safe).
+  A second Next tap within 1.5 seconds of a step change is ignored, so a double tap cannot skip a step.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).

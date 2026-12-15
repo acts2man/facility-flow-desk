@@ -76,6 +76,8 @@ async function click(h, label) {
   await act(async () => { b.click(); });
   await flush();
 }
+// "Next step" ignores a second tap within DOUBLE_TAP_MS of a step change, so a test that moves on again waits that long first (Date is faked).
+async function next(h, label = "Next step") { vi.setSystemTime(Date.now() + 2000); await click(h, label); }
 async function clickEl(el) { await act(async () => { el.click(); }); await flush(); }
 async function advance(minutes) { await act(async () => { vi.advanceTimersByTime(minutes * 60000); }); await flush(); }
 function setValue(el, value) {
@@ -100,12 +102,12 @@ async function toVisit(props) {
 // Answer the one checklist item: go to the walkthrough step (step 2), tap the item. The visit is then on step 2.
 async function answerOneItem(r) {
   await closeTip();
-  await click(r.host, "Next step"); await closeTip();
+  await next(r.host); await closeTip();
   await clickEl(byTid(r.host, "item-i1"));
 }
 // From step 2 to the check-out screen.
 async function stepsToCheckout(r) {
-  for (let i = 1; i < 5; i++) { await click(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
+  for (let i = 1; i < 5; i++) { await next(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
 }
 async function closeTip() { const g = bodyButton("Got it"); if (g) await clickEl(g); }
 
@@ -143,15 +145,15 @@ describe("the five steps", () => {
     await click(r.host, "Show tip");
     expect(byTid(document.body, "hint")).toBeTruthy();
     await closeTip();
-    await click(r.host, "Next step");
+    await next(r.host, "Next step");
     expect(text(byTid(document.body, "hint"))).toContain("Walk the whole home");
     r.unmount();
   });
   it("Next step saves each step's start and end (steps 1..5 in order) and calls nothing else on the visit: no step task exists", async () => {
     const r = await toVisit();
     await closeTip();
-    for (let i = 0; i < 4; i++) { await click(r.host, "Next step"); await closeTip(); }
-    await click(r.host, "Next step: check-out");
+    for (let i = 0; i < 4; i++) { await next(r.host, "Next step"); await closeTip(); }
+    await next(r.host, "Next step: check-out");
     expect(visitCalls("visitStepMark").map((c) => `${c.args.action}${c.args.stepNo}`)).toEqual(["start1", "end1", "start2", "end2", "start3", "end3", "start4", "end4", "start5", "end5"]);
     const allowedVisitCalls = new Set(["visitGet", "visitStepsGet", "visitStepMark"]);
     expect(__mock.callNames().filter((n) => !allowedVisitCalls.has(n))).toEqual([]);
@@ -171,9 +173,36 @@ describe("the five steps", () => {
     const r = await toVisit();
     await closeTip();
     __mock.failAlways("visitStepMark");
-    await click(r.host, "Next step");
+    await next(r.host, "Next step");
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
     expect(text(byTid(r.host, "step-note"))).toMatch(/not saved/);
+    r.unmount();
+  });
+  it("a quick double tap on Next moves only one step (Diana, Home 21, 2026-12-14: two taps 10 seconds apart skipped the Walkthrough step)", async () => {
+    const r = await toVisit();
+    await closeTip();
+    await next(r.host, "Next step"); await closeTip();
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
+    await click(r.host, "Next step"); // the second tap of a double tap: same moment
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
+    await next(r.host, "Next step"); // a deliberate tap later still works
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
+    r.unmount();
+  });
+  it("Previous step goes back one step without saving or changing any step time; the answers stay", async () => {
+    const r = await toVisit();
+    expect(button(r.host, "Previous step")).toBeFalsy(); // nothing before step 1
+    await answerOneItem(r);
+    await next(r.host, "Next step"); await closeTip();
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
+    const marksBefore = visitCalls("visitStepMark").length;
+    await click(r.host, "Previous step");
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
+    expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
+    expect(byTid(r.host, "item-i1").getAttribute("aria-pressed") ?? "").not.toBe("false");
+    expect(visitCalls("visitStepMark").length).toBe(marksBefore);
+    await next(r.host, "Next step"); await closeTip();
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
     r.unmount();
   });
 });
@@ -314,7 +343,7 @@ describe("pause and stop", () => {
     await closeTip();
     // paused from another phone
     __mock.state().interruption = { id: "int-9", kind: "pause", started_at: new Date().toISOString() };
-    await click(r.host, "Next step");
+    await next(r.host, "Next step");
     expect(byTid(r.host, "interrupted-screen")).toBeTruthy();
     expect(__mock.state().steps[1].ended_at).toBeNull();
     expect(__mock.callNames().filter((n) => n === "visitStepMark").length).toBe(2); // start1, and the refused end1: no start of step 2 was tried
@@ -373,7 +402,7 @@ describe("the same draft as the plain checklist", () => {
   it("starting stores the walkthrough id, request key and step in the one draft WalkthroughForm reads", async () => {
     const r = await toVisit();
     await closeTip();
-    await click(r.host, "Next step");
+    await next(r.host, "Next step");
     const found = findWalkthroughDraft(window.localStorage, { userId: USER, facilityId: FA, isPractice: false, todayYmd: "2026-12-08" });
     expect(found.draft).toMatchObject({ wtId: "w1", clientKey: "client-key-1", stepIndex: 1, facilityId: FA });
     r.unmount();
@@ -381,7 +410,7 @@ describe("the same draft as the plain checklist", () => {
   it("answers entered on the walkthrough step are in that draft and are sent before a pause", async () => {
     const r = await toVisit();
     await closeTip();
-    await click(r.host, "Next step"); await closeTip();
+    await next(r.host, "Next step"); await closeTip();
     await click(r.host, "Smoke alarm");
     const found = findWalkthroughDraft(window.localStorage, { userId: USER, facilityId: FA, isPractice: false, todayYmd: "2026-12-08" });
     expect(found.draft.answers.i1).toMatchObject({ status: "met" });
@@ -446,7 +475,7 @@ describe("Practice", () => {
   it("runs the five steps with no step marks stored", async () => {
     const r = await toPracticeVisit();
     await closeTip();
-    await click(r.host, "Next step");
+    await next(r.host, "Next step");
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
     expect(__mock.callNames()).not.toContain("visitStepMark");
     r.unmount();
@@ -493,7 +522,7 @@ describe("check-out: answers first, a reason under every grey button, the save l
   async function toCheckoutNoAnswers() {
     const r = await toVisit();
     await closeTip();
-    for (let i = 0; i < 5; i++) { await click(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
+    for (let i = 0; i < 5; i++) { await next(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
     return r;
   }
 

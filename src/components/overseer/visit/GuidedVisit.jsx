@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, ChevronRight, Loader2, CheckCircle2, Lightbulb, Timer, PauseCircle } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Loader2, CheckCircle2, Lightbulb, Timer, PauseCircle } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
@@ -47,6 +47,7 @@ const STATE_CLASS = {
 const NO_VISIT_MESSAGE = "This visit has no timing. Check out when you are done.";
 const TRY_AGAIN_BTN = "inline-flex items-center min-h-11 px-2 underline"; // a tap target of at least 44px
 const NOT_SENT_YET = "Not sent yet. Your answers are on this phone and will be sent when you have signal.";
+const DOUBLE_TAP_MS = 1500; // a Next tap this soon after a step change is ignored
 const STEP_MARK_WAIT_MS = 6000; // Next step waits this long for the step's end to be saved, then goes on (a note says it was not saved)
 
 function storage() { try { return window.localStorage; } catch { return null; } }
@@ -128,6 +129,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [interruptError, setInterruptError] = useState("");
   const [sim, setSim] = useState({ pausedMs: 0, stoppedMs: 0, open: null, stopUsed: false }); // Practice only: nothing here is stored anywhere
   const submitting = useRef(false);
+  const lastMoveAt = useRef(0); // when Next or Previous last moved her to another step (double-tap guard)
   const draftIdRef = useRef(found?.id || null);
   const draftRef = useRef(restored || null);
   const wtIdRef = useRef(null);
@@ -392,6 +394,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   // ('interrupted') it does NOT advance: the visit is read again and the paused screen shows.
   async function nextStep() {
     if (busy || interrupted) return;
+    // A second tap that lands right after the first one moved her on is ignored, so one quick double tap cannot skip a whole step.
+    // ("Back to check-out" is not a step move, so it is never held back.)
+    if (!(stepIndex === WALKTHROUGH_STEP && returnStep.current != null) && Date.now() - lastMoveAt.current < DOUBLE_TAP_MS) return;
     setBusy(true); setError(""); setStepNote("");
     try {
       if (stepIndex === WALKTHROUGH_STEP) commitPendingNames(); // a name still being typed is settled when she leaves the walkthrough step
@@ -409,12 +414,24 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       }
       const to = nextStepIndex(stepIndex);
       const t = serverNowMs(Date.now(), offsetRef.current);
+      lastMoveAt.current = Date.now();
       if (to == null) { setPhase("checkout"); persist({ stepIndex }); }
       else {
         const starts = [...stepStarts]; starts[to] = t;
         setStepIndex(to); setStepStarts(starts); persist({ stepIndex: to });
       }
     } finally { setBusy(false); }
+  }
+
+  // "Previous step" goes back one step, e.g. after Next was tapped by mistake. Only the screen moves: no step time is saved or changed (the
+  // database keeps each step's first start and first end, so tapping Next again later is safe), and the clock keeps running as before.
+  function prevStep() {
+    if (busy || interrupted || phase !== "visit" || stepIndex <= 0) return;
+    if (stepIndex === WALKTHROUGH_STEP) commitPendingNames();
+    const to = stepIndex - 1;
+    lastMoveAt.current = Date.now();
+    setError(""); setStepNote("");
+    setStepIndex(to); persist({ stepIndex: to });
   }
 
   // Each step's start is saved once, when she is on it and the visit is running (also after a reload; the database keeps the first stamp).
@@ -672,6 +689,11 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
       {phase === "visit" && !interrupted && !showInterrupt && (
         <div className="space-y-3">
+          {stepIndex > 0 && returnStep.current == null && departureMs == null && (
+            <Button type="button" variant="outline" className="min-h-11" data-testid="previous-step" onClick={prevStep} disabled={busy}>
+              <ChevronLeft className="h-4 w-4 mr-1" /> Previous step: {STEPS[stepIndex - 1].label}
+            </Button>
+          )}
           <ol className="flex flex-wrap gap-1 text-xs" aria-label="Visit steps">
             {STEPS.map((s, i) => (
               <li key={s.key} data-testid={`step-pill-${i + 1}`} aria-current={i === stepIndex ? "step" : undefined}
