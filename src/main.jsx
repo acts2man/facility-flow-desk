@@ -5,7 +5,7 @@ import '@/index.css'
 import '@/styles/mobile.css'
 import { registerServiceWorker, shouldRegisterServiceWorker } from '@/lib/registerServiceWorker'
 import { startAppUpdateWatcher } from '@/lib/appUpdate'
-import AppUpdateBar from '@/components/app/AppUpdateBar.jsx'
+import AppUpdateBar from '@/components/layout/AppUpdateBar.jsx'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <>
