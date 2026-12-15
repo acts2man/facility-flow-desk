@@ -192,8 +192,8 @@ A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & 
 4. Commit with a clear descriptive message
 5. Push to the feature branch only
 6. Open a PR to main
-7. Add the `automerge` label (see "Auto-merge" below) unless the PR needs Troy's decision, then report the PR URL
-8. Do not call the merge API yourself: the auto-merge workflow merges a labelled PR once every check is green
+7. Report the PR URL. Do nothing else to get it merged: every `claude/` PR merges itself once every check is green (see "Auto-merge" below). Open it as a **draft** (or add the `hold` label) only if it needs Troy's decision
+8. Do not call the merge API yourself and do not post merge cards
 
 ### PR Requirements
 Every PR must include:
@@ -202,16 +202,17 @@ Every PR must include:
 - A test checklist so the reviewer knows what to verify after merging
 
 ### Auto-merge (added 2026-12-15) and commit stranding
-**Claude session PRs merge themselves.** `.github/workflows/pr-automation.yml` (every 5 minutes and after each PR check workflow, always from `main`) merges a PR when ALL hold (rules: `scripts/agent/lib/autoMergePolicy.mjs`, pinned by `src/lib/__tests__/autoMerge.test.js`):
-- it carries the **`automerge` label**, added by the repository owner's account (Claude sessions act as that account), and was opened by it;
+**Claude session PRs merge themselves, by default (changed 2026-12-15 the same day: a session's safety layer could refuse even adding a label, so no session step is needed any more).** `.github/workflows/pr-automation.yml` (every 5 minutes and after each PR check workflow, always from `main`) merges a PR when ALL hold (rules: `scripts/agent/lib/autoMergePolicy.mjs`, pinned by `src/lib/__tests__/autoMerge.test.js`):
+- it does **not** carry the **`hold` label**, and it was opened by the repository owner's account (Claude sessions act as that account);
+- its body carries **this project's thread link** (`code/project/chan_01BBSp2khKDvoXQK8gh3mtky`, from the attribution line every PR here starts with). Claude PRs from other projects (Nina's included) use claude/ branches from the same account and are never merged by this. No label is needed; an old `automerge` label changes nothing;
 - open, not a draft, base `main`, a `claude/` branch in this repository (never a fork);
 - no `care-hub-ref:` line in the body (AI Developer assignments stay with the release gate, which asks the CRM);
 - it changes nothing under `.github/` and not the auto-merge code (those still need Troy's tap; GITHUB_TOKEN cannot merge a workflow change anyway);
 - GitHub says it merges cleanly, and every check run and commit status on the head commit has finished green (the four required ones: `care-hub tests (vitest and build)`, `lint (fetch-limit guard)`, `lint (import cycles + TDZ)`, `lint (migration guards)`; the Netlify deploy preview included). It merges that exact head commit (merge commit).
 
-The **protected-code review is informational for a labelled PR**: it still runs and still names protected files, but Troy's standing approval covers merging protected files, so its failure does not hold the PR.
+The **protected-code review is informational for these PRs**: it still runs and still names protected files, but Troy's standing approval covers merging protected files, so its failure does not hold the PR.
 
-**How a session labels its PR:** right after opening it, `gh api -X POST repos/acts2man/facility-flow-desk/issues/<n>/labels -f 'labels[]=automerge'`. **Do not label** a PR that needs Troy's decision: one that directly stops automatic billing or changes the billing cycle, deletes data or cannot be undone, or that you want him to look at. Leave it unlabelled (or a draft) and ask him. To stop a labelled PR, remove the label or convert it to a draft. A failed check is fixed by pushing to the branch; the next run re-evaluates the new head.
+**Opting out:** a PR that needs Troy's decision (one that directly stops automatic billing or changes the billing cycle, deletes data or cannot be undone, or that you want him to look at) is opened as a **draft**, or gets the `hold` label (`gh api -X POST repos/acts2man/facility-flow-desk/issues/<n>/labels -f 'labels[]=hold'`), and you ask him. Removing `hold` or marking the PR ready lets it merge on the next green run. **Bundle every commit before opening a non-draft PR** (RULE 1 below): it can merge within minutes of its checks going green. A failed check is fixed by pushing to the branch; the next run re-evaluates the new head. When the default switched on, the seven older non-draft `claude/` PRs that were never meant to merge as they stand (#926, #938, #1058, #1073, #1096, #1222, #1314) were labelled `hold`.
 
 **The protected-code review moved here too.** GitHub blocks `pull_request_target` by default in public repositories since 2026-12-02. This repository has been public since 2026-06-05 (the repo's PublicEvent); its `pull_request_target` runs still worked until 2026-12-15 ~18:06 UTC, and from ~18:10 UTC (right after a repository settings change at 18:07) every one ended in `startup_failure`, so the review never ran. (The header of `scripts/agent/pr-automation.mjs` says the repo "became public" that day; that is wrong, it only changed settings.) The same workflow now runs the same base-branch `scripts/agent/pr-policy-check.mjs` against every open PR's head (fetched and read, never executed) and publishes a check run with the SAME name, so the CRM and the release gate read it as before.
 
