@@ -294,6 +294,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
    them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it). The rate
    form's rate boxes are still blank: its template has only name / home / date tokens.
+   A service-role-only `{ inspect: true }` call (optionally with `resident_id`) returns the current templates and a
+   filled copy of each form as base64 without saving anything; signed-in users are refused. It is how template changes
+   are checked from the database (`pg_net` with the vault `service_role_key`).
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
