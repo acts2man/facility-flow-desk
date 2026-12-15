@@ -34,7 +34,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   h = await makeHarness(() => import("../index.ts"), () => import("../../send-collections-reminders/index.ts"));
   h.db.tables.accounting_invoice = [invoice()];
-  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }]; // real sends
+  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }]; // real sends
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

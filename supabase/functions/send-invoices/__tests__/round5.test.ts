@@ -38,7 +38,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   h = await makeHarness(() => import("../index.ts"), () => import("../../send-collections-reminders/index.ts"));
   h.db.tables.accounting_invoice = [invoice()]; // default: already 'sent'
-  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }]; // real sends
+  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }]; // real sends
 });
 
 afterEach(() => {
@@ -96,7 +96,7 @@ describe("ITEM 3: repeat-send guard on an already-sent invoice", () => {
   });
 
   it("sandbox send is unaffected by the guard (goes to bookkeeping)", async () => {
-    h.db.tables.app_config = [{ key: "email_sandbox", value: "on" }];
+    h.db.tables.app_config = [{ key: "email_sandbox", value: "on" }, { key: "invoice_auto_send_paused", value: "false" }];
     const { status, body } = await rawSend({ invoice_id: "inv-1" }); // already 'sent', but sandbox
     expect(status).toBe(200);
     expect(body.sent).toBe(1);
