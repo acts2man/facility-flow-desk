@@ -1,6 +1,6 @@
 // Plain reasons for a greyed-out check-out button (guided visit), the "answer something first" rule and the save time limit.
 // Pure functions: GuidedVisit and useStampPanel only draw what these return. Wording that is also in the database
-// (NO_ANSWERS_MESSAGE) is the same text on purpose: supabase/migrations/20261215041000_walkthrough_departure_needs_answers.sql.
+// (NO_ANSWERS_MESSAGE) is the same text on purpose: supabase/migrations/20261215054500_walkthrough_departure_needs_answers.sql.
 
 export const NO_ANSWERS_MESSAGE = "Answer at least one item first.";
 export const SAVE_BEFORE_STAMP_MS = 20000; // the save that runs before the departure stamp may take this long, then she is told

@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261215041000_walkthrough_departure_needs_answers.sql.
+-- Rolled-back proof for 20261215054500_walkthrough_departure_needs_answers.sql.
 -- Run as ONE batch: the migration text first, then this block (see assemble.sh). It always ends in
 -- RAISE EXCEPTION, so nothing persists. It resets two existing walkthroughs to "arrived, no departure"
 -- INSIDE the transaction only (session_replication_role = replica to get past the frozen trigger).

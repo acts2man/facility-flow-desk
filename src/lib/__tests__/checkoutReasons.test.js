@@ -5,8 +5,8 @@ import {
   NO_ANSWERS_MESSAGE, SAVE_BEFORE_STAMP_MS, lateEntryLine, answeredCount, recordDisabledReason, finishDisabledReason, raceTimeout,
 } from "@/lib/checkoutReasons";
 
-const MIGRATION = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215041000_walkthrough_departure_needs_answers.sql"), "utf8");
-const ROLLBACK = fs.readFileSync(path.resolve(__dirname, "../../../supabase/rollbacks/20261215041000_rollback_walkthrough_departure_needs_answers.sql"), "utf8");
+const MIGRATION = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215054500_walkthrough_departure_needs_answers.sql"), "utf8");
+const ROLLBACK = fs.readFileSync(path.resolve(__dirname, "../../../supabase/rollbacks/20261215054500_rollback_walkthrough_departure_needs_answers.sql"), "utf8");
 
 describe("answeredCount", () => {
   it("counts met, needs attention, not met and N/A; not unanswered or urgent", () => {

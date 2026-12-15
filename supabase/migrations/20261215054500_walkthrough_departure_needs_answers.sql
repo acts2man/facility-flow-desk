@@ -11,7 +11,7 @@
 --     (walkthrough_answer.created_at > walkthrough.departure_at). It is derived, never stored, so it needs
 --     no new column and cannot be edited. Nothing else in the payload changes.
 --
--- No table, trigger, policy or cron job is created. Rollback: supabase/rollbacks/20261215041000_rollback_walkthrough_departure_needs_answers.sql
+-- No table, trigger, policy or cron job is created. Rollback: supabase/rollbacks/20261215054500_rollback_walkthrough_departure_needs_answers.sql
 
 create or replace function public.walkthrough_stamp_departure(p_walkthrough_id uuid, p_photo_path text)
  returns jsonb

@@ -1,4 +1,4 @@
--- Rollback for 20261215041000_walkthrough_departure_needs_answers.sql: restores the three function bodies
+-- Rollback for 20261215054500_walkthrough_departure_needs_answers.sql: restores the three function bodies
 -- exactly as read from live on 2026-12-14 (before the migration).
 
 create or replace function public.walkthrough_stamp_departure(p_walkthrough_id uuid, p_photo_path text)

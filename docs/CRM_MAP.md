@@ -332,7 +332,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),
   MAR checks, scorecards, the Today tab ranking, staff tab, reports. Their homes come from `overseer__my_homes()`; every
   restrictive policy asks `overseer_lock_applies()`. Many features ship behind `overseer_rule` switches that are off.
-- **Guided visit check-out (2026-12-15, migration `20261215041000`).** A first departure needs at least one saved answer:
+- **Guided visit check-out (2026-12-15, migration `20261215054500`).** A first departure needs at least one saved answer:
   `walkthrough_stamp_departure` and `visit_skip_departure` return `no_answers` ("Answer at least one item first.") while the
   walkthrough has no `walkthrough_answer` row, and the screen blocks Record departure and Finish the same way. "Back to items"
   returns from check-out before the departure; after it, "Add or change answers" is LATE ENTRY (answers added once the clock has
