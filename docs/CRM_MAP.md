@@ -282,7 +282,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
     final, admission catch-up) asks one rule, `invoice_period_overlap(profile, payer, start, end)`: any non-void,
     non-soft-deleted, non-credit-memo invoice on the profile with `start <= other_end AND end >= other_start`. A blocked
     invoice is not created; `invoice_overlap_alert_raise` writes one `invoice_period_overlap` alert per profile and
-    period to `accounting_manager`. Since migration `20261215182100` the daily `promote_alerts_to_tasks` (cron 37) turns
+    period to `accounting_manager`. Since migration `20261215184500` the daily `promote_alerts_to_tasks` (cron 37) turns
     that alert into a task for the first active accounting manager, so a skipped month cannot sit unseen. Transfer final
     invoices still auto-send (`transfer_invoice_delivery_mode()` = `'auto_send'`, owner decision 2026-12-13).
   - Invoice numbers always come from `claim_invoice_number(llc, year)`. Each invoice gets a line item, then

@@ -1,11 +1,11 @@
-// Pins migration 20261215182100_overlap_alert_to_task.sql: the overlap guard's alert becomes a task through the
+// Pins migration 20261215184500_overlap_alert_to_task.sql: the overlap guard's alert becomes a task through the
 // existing daily promote_alerts_to_tasks run, and nothing else in that function moves.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
 const read = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
-const NEW = read("supabase/migrations/20261215182100_overlap_alert_to_task.sql");
+const NEW = read("supabase/migrations/20261215184500_overlap_alert_to_task.sql");
 const OLD = read("supabase/migrations/20261016230728_cpr_renewal_alerts.sql");
 const body = (s) => {
   const i = s.indexOf("create or replace function public.promote_alerts_to_tasks");
