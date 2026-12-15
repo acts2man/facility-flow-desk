@@ -211,11 +211,11 @@ export default function BillingContactDirectory() {
   };
 
   return (
-    <div className="min-h-screen bg-background p-6">
+    <div className="min-h-screen bg-background p-6 max-md:p-0">
       <div className="max-w-4xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between max-md:flex-col max-md:items-start max-md:gap-3">
           <div>
-            <h1 className="text-3xl font-bold">Billing Contacts Directory</h1>
+            <h1 className="text-3xl font-bold max-md:text-2xl">Billing Contacts Directory</h1>
             <p className="text-sm text-muted-foreground mt-1">
               Manage reusable billing contacts for invoice delivery and collections
             </p>
@@ -273,10 +273,10 @@ export default function BillingContactDirectory() {
             {contacts.map((contact) => (
               <Card key={contact.id} className="hover:shadow-md transition-shadow">
                 <CardContent className="pt-6">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-2">
-                        <p className="text-lg font-semibold">{contact.name}</p>
+                  <div className="flex items-start justify-between gap-4 max-md:gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-2 flex-wrap">
+                        <p className="text-lg font-semibold break-words min-w-0">{contact.name}</p>
                         <Badge className={`text-xs ${TYPE_COLORS[contact.type] || ""}`}>
                           {CONTACT_TYPES.find(t => t.value === contact.type)?.label || contact.type}
                         </Badge>
@@ -287,8 +287,8 @@ export default function BillingContactDirectory() {
                       <div className="space-y-1 text-sm text-muted-foreground">
                         {contact.email && (
                           <div className="flex items-center gap-2">
-                            <Mail className="w-3.5 h-3.5" />
-                            <a href={`mailto:${contact.email}`} className="text-primary hover:underline">
+                            <Mail className="w-3.5 h-3.5 shrink-0" />
+                            <a href={`mailto:${contact.email}`} className="text-primary hover:underline min-w-0 break-all">
                               {contact.email}
                             </a>
                           </div>
@@ -310,7 +310,7 @@ export default function BillingContactDirectory() {
                         onCopy={copyText}
                       />
                     </div>
-                    <div className="flex gap-2 shrink-0">
+                    <div className="flex gap-2 shrink-0 max-md:flex-col">
                       <Button
                         variant="outline"
                         size="icon"

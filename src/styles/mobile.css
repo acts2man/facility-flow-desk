@@ -250,3 +250,21 @@
 @media (max-width: 767px) {
   :where(main, [role="dialog"]) :where(.grid) > * { min-width: 0; }
 }
+
+/* Phones: the shell's <main> already pads the page (p-4). A desktop page root
+   that adds its own p-4 / p-6 / p-8 doubled that, so its content sat in a narrow
+   column. Drop the page root's side padding on phones (desktop unchanged). */
+@media (max-width: 767px) {
+  main.mobile-scroll > :is(.p-4, .p-5, .p-6, .p-8, .p-10, .px-4, .px-6, .px-8, .px-10),
+  main.mobile-scroll > div > :is(.p-4, .p-5, .p-6, .p-8, .p-10, .px-4, .px-6, .px-8, .px-10) {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-top: 0.25rem !important;
+  }
+}
+
+/* Phones: in a wrapping row (filters, report pickers) no single item may be
+   wider than the row; the item's own controls then shrink to fit. */
+@media (max-width: 767px) {
+  :is(main, [role="dialog"]) .flex-wrap > * { max-width: 100%; }
+}

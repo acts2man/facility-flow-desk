@@ -33,6 +33,7 @@ import GlobalSearchBar from "@/components/search/GlobalSearchBar";
 import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
 import PhoneTableStacker from "@/components/mobile/PhoneTableStacker";
+import PhoneFitText from "@/components/mobile/PhoneFitText";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
@@ -678,6 +679,7 @@ function LayoutShell() {
         <MobileDrawer />
         <MobilePWAInstallPrompt />
         <PhoneTableStacker />
+        <PhoneFitText />
 
         <UserProfileModal
           open={profileOpen}

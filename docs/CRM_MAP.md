@@ -146,26 +146,34 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   show a Back arrow instead of the menu button.
 - **Shared components adapt by themselves** with `max-md:` classes, so desktop is untouched: `ui/dialog` opens as a
   bottom sheet (full width, at most 92% of the screen tall, scrolls inside, `DialogFooter` sticks to the bottom);
-  `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` tab rows swipe
-  sideways; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables scroll sideways inside their
-  own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
-  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; a row built
-  to swipe (`overflow-x-auto`) is left on one line. Long tab or section rows swipe on one line on phones instead of
-  stacking (the care-home page's tabs, the Full Assessment section chips); `.phone-no-scrollbar` hides their bar.
+  `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` rows of
+  six or more tabs turn into a section picker on phones (`PhoneSectionPicker`: "Section N of M" plus a menu of every
+  section), shorter rows wrap; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables become stacked cards on phones
+  (`PhoneTableStacker`, mounted once in `Layout.jsx`, labels each cell with its column heading and adds `.phone-stack`;
+  the first column reads as the card's heading). A real data grid (a heatmap, a calendar) opts out with
+  `data-phone-table="grid"` on a wrapper. A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
+  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; chip and filter
+  rows wrap. **No primary navigation swipes sideways on a phone** (owner decision 2026-12-15): the care-home page uses
+  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses a section dropdown. Grid children get
+  `min-width: 0` on phones so long text wraps instead of pushing a card past the screen edge, and no item in a
+  wrapping (`flex-wrap`) row may be wider than the row. `PhoneFitText` (mounted beside `PhoneTableStacker`) shrinks a
+  large figure (`text-xl` to `text-4xl`, e.g. "$582,538.00" in a stat tile) a pixel at a time until it fits its box,
+  never below 14px; text that fits is untouched, `data-phone-fit="off"` opts out. A page root's own `p-4` / `p-6` /
+  `p-8` side padding is dropped on phones because the shell's `<main>` already pads the page.
 - **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
   renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
   their action buttons under the text, full width.
 - **The resident page is the same on every screen size.** `/residents/:id` renders `ResidentDetail` on phones (the old
   `MobileResidentDetail` had six tabs, a Billing tab that ignored the placement-agent rule, a care-note button that wrote
   the unused `care_note` table and "More" links that led back to itself; it is no longer routed). On phones the top bar
-  shows the resident's name, the in-page Back link is hidden, the quick actions are one sideways-swipe row
-  (`.phone-swipe-row` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
+  shows the resident's name, the in-page Back link is hidden, the quick actions are a two-column button grid
+  (`.phone-action-grid` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
   Edit. Incidents are still reported from the care home's Incidents tab and the caregiver home screen.
 - **Phone home screen** (`MobileHome.jsx` `pickVariant`, by primary role): caregiver, placement (placement_agent,
   resident_services_coordinator), accounting (accounting_manager, office_manager), executive (app_manager,
   executive_director, it_department), administrator (home_admin, home_director, compliance_manager, unknown roles), and
   the overseer's Today. A home card links only when the person's role may open that page, and the + button lists only
-  pages they may open (no "coming soon" items); both ask `useCanOpen()` (`src/hooks/useCanOpen.js`, the router's
+  pages they may open (no "coming soon" items or placeholder cards); both ask `useCanOpen()` (`src/hooks/useCanOpen.js`, the router's
   `canAccess`). Display only.
 - **Full-height desktop pages on phones.** A page that sizes itself to the window and scrolls inside its own boxes
   (Collections: `h-[calc(100vh-4rem)]` + `overflow-auto` panes) drops that on phones (`max-md:h-auto`,
@@ -181,6 +189,9 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
   `<ResponsiveContainer mobileView desktopView>` (as `/` and `/residents` do). The help assistant has no
   floating button on phones (the top bar's Ask AI opens it full screen).
+- **Scheduling board (`schedulerV7`) on phones:** the side rail drops under the board, the controls take the full width and
+  keyboard hints are hidden (CSS block at the end of `schedulerV7.css`). The week grid still scrolls inside its own box,
+  because it is a data grid.
 - **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
   wide) and make sure no page scrolls sideways.
 

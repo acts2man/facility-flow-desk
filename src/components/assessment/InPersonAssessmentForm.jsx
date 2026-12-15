@@ -398,7 +398,26 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               <AlertTriangle className="w-3 h-3" />Under 60 — DSS-determined compatible needs required; flag for review
             </Badge>
           )}
-          <div className="flex gap-1 overflow-x-auto pb-1 phone-no-scrollbar max-md:-mx-4 max-md:px-4">
+          {/* Phones: one dropdown instead of a sideways-swiping chip row (no swiping for primary navigation). */}
+          <label className="md:hidden block">
+            <span className="sr-only">Assessment section</span>
+            <select
+              value={section}
+              onChange={(e) => setSection(Number(e.target.value))}
+              className="w-full h-11 rounded-md border border-border bg-background px-3 text-base"
+            >
+              {SECTIONS.map((s, i) => {
+                const needs = missingTabs.includes(s);
+                const done = !needs && tabComplete(i);
+                return (
+                  <option key={s} value={i}>
+                    {`${i + 1} of ${SECTIONS.length}: ${s}${done ? " \u2713" : ""}${needs ? " (missing)" : ""}`}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <div className="flex gap-1 overflow-x-auto pb-1 max-md:hidden">
             {SECTIONS.map((s, i) => {
               const needs = missingTabs.includes(s);
               const done = !needs && tabComplete(i);

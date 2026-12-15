@@ -358,7 +358,7 @@ export default function AccessReviews() {
                 className="w-full h-20 border rounded-md p-2 text-sm"
               />
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-3 gap-3 max-md:grid-cols-2">
               <div>
                 <label className="text-sm font-medium">Start Date *</label>
                 <Input
