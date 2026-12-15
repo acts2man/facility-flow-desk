@@ -107,8 +107,6 @@ import DataAudit from '@/pages/DataAudit';
 import Occupancy from '@/pages/Occupancy';
 import MobileOccupancy from '@/pages/MobileOccupancy';
 import MobileFacilityDetail from '@/pages/MobileFacilityDetail';
-import MobilePipeline from '@/pages/MobilePipeline';
-import MobileLeadDetail from '@/pages/MobileLeadDetail';
 import FacilityMatching from '@/pages/FacilityMatching';
 import BackfillPlanning from '@/pages/BackfillPlanning';
 import ResidentTransfers from '@/pages/ResidentTransfers';
@@ -381,14 +379,14 @@ export default function AuthenticatedRoutes() {
         <Route path="/my-followups" element={<MyFollowUps />} />
         <Route
           path="/pipeline"
-          element={<ResponsiveContainer mobileView={<MobilePipeline />} desktopView={<Pipeline />} />}
+          element={<Pipeline />}
         />
         <Route path="/pending-activations" element={<PendingActivations />} />
         <Route path="/intake-queue/compliance" element={<IntakeQueue track="compliance" />} />
         <Route path="/intake-queue/billing" element={<IntakeQueue track="billing" />} />
         <Route
           path="/leads/:id"
-          element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
+          element={<LeadDetail />}
         />
         <Route path="/activation/:residentId" element={<ActivationWizard />} />
         {/* /reactivate/:residentId retired — reactivation is now the

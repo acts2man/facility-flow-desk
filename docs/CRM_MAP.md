@@ -153,9 +153,15 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
 - **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
   renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
   their action buttons under the text, full width.
+- **Pipeline and lead pages are the same on every screen size.** `/pipeline` and `/leads/:id` render `Pipeline` and
+  `LeadDetail` on phones too (the old `MobilePipeline` / `MobileLeadDetail` were read-only summaries and are no longer
+  routed). So a placement agent on a phone has the stage menu, SLA chips, Work list / Focus / Board, Call / Text / Email,
+  Next best action, pre-assessment, updates and the MasterCare Long-Term card. Work list rows give the name its own line
+  on phones through `mobile.css` (the row's markup is pinned by a hash test, so do not restyle it in the JSX).
+  Checkboxes, switches and radios keep their own size (the 44px tap rule skips them).
 - **Conventions for new screens:** nothing may make `<main>` scroll sideways; header button rows use `flex-wrap`; long
   lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
-  `<ResponsiveContainer mobileView desktopView>` (as `/`, `/residents`, `/pipeline` do). The help assistant has no
+  `<ResponsiveContainer mobileView desktopView>` (as `/` and `/residents` do). The help assistant has no
   floating button on phones (the top bar's Ask AI opens it full screen).
 - **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
   wide) and make sure no page scrolls sideways.
