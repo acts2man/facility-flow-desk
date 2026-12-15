@@ -153,6 +153,12 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
 - **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
   renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
   their action buttons under the text, full width.
+- **The resident page is the same on every screen size.** `/residents/:id` renders `ResidentDetail` on phones (the old
+  `MobileResidentDetail` had six tabs, a Billing tab that ignored the placement-agent rule, a care-note button that wrote
+  the unused `care_note` table and "More" links that led back to itself; it is no longer routed). On phones the top bar
+  shows the resident's name, the in-page Back link is hidden, the quick actions are one sideways-swipe row
+  (`.phone-swipe-row` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
+  Edit. Incidents are still reported from the care home's Incidents tab and the caregiver home screen.
 - **Pipeline and lead pages are the same on every screen size.** `/pipeline` and `/leads/:id` render `Pipeline` and
   `LeadDetail` on phones too (the old `MobilePipeline` / `MobileLeadDetail` were read-only summaries and are no longer
   routed). So a placement agent on a phone has the stage menu, SLA chips, Work list / Focus / Board, Call / Text / Email,

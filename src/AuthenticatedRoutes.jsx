@@ -16,7 +16,6 @@ import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
 import OverseerPagesGate from '@/components/residents/OverseerPagesGate';
 import MobileResidents from '@/pages/MobileResidents';
-import MobileResidentDetail from '@/pages/MobileResidentDetail';
 import Assignments from '@/pages/Assignments';
 import Roster from '@/pages/Roster';
 import MyFollowUps from '@/pages/MyFollowUps';
@@ -367,7 +366,7 @@ export default function AuthenticatedRoutes() {
         />
         <Route
           path="/residents/:id"
-          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentDetail /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentDetail /></OverseerPagesGate> : <ResidentDetail />}
         />
         {/* Printable face sheet. Same single layout on mobile and desktop (it is
             a document, not a screen), and gated by the same role check as the
