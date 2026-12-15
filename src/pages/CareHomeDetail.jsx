@@ -74,7 +74,8 @@ const TABS = [
   { id: "maintenance",         label: "Maintenance" },
   { id: "appointments",        label: "Appointments" },
   // The old "Weekly Walkthrough" tab (id "walkthrough", components/carehome/WeeklyWalkthroughTab.jsx) is hidden for every role.
-  // It read the retired compliance_task table. The component file is kept (the caregiver portal still imports it).
+  // It read the retired compliance_task table; the guided visit (Walkthrough tab) replaced it. Since 2026-12-15 the
+  // caregiver portal no longer offers it either (?section=walkthrough falls back to Overview). Nothing was deleted.
   { id: "licensing",           label: "Facility Licensing" },
   { id: "training",            label: "Training" },
   { id: "meals",               label: "Meals & Diet Menus" },
@@ -489,7 +490,7 @@ export default function CareHomeDetail() {
         {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
         {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
         {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} residents={homeResidents} />}
-        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
+        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} onOpenOperationsLicensing={showLicensingChips ? openLicensing : undefined} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
