@@ -343,6 +343,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - **Guided visit steps can go back (2026-12-15).** "Previous step" on steps 2-5 returns one step on the screen only (no step
   time is saved or changed; `visit_step_mark` keeps each step's first start and first end, so tapping Next again is safe).
   A second Next tap within 1.5 seconds of a step change is ignored, so a double tap cannot skip a step.
+- **A tap outside a box never throws away typing (2026-12-15).** The walkthrough itself is not a pop-up (it saves every answer on
+  the device and to the server as it goes). Every pop-up an overseer can type into (MAR, repair close, Tasks create / edit,
+  Add Care Note, document upload) uses `BLOCK_OUTSIDE_CLOSE` + `useDiscardGuard` (`src/components/common/DiscardGuard.jsx`):
+  an outside tap or Escape does nothing, and X / Cancel asks "Discard?" once something is typed. New typing pop-ups follow it.
+- **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
+  and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).

@@ -33,6 +33,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import {
   AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
   AlertDialogDescription, AlertDialogFooter,
@@ -5634,6 +5635,17 @@ const EMPTY_TASK_FORM = {
   attachment_files: [],
 };
 
+// The typed fields of a task form. Selects (type, priority, assignee, ...) alone are not worth a "Discard?" prompt.
+const TASK_TYPED_FIELDS = ["title", "description", "acceptance_criteria", "approval_amount", "error_what_wrong", "error_what_affected"];
+function taskFormTyped(form) {
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== "");
+}
+// An edit counts as changed when any typed field differs from the saved task.
+function taskFormChanged(form, task) {
+  if (!task) return false;
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== String(task?.[k] ?? "").trim());
+}
+
 // Required for EVERY task: title, due date, acceptance criteria. The
 // acceptance-criteria gate is the whole point of the module — save is blocked
 // without it.
@@ -6296,9 +6308,15 @@ function CreateTaskDialog({
     setForm((f) => (f.facility_id ? f : { ...f, facility_id: facilityId }));
   }, [open, seedResidentId, facilityForResident]);
 
+  // A stray tap outside the box, or Escape, must not throw away what was typed. Only X or Cancel closes it, and
+  // it asks "Discard?" first when anything was typed (see DiscardGuard).
+  const guard = useDiscardGuard({ dirty: taskFormTyped(form), onDiscard: () => onOpenChange(false) });
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) guard.requestClose(); else onOpenChange(v); }}>
       <DialogContent
+        {...BLOCK_OUTSIDE_CLOSE}
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
@@ -6352,7 +6370,7 @@ function CreateTaskDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             disabled={!canSubmit}
             onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
@@ -6364,6 +6382,8 @@ function CreateTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {guard.prompt}
+    </>
   );
 }
 
@@ -6447,12 +6467,15 @@ function EditTaskDialog({
     [errorMadeByUsers, userMap, task?.error_made_by],
   );
 
+  const editGuard = useDiscardGuard({ dirty: taskFormChanged(form, task), onDiscard: () => onOpenChange(false) });
+
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) editGuard.requestClose(); else onOpenChange(v); }}>
+      <DialogContent {...BLOCK_OUTSIDE_CLOSE} className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Edit Task</DialogTitle>
         </DialogHeader>
@@ -6480,7 +6503,7 @@ function EditTaskDialog({
         </p>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button variant="outline" onClick={editGuard.requestClose} disabled={saving}>Cancel</Button>
           <Button
             disabled={!canSave}
             onClick={async () => {
@@ -6498,6 +6521,8 @@ function EditTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {editGuard.prompt}
+    </>
   );
 }
 
