@@ -471,7 +471,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
 2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them;
-   caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`.
+   caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`. The portal refuses
+   a link that was revoked, or whose caregiver / home no longer match the shift on the board ("reassigned"); it is
+   declared in `supabase/config.toml` (`verify_jwt = false`, the link token is the authentication), so a merge deploys it.
+   Board edits after a time report is filed: a staff / home change revokes unused links and raises
+   `timesheet_link_submitted_by_other` if one was used; a DATE change raises `timecard_shift_date_moved` when a filed
+   time report for that shift carries another date (warn only, nothing is moved; it closes itself when the dates agree).
+   `check_mismatched_timesheet_links` runs hourly at :32.
 3. Timecards are approved (`/timecard-approval`; a trigger requires the shift to be on the board). Pay periods are
    created weekly (`ensure_pay_periods`) and locked by `close_lapsed_pay_periods` (held open while shifts are past due).
 4. Payout preview and runs price each day with `payout_rate_at_home()` (home rate, else the staff default rate).
@@ -641,7 +647,7 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
 `fire-extinguisher-reminders-daily` 15:35,
-timesheet-link checks 15:32-15:40, `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
+timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
 `escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
 `send-timesheet-reminders-5min`, `drain-timesheet-link-dispatch` (5 min), `drain-period-recaps` (2 min),
