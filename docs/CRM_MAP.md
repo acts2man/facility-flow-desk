@@ -256,6 +256,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Cash on account = a resident's `accounting_payment` rows with `invoice_id` null, not soft-deleted, status not
+  `reversed`; `apply_held_cash_to_invoice` draws it onto new invoices oldest first. **Refund Cash on Account**
+  (TKT-01057, resident billing tab, finance seats = `has_finance_access()`): `refund_cash_on_account(...)` (dry run by
+  default) refuses more than is held, marks the refunded part `reversed` oldest first (splitting like the apply path:
+  the original row keeps its deposit link), writes one `check_register` refund (category 970, no vendor, payee in memo
+  and allocation) and a `billing_audit_log` row; links in `resident_cash_refund(_part)`. Voiding that check puts the
+  money back on account (`trg_check_register_void_cash_refund`). The billing engine is unchanged.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
@@ -323,6 +330,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
+  on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
+  `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
+  (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
+  groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
+  CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
 
 ---
 
