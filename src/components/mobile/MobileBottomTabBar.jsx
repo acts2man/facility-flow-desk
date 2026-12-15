@@ -1,7 +1,7 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   Home as HomeIcon, Users, CheckSquare, CalendarDays, Bed,
-  Bell, Kanban, MoreHorizontal, Building2, Mail, HandCoins,
+  Bell, Kanban, MoreHorizontal, Building2, Mail, HandCoins, ClipboardCheck, UserX,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccess } from "@/lib/permissions";
@@ -38,6 +38,8 @@ const OCCUPANCY = { key: "occupancy", label: "Occupancy", icon: Bed, to: "/occup
 const LEADS = { key: "leads", label: "Leads", icon: Kanban, to: "/pipeline" };
 const COLLECTIONS = { key: "collections", label: "Collections", icon: HandCoins, to: "/finance-collections" };
 const ALERTS = { key: "alerts", label: "Alerts", icon: Bell, to: "/alerts" };
+const TIMECARDS = { key: "timecards", label: "Timecards", icon: ClipboardCheck, to: "/timecard-approval" };
+const ATTENDANCE = { key: "attendance", label: "Attendance", icon: UserX, to: "/attendance-alerts" };
 
 const CAREGIVER_TABS = [
   { key: "home",      label: "Home",      icon: HomeIcon,     to: "/?section=overview" },
@@ -55,7 +57,7 @@ const EXECUTIVE_TABS = [HOME, TASKS, INBOX, RESIDENTS, DRAWER_TAB];
 
 // A slot the role cannot open is filled from here, in order, skipping any
 // tab already on the bar.
-export const FALLBACK_TABS = Object.freeze([TASKS, ALERTS, RESIDENTS, OCCUPANCY]);
+export const FALLBACK_TABS = Object.freeze([TASKS, ALERTS, RESIDENTS, OCCUPANCY, TIMECARDS, ATTENDANCE]);
 
 // Administrator Overseer (My Homes overseer portal). Every `to` must pass overseerCanOpen() (src/lib/overseerRoutes.js), the
 // same route check the router guard makes for her; src/lib/__tests__/overseerPhoneShell.dom.test.jsx fails otherwise. /tasks is

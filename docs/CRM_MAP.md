@@ -138,7 +138,8 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Occupancy,
   Tasks; resident_services_coordinator Home, Residents, Leads, Tasks; home_director, home_admin, compliance_manager and
   unknown roles Home, Residents, Tasks, Occupancy; caregiver and home_overseer have their own sets. Every set ends with
-  More. A tab the person's `canAccess` refuses is swapped for one they can open, so a tab never leads to Access Denied.
+  More. A tab the person's `canAccess` refuses is swapped for one they can open (Tasks, Alerts, Residents, Occupancy,
+  Timecards, Attendance, in that order), so a tab never leads to Access Denied.
   Tabs are navigation only; no access changes there.
 - **Top bar title** is the page's `useMobileTitle("...")`, else its menu name or a detail-page name from
   `src/lib/mobileTitles.js`. Detail pages listed there (`/residents/:id`, `/leads/:id`, `/staff/:id`, `/support/:id`, ...)
@@ -147,7 +148,11 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   bottom sheet (full width, at most 92% of the screen tall, scrolls inside, `DialogFooter` sticks to the bottom);
   `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` tab rows swipe
   sideways; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables scroll sideways inside their
-  own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free.
+  own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
+  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones.
+- **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
+  renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
+  their action buttons under the text, full width.
 - **Conventions for new screens:** nothing may make `<main>` scroll sideways; header button rows use `flex-wrap`; long
   lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
   `<ResponsiveContainer mobileView desktopView>` (as `/`, `/residents`, `/pipeline` do). The help assistant has no

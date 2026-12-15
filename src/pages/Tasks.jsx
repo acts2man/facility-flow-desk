@@ -108,6 +108,7 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import PhoneCollapse from "@/components/mobile/PhoneCollapse";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
@@ -2811,6 +2812,12 @@ export default function Tasks() {
           the operations token. Shown to whoever can fix it (platform admins)
           and whoever works the reports, so a broken route is never just an
           event row nobody reads. Same check as System Health. */}
+      {(seesRoutingWarning || seesTaskRoutingWarning) && (
+        <PhoneCollapse
+          tone={seesRoutingWarning ? "red" : "amber"}
+          summary={`Task routing needs attention (${(seesRoutingWarning ? 1 : 0) + (seesTaskRoutingWarning ? routingRowIssues.length : 0)})`}
+        >
+        <>
       {seesRoutingWarning && (
         <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
@@ -2834,6 +2841,10 @@ export default function Tasks() {
             ))}
           </div>
         </div>
+      )}
+
+        </>
+        </PhoneCollapse>
       )}
 
       {/* One switch for the whole page. Off (the default), a snoozed task is
@@ -4257,9 +4268,9 @@ function StandardQueueCard({
   const selfCloses = selfClosesOnSubmit(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4318,7 +4329,7 @@ function StandardQueueCard({
             {errorReport && <ErrorFacts task={task} />}
             <AttachmentsRow task={task} />
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0 items-end">
+          <div className="flex flex-col gap-2 flex-shrink-0 items-end max-md:w-full max-md:flex-row max-md:flex-wrap max-md:items-stretch max-md:[&>*]:flex-1">
             {!approval && !errorReport && !verification && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
@@ -4410,9 +4421,9 @@ function ReviewCard({
   const [asking, setAsking] = useState(false);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4450,7 +4461,7 @@ function ReviewCard({
               <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
             </button>
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0">
+          <div className="flex flex-col gap-2 flex-shrink-0 max-md:w-full max-md:flex-row max-md:flex-wrap max-md:[&>*]:flex-1">
             <Button size="sm" onClick={onApprove} disabled={busy} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
               <CheckCircle2 className="w-4 h-4" /> Approve
             </Button>
@@ -4893,7 +4904,7 @@ function ReassignmentPanel({
   }, [assignableUsers, userMap, task?.assigned_to]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 max-md:flex max-md:flex-col max-md:items-start max-md:gap-3 max-md:space-y-0 max-md:[&>div]:w-full">
       {request && (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm">
           <p className="font-medium text-amber-900 inline-flex items-center gap-1.5">
@@ -5190,9 +5201,9 @@ function ApprovalRequestCard({
 
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
                 {task.title}
