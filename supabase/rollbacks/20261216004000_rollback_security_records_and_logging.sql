@@ -1,4 +1,4 @@
--- Rollback for 20261215235300_security_records_and_logging.sql (NOT in supabase/migrations on purpose; run by hand
+-- Rollback for 20261216004000_security_records_and_logging.sql (NOT in supabase/migrations on purpose; run by hand
 -- only on the owner's say-so, as a new forward migration or in the SQL editor).
 --
 -- The four record tables are NOT dropped here: once anyone has logged an incident, access review, BAA or risk

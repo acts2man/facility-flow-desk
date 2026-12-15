@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
  * Record that the signed-in person opened a resident's record (one audit_log row, event_category 'access',
  * action 'record_viewed'). The database stamps who and when from the session and keeps at most one row per
  * person + resident + screen every 15 minutes (record_resident_record_view, migration
- * 20261215235300_security_records_and_logging.sql). Fire-and-forget: a logging failure never blocks the page.
+ * 20261216004000_security_records_and_logging.sql). Fire-and-forget: a logging failure never blocks the page.
  */
 export async function logResidentRecordView(residentId, surface) {
   if (!residentId) return;

@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261215235300_security_records_and_logging.sql. assemble.sh puts the migration text first;
+-- Rolled-back proof for 20261216004000_security_records_and_logging.sql. assemble.sh puts the migration text first;
 -- this block always ends in RAISE EXCEPTION, so nothing it or the migration did is kept.
 do $proof$
 declare

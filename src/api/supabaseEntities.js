@@ -308,7 +308,7 @@ const KNOWN_TABLES = new Set([
   "insurance_policy",
   "security_alert",
   // Security records behind /security-incidents, /access-reviews and /hipaa (migration
-  // 20261215235300_security_records_and_logging.sql). Row security limits all four to the security seats
+  // 20261216004000_security_records_and_logging.sql). Row security limits all four to the security seats
   // (can_read_security_logs()); there is no delete. snakeCase() yields these names.
   "security_incident",
   "access_review",

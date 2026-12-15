@@ -9,7 +9,7 @@ import { normalizeAccessReport, summarizeAccessReport, accessReportCsv } from "@
 
 const ROOT = path.resolve(__dirname, "../../..");
 const MIG = fs.readFileSync(
-  path.join(ROOT, "supabase/migrations/20261215235300_security_records_and_logging.sql"), "utf8");
+  path.join(ROOT, "supabase/migrations/20261216004000_security_records_and_logging.sql"), "utf8");
 const ENTITIES = fs.readFileSync(path.join(ROOT, "src/api/supabaseEntities.js"), "utf8");
 
 describe("incident report clock (screen)", () => {

@@ -32,7 +32,7 @@
 --   6. security_access_report(): every login with its roles, two-step status, ban and last sign-in, plus the database
 --      roles that bypass row security. Security seats only.
 --
--- Touches no billing, payroll or resident table. Rollback: supabase/rollbacks/20261215235300_rollback_security_records_and_logging.sql
+-- Touches no billing, payroll or resident table. Rollback: supabase/rollbacks/20261216004000_rollback_security_records_and_logging.sql
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 0. Who receives security alerts: the active logins that pass can_read_security_logs() today.

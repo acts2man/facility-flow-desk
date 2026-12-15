@@ -637,7 +637,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 
 ### 6.10 Security records, incident report clock and security logging
 
-Added 2026-12-15 (migration `20261215235300_security_records_and_logging.sql`, rollback in `supabase/rollbacks/`,
+Added 2026-12-15 (migration `20261216004000_security_records_and_logging.sql`, rollback in `supabase/rollbacks/`,
 rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `securityRecordsAndLogging.test.js`).
 
 - **Records.** `/security-incidents`, `/access-reviews` and `/hipaa` (BAA and risk assessment tabs) now have their
