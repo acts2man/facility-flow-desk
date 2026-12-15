@@ -9,9 +9,9 @@ const rb = read("supabase/rollbacks/20261215065200_rollback_care_home_task_photo
 
 describe("care-home-files checklist / to-do photo: the one add helper", () => {
   it("the screens write the exact path the helper accepts", () => {
-    for (const f of ["src/components/carehome/ChecklistTab.jsx", "src/components/carehome/ToDoTab.jsx"]) {
-      expect(read(f)).toContain("`care-home/${taskId}/${Date.now()}-0.${ext}`");
-    }
+    // Both tabs now share src/lib/careHomeTasks.js (photoPath) since the 2026-12-15 rewrite.
+    expect(read("src/lib/careHomeTasks.js")).toContain("`care-home/${taskId}/${now}-0.${ext}`");
+    expect(read("src/lib/careHomeTasksApi.js")).toContain("photoPath(task.id, file)");
     // lower-case folder, a uuid of either case, <number>-0.<image type>, nothing else
     expect(mig).toContain("coalesce(p_name, '') !~ '^care-home/[^/]+/[^/]+$'");
     expect(mig).toContain("split_part(p_name, '/', 1) <> 'care-home'");
@@ -21,7 +21,7 @@ describe("care-home-files checklist / to-do photo: the one add helper", () => {
     for (const ok of ["1765600000000-0.jpg", "1765600000000-0.jpeg", "1765600000000-0.png", "1765600000000-0.heic", "1765600000000-0.webp"]) expect(fileRe.test(ok)).toBe(true);
     for (const bad of ["1765600000000-0.pdf", "1765600000000.jpg", "x-0.jpg", "1765600000000-0.jpg.exe", "../1-0.jpg"]) expect(fileRe.test(bad)).toBe(false);
     // what the screens upload as: accept="image/*" and a Date.now() stamp
-    for (const f of ["src/components/carehome/ChecklistTab.jsx", "src/components/carehome/ToDoTab.jsx"]) expect(read(f)).toContain('accept="image/*"');
+    expect(read("src/components/carehome/CareHomeTaskList.jsx")).toContain('accept="image/*"');
   });
 
   it("the overseer lock is judged FIRST, before the role list; a task that does not exist is refused for everyone", () => {
