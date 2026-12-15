@@ -154,4 +154,12 @@ export const PAYOUT_METHODS = [
   { value: "check", label: "Check" },
   { value: "ach",   label: "ACH" },
   { value: "zelle", label: "Zelle" },
+  // A company credit / debit card (Square, Stripe...): only the last 4 digits are
+  // kept, no bank account, and it is not 1099-NEC (the card processor reports it).
+  { value: "card",  label: "Credit / debit card" },
 ];
+
+/** Card payouts need exactly the card's last 4 digits. */
+export function isCardLast4(value) {
+  return /^[0-9]{4}$/.test(String(value ?? "").trim());
+}
