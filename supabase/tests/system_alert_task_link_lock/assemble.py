@@ -8,7 +8,7 @@ The migration text is applied INSIDE the batch, so the proof sees what a merge w
 import os, re, sys
 d = os.path.dirname(os.path.abspath(__file__))
 rd = lambda n: open(os.path.join(d, n)).read()
-mig = rd('../../migrations/20261212192000_system_alert_task_link_lock.sql')
+mig = rd('../../migrations/20261215065100_system_alert_task_link_lock.sql')
 mig_nc = '\n'.join(l for l in mig.split('\n') if not l.lstrip().startswith('--') and l.strip())
 case = sys.argv[1]
 if case == 'full':

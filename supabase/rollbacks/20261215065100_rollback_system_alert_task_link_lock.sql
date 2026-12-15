@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/migrations/20261212192000_system_alert_task_link_lock.sql. Emergency undo; not applied.
+-- ROLLBACK for supabase/migrations/20261215065100_system_alert_task_link_lock.sql. Emergency undo; not applied.
 --
 -- This file lives in supabase/rollbacks/, NOT supabase/migrations/, on purpose (the production applier runs every pending
 -- file in supabase/migrations on merge). To use it: copy it to supabase/migrations/ under a version LATER than max(version)

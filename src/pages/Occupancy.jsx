@@ -41,6 +41,7 @@ import {
   buildBedStatusMap,
   facilityHasMatchingCard,
 } from "@/lib/vacancyTrackerFilters";
+import SignedImage from "@/components/ui/SignedImage";
 
 // Room-type pill colors, keyed by roomTypeLabel(...).tone.
 const ROOM_TYPE_TONE_CLASS = {
@@ -91,7 +92,7 @@ function ResidentAvatar({ resident, size = "lg" }) {
 
   if (imgUrl) {
     return (
-      <img
+      <SignedImage
         src={imgUrl}
         alt={`${resident.first_name} ${resident.last_name}`}
         className={`${sizeClass} rounded-full object-cover border-2 border-white/60 shadow`}

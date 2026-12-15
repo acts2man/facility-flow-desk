@@ -2,11 +2,11 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
-// Pins migration 20261212192000_system_alert_task_link_lock.sql: a signed-in login cannot link a system_alert to a task or resolve a
+// Pins migration 20261215065100_system_alert_task_link_lock.sql: a signed-in login cannot link a system_alert to a task or resolve a
 // task-linked alert that is not theirs, because resolve_alert_tasks() cancels the linked task of every resolved alert.
 const ROOT = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-const MIG_PATH = "supabase/migrations/20261212192000_system_alert_task_link_lock.sql";
+const MIG_PATH = "supabase/migrations/20261215065100_system_alert_task_link_lock.sql";
 const MIG = read(MIG_PATH);
 const SQL = MIG.replace(/--[^\n']*$/gm, ""); // code only: full-line and trailing comments (no string in this file holds "--")
 
@@ -18,9 +18,9 @@ function fnBody(name) {
 }
 
 describe("system_alert task-link lock: migration shape", () => {
-  it("is later than the ledger max read on live 2026-12-12 and has a rollback outside migrations/", () => {
-    expect(MIG_PATH.match(/(\d{14})_/)[1] > "20261212191000").toBe(true);
-    const rb = read("supabase/rollbacks/20261212192000_rollback_system_alert_task_link_lock.sql");
+  it("is later than the ledger max read on live 2026-12-15 and has a rollback outside migrations/", () => {
+    expect(MIG_PATH.match(/(\d{14})_/)[1] > "20261215064000").toBe(true);
+    const rb = read("supabase/rollbacks/20261215065100_rollback_system_alert_task_link_lock.sql");
     expect(rb).toMatch(/drop trigger if exists system_alert_task_link_guard on public\.system_alert/);
     expect(rb.indexOf("drop trigger")).toBeLessThan(rb.indexOf("drop function if exists public.system_alert_task_link_guard"));
     expect(rb.indexOf("drop function if exists public.system_alert_task_link_guard")).toBeLessThan(rb.indexOf("drop function if exists public.system_alert_may_resolve_task_alert"));
@@ -145,7 +145,7 @@ describe("system_alert task-link lock: no browser writer sends task_id", () => {
 describe("system_alert task-link lock: the proof files exist and match the migration", () => {
   it("the proof assembler applies THIS migration and the committed proof records a clean result", () => {
     const asm = read("supabase/tests/system_alert_task_link_lock/assemble.py");
-    expect(asm).toContain("20261212192000_system_alert_task_link_lock.sql");
+    expect(asm).toContain("20261215065100_system_alert_task_link_lock.sql");
     for (const f of ["00_bootstrap.sql", "00_lean.sql", "10_seats_fixtures.sql", "20_probes.sql", "90_final.sql", "95_checks.sql"]) {
       expect(fs.existsSync(path.join(ROOT, "supabase/tests/system_alert_task_link_lock", f))).toBe(true);
     }

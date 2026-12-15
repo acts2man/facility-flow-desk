@@ -27,7 +27,7 @@
 --
 -- Refusal is SQLSTATE 42501 with a plain sentence. No table, policy, grant on the table or existing function is changed.
 -- No billing, payment, payout or resident object is touched.
--- Rollback: supabase/rollbacks/20261212192000_rollback_system_alert_task_link_lock.sql
+-- Rollback: supabase/rollbacks/20261215065100_rollback_system_alert_task_link_lock.sql
 
 -- 1. the yes / no helper (reads the caller's own access only; same facts the task policies and the alert screens already use)
 create or replace function public.system_alert_may_resolve_task_alert(
@@ -100,8 +100,8 @@ create trigger system_alert_task_link_guard
   for each row execute function public.system_alert_task_link_guard();
 
 comment on function public.system_alert_task_link_guard() is
-  'BEFORE INSERT/UPDATE on system_alert. For a DIRECT signed-in statement only: task_id is server-only; on a task-linked alert the addressee is fixed and resolved_at may be set only by someone who can act on it. Pass-through for the owner, service role, pg_cron, SECURITY DEFINER and invoker-function writers. Added 20261212192000.';
+  'BEFORE INSERT/UPDATE on system_alert. For a DIRECT signed-in statement only: task_id is server-only; on a task-linked alert the addressee is fixed and resolved_at may be set only by someone who can act on it. Pass-through for the owner, service role, pg_cron, SECURITY DEFINER and invoker-function writers. Added 20261215065100.';
 comment on function public.system_alert_may_resolve_task_alert(uuid, text, text[], text) is
-  'True when the signed-in caller can see the task, the alert is addressed to them, or their PRIMARY functional role is the alert''s assigned_role / in notify_roles. Used only by system_alert_task_link_guard(). Added 20261212192000.';
+  'True when the signed-in caller can see the task, the alert is addressed to them, or their PRIMARY functional role is the alert''s assigned_role / in notify_roles. Used only by system_alert_task_link_guard(). Added 20261215065100.';
 
 notify pgrst, 'reload schema';

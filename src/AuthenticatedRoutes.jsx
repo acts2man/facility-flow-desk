@@ -156,6 +156,7 @@ import CustomReports from '@/pages/CustomReports';
 import TransfersReport from '@/pages/TransfersReport';
 import IntercompanyTransfersReport from '@/pages/IntercompanyTransfersReport';
 import CollectorPerformance from '@/pages/CollectorPerformance';
+import CollectorReport from '@/pages/CollectorReport';
 import TrelloImportParser from '@/pages/TrelloImportParser';
 import TrelloImportWizard from '@/pages/TrelloImportWizard';
 import TrelloFileMigration from '@/pages/TrelloFileMigration';
@@ -539,6 +540,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/transfers-report" element={<TransfersReport />} />
         <Route path="/intercompany-transfers-report" element={<IntercompanyTransfersReport />} />
         <Route path="/collector-performance" element={<CollectorPerformance />} />
+        <Route path="/collector-report" element={<CollectorReport />} />
         <Route path="/trello-import" element={<TrelloImportParser />} />
         <Route path="/trello-import-wizard" element={<TrelloImportWizard />} />
         <Route path="/trello-file-migration" element={<TrelloFileMigration />} />

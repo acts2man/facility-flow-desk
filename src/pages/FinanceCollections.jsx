@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -97,6 +97,7 @@ export default function FinanceCollections() {
     groupDuplicatesDropped,
     groupsError,
     markDone,
+    closeWithReason,
     markOpen,
     markDoneForCases,
     completionError,
@@ -138,7 +139,7 @@ export default function FinanceCollections() {
           title="Collections"
           description="Daily worklist for managing collection cases — log contacts, record promises to pay, and track follow-ups."
         />
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-3">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-3 flex items-center gap-3 flex-wrap">
           <TabsList>
             <TabsTrigger value="worklist">Worklist</TabsTrigger>
             <TabsTrigger value="arrangements">Arrangements</TabsTrigger>
@@ -146,6 +147,12 @@ export default function FinanceCollections() {
             <TabsTrigger value="remittance">Remittance</TabsTrigger>
             <TabsTrigger value="remittance-review">Remittance Review</TabsTrigger>
           </TabsList>
+          <Link
+            to="/collector-report"
+            className="text-sm font-medium text-primary hover:underline"
+          >
+            Collector Report (printable)
+          </Link>
         </Tabs>
       </div>
 
@@ -299,6 +306,7 @@ export default function FinanceCollections() {
             cadenceConfigured={cadenceConfigured}
             isMastercareDay={isMastercareDay}
             markDone={markDone}
+            closeWithReason={closeWithReason}
             markOpen={markOpen}
             markDoneForCases={markDoneForCases}
             completionError={completionError}

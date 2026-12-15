@@ -1,4 +1,4 @@
-system_alert task-link lock - proof result (migration 20261212192000_system_alert_task_link_lock.sql)
+system_alert task-link lock - proof result (migration 20261215065100_system_alert_task_link_lock.sql)
 Run 2026-12-12 on live (project ntkmjjfjlipdqxkykrtw) through read-only execute_sql batches that always end in RAISE EXCEPTION (SQLSTATE P0777),
 so nothing persisted. Built by assemble.py (modes: full, ov_insert, ov_update_link, ov_resolve_stranger, cg_insert, tl_update_link, allowed).
 

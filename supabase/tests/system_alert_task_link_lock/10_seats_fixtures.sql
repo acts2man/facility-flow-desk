@@ -4,8 +4,8 @@ declare v_max text; a uuid[]; vs uuid[]; n int; r record; u uuid; em text; f1 uu
 begin
   if current_user in ('authenticated', 'anon') then raise exception 'SYSTEM-ALERT PROOF STOP: the session is %, not the owner role', current_user; end if;
   select max(version) into v_max from supabase_migrations.schema_migrations;
-  perform pg_temp.say('ledger max ' || v_max || '; migration stamp 20261212192000; session user ' || current_user);
-  if v_max >= '20261212192000' then raise exception 'SYSTEM-ALERT PROOF STOP: ledger max % is not older than the migration stamp', v_max; end if;
+  perform pg_temp.say('ledger max ' || v_max || '; migration stamp 20261215065100; session user ' || current_user);
+  if v_max >= '20261215065100' then raise exception 'SYSTEM-ALERT PROOF STOP: ledger max % is not older than the migration stamp', v_max; end if;
   if to_regprocedure('public.system_alert_task_link_guard()') is not null then raise exception 'SYSTEM-ALERT PROOF STOP: the guard already exists on live'; end if;
   perform pg_temp.say('the guard does not exist on live yet (this run is the BEFORE state)');
 
