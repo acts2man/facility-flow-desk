@@ -242,6 +242,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
+   **Carry-over:** the moment either route first sets `lead.converted_resident_id`, trigger
+   `trg_lead_carry_over_on_convert` runs `lead_carry_over()` (migration `20261215181000`), which copies onto the resident:
+   one Administrative note (lead notes, working updates, pre-assessment summary and agent notes), every lead document
+   (a `resident_document` pointing at the same stored file, named "From lead: ..."), the MasterCare Long-Term Navigator
+   (a `mastercare_navigator` contact) and the pre-assessment flags / present lead conditions as health flags (missing
+   catalog flags are added; mapping in `lead_carry_over_flag_name()`). Each item is logged once in
+   `lead_carry_over_item` (RLS on, no client grant), so nothing is copied twice; it acts only when the resident's
+   `source_lead_id` is that lead (or the lead took the returning-resident route), and a failure only warns.
+   Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
@@ -493,6 +502,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
   groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
   CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
+- Resident charge vs driver pay (2026-12-15): `ride_total` (= `coalesce(override_total, calculated_total)`) is what
+  the RESIDENT is charged and drives the PNI charge (`transport_ride_pni_sync`). `driver_pay_amount` is what WE pay
+  the driver; NULL means "same as `ride_total`" (every ride before this change). Generated `payout_amount` =
+  `coalesce(driver_pay_amount, override_total, calculated_total)` is what Transportation Payouts lists, totals and pays
+  (`record_transport_payout`, `transport_payout_allocations`, the void-restore guard, `transport_payout_history`).
+  A write-in driver's ride form asks "Who drove?": outside driver (pay = ride total), our overseer / staff (typed pay,
+  e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
+  still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
+  `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
 
 ---
 

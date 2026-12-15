@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit, ridePayingLlc } from "../transportPayouts";
+import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit, ridePayingLlc, ridePayAmount } from "../transportPayouts";
 import { overrideMap, overrideExplanation, llcNamer } from "../paymentDecisions";
 
 // Same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql, so
@@ -229,7 +229,8 @@ describe("payout history migration contract (the Paid tab)", () => {
   const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
   it("exists and sorts after the transportation migrations it builds on (it need not be the repository's last migration)", () => {
     expect(file).toBeTruthy();
-    const predecessors = names.filter((f) => /_transport/.test(f) && f !== file);
+    // Only migrations stamped on or before this one's own day can be what it builds on; later transportation migrations legitimately sort after it.
+    const predecessors = names.filter((f) => /_transport/.test(f) && f !== file && f.slice(0, 8) <= file.slice(0, 8));
     expect(predecessors.length).toBeGreaterThan(0);
     for (const prev of predecessors) expect(names.indexOf(file), `${file} must sort after ${prev}`).toBeGreaterThan(names.indexOf(prev));
     expect(names.indexOf(file)).toBeGreaterThan(names.indexOf(names.find((f) => f.endsWith("_transport_payout_paying_llc_override.sql"))));
@@ -245,5 +246,13 @@ describe("payout history migration contract (the Paid tab)", () => {
     expect(sql).toMatch(/nullif\(btrim\(v\.display_name\), ''\)/);
     expect(sql).not.toMatch(/\b(insert\s+into|update\s+public\.|delete\s+from|create\s+trigger|alter\s+table|drop\s+)/i);
     expect(sql).not.toMatch(/apply_migration/);
+  });
+});
+
+describe("ridePayAmount (driver pay, not the resident charge)", () => {
+  it("uses payout_amount, falling back to ride_total", () => {
+    expect(ridePayAmount({ ride_total: 150, payout_amount: 50 })).toBe(50);
+    expect(ridePayAmount({ ride_total: 150 })).toBe(150);
+    expect(ridePayAmount({ ride_total: 150, payout_amount: 0 })).toBe(0);
   });
 });
