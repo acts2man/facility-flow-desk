@@ -7,7 +7,7 @@ import {
 import { buildNavGroups, hideNavPath } from "@/lib/navConfig";
 import {
   isWeeklyInsuranceCheckVisible, DEFAULT_VISIBLE_TO, filterWorklist, worklistCounts, worklistWeek,
-  buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_MESSAGE, RECUPERATIVE_ONLY_SOURCE,
+  buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_NOTE, RECUPERATIVE_ONLY_SOURCE,
   REQUIRED_BOXES, PCP_ANSWERS, missingBoxes, residentTabHref, RESIDENT_TABS, crmCoverageText, crmPcpText, formatDob,
   PCP_FOLLOWUP_NOT_NEEDED_STATUSES, pcpFollowupNotNeeded, pcpFollowupNotNeededText, pcpAnswerHint,
 } from "@/lib/weeklyInsuranceCheck";
@@ -76,7 +76,7 @@ describe("launch switch (app_config weekly_insurance_check_visible_to)", () => {
     expect(DEFAULT_VISIBLE_TO).toBe("troy@reputationguardians.net,ninaj1984@gmail.com");
     expect(v(null, "troy@reputationguardians.net")).toBe(true);
     expect(v(undefined, "NinaJ1984@gmail.com", "executive_director")).toBe(true);
-    expect(v(null, "sophi.3c09@gmail.com", "resident_services_coordinator")).toBe(false);
+    expect(v(null, "rsc@x.test", "resident_services_coordinator")).toBe(false);
   });
 
   it("a listed value is trimmed and case-insensitive", () => {
@@ -96,10 +96,10 @@ describe("launch switch (app_config weekly_insurance_check_visible_to)", () => {
 
 describe("worklist helpers", () => {
   const rows = [
-    { resident_id: "1", resident_name: "Ann Webb", home_name: "#20 Abounding Peace", week_status: "done", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
-    { resident_id: "2", resident_name: "Craig Devine", home_name: "#10 Golden Residence", week_status: "not_checked", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false, scope_source: RECUPERATIVE_ONLY_SOURCE },
-    { resident_id: "3", resident_name: "Robert Single", home_name: "#10 Golden Residence", week_status: "unable_to_verify", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
-    { resident_id: "4", resident_name: "Mark Feister", home_name: "#27 Legacy", week_status: "reopened", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "1", resident_name: "Frankie Kestrel", home_name: "#20 Abounding Peace", week_status: "done", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "2", resident_name: "Parker Fairholt", home_name: "#10 Golden Residence", week_status: "not_checked", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false, scope_source: RECUPERATIVE_ONLY_SOURCE },
+    { resident_id: "3", resident_name: "Ellis Dunmore", home_name: "#10 Golden Residence", week_status: "unable_to_verify", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
+    { resident_id: "4", resident_name: "Wren Elmsworth", home_name: "#27 Legacy", week_status: "reopened", week_start: "2026-10-19", due_date: "2026-10-23", is_overdue: false },
   ];
 
   it("counts", () => {
@@ -173,10 +173,13 @@ describe("Save button rules", () => {
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: false, note: "portal down" })).toMatch(/screenshot/i);
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: true, note: "portal down" })).toBeNull();
   });
-  it("Lapsed never saves from this page", () => {
-    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, note: "x" })).toBe("lapsed");
-    expect(LAPSED_MESSAGE).toMatch(/Insurance tab/);
-    expect(LAPSED_MESSAGE).toMatch(/Mark Coverage Lapsed/);
+  it("Lapsed needs a screenshot and a lapse start date", () => {
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: false, lapseStartDate: "2026-12-01" })).toMatch(/screenshot/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "" })).toMatch(/date/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "12/01/2026" })).toMatch(/date/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "2026-12-01" })).toBeNull();
+    expect(LAPSED_NOTE).toMatch(/does not pause billing/);
+    expect(LAPSED_NOTE).toMatch(/Mark Coverage Lapsed/);
   });
   it("there is no member ID box", () => {
     expect(REQUIRED_BOXES.map((b) => b.key).join(" ")).not.toMatch(/member/i);
@@ -332,9 +335,9 @@ describe("guard rails in the source", () => {
   const row = read("src/components/insurancecheck/CheckRow.jsx");
   const api = read("src/lib/weeklyInsuranceCheckApi.js");
 
-  it("Lapsed never opens the lapse dialog or writes a lapse from this page", () => {
+  it("Lapsed never opens the lapse dialog and never touches billing from this page", () => {
     for (const src of [page, row, api]) {
-      expect(src).not.toMatch(/CoverageLapseDialog|CoverageLapseEvent|coverage_lapse_event|billing_profile/);
+      expect(src).not.toMatch(/CoverageLapseDialog|BillingProfile|billing_profile/);
     }
   });
 

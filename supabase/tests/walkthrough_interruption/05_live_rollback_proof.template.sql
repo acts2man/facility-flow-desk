@@ -166,7 +166,7 @@ begin
   perform pg_temp.money_snap('before');
 
   -- cast, from data (the test login by e-mail; nobody else's name is printed)
-  select id into me from public.user_profile where lower(email) = 'acts238tn@aol.com';
+  select id into me from public.user_profile where id = '9951dc70-566d-4dca-af54-24f110540de3';
   select f.id into fac5 from public.facility f where f.home_number = '5' limit 1;
   select up.id into me2 from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
     where public.normalize_role(fa.assigned_role) = 'home_overseer' and up.id <> me and coalesce(up.is_active, false) order by lower(up.email) limit 1;
@@ -176,7 +176,7 @@ begin
   perform pg_temp.rec('B0', 'cast found: the test login, home 5, another overseer, a plain login, Nina',
     num_nonnulls(me, fac5, me2, plain1) = 4 and exists (select 1 from public.user_profile where id = nina), 'me=' || left(coalesce(me::text, '-'), 8) || ' fac5=' || left(coalesce(fac5::text, '-'), 8) || ' me2=' || left(coalesce(me2::text, '-'), 8) || ' plain=' || left(coalesce(plain1::text, '-'), 8), 'INFO');
   perform pg_temp.rec('B1', 'the test login holds exactly one home (so the allowed time is 360 min + 5 grace = 365)',
-    (select count(*) from public.user_facility_access where lower(user_email) = 'acts238tn@aol.com') = 1 and exists (select 1 from public.user_facility_access where lower(user_email) = 'acts238tn@aol.com' and facility_id = fac5), null);
+    (select count(*) from public.user_facility_access where lower(user_email) = (select lower(email) from public.user_profile where id = '9951dc70-566d-4dca-af54-24f110540de3')) = 1 and exists (select 1 from public.user_facility_access where lower(user_email) = (select lower(email) from public.user_profile where id = '9951dc70-566d-4dca-af54-24f110540de3') and facility_id = fac5), null);
 
   ---------------------------------------------------------------------------------------------------------------------------------
   -- C. apply this PR's migration, twice (#1422 is already deployed, A1)
@@ -352,7 +352,7 @@ begin
   perform pg_temp.rec('G8', 'alerts are not promotable, keyed walkthrough_stop_<interruption>_<user>, open, carry no task id',
     (select coalesce(bool_and(not promotable and context_key = 'walkthrough_stop_' || ic || '_' || assigned_to_user_id and resolved_at is null and task_id is null), true) from public.system_alert where alert_type = 'walkthrough_stopped' and source_entity_id = ic::text), null);
   perform pg_temp.rec('G9', 'NO reason text, no reason code and no person''s e-mail in any column of any stop alert (system_alert is readable by every signed-in login)',
-    not exists (select 1 from public.system_alert a where a.alert_type = 'walkthrough_stopped' and (row_to_json(a)::text ilike '%Director sent me%' or row_to_json(a)::text ilike '%urgent%' or row_to_json(a)::text ilike '%resident_emergency_awol%' or row_to_json(a)::text ilike '%acts238tn%')), null);
+    not exists (select 1 from public.system_alert a where a.alert_type = 'walkthrough_stopped' and (row_to_json(a)::text ilike '%Director sent me%' or row_to_json(a)::text ilike '%urgent%' or row_to_json(a)::text ilike '%resident_emergency_awol%' or row_to_json(a)::text ilike '%' || (select split_part(email, '@', 1) from public.user_profile where id = '9951dc70-566d-4dca-af54-24f110540de3') || '%')), null);
   select count(*) into n from public.task; select count(*) into n2 from public.system_alert;
   r2 := pg_temp.qry(me, format('select public.visit_interrupt(%L, ''stop'', ''resident_emergency_awol'', %L, null, %L)::text', w3, reason_ok, 'no photo available'));
   perform pg_temp.rec('G10', 'a replay of the stop writes nothing: same task id, no new task or alert, one interruption', pg_temp.jv(r2, 'replayed') = 'true' and pg_temp.jv(r2, 'makeup_task_id') = tk::text

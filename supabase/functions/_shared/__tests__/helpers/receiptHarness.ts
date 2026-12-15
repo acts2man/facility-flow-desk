@@ -117,7 +117,7 @@ export function fixtureRows(): Record<string, any[]> {
     ],
     facility: [{ id: "fac-1", name: "#05 Oak House", address: "1 Oak St, Sacramento CA", facility_type: "rcfe" }],
     resident: [
-      { id: "res-1", first_name: "Ann", last_name: "Webb" },
+      { id: "res-1", first_name: "Avery", last_name: "Testwood" },
       { id: "res-2", first_name: "Bo", last_name: "Lee" },
     ],
     payer_alias: [{ id: "pa-1", alias: "Kaiser", canonical: "kaiser" }],

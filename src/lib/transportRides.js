@@ -63,6 +63,26 @@ export function overtimeSummary(driver) {
   return `Includes up to ${hrs} hours; $${rate} per started half hour after that.`;
 }
 
+// "Who drove?" for a written-in driver. The resident is charged the ride total
+// in every case; what differs is what WE pay the driver (driver_pay_amount).
+export const DRIVER_PAY_OUTSIDE = "outside";   // outside company/driver: we pay their rate (driver pay = NULL = the ride total)
+export const DRIVER_PAY_OVERSEER = "overseer"; // our overseer/staff: we pay a typed amount
+export const DRIVER_PAY_INHOUSE = "inhouse";   // family / in-house, no extra pay: driver pay 0
+
+/** Driver pay to store: null = same as the ride total; a number (0 = no pay) otherwise. */
+export function driverPayAmountFor(form, driver) {
+  if (!driver?.is_write_in) return null;
+  if (form.driver_pay_mode === DRIVER_PAY_INHOUSE) return 0;
+  if (form.driver_pay_mode === DRIVER_PAY_OVERSEER) return money(form.driver_pay_amount);
+  return null;
+}
+
+/** Form mode for a saved ride. */
+export function driverPayModeFromRecord(ride) {
+  if (ride?.driver_pay_amount == null) return DRIVER_PAY_OUTSIDE;
+  return Number(ride.driver_pay_amount) === 0 ? DRIVER_PAY_INHOUSE : DRIVER_PAY_OVERSEER;
+}
+
 /** Whether this form state is a ride with one of our drivers. */
 export function usesDriver(form) {
   return transportType(form) === TRANSPORT_TYPE_PRIVATE;
@@ -86,6 +106,10 @@ export function rideFormError(form, driver) {
   if (driver.is_write_in) {
     if (blank(form.driver_other_name)) return "Write in the driver's name.";
     if (blank(form.driver_other_rate) || !(Number(form.driver_other_rate) >= 0)) return "Enter the amount agreed with the driver.";
+  }
+  if (driver.is_write_in && form.driver_pay_mode === DRIVER_PAY_OVERSEER
+      && (blank(form.driver_pay_amount) || !(Number(form.driver_pay_amount) >= 0))) {
+    return "Enter what we pay this person for the ride.";
   }
   if (!blank(form.total_hours) && !(Number(form.total_hours) >= 0)) return "Total hours must be 0 or more.";
   if (form.extra_mileage && (blank(form.extra_mileage_amount) || !(Number(form.extra_mileage_amount) >= 0))) {
@@ -124,7 +148,7 @@ export function buildRidePayload(form, driver, editing = null) {
     Object.assign(payload, {
       driver_id: null, driver_other_name: null, driver_other_rate: null,
       extra_mileage: false, extra_mileage_amount: null, total_hours: null,
-      wheelchair: false, override_total: null,
+      wheelchair: false, override_total: null, driver_pay_amount: null,
     });
   } else {
     Object.assign(payload, {
@@ -136,7 +160,14 @@ export function buildRidePayload(form, driver, editing = null) {
       total_hours: blank(form.total_hours) ? null : Number(form.total_hours),
       wheelchair: driver?.wheelchair_addon != null ? !!form.wheelchair : false,
       override_total: form.override_on ? money(form.override_total) : null,
+      driver_pay_amount: driverPayAmountFor(form, driver),
     });
+  }
+
+  // Send driver_pay_amount only when it says something (a set pay, or clearing one
+  // that was set), so an ordinary ride save never depends on the column existing.
+  if (payload.driver_pay_amount == null && editing?.driver_pay_amount == null) {
+    delete payload.driver_pay_amount;
   }
 
   const dateChanged = editing && form.appointment_date !== editing.appointment_date;
@@ -159,6 +190,8 @@ export function rideFormFromRecord(ride) {
     wheelchair: !!ride?.wheelchair,
     override_on: ride?.override_total != null,
     override_total: ride?.override_total ?? "",
+    driver_pay_mode: driverPayModeFromRecord(ride),
+    driver_pay_amount: ride?.driver_pay_amount != null && Number(ride.driver_pay_amount) > 0 ? ride.driver_pay_amount : "",
     destination_address: ride?.destination_address || "",
     destination_phone: ride?.destination_phone || "",
   };
@@ -177,6 +210,8 @@ export const EMPTY_RIDE_FORM = {
   wheelchair: false,
   override_on: false,
   override_total: "",
+  driver_pay_mode: DRIVER_PAY_OUTSIDE,
+  driver_pay_amount: "",
   destination_address: "",
   destination_phone: "",
 };
@@ -226,6 +261,13 @@ export const PAYERS = [
   { value: "llc",         label: "LLC",         needsDriver: true },
   { value: "resident_rp", label: "Resident/RP", needsDriver: false },
   { value: "motivecare",  label: "MotiveCare",  needsDriver: false },
+  // TKT-01086: the resident has no PNI account and staff drove them, so the
+  // home absorbs the cost and wants it back later (e.g. from the MasterCare
+  // wrap). No driver payout, no PNI charge (transport_ride_pni_sync only acts
+  // on resident_rp + backbill); the amount is covered_charge, kept apart from
+  // ride_total, and stays "to recover" until covered_recovered_on is set.
+  { value: "home_covered", label: "Home covers (no PNI)", needsDriver: false,
+    hint: "Staff drove them and the home pays for now. Enter the charge; it stays on the to-recover total until marked recovered." },
 ];
 export const RESIDENT_PAY_METHODS = [
   { value: "backbill", label: "Backbill this resident", needsDriver: true,
@@ -236,8 +278,15 @@ export const RESIDENT_PAY_METHODS = [
 const PAYER_LABEL = Object.fromEntries(PAYERS.map(p => [p.value, p.label]));
 
 /** Why the payer choice can't be saved yet, or null. Mirrors the DB CHECKs. */
-export function payerChoiceError({ payer, method, hasDriver }) {
+export function payerChoiceError({ payer, method, hasDriver, coveredCharge }) {
   if (!payer) return "Choose who is paying.";
+  if (payer === "home_covered") {
+    const n = Number(coveredCharge);
+    if (coveredCharge === "" || coveredCharge == null || !Number.isFinite(n) || n <= 0) {
+      return "Enter the charge the home is covering (more than $0).";
+    }
+    return null;
+  }
   if (payer === "resident_rp" && !method) return "Choose backbill or pays the company directly.";
   if (!hasDriver && (payer === "llc" || (payer === "resident_rp" && method === "backbill"))) {
     return "Choose a driver on the ride first — the LLC can only pay one of our drivers.";
@@ -255,4 +304,22 @@ export function payerLabel(ride) {
 /** Rides still waiting for a payer (drives the tab warning). Cancelled rides don't count. */
 export function ridesNeedingPayer(rides = []) {
   return rides.filter(r => r?.payout_status === "payer_not_set");
+}
+
+// ── Home-covered rides (TKT-01086) ──────────────────────────────────────────
+
+/** True for a ride the home is covering for a resident with no PNI account. */
+export function isHomeCovered(ride) {
+  return ride?.who_pays === "home_covered";
+}
+
+/** Home-covered rides not yet recovered. Cancelled rides don't count. */
+export function ridesToRecover(rides = []) {
+  return rides.filter(r => isHomeCovered(r) && !r.covered_recovered_on && r.status !== "cancelled");
+}
+
+/** Sum still to recover, rounded to cents. */
+export function amountToRecover(rides = []) {
+  const cents = ridesToRecover(rides).reduce((t, r) => t + Math.round(Number(r.covered_charge || 0) * 100), 0);
+  return cents / 100;
 }

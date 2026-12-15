@@ -6,10 +6,10 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewAdminCertificates } from "@/lib/permissions";
 import { useAdminCertData } from "@/hooks/useAdminCertData";
 import UpcomingSessionsStrip from "@/components/admincerts/UpcomingSessionsStrip";
-import PeopleTab from "@/components/admincerts/PeopleTab";
+import PeopleTab, { usePeopleControls } from "@/components/admincerts/PeopleTab";
 import PersonDetail from "@/components/admincerts/PersonDetail";
 import PersonDialog from "@/components/admincerts/PersonDialog";
-import SessionsTable from "@/components/admincerts/SessionsTable";
+import SessionsTable, { useSessionControls } from "@/components/admincerts/SessionsTable";
 import SopTab from "@/components/admincerts/SopTab";
 import SettingsTab from "@/components/admincerts/SettingsTab";
 
@@ -24,6 +24,10 @@ export default function AdministratorCertificates() {
   const data = useAdminCertData(allowed);
   const [params, setParams] = useSearchParams();
   const [addOpen, setAddOpen] = useState(false);
+  // The open tab and each list's sort / filters live here, so they are still set after opening a person and coming back.
+  const [tab, setTab] = useState("people");
+  const peopleControls = usePeopleControls();
+  const sessionControls = useSessionControls();
   const personId = params.get("person");
 
   const personById = useMemo(() => new Map(data.persons.map((p) => [p.id, p])), [data.persons]);
@@ -51,15 +55,15 @@ export default function AdministratorCertificates() {
       ) : (
         <>
           {personId && <p className="text-sm text-muted-foreground mb-3">That person is not in the list. <button className="underline" onClick={closePerson}>Back to all people</button></p>}
-          <Tabs defaultValue="people">
+          <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
               <TabsTrigger value="people">People</TabsTrigger>
               <TabsTrigger value="sessions">Sessions</TabsTrigger>
               <TabsTrigger value="sop">SOP</TabsTrigger>
               <TabsTrigger value="settings">Settings</TabsTrigger>
             </TabsList>
-            <TabsContent value="people"><PeopleTab data={data} onOpenPerson={openPerson} onAddPerson={() => setAddOpen(true)} /></TabsContent>
-            <TabsContent value="sessions"><SessionsTable rows={data.sessions} certificateOptions={certOptions} labelFor={personForSession} /></TabsContent>
+            <TabsContent value="people"><PeopleTab data={data} onOpenPerson={openPerson} onAddPerson={() => setAddOpen(true)} controls={peopleControls} /></TabsContent>
+            <TabsContent value="sessions"><SessionsTable rows={data.sessions} certificateOptions={certOptions} labelFor={personForSession} sortable controls={sessionControls} /></TabsContent>
             <TabsContent value="sop"><SopTab /></TabsContent>
             <TabsContent value="settings"><SettingsTab settings={data.settings} /></TabsContent>
           </Tabs>

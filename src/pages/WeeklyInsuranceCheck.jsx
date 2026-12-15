@@ -13,7 +13,7 @@ import {
   STATUS_FILTERS, worklistCounts, filterWorklist, worklistWeek, explainCheckError,
 } from "@/lib/weeklyInsuranceCheck";
 import {
-  fetchWorklist, fetchWeekChecks, fetchUserNames, fetchIsSpotChecker,
+  fetchWorklist, fetchWeekChecks, fetchUserNames, fetchIsSpotChecker, fetchLapseDates,
 } from "@/lib/weeklyInsuranceCheckApi";
 
 // ── Weekly Anthem Insurance Check (/weekly-insurance-check) ──────────────────
@@ -31,9 +31,10 @@ import {
 // database (see 20261023160843_weekly_insurance_check_checklist_pcp.sql). Open
 // PCP follow-ups are listed above the worklist (PcpFollowupsPanel).
 //
-// "Lapsed" is not recorded here yet: the existing lapse dialog pauses billing
-// immediately, which is not the 30-day rule, so the row only points staff to
-// the resident's Insurance tab (LAPSED_MESSAGE).
+// "Lapsed" saves the lapse start date: it reuses the resident's open
+// coverage_lapse_event or creates one (paused_billing false), then records the
+// check linked to it. No billing profile is touched; pausing billing stays on
+// the Insurance tab's Mark Coverage Lapsed dialog (LAPSED_NOTE).
 //
 // ACCESS: Layout refuses roles outside canRecordWeeklyInsuranceCheck. During
 // launch the page is also hidden behind app_config
@@ -74,6 +75,13 @@ export default function WeeklyInsuranceCheck() {
     queryKey: ["weekly-insurance-names", checks.map((c) => c.checked_by).sort().join(",")],
     queryFn: () => fetchUserNames(checks.map((c) => c.checked_by)),
     enabled: visible && checks.length > 0,
+  });
+
+  const lapseIds = checks.map((c) => c.lapse_event_id).filter(Boolean).sort();
+  const lapseDatesQuery = useQuery({
+    queryKey: ["weekly-insurance-lapse-dates", lapseIds.join(",")],
+    queryFn: () => fetchLapseDates(lapseIds),
+    enabled: visible && lapseIds.length > 0,
   });
 
   const spotCheckerQuery = useQuery({
@@ -170,6 +178,7 @@ export default function WeeklyInsuranceCheck() {
             row={row}
             check={checkFor(row)}
             names={namesQuery.data}
+            lapseDates={lapseDatesQuery.data}
             onSaved={refresh}
           />
         ))}

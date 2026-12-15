@@ -80,6 +80,11 @@ vi.mock("@/lib/adminCertificatesData", () => {
     savePacketItems: async (id, changes) => { call("savePacketItems", id, changes); return []; },
     addUpdate: async (id, note) => { call("addUpdate", id, note); return {}; },
     saveSettings: async (f) => { call("saveSettings", f); return {}; },
+    // Certificate files (their own screen tests are in adminCertFiles.dom.test.jsx); here they only need to exist.
+    listCertificateFiles: async (id) => { call("listCertificateFiles", id); return structuredClone((db.data.files || []).filter((f) => f.certificate_id === id)); },
+    uploadCertificateObject: async (id, file) => { call("uploadCertificateObject", id, file?.name); return {}; },
+    recordCertificateFile: async (p) => { call("recordCertificateFile", p); return {}; },
+    openCertificateFile: async (row) => { call("openCertificateFile", row?.id); },
   };
 });
 
@@ -256,6 +261,25 @@ describe("a person's detail", () => {
     expect(memo.textContent).toContain("FIX-1001 / DOB 02/03/1970");
     await press(memo.querySelector("button"));
     expect(writeText).toHaveBeenCalledWith("FIX-1001 / DOB 02/03/1970");
+  });
+
+  it("each certificate card carries the certificate file section, and the edit form has no file link box", async () => {
+    db.data.files = [{ id: "file-1", certificate_id: "c-alpha", storage_path: "c-alpha/1765000000000-fixture.pdf", file_name: "fixture.pdf", mime_type: "application/pdf", size_bytes: 1000, uploaded_by: "author-1", uploaded_at: iso(NOW - DAY), is_current: true, replaced_at: null }];
+    await mount(<AdministratorCertificates />);
+    await open();
+    const card = document.querySelector('[data-testid="certificate-card"]');
+    const files = card.querySelector('[data-testid="certificate-files"]');
+    expect(files.textContent).toContain("fixture.pdf");
+    expect(calls("listCertificateFiles")[0]).toEqual(["listCertificateFiles", "c-alpha"]);
+    await press([...files.querySelectorAll("button")].find((b) => b.textContent.trim() === "View certificate"));
+    expect(calls("openCertificateFile")).toEqual([["openCertificateFile", "file-1"]]);
+    await press([...card.querySelectorAll("button")].find((b) => b.textContent.trim() === "Edit"));
+    expect(text()).toContain("Edit certificate");
+    expect(text()).not.toContain("Certificate file link");
+    await press([...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Save"));
+    const saved = calls("updateCertificate")[0];
+    expect(saved[1]).toBe("c-alpha");
+    expect(saved[2]).not.toHaveProperty("certificate_file_url");
   });
 
   it("says what is missing instead of building a memo from nothing", async () => {

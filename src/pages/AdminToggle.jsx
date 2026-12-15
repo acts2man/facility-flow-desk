@@ -75,8 +75,8 @@ export default function AdminToggle() {
         <CardContent>
           <div className="space-y-3">
             {users.map(user => (
-              <div key={user.id} className="flex items-center justify-between border rounded-lg p-4">
-                <div>
+              <div key={user.id} className="flex items-center justify-between border rounded-lg p-4 max-md:flex-col max-md:items-stretch max-md:gap-3">
+                <div className="min-w-0 break-words">
                   <p className="font-medium text-foreground">{user.full_name}</p>
                   <p className="text-sm text-muted-foreground">{user.email}</p>
                 </div>

@@ -136,8 +136,12 @@ export function buildEmailPlan(args: {
   lastName: unknown;
   senderName: string;
   note: string;
+  /** "wrap" builds the Wrap packet subject; anything else is the referral (unchanged). */
+  packet?: "referral" | "wrap";
 }): EmailPlan {
-  const subject = referralSubject(args.firstName, args.lastName);
+  const subject = args.packet === "wrap"
+    ? `MC WRAP PACKET - ${cleanName(`${cleanName(args.firstName)} ${cleanName(args.lastName)}`).toUpperCase() || "UNKNOWN"}`
+    : referralSubject(args.firstName, args.lastName);
   const body = referralBody({ senderName: args.senderName, note: args.note });
   if (!args.testMode) {
     return {
@@ -209,11 +213,13 @@ export async function sendIdempotencyKey(args: {
   testMode: boolean;
   to: string[];
   cc: string[];
+  /** "wrap" gives the Wrap packet its own keys; omitted or "referral" keeps the referral's keys exactly as before. */
+  packet?: "referral" | "wrap";
 }): Promise<string> {
   const addrs = (list: string[]) => [...list].map((a) => String(a).trim().toLowerCase()).sort();
   // JSON, not a delimiter join: a field can never run into its neighbour, whatever characters it holds.
   const material = JSON.stringify([
-    "mc-referral", args.leadId.toLowerCase(), [...args.documentIds].map((d) => d.toLowerCase()).sort(),
+    args.packet === "wrap" ? "mc-wrap" : "mc-referral", args.leadId.toLowerCase(), [...args.documentIds].map((d) => d.toLowerCase()).sort(),
     args.sendGroup.toLowerCase(), args.partNo, args.testMode === true, addrs(args.to), addrs(args.cc),
   ]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));

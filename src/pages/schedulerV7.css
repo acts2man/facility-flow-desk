@@ -362,3 +362,16 @@
 .ssc-sched-v7 .editscope button.on{background:linear-gradient(140deg,var(--teal),var(--teal-2));color:var(--teal-ink);border-color:transparent}
 .ssc-sched-v7 .sug.freetext{border:1px dashed var(--line);border-radius:11px}
 .ssc-sched-v7 .sug.freetext .why{color:var(--gold)}
+/* Phones (<768px): the view switch fills the row, keyboard hints are hidden (no keyboard),
+   and the search box takes a full line. Desktop is unchanged. */
+@media(max-width:767px){
+.ssc-sched-v7 .controls{width:100%;align-items:stretch}
+.ssc-sched-v7 .controls-top{justify-content:space-between;flex-wrap:nowrap}
+.ssc-sched-v7 .seg{flex:1}
+.ssc-sched-v7 .seg button{flex:1;padding:8px 6px}
+.ssc-sched-v7 .payperiod{white-space:normal}
+.ssc-sched-v7 .eyebrow::after{display:none}
+.ssc-sched-v7 .search{flex-basis:100%}
+.ssc-sched-v7 .search kbd,.ssc-sched-v7 .foot .keys{display:none}
+.ssc-sched-v7 .llcsel{flex:1}
+}

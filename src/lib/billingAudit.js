@@ -65,7 +65,7 @@ export async function resolveCurrentActor(client = base44) {
  *   4. user.name  ← last resort; often email-derived
  *   5. "Unknown User (<first-8-chars-of-id>)" + console.warn
  *
- * NEVER falls back to email (Patricia Greene incident invariant).
+ * NEVER falls back to email (P.G. incident invariant).
  *
  * When the resolution falls through to step 5, a console.warn fires so the
  * underlying data-hygiene issue (User row missing name fields) surfaces.
@@ -309,7 +309,7 @@ export function formatChangeValue(value) {
  * `lookups` shape:
  *   {
  *     billingProfileById: { [id]: "Private Pay (Resident's Portion)" },
- *     residentById:       { [id]: "Ann Webb" },
+ *     residentById:       { [id]: "A.W." },
  *     payerAliasById:     { [id]: "Kaiser" },
  *     invoiceById:        { [id]: "LLC0001-INV-2026-0006" },
  *     facilityById:       { [id]: "Sacramento Senior Care #23" },

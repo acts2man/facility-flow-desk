@@ -72,7 +72,7 @@ function StatCard({ label, value, color = "text-foreground" }) {
 }
 
 // ─── Vacancy Card (drop target) ───────────────────────────────────────────────
-function VacancyCard({ vacancy, facilityMap, roomMap, bedMap, assignedPotential, onUnlink, onDrop }) {
+function VacancyCard({ vacancy, facilityMap, roomMap, bedMap, assignedPotential, onUnlink, onDrop, candidates = [] }) {
   const [dragOver, setDragOver] = useState(false);
   const facility = facilityMap[vacancy.llc_id] || {};
   const room     = roomMap[vacancy.assigned_room_id] || {};
@@ -158,8 +158,30 @@ function VacancyCard({ vacancy, facilityMap, roomMap, bedMap, assignedPotential,
         ) : (
           <div className="rounded-md border border-dashed border-border px-3 py-2 flex items-center gap-2 text-xs text-muted-foreground">
             <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
-            {dragOver ? "Drop to assign backfill" : "No backfill assigned — drop a candidate here"}
+            {dragOver ? "Drop to assign backfill" : (
+              <>
+                <span className="max-md:hidden">No backfill assigned — drop a candidate here</span>
+                <span className="md:hidden">No backfill assigned yet</span>
+              </>
+            )}
           </div>
+        )}
+        {/* Phones cannot drag: pick a candidate instead. Opens the same confirm step as a drop. */}
+        {!isLinked && (
+          <label className="md:hidden block">
+            <span className="sr-only">Assign a backfill candidate</span>
+            <select
+              value=""
+              onChange={e => { if (e.target.value) onDrop(vacancy, e.target.value); }}
+              disabled={candidates.length === 0}
+              className="w-full h-11 rounded-md border border-border bg-background px-3 text-base disabled:opacity-60"
+            >
+              <option value="">{candidates.length === 0 ? "No candidates to assign" : "Assign a candidate…"}</option>
+              {candidates.map(p => (
+                <option key={p.id} value={p.id}>{`${p.first_name || ""} ${p.last_name || ""}`.trim() || "Unnamed"}</option>
+              ))}
+            </select>
+          </label>
         )}
       </div>
     </div>
@@ -358,6 +380,12 @@ export default function BackfillPlanning() {
     return nameMatch && facilityMatch;
   }), [potentials, q, facilityFilter]);
 
+  // Same candidates a desktop user could drag: shown in the pool and not already linked.
+  const assignableCandidates = useMemo(
+    () => filteredPotentials.filter(p => !p.linked_vacancy_resident_id),
+    [filteredPotentials]
+  );
+
   // Link mutation
   const linkMutation = useMutation({
     mutationFn: async ({ vacancy, potential, user }) => {
@@ -486,6 +514,7 @@ export default function BackfillPlanning() {
                   assignedPotential={vacancy.backfill_potential_resident_id ? potentialMap[vacancy.backfill_potential_resident_id] : null}
                   onUnlink={(v, p) => unlinkMutation.mutate({ vacancy: v, potential: p })}
                   onDrop={handleDrop}
+                  candidates={assignableCandidates}
                 />
               ))}
             </div>
@@ -497,7 +526,7 @@ export default function BackfillPlanning() {
           <div className="flex items-center gap-2 mb-3">
             <h2 className="text-sm font-semibold text-foreground">Candidate Pool</h2>
             <span className="text-xs text-muted-foreground">({filteredPotentials.length})</span>
-            <span className="text-xs text-muted-foreground/60 ml-auto italic">Drag to assign →</span>
+            <span className="text-xs text-muted-foreground/60 ml-auto italic max-md:hidden">Drag to assign →</span>
           </div>
           {filteredPotentials.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border p-8 text-center">
