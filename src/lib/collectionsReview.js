@@ -549,3 +549,65 @@ export function collectionsReviewCsvRows(model, names, otherPayerName = () => ""
   }
   return rows;
 }
+
+/**
+ * One card per resident: the accounts of one section (one row per payer) gathered
+ * under their resident, in the order the section already sorts them (oldest due
+ * first), so the resident with the oldest past-due payer comes first.
+ */
+export function groupAccountsByResident(accounts = []) {
+  const byResident = new Map();
+  for (const acc of accounts) {
+    const key = acc.resident_id || `none:${acc.key}`;
+    if (!byResident.has(key)) {
+      byResident.set(key, { key, resident_id: acc.resident_id || null, accounts: [], total: 0, oldestDue: null, notWorked: 0 });
+    }
+    const r = byResident.get(key);
+    r.accounts.push(acc);
+    r.total += Number(acc.total) || 0;
+    if (acc.oldestDue && (!r.oldestDue || acc.oldestDue < r.oldestDue)) r.oldestDue = acc.oldestDue;
+    if (acc.noEffort) r.notWorked += 1;
+  }
+  return [...byResident.values()];
+}
+
+/**
+ * The plain status of ONE payer's past-due balance:
+ *   not_worked - due for contact and no attempt logged (red)
+ *   waiting    - inside the payer's contact window, first contact due on a date (grey)
+ *   worked     - at least one attempt logged (green), with the last one's date
+ */
+export function payerWorkStatus(acc, fmt = (d) => d) {
+  if (acc?.noEffort) return { kind: "not_worked", label: "Not worked - no attempt logged" };
+  if (acc?.firstContactDue) return { kind: "waiting", label: `Not due for contact yet - first contact ${fmt(acc.firstContactDue)}` };
+  if (acc?.lastEffortDate) {
+    const n = acc.lastEffortDaysAgo;
+    return { kind: "worked", label: `Worked - last attempt ${fmt(acc.lastEffortDate)} (${n} day${n === 1 ? "" : "s"} ago)` };
+  }
+  return { kind: "worked", label: "Worked" };
+}
+
+/**
+ * The resident's OTHER payers with an open balance that are not rows on this card:
+ * not yet due (for example Kaiser billed this month while the resident's portion
+ * is late), or past due in another section (MasterCare). `pastDue` says how much
+ * of it is past due, so a card names every payer the resident owes on.
+ */
+export function otherOpenPayers(residentId, invoices = [], excludePayerIds = [], today) {
+  if (!residentId) return [];
+  const skip = new Set(excludePayerIds);
+  const out = new Map();
+  for (const inv of invoices) {
+    if (inv.resident_id !== residentId || skip.has(inv.payer_alias_id)) continue;
+    if (inv.is_soft_deleted || EXCLUDED_STATUSES.has(inv.status) || inv.invoice_type === "credit_memo") continue;
+    if (!(Number(inv.balance) > 0)) continue;
+    const id = inv.payer_alias_id || "none";
+    const row = out.get(id) || { payer_alias_id: inv.payer_alias_id || null, balance: 0, pastDue: 0, nextDue: null };
+    row.balance += Number(inv.balance) || 0;
+    if (isReviewPastDue(inv, today)) row.pastDue += Number(inv.balance) || 0;
+    const d = inv.due_date ? String(inv.due_date).slice(0, 10) : null;
+    if (d && (!row.nextDue || d < row.nextDue)) row.nextDue = d;
+    out.set(id, row);
+  }
+  return [...out.values()];
+}
