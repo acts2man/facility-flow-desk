@@ -1,7 +1,7 @@
 /**
  * Fire extinguisher service records (Operations -> Fire Extinguishers on the care-home page).
  *
- * Database twin: supabase/migrations/20261215183500_fire_extinguisher_service.sql.
+ * Database twin: supabase/migrations/20261215185000_fire_extinguisher_service.sql.
  *   - FIRE_EXTINGUISHER_ROLES = the role array in public.can_use_fire_extinguisher_records()
  *   - REMINDER_LEAD_DAYS / COMPLETE_BY_DAYS = public.fire_extinguisher_rule()
  * fireExtinguisher.test.js fails if either side drifts. The database decides access; this only decides what is shown.

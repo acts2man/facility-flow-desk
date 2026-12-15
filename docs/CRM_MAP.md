@@ -491,7 +491,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
   (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
   nothing was deleted.
-- **Fire Extinguishers (added 2026-12-15, migration `20261215183500`).** Care-home page -> Operations -> Fire
+- **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
   Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
   `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with
   entity `fire_extinguisher`); the home's current expiration is the latest on file. Read / write:

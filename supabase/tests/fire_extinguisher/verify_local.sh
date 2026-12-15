@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof for supabase/migrations/20261215183500_fire_extinguisher_service.sql on a THROWAWAY PostgreSQL cluster.
+# Proof for supabase/migrations/20261215185000_fire_extinguisher_service.sql on a THROWAWAY PostgreSQL cluster.
 # Nothing here touches the live database. It loads supabase/tests/fire_extinguisher/00_local_fixture.sql, runs the WHOLE
 # migration and checks.sql in one transaction that always ends in RAISE EXCEPTION, then applies the migration for real
 # twice (re-applying must be clean and must not schedule a second cron job).
@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 root="$PWD"; d="$root/supabase/tests/fire_extinguisher"
-mig="$root/supabase/migrations/20261215183500_fire_extinguisher_service.sql"
+mig="$root/supabase/migrations/20261215185000_fire_extinguisher_service.sql"
 PGBIN="${PGBIN:-/usr/lib/postgresql/16/bin}"
 work="$(mktemp -d)"; data="$work/pg"; sock="$work/sock"; mkdir -p "$sock"
 cleanup() { "$PGBIN/pg_ctl" -D "$data" -s -m immediate stop >/dev/null 2>&1; rm -rf "$work"; }

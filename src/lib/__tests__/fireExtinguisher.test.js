@@ -7,7 +7,7 @@ import {
 import { ENTITY_TYPES, operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 
 const read = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
-const MIG = read("supabase/migrations/20261215183500_fire_extinguisher_service.sql");
+const MIG = read("supabase/migrations/20261215185000_fire_extinguisher_service.sql");
 
 describe("fire extinguisher rules match the migration", () => {
   it("role list is the array in can_use_fire_extinguisher_records()", () => {

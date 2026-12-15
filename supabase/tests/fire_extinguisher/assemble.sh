@@ -3,7 +3,7 @@
 # constraint swap, which the MCP will not run unattended and which are no-ops / proven separately), then checks.sql.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-mig="$here/../../migrations/20261215183500_fire_extinguisher_service.sql"
+mig="$here/../../migrations/20261215185000_fire_extinguisher_service.sql"
 {
   sed -e '/^drop \(policy\|trigger\) if exists/d' -e '/^alter table public.facility_document /,/;$/d' "$mig"
   cat "$here/checks.sql"
