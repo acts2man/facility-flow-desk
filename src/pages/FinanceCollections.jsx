@@ -133,7 +133,7 @@ export default function FinanceCollections() {
   const money = (n) => `$${(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)]">
+    <div className="flex flex-col h-[calc(100vh-4rem)] max-md:h-auto max-md:-mx-4 max-md:-mt-4">
       <div className="px-4 pt-4 pb-2 shrink-0">
         <PageHeader
           title="Collections"
@@ -157,19 +157,19 @@ export default function FinanceCollections() {
       </div>
 
       {activeTab === "arrangements" ? (
-        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6 max-md:overflow-visible">
           <ArrangementsList />
         </div>
       ) : activeTab === "performance" ? (
-        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6 max-md:overflow-visible">
           <CollectorPerformance />
         </div>
       ) : activeTab === "remittance" ? (
-        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6 max-md:overflow-visible">
           <MastercareRemittanceImport />
         </div>
       ) : activeTab === "remittance-review" ? (
-        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6 max-md:overflow-visible">
           <MastercareRemittanceReview />
         </div>
       ) : legacyView ? (
@@ -202,7 +202,7 @@ export default function FinanceCollections() {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Past Due Balance</p>
-                <p className="text-2xl font-bold mt-0.5 break-words">{money(kpis.pastDueBalance)}</p>
+                <p className="text-2xl font-bold mt-0.5 break-words max-md:text-lg">{money(kpis.pastDueBalance)}</p>
                 <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
                   {money(kpis.notYetDueBalance)} not yet due
                 </p>
@@ -236,9 +236,11 @@ export default function FinanceCollections() {
       </div>
 
       {/* Two-pane workspace */}
-      <div className="flex-1 min-h-0 flex border-t mx-4 rounded-md overflow-hidden border">
+      {/* Phones show ONE pane at a time: the case list, or the chosen case
+          with a back link to the list. */}
+      <div className="flex-1 min-h-0 flex border-t mx-4 rounded-md overflow-hidden border max-md:min-h-[70vh]">
         {/* Left rail */}
-        <div className="w-80 border-r bg-background shrink-0 flex flex-col">
+        <div className={`w-80 border-r bg-background shrink-0 flex flex-col max-md:w-full max-md:border-r-0 ${selectedCase ? "max-md:hidden" : ""}`}>
           {isLoading ? (
             <div className="flex justify-center py-8">
               <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -255,9 +257,18 @@ export default function FinanceCollections() {
         </div>
 
         {/* Right panel */}
-        <div className="flex-1 bg-muted/10 flex flex-col min-w-0">
+        <div className={`flex-1 bg-muted/10 flex flex-col min-w-0 ${selectedCase ? "" : "max-md:hidden"}`}>
           {selectedCase ? (
+            <>
+            <button
+              type="button"
+              onClick={() => setSelectedCaseId(null)}
+              className="md:hidden inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-primary border-b bg-background"
+            >
+              <ArrowLeft className="w-4 h-4" />All cases
+            </button>
             <CollectionCaseDetail collectionCase={selectedCase} resident={selectedResident} />
+            </>
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-center p-8">
               <ClipboardList className="w-10 h-10 text-muted-foreground/30 mb-3" />
@@ -272,7 +283,7 @@ export default function FinanceCollections() {
       </>
       ) : (
       /* ── Today in collections (default) ──────────────────────────────────── */
-      <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+      <div className="flex-1 min-h-0 overflow-auto px-4 pb-6 max-md:overflow-visible">
         <div className="flex justify-end pb-2">
           <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setLegacyView(true)}>
             View all cases
