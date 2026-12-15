@@ -20,6 +20,10 @@ import { walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough,
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
 import { loadStampState } from "@/lib/stampApi";
 import {
+  NO_ANSWERS_MESSAGE, SAVE_BEFORE_STAMP_MS, SAVE_TIMEOUT_MESSAGE, SAVE_FAILED_MESSAGE, SAVE_RETRY_OK_MESSAGE,
+  answeredCount, finishDisabledReason, raceTimeout,
+} from "@/lib/checkoutReasons";
+import {
   OVER_REASON_CODES, reasonComplete, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
@@ -166,6 +170,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  const noAnswers = answeredCount(counts) === 0;
+  const [saveStuck, setSaveStuck] = useState(false); // the save before the departure stamp timed out or failed: "Try again" is shown
+  const [saveNote, setSaveNote] = useState("");
   // Tapping a line in the list takes her to that item. From check-out the items are not on screen, so she goes back to the
   // walkthrough step; "Back to check-out" then returns her without marking any step time again.
   const [jumpTo, setJumpTo] = useState(null);
@@ -180,6 +187,16 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       setStepIndex(WALKTHROUGH_STEP);
     }
     setJumpTo(b);
+  };
+  // "Back to items" from check-out: the same way back as a blocker line, with no item to scroll to. Before the departure it is the plain way back;
+  // after it, it is LATE ENTRY (answers added once the clock has stopped; the arrival and departure stay exactly as recorded, and the database marks the
+  // answers as entered after check-out). Neither calls a step or clock function: Back to check-out returns without marking any step time.
+  const backToItems = () => {
+    if (phase !== "checkout") return;
+    returnStep.current = stepIndex;
+    setError(""); setSaveStuck(false); setSaveNote("");
+    setPhase("visit");
+    setStepIndex(WALKTHROUGH_STEP);
   };
   useEffect(() => {
     if (!jumpTo) return;
@@ -402,7 +419,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   // Each step's start is saved once, when she is on it and the visit is running (also after a reload; the database keeps the first stamp).
   useEffect(() => {
-    if (isPractice || phase !== "visit" || !wt?.id || interrupted) return;
+    if (isPractice || phase !== "visit" || !wt?.id || interrupted || departureMs != null) return; // after the departure (late entry) no step time is marked
     const n = stepIndex + 1;
     if (startedSteps.current.has(n)) return;
     startedSteps.current.add(n);
@@ -412,13 +429,13 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         if (r?.ok === false && r.code !== "no_visit") setStepNote("Step time not saved (no signal). The visit total is not affected.");
       })
       .catch(() => setStepNote("Step time not saved (no signal). The visit total is not affected."));
-  }, [phase, stepIndex, wt?.id, isPractice, interrupted]);
+  }, [phase, stepIndex, wt?.id, isPractice, interrupted, departureMs]);
 
   // The tips open by themselves at the start of each step (when the step has a text); "Show tip" opens them again.
   const stepHint = hintFor(stepRows, stepIndex);
   useEffect(() => {
-    if (phase === "visit" && stepHint && !interrupted) setTipOpen(true);
-  }, [phase, stepIndex, stepHint, interrupted]);
+    if (phase === "visit" && stepHint && !interrupted && departureMs == null) setTipOpen(true);
+  }, [phase, stepIndex, stepHint, interrupted, departureMs]);
 
   // On the check-out screen the visit is read again (the server's live "over", server_now, an open pause), then every 30 seconds until departure.
   useEffect(() => {
@@ -440,12 +457,23 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     && (reasonForced || (isPractice ? !!visit?.enforce && reasonRequired(active, allowed, grace) : reasonNeeded(visit)));
   const needReasonRef = useRef(needReason);
   needReasonRef.current = needReason;
+  // One plain line for why Record departure is blocked by the screen (before the photo is even looked at); "" = not blocked.
+  const departureBlockReason = departureMs != null ? ""
+    : noAnswers ? NO_ANSWERS_MESSAGE
+    : (needReason && !reasonComplete(overReason)) ? "Choose a reason and explain it before you record your departure."
+    : (!isPractice && !visitChecked) ? "Checking your visit time..."
+    : "";
+  const finishReason = finishDisabledReason({ busy, departureRecorded: departureMs != null, noAnswers, blocker, gateLocked: gate.locked });
   const lateNotice = !isPractice && !!visit?.noCheckout && departureMs == null;
 
   // Runs inside StampPanel just before the departure is stamped (a string stops the stamp and is shown): save the answers, read the visit again,
   // and when it is over its time store the reason BEFORE the stamp (the database refuses a check-out that is over with no reason).
   async function beforeDepart() {
-    if (!(await flush(wt.id))) return "Your answers could not be saved yet. Check your signal and try again.";
+    if (noAnswers) return NO_ANSWERS_MESSAGE;
+    const saved = await raceTimeout(flush(wt.id), SAVE_BEFORE_STAMP_MS);
+    if (saved.timedOut) { setSaveStuck(true); return SAVE_TIMEOUT_MESSAGE; }
+    if (!saved.value) { setSaveStuck(true); return SAVE_FAILED_MESSAGE; }
+    setSaveStuck(false); setSaveNote("");
     const v = await loadVisit(wt.id);
     if (v?.interruption) return "Your visit is paused or stopped. Resume it first.";
     const need = v ? (isPractice ? !!v.enforce && reasonRequired(active, v.allowed, v.grace) : reasonNeeded(v)) || reasonForced : needReasonRef.current;
@@ -456,6 +484,17 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       if (!s?.ok && !isAlreadyCheckedOut(s)) return s?.error || NOT_AVAILABLE;
     }
     return null;
+  }
+  // "Try again" after a save that did not finish: save the waiting answers again (the departure is NOT stamped here).
+  async function retrySave() {
+    if (!wt?.id || busy) return;
+    setBusy(true); setError(""); setSaveNote("");
+    try {
+      const saved = await raceTimeout(flush(wt.id), SAVE_BEFORE_STAMP_MS);
+      if (saved.timedOut) { setError(SAVE_TIMEOUT_MESSAGE); return; }
+      if (!saved.value) { setError(SAVE_FAILED_MESSAGE); return; }
+      setSaveStuck(false); setSaveNote(SAVE_RETRY_OK_MESSAGE);
+    } finally { setBusy(false); }
   }
   async function onDepartError(message) {
     setError(message || "");
@@ -471,7 +510,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }, [needReason, visit]);
 
   async function finish() {
-    if (submitting.current || gate.locked || blocker || departureMs == null) return;
+    if (submitting.current || gate.locked || blocker || departureMs == null || noAnswers) return;
     submitting.current = true;
     setBusy(true); setError("");
     try {
@@ -539,7 +578,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const showBar = isMobile && !!wt && (phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt;
   const barOnCheckout = phase === "checkout";
   const barLabel = barOnCheckout ? (busy ? "Sending..." : "Finish visit") : (busy ? "Saving..." : returnStep.current != null && stepIndex === WALKTHROUGH_STEP ? "Back to check-out" : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
-  const barDisabled = barOnCheckout ? (busy || departureMs == null || !!blocker || gate.locked) : busy;
+  const barDisabled = barOnCheckout ? (busy || departureMs == null || noAnswers || !!blocker || gate.locked) : busy;
 
   // ---- render ---------------------------------------------------------------------------------------------------------------------------------
   const banner = isPractice ? <PracticeBanner /> : null;
@@ -714,6 +753,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {phase === "checkout" && !interrupted && !showInterrupt && (
         <div className="space-y-3" data-testid="checkout">
           <h3 className="font-semibold">Check-out</h3>
+          <Button type="button" variant="outline" className="min-h-11" data-testid="back-to-items" onClick={backToItems} disabled={busy}>
+            {departureMs == null ? "Back to items" : "Add or change answers"}
+          </Button>
+          {departureMs != null && noAnswers && (
+            <p data-testid="late-entry-note" className="text-sm">
+              No answers were saved before check-out. You can answer the items now. Your arrival and departure times stay as recorded, and the answers are marked as entered after check-out.
+            </p>
+          )}
           <h4 className="text-sm font-medium">Departure photo</h4>
           {departureMs != null && (
             <p className="text-sm text-green-700">Departure recorded. Visit time: {formatClock(active)}{allowed != null ? ` of ${minutesLabel(allowed)} allowed` : ""}.</p>
@@ -721,15 +768,23 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {departureMs == null && <p className="text-sm">Take a photo as you leave. Your clock stops when it is recorded.</p>}
           <StampPanel kind="departure" walkthroughId={wt?.id} isPractice={isPractice} guided value={stampValue}
             onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={onDepartError}
-            blockRecord={departureMs == null && ((needReason && !reasonComplete(overReason)) || (!isPractice && !visitChecked))}
+            blockRecord={departureBlockReason !== ""} blockReason={departureBlockReason}
             beforeRecord={departureMs == null && needReason ? <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} /> : null}
             initialPaths={draftRef.current?.departurePhoto} onPathsChange={(p) => persist({ departurePhoto: p })} />
           {departureMs == null && !isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
+          {saveStuck && (
+            <div className="flex items-center gap-2" data-testid="save-stuck">
+              <Button type="button" className="min-h-11" data-testid="save-try-again" onClick={retrySave} disabled={busy}>Try again</Button>
+              <span className="text-xs text-muted-foreground">Your answers are kept on this phone.</span>
+            </div>
+          )}
+          {saveNote && <p data-testid="save-note" role="status" className="text-sm text-green-700">{saveNote}</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          <Button onClick={finish} disabled={busy || departureMs == null || !!blocker || gate.locked} className="max-md:hidden h-12 px-5 text-base" data-testid="finish-visit">
+          <Button onClick={finish} disabled={busy || departureMs == null || noAnswers || !!blocker || gate.locked} className="max-md:hidden h-12 px-5 text-base" data-testid="finish-visit">
             {busy ? "Sending..." : "Finish visit"}
           </Button>
+          {finishReason && <p data-testid="finish-disabled-reason" className="text-sm text-muted-foreground">{finishReason}</p>}
         </div>
       )}
 
