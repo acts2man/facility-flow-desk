@@ -6,12 +6,12 @@
 do $$
 declare r record; n int;
 begin
-  select count(*) into n from find_possible_duplicate_people('George ', 'Cortiz-Chavez', '1962-05-28', null, null);
-  select * into r from find_possible_duplicate_people('George ', 'Cortiz-Chavez', '1962-05-28', null, null) limit 1;
+  select count(*) into n from find_possible_duplicate_people('George ', 'Marquiz-Ibarra', '1962-05-28', null, null);
+  select * into r from find_possible_duplicate_people('George ', 'Marquiz-Ibarra', '1962-05-28', null, null) limit 1;
   assert r.kind = 'resident' and r.id = '00000000-0000-0000-0000-000000000001', 'george: top match is the resident';
   assert r.strong, 'george: strong';
   assert r.home_or_stage = '#12 Sunrise Care', 'george: home from assignment chain, got ' || coalesce(r.home_or_stage, 'null');
-  assert r.display_name = 'George Cortez Chavez', 'george: display name';
+  assert r.display_name = 'George Marquez Ibarra', 'george: display name';
   assert n = 1, 'george: placed lead is not listed separately, got ' || n;
   raise notice 'george: % score %, reasons % — passed', r.display_name, r.match_score, r.match_reasons;
 end $$;
@@ -81,13 +81,13 @@ do $$
 declare v_state text; v_hint text; v_msg text;
 begin
   begin
-    insert into lead (first_name, last_name, date_of_birth) values ('George ', 'Cortiz-Chavez', '1962-05-28');
+    insert into lead (first_name, last_name, date_of_birth) values ('George ', 'Marquiz-Ibarra', '1962-05-28');
     raise exception 'insert should have been refused';
   exception when check_violation then
     get stacked diagnostics v_state = returned_sqlstate, v_hint = pg_exception_hint, v_msg = message_text;
   end;
   assert v_state = '23514' and v_hint = 'duplicate_person', 'refusal code/hint';
-  assert v_msg like '%George Cortez Chavez%active resident at #12 Sunrise Care%', 'refusal names the match: ' || v_msg;
+  assert v_msg like '%George Marquez Ibarra%active resident at #12 Sunrise Care%', 'refusal names the match: ' || v_msg;
   raise notice 'T3 refused: % — passed', v_msg;
 end $$;
 
@@ -97,13 +97,13 @@ do $$
 declare l record;
 begin
   insert into lead (first_name, last_name, date_of_birth, notes, duplicate_override_reason)
-  values ('George ', 'Cortiz-Chavez', '1962-05-28', 'Called from St. Mary''s', '  Different man: confirmed with hospital SW  ')
+  values ('George ', 'Marquiz-Ibarra', '1962-05-28', 'Called from St. Mary''s', '  Different man: confirmed with hospital SW  ')
   returning * into l;
   assert l.duplicate_override_reason = 'Different man: confirmed with hospital SW', 'reason trimmed and stored';
   assert jsonb_array_length(l.duplicate_override_matches) = 1
      and l.duplicate_override_matches->0->>'id' = '00000000-0000-0000-0000-000000000001', 'matches stored';
   assert l.duplicate_override_by = '00000000-0000-0000-0000-0000000000a1' and l.duplicate_override_at is not null, 'who/when';
-  assert l.notes like 'Called from St. Mary''s%Administrative note — Duplicate check overridden % by Rita Coordinator.%George Cortez Chavez%Reason given: Different man%',
+  assert l.notes like 'Called from St. Mary''s%Administrative note — Duplicate check overridden % by Rita Coordinator.%George Marquez Ibarra%Reason given: Different man%',
          'administrative note on lead: ' || l.notes;
   raise notice 'T3 override saved; note: % — passed', replace(l.notes, E'\n', ' | ');
   delete from lead where id = l.id;
@@ -114,7 +114,7 @@ do $$
 declare l record;
 begin
   perform set_config('app.suppress_duplicate_check', 'on', true);
-  insert into lead (first_name, last_name, date_of_birth) values ('George ', 'Cortiz-Chavez', '1962-05-28') returning * into l;
+  insert into lead (first_name, last_name, date_of_birth) values ('George ', 'Marquiz-Ibarra', '1962-05-28') returning * into l;
   assert l.duplicate_override_reason is null and l.duplicate_override_matches is null, 'suppressed: nothing stamped';
   perform set_config('app.suppress_duplicate_check', '', true);
   delete from lead where id = l.id;

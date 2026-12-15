@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 
 // Entry point for a NEGOTIATED bed-lease rate — one where mc_portion/pp_portion
 // are null because the split doesn't follow the standard 60/40 or 70/30 wrap
-// formula (e.g. Laura Scott: $7,000 SSC + $500 resident on a $7,500/mo rate).
+// formula (e.g. L.S.: $7,000 SSC + $500 resident on a $7,500/mo rate).
 // The two figures entered here are printed on the cover sheet EXACTLY as
 // entered — buildSbaCoverSheetModel never re-derives either one from a
 // percentage or by subtraction, and it refuses to generate unless the two

@@ -63,6 +63,26 @@ export function overtimeSummary(driver) {
   return `Includes up to ${hrs} hours; $${rate} per started half hour after that.`;
 }
 
+// "Who drove?" for a written-in driver. The resident is charged the ride total
+// in every case; what differs is what WE pay the driver (driver_pay_amount).
+export const DRIVER_PAY_OUTSIDE = "outside";   // outside company/driver: we pay their rate (driver pay = NULL = the ride total)
+export const DRIVER_PAY_OVERSEER = "overseer"; // our overseer/staff: we pay a typed amount
+export const DRIVER_PAY_INHOUSE = "inhouse";   // family / in-house, no extra pay: driver pay 0
+
+/** Driver pay to store: null = same as the ride total; a number (0 = no pay) otherwise. */
+export function driverPayAmountFor(form, driver) {
+  if (!driver?.is_write_in) return null;
+  if (form.driver_pay_mode === DRIVER_PAY_INHOUSE) return 0;
+  if (form.driver_pay_mode === DRIVER_PAY_OVERSEER) return money(form.driver_pay_amount);
+  return null;
+}
+
+/** Form mode for a saved ride. */
+export function driverPayModeFromRecord(ride) {
+  if (ride?.driver_pay_amount == null) return DRIVER_PAY_OUTSIDE;
+  return Number(ride.driver_pay_amount) === 0 ? DRIVER_PAY_INHOUSE : DRIVER_PAY_OVERSEER;
+}
+
 /** Whether this form state is a ride with one of our drivers. */
 export function usesDriver(form) {
   return transportType(form) === TRANSPORT_TYPE_PRIVATE;
@@ -86,6 +106,10 @@ export function rideFormError(form, driver) {
   if (driver.is_write_in) {
     if (blank(form.driver_other_name)) return "Write in the driver's name.";
     if (blank(form.driver_other_rate) || !(Number(form.driver_other_rate) >= 0)) return "Enter the amount agreed with the driver.";
+  }
+  if (driver.is_write_in && form.driver_pay_mode === DRIVER_PAY_OVERSEER
+      && (blank(form.driver_pay_amount) || !(Number(form.driver_pay_amount) >= 0))) {
+    return "Enter what we pay this person for the ride.";
   }
   if (!blank(form.total_hours) && !(Number(form.total_hours) >= 0)) return "Total hours must be 0 or more.";
   if (form.extra_mileage && (blank(form.extra_mileage_amount) || !(Number(form.extra_mileage_amount) >= 0))) {
@@ -124,7 +148,7 @@ export function buildRidePayload(form, driver, editing = null) {
     Object.assign(payload, {
       driver_id: null, driver_other_name: null, driver_other_rate: null,
       extra_mileage: false, extra_mileage_amount: null, total_hours: null,
-      wheelchair: false, override_total: null,
+      wheelchair: false, override_total: null, driver_pay_amount: null,
     });
   } else {
     Object.assign(payload, {
@@ -136,7 +160,14 @@ export function buildRidePayload(form, driver, editing = null) {
       total_hours: blank(form.total_hours) ? null : Number(form.total_hours),
       wheelchair: driver?.wheelchair_addon != null ? !!form.wheelchair : false,
       override_total: form.override_on ? money(form.override_total) : null,
+      driver_pay_amount: driverPayAmountFor(form, driver),
     });
+  }
+
+  // Send driver_pay_amount only when it says something (a set pay, or clearing one
+  // that was set), so an ordinary ride save never depends on the column existing.
+  if (payload.driver_pay_amount == null && editing?.driver_pay_amount == null) {
+    delete payload.driver_pay_amount;
   }
 
   const dateChanged = editing && form.appointment_date !== editing.appointment_date;
@@ -159,6 +190,8 @@ export function rideFormFromRecord(ride) {
     wheelchair: !!ride?.wheelchair,
     override_on: ride?.override_total != null,
     override_total: ride?.override_total ?? "",
+    driver_pay_mode: driverPayModeFromRecord(ride),
+    driver_pay_amount: ride?.driver_pay_amount != null && Number(ride.driver_pay_amount) > 0 ? ride.driver_pay_amount : "",
     destination_address: ride?.destination_address || "",
     destination_phone: ride?.destination_phone || "",
   };
@@ -177,6 +210,8 @@ export const EMPTY_RIDE_FORM = {
   wheelchair: false,
   override_on: false,
   override_total: "",
+  driver_pay_mode: DRIVER_PAY_OUTSIDE,
+  driver_pay_amount: "",
   destination_address: "",
   destination_phone: "",
 };

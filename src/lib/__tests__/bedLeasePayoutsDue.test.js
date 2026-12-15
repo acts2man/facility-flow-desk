@@ -7,7 +7,7 @@ import {
   buildPayoutsDueRows,
 } from "@/lib/bedLeasePayoutsDue";
 
-const residentNameFor = (id) => ({ "res-1": "Edward Harrison", "res-2": "Ada Lovelace" }[id] || "—");
+const residentNameFor = (id) => ({ "res-1": "Gale Rookwood", "res-2": "Ada Lovelace" }[id] || "—");
 const homeNameFor = (id) => ({ "fac-1": "Dorothy Hisatake", "fac-2": "Sunrise Manor" }[id] || "Unknown home");
 
 function alert(over = {}) {
@@ -18,7 +18,7 @@ function alert(over = {}) {
     resident_id: "res-1",
     facility_id: "fac-1",
     source_entity_id: "ob-1",
-    title: "Bed-lease payout OVERDUE: Edward Harrison — Jul 2026 ($3000.00) to Dorothy Hisatake",
+    title: "Bed-lease payout OVERDUE: Gale Rookwood — Jul 2026 ($3000.00) to Dorothy Hisatake",
     resolved_at: null,
     ...over,
   };
@@ -68,7 +68,7 @@ describe("buildPayoutsDueRows", () => {
     expect(rows[0]).toMatchObject({
       id: "alert-1",
       obligationId: "ob-1",
-      residentName: "Edward Harrison",
+      residentName: "Gale Rookwood",
       monthLabel: "Jul 2026",
       amount: 3000,
       homeName: "Dorothy Hisatake",
@@ -119,7 +119,7 @@ describe("buildPayoutsDueRows", () => {
     // Still routable: ids come off the alert itself.
     expect(rows[0].facilityId).toBe("fac-1");
     expect(rows[0].residentId).toBe("res-1");
-    expect(rows[0].title).toContain("Edward Harrison");
+    expect(rows[0].title).toContain("Gale Rookwood");
   });
 
   it("sorts overdue first, then oldest service month, then resident name", () => {

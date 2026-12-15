@@ -11,8 +11,8 @@ Applied **2026-10-01** in a single transaction via the Supabase MCP.
 ## Scope
 
 QuickBooks legacy invoices, payments and PNI purchases for 8 residents in
-LLC-0001 Abounding Peace: Robert Gomez, Eddie Banya, Fumiko Ferguson, Diane Orr,
-Michael Chism, Jeffery Walker, Joseph Lovato, Terry Palmore.
+LLC-0001 Abounding Peace: R.G., E.B., F.F., D.O.,
+M.C., J.W., J.L., T.P..
 
 | File | Table | Rows |
 |---|---|---|
@@ -32,14 +32,14 @@ Every row carries a `notes` value beginning `QB legacy 2026-09-30`.
 
   | Resident | Full balance |
   |---|---|
-  | Robert Gomez | 8,130.00 |
-  | Eddie Banya | 39,710.00 |
-  | Fumiko Ferguson | 6,369.80 |
-  | Diane Orr | 17,600.00 |
-  | Michael Chism | 16,271.04 |
-  | Jeffery Walker | 0.00 |
-  | Joseph Lovato | 0.00 |
-  | Terry Palmore | 1,420.07 |
+  | R.G. | 8,130.00 |
+  | E.B. | 39,710.00 |
+  | F.F. | 6,369.80 |
+  | D.O. | 17,600.00 |
+  | M.C. | 16,271.04 |
+  | J.W. | 0.00 |
+  | J.L. | 0.00 |
+  | T.P. | 1,420.07 |
 
 - **Zero** `cascade_payment_to_oldest` spillover rows (payments are capped at
   the invoice total and only link to invoices on the same payer account).
@@ -54,15 +54,15 @@ Every row carries a `notes` value beginning `QB legacy 2026-09-30`.
 
 ## Excluded / known gaps
 
-- `12307-RG` (Robert Gomez, Jul 2024) was committed separately before this load
+- `12307-RG` (R.G., Jul 2024) was committed separately before this load
   and is not in `G_inv.sql`.
 - `193483348-FF`, `193483389-FF`, `364-TP` already existed in the CRM and are
   excluded.
-- Eddie Banya's 7 QuickBooks-overdue invoices (154974, 155068 Kaiser; 220, 277,
+- E.B.'s 7 QuickBooks-overdue invoices (154974, 155068 Kaiser; 220, 277,
   331 ILS, …) were already in the CRM; none were imported.
 - The 17 unlinked payments ($78,292.84) are notes-tagged "clears pre-existing
   CRM invoice" but carry no `invoice_id`, so they reduce no balance.
-- Diane Orr (closed): her imported invoices (Aug 2025 – Feb 2026) are LLC-0001 /
+- D.O. (closed): her imported invoices (Aug 2025 – Feb 2026) are LLC-0001 /
   #20 Abounding Peace II. Both stays are recorded in `resident_stay` — stay 1
   Abounding Peace (LLC-0001) 2025-08-15 → 2026-03-23, stay 2 #17 Golden
   Heritage II (LLC-0003) from 2026-03-23 (current) — so the LLC-0001 tagging

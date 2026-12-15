@@ -99,8 +99,8 @@ describe("planBatches", () => {
 
 describe("subjects and wording", () => {
   it("one email keeps its subject; several get (k of N)", () => {
-    expect(partSubject("MC REFERRAL PACKET - ANN WEBB", 1, 1)).toBe("MC REFERRAL PACKET - ANN WEBB");
-    expect(partSubject("MC REFERRAL PACKET - ANN WEBB", 2, 3)).toBe("MC REFERRAL PACKET - ANN WEBB (2 of 3)");
+    expect(partSubject("MC REFERRAL PACKET - FRANKIE KESTREL", 1, 1)).toBe("MC REFERRAL PACKET - FRANKIE KESTREL");
+    expect(partSubject("MC REFERRAL PACKET - FRANKIE KESTREL", 2, 3)).toBe("MC REFERRAL PACKET - FRANKIE KESTREL (2 of 3)");
   });
   it("only a split says so", () => {
     expect(splitNotice(1)).toBeNull();

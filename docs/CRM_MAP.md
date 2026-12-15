@@ -112,7 +112,7 @@ including the 83 tables no migration creates).
 | Facilities | `/facilities`, `/facilities/:id`, `/care-home`, `/bed-lease`, `/partner-facilities` | Care homes (rooms, beds, leases, licensing, staff, reports tabs), bed-lease program |
 | Workforce | `/staff`, `/scheduling`, `/scheduling/board`, `/timelogs`, `/timesheets`, `/timecard-approval`, `/unavailability`, `/time-off`, `/training-dashboard`, attendance pages | Staff records, schedule board, time cards |
 | Payroll | `/payout-preview`, `/payout-runs`, `/payments`, `/loans`, `/payroll-dashboard`, `/contractors`, `/form-1099-report`, `/payout-statements`, `/transportation-payouts`, `/placement-payouts`, `/ach-setup` | Contractor payouts (`PayrollAccessGuard`: app_manager, executive_director, office_manager) |
-| Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
+| Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/check-deposits`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
 | Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
@@ -154,7 +154,7 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   `data-phone-table="grid"` on a wrapper. A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
   also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; chip and filter
   rows wrap. **No primary navigation swipes sideways on a phone** (owner decision 2026-12-15): the care-home page uses
-  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses a section dropdown. Grid children get
+  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses its own step list sheet (PR 1286). Grid children get
   `min-width: 0` on phones so long text wraps instead of pushing a card past the screen edge, and no item in a
   wrapping (`flex-wrap`) row may be wider than the row. `PhoneFitText` (mounted beside `PhoneTableStacker`) shrinks a
   large figure (`text-xl` to `text-4xl`, e.g. "$582,538.00" in a stat tile) a pixel at a time until it fits its box,
@@ -213,7 +213,8 @@ SNF holds (one row per hold, history appended).
 `recurring_enabled`, `status`, `billing_active`), `accounting_invoice` (number, LLC, facility, period, `total`, `balance`,
 `status`, `delivery_status`), `invoice_line_item`, `accounting_payment` (**one row per invoice**; a multi-invoice payment
 is several rows sharing `reference_number`), `payment_allocation`, `collection_case` / `collection_effort` /
-`promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe).
+`promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe), `check_deposit` / `check_deposit_payment` /
+`check_deposit_event` (mobile deposit + audit queue for posted checks, §6.4).
 
 **Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
 `check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
@@ -252,6 +253,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
+   **Carry-over:** the moment either route first sets `lead.converted_resident_id`, trigger
+   `trg_lead_carry_over_on_convert` runs `lead_carry_over()` (migration `20261215181000`), which copies onto the resident:
+   one Administrative note (lead notes, working updates, pre-assessment summary and agent notes), every lead document
+   (a `resident_document` pointing at the same stored file, named "From lead: ..."), the MasterCare Long-Term Navigator
+   (a `mastercare_navigator` contact) and the pre-assessment flags / present lead conditions as health flags (missing
+   catalog flags are added; mapping in `lead_carry_over_flag_name()`). Each item is logged once in
+   `lead_carry_over_item` (RLS on, no client grant), so nothing is copied twice; it acts only when the resident's
+   `source_lead_id` is that lead (or the lead took the returning-resident route), and a failure only warns.
+   Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
@@ -277,7 +287,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
     facility and LLC. Holds from `resident_hold_event` are applied per segment by `apply_hold_adjustment` (recuperative
     and long-term rules), the recuperative 90-day cap is applied (`recuperative_stop_date`), and a segment with an
     existing invoice for the same exact period is skipped. `next_invoice_date` advances **only when every segment is
-    either created or already covered**.
+    either created or already covered**. A segment that only PARTLY overlaps an existing invoice is not created; it
+    raises an `invoice_period_overlap` alert and the date does not advance.
+  - **Overlap guard (2026-12-15, migration `20261215174500`).** Every generator (recurring, transfer final, discharge
+    final, admission catch-up) asks one rule, `invoice_period_overlap(profile, payer, start, end)`: any non-void,
+    non-soft-deleted, non-credit-memo invoice on the profile with `start <= other_end AND end >= other_start`. A blocked
+    invoice is not created; `invoice_overlap_alert_raise` writes one `invoice_period_overlap` alert per profile and
+    period to `accounting_manager`. Since migration `20261215184500` the daily `promote_alerts_to_tasks` (cron 37) turns
+    that alert into a task for the first active accounting manager, so a skipped month cannot sit unseen. Transfer final
+    invoices still auto-send (`transfer_invoice_delivery_mode()` = `'auto_send'`, owner decision 2026-12-13).
   - Invoice numbers always come from `claim_invoice_number(llc, year)`. Each invoice gets a line item, then
     `apply_held_cash_to_invoice` applies any unapplied cash.
   - Delivery status is set at creation: `portal_required` (portal payers / manual-only), `queued` with
@@ -296,6 +314,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
   (`notify_delivery_queues` cron reminds the team three times a day).
 - The scheduled sweep cron `invoice-resend-sweep` is **inactive** (see §9, finding 1).
+- **Auto-send kill switch (2026-12-15, migration `20261215175000`, doc `docs/INVOICE_AUTO_SEND_KILL_SWITCH.md`).**
+  `app_config.invoice_auto_send_paused`; fails closed. While `'true'` the blanket sweep, automatic reminders and every
+  real `send-collections-reminders` batch run (also one a person starts, since that run sends with the service key) send
+  nothing. A person's single send from an invoice is never blocked. Trigger `invoice_auto_send_watch` sets it when one
+  invoice is accepted twice by automation within 24 h and alerts `accounting_manager`; only an executive_director /
+  app_manager can set it back (`can_write_app_config()`). `send-invoices` and `send-collections-reminders` are declared
+  in `supabase/config.toml`, so a merge that touches them deploys them.
 
 ### 6.4 Payments, deposits and A/R
 - A payment is entered from the invoice / resident billing screens or `/post-payment` (mobile). Code writes
@@ -309,6 +334,23 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+- **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
+  "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
+  `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
+  ONE `check_deposit` item per physical check (key: `check_group_id`, else LLC + check number + date, else the payment
+  id) and one task for the depositor (oldest active primary `office_manager`, `task_type` / `source_entity_type`
+  `check_deposit`, due today). She mobile deposits it, photographs the bank's receipt (private bucket
+  `check-deposit-receipts`) and types the account's last 4, the amount and the confirmation number
+  (`check_deposit_record`), which closes her task; her task cannot be marked done any other way. The CRM compares the
+  last 4 against the active `bank_account` of the company the check paid and the amount against the live payment rows
+  (plus PNI rows in the same group), and flags wrong account / amount / several companies / duplicate confirmation.
+  The audit tab (`check_deposit_audit`: approve, approve-anyway with a note, problem, resolve) refuses the depositor
+  auditing her own deposit; "Approve all that match" approves only unflagged items. A check that is voided before it is
+  deposited drops off by itself; "Not mobile depositing this check" removes one with a reason
+  (`check_deposit_remove`). Who: active login whose PRIMARY role is `accounting_manager`, `office_manager`,
+  `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
+  `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
+  (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
@@ -467,6 +509,20 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
   (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
   nothing was deleted.
+- **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
+  Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
+  `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with
+  entity `fire_extinguisher`); the home's current expiration is the latest on file. Read / write:
+  `can_use_fire_extinguisher_records()` = primary role app_manager, executive_director, office_manager, compliance_manager,
+  home_director, accounting_manager, resident_services_coordinator, or an active platform admin, and never an overseer
+  login (`overseer_lock_applies()`); delete: platform admins only. Reminder: when the current expiration is 60 days out,
+  `fire_extinguisher_sync_facility()` makes one task (`task_type 'fire_extinguisher_service'`, due 14 days before expiry,
+  never before today) per Administrator Overseer of the home, else per active Team Lead, else the first app_manager. It
+  runs on every save (AFTER trigger) and daily (`fire-extinguisher-reminders-daily`, 15:35 UTC). One task per person per
+  record (unique index); saving a later expiration closes it as approved with a `task_event`; `task_fire_extinguisher_guard`
+  refuses Mark done / submit before that, a hand-made copy, and a cancel by anyone but a platform admin. The overseer cannot
+  open Operations, so her task tells her to send the receipt to her Team Lead or the office. No alert or email of its own;
+  `task-reminder-sweep` reminds like any assigned task. Proof: `supabase/tests/fire_extinguisher/verify_local.sh`.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
@@ -478,6 +534,29 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
   groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
   CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
+- Resident charge vs driver pay (2026-12-15): `ride_total` (= `coalesce(override_total, calculated_total)`) is what
+  the RESIDENT is charged and drives the PNI charge (`transport_ride_pni_sync`). `driver_pay_amount` is what WE pay
+  the driver; NULL means "same as `ride_total`" (every ride before this change). Generated `payout_amount` =
+  `coalesce(driver_pay_amount, override_total, calculated_total)` is what Transportation Payouts lists, totals and pays
+  (`record_transport_payout`, `transport_payout_allocations`, the void-restore guard, `transport_payout_history`).
+  A write-in driver's ride form asks "Who drove?": outside driver (pay = ride total), our overseer / staff (typed pay,
+  e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
+  still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
+  `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
+- Card payouts (2026-12-15): Record Payout offers "Credit / debit card" for a driver paid by a company card (Square,
+  Stripe and the like). Only the card's last 4 digits are kept (reference `Card ending NNNN`); no bank account and NO
+  `check_register` row, because no money leaves a CRM bank account. The `contractor_payment` row is method `other`,
+  `taxable_1099 = false` (the card processor reports it, so it stays out of the 1099-NEC total), and its rides are
+  marked paid like any other payout; voiding it puts them back to unpaid. Rule: `isCardLast4` in
+  `src/lib/transportPayouts.js`; migration `20261215183000`.
+- Correct this payout (2026-12-15): on the Paid tab, a recorded payout has "Correct this payout". Type the corrected
+  driver pay on any of its rides and a reason, Preview, then Save. `correct_transport_payout(payment, ride_pay, reason,
+  dry_run default true)` (payroll seats, `can_run_payout()`) changes the rides' `driver_pay_amount`, the payment's
+  gross / net and ride snapshot, and the check register entry's amount and coding together, and stamps a dated note
+  on the payment and the check memo. The resident charge and PNI charge never change. Refused once the check is
+  cleared, matched to a bank line or void (record a separate correcting entry then), for $0 pay (void and re-record
+  instead), and for a ride not on the payout. The paid-ride guards allow exactly those fields only while the
+  transaction-local flag `app.transport_payout_correct` is on. Migration `20261215190000`.
 
 ---
 
@@ -490,6 +569,7 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00, `close-lapsed-pay-periods` 15:15,
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
+`fire-extinguisher-reminders-daily` 15:35,
 timesheet-link checks 15:32-15:40, `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
 `escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
@@ -549,3 +629,10 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 4. Edge functions on live but not in the repo: `deactivate-paid-payment-links`, `migrate-files`,
    `migrate-resident-photos`, `send-mc-notification`, `send-contact`, `stripe-ping`, `alert-portal-invoices`,
    `send-support-notification`. Their source can only be read from live.
+5. **Password reset emails come from Supabase Auth's built-in sender** (`noreply@mail.app.supabase.io`, seen in the auth
+   logs on 2026-11-30), which has a low hourly limit. Several requests in a row hit "email rate limit exceeded", and each
+   new request cancels the earlier links. Sign-in (`Login.jsx`, "Forgot password") and the reset page
+   (`ResetPassword.jsx`, shown by `PreAuthBoot.jsx` for a recovery link) now say this in plain words: a rejected link
+   (`#error=...` in the URL, or "Auth session missing" on save) shows "This reset link no longer works" with a "Send a
+   new reset link" button (`/?forgot=1`), never a password form that cannot save. Rules: `src/lib/passwordReset.js`.
+   Moving Auth email to the CRM's Resend domain (custom SMTP) is a Supabase dashboard setting, not in the repo.

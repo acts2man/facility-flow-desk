@@ -257,7 +257,7 @@ export function initScheduler(root, api) {
         '<div class="mactions"><button class="mbtn cancel" id="ncancel">Cancel</button><button class="mbtn send" id="nsend">Send now</button></div>';
       modal.querySelectorAll('.chan').forEach(function (el) { el.onclick = function () { notifyChan = el.getAttribute('data-c'); draw(); }; });
       byId('ncancel').onclick = closeModal;
-      // Send via crmSendMessage (Pingram SMS + Resend email). One request per
+      // Send via crmSendMessage (Resend email; SMS is not connected). One request per
       // caregiver per channel; failures counted and surfaced in the toast.
       byId('nsend').onclick = function () {
         closeModal();

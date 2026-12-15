@@ -77,8 +77,8 @@ describe("line format", () => {
   });
 
   it("Home #N - name - date - turning age", () => {
-    const row = { home_number: "23", resident_name: "Jack Little", birthday: "2026-10-26", turning: 77 };
-    expect(birthdayLine(row)).toBe("Home #23 - Jack Little - October 26th - turning 77");
+    const row = { home_number: "23", resident_name: "Lane Copperton", birthday: "2026-10-26", turning: 77 };
+    expect(birthdayLine(row)).toBe("Home #23 - Lane Copperton - October 26th - turning 77");
   });
 
   it("a home is always named by its number", () => {
@@ -88,11 +88,11 @@ describe("line format", () => {
 
   it("no room number, birth year or id leaks into a line", () => {
     const row = {
-      home_number: "7", resident_name: "Anne Miller", birthday: "2026-11-01", turning: 72,
+      home_number: "7", resident_name: "Gale Rookwood", birthday: "2026-11-01", turning: 72,
       room_number: "R9", date_of_birth: "1954-11-01", resident_id: "abc",
     };
     const line = birthdayLine(row);
-    expect(line).toBe("Home #7 - Anne Miller - November 1st - turning 72");
+    expect(line).toBe("Home #7 - Gale Rookwood - November 1st - turning 72");
     expect(line).not.toMatch(/1954|R9|abc/);
   });
 });
@@ -101,9 +101,9 @@ describe("grouping by LLC", () => {
   const rows = [
     { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "21", resident_name: "Diane Bunton", birthday: "2026-10-30", turning: 75 },
     { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "4", resident_name: "Zed Late", birthday: "2026-11-01", turning: 80 },
-    { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "21", resident_name: "Lynne Greenwood", birthday: "2026-10-29", turning: 74 },
+    { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "21", resident_name: "Parker Fairholt", birthday: "2026-10-29", turning: 74 },
     { llc_id: "LLC-0001", llc_name: "Abounding Peace LLC", llc_dba_name: null, home_number: null, home_name: null, resident_name: null, birthday: null, turning: null },
-    { llc_id: "LLC-0010", llc_name: "Sacramento Senior Living LLC", llc_dba_name: null, home_number: "7", resident_name: "Anne Miller", birthday: "2026-11-01", turning: 72 },
+    { llc_id: "LLC-0010", llc_name: "Sacramento Senior Living LLC", llc_dba_name: null, home_number: "7", resident_name: "Gale Rookwood", birthday: "2026-11-01", turning: 72 },
   ];
 
   it("one block per LLC, by LLC name; empty LLC keeps its block", () => {
@@ -116,7 +116,7 @@ describe("grouping by LLC", () => {
     const b = groupByLlc(rows).find((x) => x.llc_id === "LLC-0004");
     expect(b.rows.map(birthdayLine)).toEqual([
       "Home #4 - Zed Late - November 1st - turning 80",
-      "Home #21 - Lynne Greenwood - October 29th - turning 74",
+      "Home #21 - Parker Fairholt - October 29th - turning 74",
       "Home #21 - Diane Bunton - October 30th - turning 75",
     ]);
   });
@@ -134,7 +134,7 @@ describe("grouping by LLC", () => {
       "Birthdays October 26 – November 1, 2026",
       "",
       "Home #4 - Zed Late - November 1st - turning 80",
-      "Home #21 - Lynne Greenwood - October 29th - turning 74",
+      "Home #21 - Parker Fairholt - October 29th - turning 74",
       "Home #21 - Diane Bunton - October 30th - turning 75",
     ].join("\n"));
     expect(llcBlockText(blocks[0], "2026-10-26")).toBe(

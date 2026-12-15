@@ -41,15 +41,15 @@ Golden Legacy: 49 vs 109. Save `_customer_list_FULL.csv` from the screen with
 deleted QuickBooks account. Never skip a "(deleted)" record.
 
 **1.4 Name variants are SEPARATE customer records.** Observed pairs:
-"Diane Or"/"Diane Orr", "Jeff Walker"/"Jeffery Walker",
-"Terry Palmore (MC Recup)"/"Terry Palmore(Mc Recup)",
-"Miachel Chism"/"Michael Chism", "Annette Amery"/"Annette Emery",
-"Loring Young (Dignity)"/"Loring Young - Dignity",
-"Mark Evans (PP)"/"Mark Evans (Pp)",
+"Diane Or"/"D.O.", "Jeff W."/"J.W.",
+"T.P. (MC Recup)"/"T.P.(Mc Recup)",
+"Miachel C."/"M.C.", "A.A."/"A.E.",
+"L.Y. (Dignity)"/"L.Y. - Dignity",
+"M.E. (PP)"/"M.E. (Pp)",
 "Robert 'Tray\" Monroe"/"Robert Tray Monroe",
-"Janine Hanson (MC)"/"Janine Hanson MC",
-"Danya Rookard Recup"/"Danya Rookard- Recup",
-"David Dyer (MC)"/"David Dyer(MC)".
+"J.H. (MC)"/"J.H. MC",
+"D.R. Recup"/"D.R.- Recup",
+"D.D. (MC)"/"D.D.(MC)".
 Pull both. Report every pair found.
 
 **1.5 Pull individual transaction lists ONLY for residents with a real gap.**
@@ -66,8 +66,8 @@ payment-to-invoice pairing, which the bulk file does not carry.
 Two residents were nearly imported twice because a misspelling looked like a
 different person.
 
-**2.2 A resident has MULTIPLE payer accounts.** Peltier: MasterCare + PP.
-Shankles: ILS + Kaiser + PP. Chism: Conservator + Payee + ILS. Gomez: bare +
+**2.2 A resident has MULTIPLE payer accounts.** P.: MasterCare + PP.
+S.: ILS + Kaiser + PP. C.: Conservator + Payee + ILS. Gomez: bare +
 ILS + Kaiser. Sum all of a resident's accounts before judging their balance.
 Reading one account in isolation produced a false "$18,158.90 overpayment."
 
@@ -76,7 +76,7 @@ and "ASC Master" at $6,006 are parent accounts containing their children's
 balances. Do not treat them as debt or as people.
 
 **2.4 Compare invoice + PNI together.** Many apparent gaps are the PNI rule
-working. Joel Frantz had 15 "missing" months that were all correctly posted to
+working. J.F. had 15 "missing" months that were all correctly posted to
 PNI. Diff against BOTH ledgers before calling anything missing.
 
 **2.5 Classify from QuickBooks' own categories, never by amount.**
@@ -131,8 +131,7 @@ amount-for-amount dedup therefore finds no match and imports the whole thing
 again.
 
 Check 756728 is one $15,510 payment in QuickBooks. The CRM already held it as
-seven rows totalling $16,356.72. The import added the $15,510 on top. Michael
-Chism ended up with his entire QuickBooks payment history ($40,333) duplicated
+seven rows totalling $16,356.72. The import added the $15,510 on top. M.C. ended up with his entire QuickBooks payment history ($40,333) duplicated
 against $19,911.72 already present, showing an $18,965 phantom credit.
 
 So: dedup on the CHECK OR REFERENCE NUMBER and the sum of rows carrying it,
@@ -159,10 +158,10 @@ the same as correct: `accounting_payment` had zero nulls while 243 imported
 rows sat at `false`.
 
 What a date window destroys:
-- Fumiko Ferguson's $736.20 payment on 2026-05-28 (ref 2923097) exists in the
+- F.F.'s $736.20 payment on 2026-05-28 (ref 2923097) exists in the
   CRM and not in QuickBooks. A clear-before-date rebuild removed it; it had to
   be restored by hand.
-- Caleb MacArthur's MasterCare billing for March–May 2026 was never entered in
+- C.M.'s MasterCare billing for March–May 2026 was never entered in
   QuickBooks. It was retro-billed in the CRM on 2026-06-14 as three $5,935.35
   invoices (LLC0002-INV-2026-0001/0002/0003). A date-window rebuild would have
   deleted $17,806.05 of real billing, and nothing would have flagged it,
@@ -211,9 +210,9 @@ under at least three note formats.
 **Caution: a note search produces FALSE POSITIVES.** A row that MENTIONS the
 import is not a row that CAME FROM it. Two live payments match the marker
 search and are correctly `is_legacy_import = false`:
-- Raymundo Colburn, $383.29 — note "Omitted by legacy import". A backfill
+- R.C., $383.29 — note "Omitted by legacy import". A backfill
   added BECAUSE the import missed it.
-- Fumiko Ferguson, $736.20 — the note mentions the rebuild because that is
+- F.F., $736.20 — the note mentions the rebuild because that is
   where it was wrongly removed from, then restored (3.2c).
 
 Read the matches before bulk-updating. Flipping these two would have
@@ -336,7 +335,7 @@ manually. Check payments against invoices after ANY insert, not just a batch.
 - [ ] Name variants resolved to one resident each
 - [ ] Per resident: CRM payments total = source system total PLUS the
       CRM-native total. Asserting against the source alone will pass while
-      CRM-only money is missing — it passed for Fumiko Ferguson with $736.20
+      CRM-only money is missing — it passed for F.F. with $736.20
       of real CRM money gone. Report the three bucket counts (3.2c) with the
       assertion so the CRM-native figure is visible, not assumed. Invoice
       balances being correct does not prove the payment side is either: two

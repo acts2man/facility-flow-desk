@@ -22,10 +22,10 @@ const facilities = [
 ];
 
 const residents = [
-  { id: "r1", first_name: "Cheryl", last_name: "Faacks", status: "active", assigned_facility_id: "f1" },
-  { id: "r2", first_name: "Candy", last_name: "French", status: "active", assigned_facility_id: "f2" },
+  { id: "r1", first_name: "Ellis1", last_name: "Res068", status: "active", assigned_facility_id: "f1" },
+  { id: "r2", first_name: "Umber", last_name: "Res083", status: "active", assigned_facility_id: "f2" },
   { id: "r3", first_name: "Gone", last_name: "Zeller", status: "discharged", assigned_facility_id: "f1" },
-  { id: "r4", first_name: "Donna", last_name: "Betzhold", status: "active", assigned_facility_id: "f3" },
+  { id: "r4", first_name: "Ellis2", last_name: "Res014", status: "active", assigned_facility_id: "f3" },
 ];
 
 const billingProfiles = [
@@ -119,9 +119,9 @@ describe("residents on a billing contact card", () => {
   it("the list is collapsed until the row is clicked", async () => {
     const el = await mount();
     const ceps6 = cards(el)[0];
-    expect(ceps6.textContent).not.toContain("Cheryl Faacks");
+    expect(ceps6.textContent).not.toContain("Ellis1 Res068");
     await click(toggleIn(ceps6));
-    expect(ceps6.textContent).toContain("Cheryl Faacks");
+    expect(ceps6.textContent).toContain("Ellis1 Res068");
   });
 
   it("each line links to the resident and names the home and status", async () => {
@@ -130,8 +130,8 @@ describe("residents on a billing contact card", () => {
     await click(toggleIn(ceps6));
     const links = [...ceps6.querySelectorAll('a[href^="/residents/"]')];
     expect(links.map(a => [a.getAttribute("href"), a.textContent])).toEqual([
-      ["/residents/r1", "Cheryl Faacks"],
-      ["/residents/r2", "Candy French"],
+      ["/residents/r1", "Ellis1 Res068"],
+      ["/residents/r2", "Umber Res083"],
     ]);
     expect(ceps6.textContent).toContain("Villa Natomas Elderly Care");
     expect(ceps6.textContent).toContain("Legacy Lane Senior Living III");
@@ -170,7 +170,7 @@ describe("the discharged/deceased toggle", () => {
     expect(toggleIn(after).textContent).toContain("Residents (3)");
     expect(after.textContent).toContain("Gone Zeller");
     expect(after.textContent).toContain("Discharged");
-    // Zeller shares Villa Natomas with Faacks, so the Homes line does not grow.
+    // Zeller shares Villa Natomas with Res068, so the Homes line does not grow.
     expect(after.textContent).toContain("Homes: Legacy Lane Senior Living III, Villa Natomas Elderly Care");
   });
 });
@@ -185,8 +185,8 @@ describe("per-card exports", () => {
     expect(csvCalls).toHaveLength(1);
     expect(csvCalls[0].headers).toEqual(["Contact", "Resident", "Home", "Status"]);
     expect(csvCalls[0].rows).toEqual([
-      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Cheryl Faacks", "Villa Natomas Elderly Care", "Active"],
-      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Candy French", "Legacy Lane Senior Living III", "Active"],
+      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Ellis1 Res068", "Villa Natomas Elderly Care", "Active"],
+      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Umber Res083", "Legacy Lane Senior Living III", "Active"],
     ]);
     expect(csvCalls[0].filename).toBe("residents-ceps-6-last-name-letters-f-hi-poc-maria");
   });
@@ -199,7 +199,7 @@ describe("per-card exports", () => {
 
     expect(copied).toHaveLength(1);
     expect(copied[0]).toContain("CEPS-6 (Last name Letters F-Hi): POC Maria — 2 residents");
-    expect(copied[0]).toContain("Cheryl Faacks — Villa Natomas Elderly Care — Active");
+    expect(copied[0]).toContain("Ellis1 Res068 — Villa Natomas Elderly Care — Active");
     expect(copied[0]).toContain("Homes: Legacy Lane Senior Living III, Villa Natomas Elderly Care");
     expect(copied[0]).not.toContain("Gone Zeller");
   });
@@ -222,9 +222,9 @@ describe("page-level payee service exports", () => {
     expect(csvCalls[0].filename).toBe("payee-service-residents");
     expect(csvCalls[0].headers).toEqual(["Contact", "Resident", "Home", "Status"]);
     expect(csvCalls[0].rows).toEqual([
-      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Cheryl Faacks", "Villa Natomas Elderly Care", "Active"],
-      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Candy French", "Legacy Lane Senior Living III", "Active"],
-      ["CEPS-3 (Last name Letters A-B): POC Madeline", "Donna Betzhold", "Vita Bella Elderly Care III", "Active"],
+      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Ellis1 Res068", "Villa Natomas Elderly Care", "Active"],
+      ["CEPS-6 (Last name Letters F-Hi): POC Maria", "Umber Res083", "Legacy Lane Senior Living III", "Active"],
+      ["CEPS-3 (Last name Letters A-B): POC Madeline", "Ellis2 Res014", "Vita Bella Elderly Care III", "Active"],
     ]);
     expect(csvCalls[0].rows.some(r => r[0] === "Jim Moore (conservator)")).toBe(false);
   });
@@ -238,7 +238,7 @@ describe("page-level payee service exports", () => {
     expect(dialog.textContent).toContain("Legacy Lane Senior Living III (1)");
     expect(dialog.textContent).toContain("Villa Natomas Elderly Care (1)");
     expect(dialog.textContent).toContain("Vita Bella Elderly Care III (1)");
-    expect(dialog.textContent).toContain("Candy French");
+    expect(dialog.textContent).toContain("Umber Res083");
     expect(dialog.textContent).toContain("CEPS-6 (Last name Letters F-Hi): POC Maria");
     expect(dialog.textContent).toContain("3 homes, 3 residents (active only)");
 
@@ -258,13 +258,13 @@ describe("page-level payee service exports", () => {
     expect(copied).toHaveLength(1);
     expect(copied[0]).toBe([
       "Legacy Lane Senior Living III (1)",
-      "  Candy French — CEPS-6 (Last name Letters F-Hi): POC Maria",
+      "  Umber Res083 — CEPS-6 (Last name Letters F-Hi): POC Maria",
       "",
       "Villa Natomas Elderly Care (1)",
-      "  Cheryl Faacks — CEPS-6 (Last name Letters F-Hi): POC Maria",
+      "  Ellis1 Res068 — CEPS-6 (Last name Letters F-Hi): POC Maria",
       "",
       "Vita Bella Elderly Care III (1)",
-      "  Donna Betzhold — CEPS-3 (Last name Letters A-B): POC Madeline",
+      "  Ellis2 Res014 — CEPS-3 (Last name Letters A-B): POC Madeline",
     ].join("\n"));
   });
 });

@@ -116,7 +116,7 @@ describe("render-payment-receipt: who gets a receipt", () => {
   it("the receipt shows the resident, the payer, the facility with its #NN prefix stripped, and the amount", async () => {
     await call({ payment_id: IDS.P1 }, FINANCE);
     const text = drawnText();
-    for (const s of ["RECEIPT", "Oak House", "Ann Webb", "Kaiser", "LLC0005-INV-2026-0001", "$1,500.00", "Check #", "5551"]) expect(text, s).toContain(s);
+    for (const s of ["RECEIPT", "Oak House", "Avery Testwood", "Kaiser", "LLC0005-INV-2026-0001", "$1,500.00", "Check #", "5551"]) expect(text, s).toContain(s);
     expect(text.some((t: string) => /^#05/.test(t))).toBe(false);
   });
 });
@@ -164,15 +164,17 @@ describe("render-payment-receipt: group_by_reference (split check)", () => {
 
 describe("render-payment-receipt: layout and numbering unchanged from main@c20fede9", () => {
   // Golden prefixes: sha256 of every recorded draw call, produced by running the handler from main@c20fede9 on this fixture.
+  // Re-taken 2026-12-15 only because the fixture resident was renamed (no handler change): the old fixture still
+  // gave 004693d6d266cdcc / 4abe14ed0c3cf235 on the same handler, so these still pin the c20fede9 layout.
   it("single payment: same drawn operations", async () => {
     await call({ payment_id: IDS.P1 }, FINANCE);
     expect(h.ops.length).toBe(37);
-    expect(opsHash().startsWith("004693d6d266cdcc")).toBe(true);
+    expect(opsHash().startsWith("df9ce01cd504543e")).toBe(true);
   });
   it("split check: same drawn operations", async () => {
     await call({ payment_id: IDS.P1, group_by_reference: true }, FINANCE);
     expect(h.ops.length).toBe(42);
-    expect(opsHash().startsWith("4abe14ed0c3cf235")).toBe(true);
+    expect(opsHash().startsWith("ff6d50ab9f097634")).toBe(true);
   });
   it("receipt numbers are still RCPT- + the first 8 hex characters of the payment id", async () => {
     for (const [id, no] of [[IDS.P1, "RCPT-11111111"], [IDS.P2, "RCPT-22222222"], [IDS.P5, "RCPT-55555555"]] as const) {

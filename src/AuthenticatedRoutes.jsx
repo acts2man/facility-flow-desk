@@ -200,6 +200,7 @@ import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
 import WeeklyInsuranceCheck from '@/pages/WeeklyInsuranceCheck';
+import CheckDeposits from '@/pages/CheckDeposits';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import CustomRatesReport from '@/pages/CustomRatesReport';
@@ -580,6 +581,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
         <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
         <Route path="/weekly-insurance-check" element={<WeeklyInsuranceCheck />} />
+        <Route path="/check-deposits" element={<CheckDeposits />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />

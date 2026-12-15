@@ -21,32 +21,32 @@ describe("address field parsing", () => {
   });
 
   it("replaces only the typed part and leaves room for the next address", () => {
-    expect(replaceCurrentToken("mi", "mimi@cyberfrost.com")).toBe("mimi@cyberfrost.com, ");
-    expect(replaceCurrentToken("a@x.com, jo", "jose.aranda23@gmail.com"))
-      .toBe("a@x.com, jose.aranda23@gmail.com, ");
+    expect(replaceCurrentToken("mi", "contact@x.test")).toBe("contact@x.test, ");
+    expect(replaceCurrentToken("a@x.com, jo", "agent@x.test"))
+      .toBe("a@x.com, agent@x.test, ");
     expect(replaceCurrentToken("anything", "a@x.com", { multiple: false })).toBe("a@x.com");
   });
 
   it("splits, normalizes and reads Name <addr>", () => {
     expect(splitAddresses(" A@X.com ;b@y.com,, ")).toEqual(["a@x.com", "b@y.com"]);
-    expect(extractEmail("Mimi Lee <Mimi@CyberFrost.com>")).toBe("mimi@cyberfrost.com");
-    expect(isValidEmail("mimi@cyberfrost.com")).toBe(true);
+    expect(extractEmail("Mimi Lee <Contact@X.test>")).toBe("contact@x.test");
+    expect(isValidEmail("contact@x.test")).toBe(true);
     expect(isValidEmail("mimi@")).toBe(false);
   });
 
   it("tidies a field before sending without changing the typed text", () => {
-    expect(cleanAddressList("Mimi@CyberFrost.com, ")).toBe("Mimi@CyberFrost.com");
+    expect(cleanAddressList("Contact@X.test, ")).toBe("Contact@X.test");
     expect(cleanAddressList(" a@x.com ;; b@y.com , ")).toBe("a@x.com, b@y.com");
     expect(cleanAddressList(" , ")).toBe("");
   });
 });
 
 describe("Save as contact boxes", () => {
-  const saved = new Set(["mimi@cyberfrost.com"]);
+  const saved = new Set(["contact@x.test"]);
 
   it("offers only valid, unsaved, non-CRM addresses, once each", () => {
     const offer = addressesOfferingSave(
-      ["Mimi@CyberFrost.com, New.Person@Example.com", "new.person@example.com, billing@inbox.sacseniorcarecrm.com", "half@, x@sacseniorcarecrm.com"],
+      ["Contact@X.test, New.Person@Example.com", "new.person@example.com, billing@inbox.sacseniorcarecrm.com", "half@, x@sacseniorcarecrm.com"],
       saved,
     );
     expect(offer).toEqual(["new.person@example.com"]);
@@ -66,10 +66,10 @@ describe("Save as contact boxes", () => {
 
 describe("suggestion merge", () => {
   it("keeps server ranking first and fills from the directory, one row per address", () => {
-    const server = [{ email: "jose.aranda23@gmail.com" }, { email: "mimi@cyberfrost.com" }];
-    const dir = [{ email: "Other@x.com", source: "resident_contact" }, { email: "JOSE.aranda23@gmail.com", source: "user", id: "u1" }];
+    const server = [{ email: "agent@x.test" }, { email: "contact@x.test" }];
+    const dir = [{ email: "Other@x.com", source: "resident_contact" }, { email: "AGENT@x.test", source: "user", id: "u1" }];
     const out = mergeSuggestions(server, dir, 8);
-    expect(out.map(r => r.email.toLowerCase())).toEqual(["jose.aranda23@gmail.com", "mimi@cyberfrost.com", "other@x.com"]);
+    expect(out.map(r => r.email.toLowerCase())).toEqual(["agent@x.test", "contact@x.test", "other@x.com"]);
     // The directory record (with its real id) replaces the server row.
     expect(out[0].id).toBe("u1");
   });

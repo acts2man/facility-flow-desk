@@ -1,0 +1,31 @@
+Build 2 rolled-back proof, run on live 2026-12-13 (one execute_sql call = one transaction, ends in an unconditional RAISE; the
+error text below is the proof's own output). Batch = 01_rolled_back_proof.sql with 20261213004500_invoice_auto_send_kill_switch.sql
+inserted at the marker. No confirmation prompt appeared.
+
+before: switch rows=0, delivery log rows=2454, alerts=5240, email_sandbox=off
+seed after migration: invoice_auto_send_paused=false
+  PASS switch is seeded false
+  PASS  T1 one accepted sweep send: switch=false alerts=0 (expected false, 0)
+  after the 1st send: switch=false
+  after the 2nd send (sweep then system_cron, 1 hour apart): switch=true, open alerts=1, severity=critical
+  PASS T2 two accepted automatic sends within 24h pause the switch and raise ONE alert
+  PASS  T2b a third send does not raise a second alert (open alerts=1)
+  PASS  T2c re-running the seed leaves the switch paused (value=true)
+  PASS  T3 two sends by a PERSON (caller_source user): switch=false (expected false)
+  PASS  T4 an invoice send then a reminder (different kinds): switch=false (expected false)
+  PASS  T5 two SANDBOX sends, two FAILED / unknown sends: switch=false (expected false)
+  PASS  T6 two automatic sends 25 hours apart: switch=false (expected false)
+  PASS  T7 two different invoices: switch=false (expected false)
+  PASS  T8 two automatic sends with kind NULL (an older function): switch=true (expected true)
+  PASS  T9 the alert insert is made to fail: both log rows are still written (2 of 2) and the switch was not half-set (value=false)
+  PASS  T10 kind = bogus is refused by the check constraint
+  PASS  T11 after the sub-blocks rolled back: delivery log rows 2454 (before 2454), alerts 5240 (before 5240), cron 16/33 still inactive
+SUMMARY: 14 PASS, 0 FAIL
+
+Read-only check AFTER the run (separate call): invoice_auto_send_paused rows 0; app_config.kind columns 0; invoice_delivery_log.kind
+columns 0; non-internal triggers on invoice_delivery_log 0; invoice_auto_send_watch functions 0; kind check constraint 0; invoices
+4372; delivery log rows 2454; system_alert rows 5240 (0 of type invoice_auto_send_paused); email_sandbox off; cron 16:false, 33:false;
+ledger max 20261212191300 (unchanged by this work).
+
+What this does NOT show: concurrency (two simultaneous inserts), the edge functions on live, real Resend behaviour.
+The test used a real invoice id only as a foreign key; all rows were rolled back.

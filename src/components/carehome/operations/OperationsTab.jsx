@@ -3,11 +3,14 @@
  *
  * Everything under here is keyed to facility.id (not care_home.id): all eleven
  * tables carry facility_id.
+ *
+ * Fire Extinguishers is a ninth sub-tab with its OWN role rule (canViewFireExtinguishers, the twin of the database's
+ * can_use_fire_extinguisher_records()), so it is kept out of OPERATIONS_TABS and appended after the role filter.
  */
 
 import React from "react";
 import {
-  BadgeCheck, ClipboardList, FileSignature, Hammer, Plug, ShieldCheck, Users, Wrench,
+  BadgeCheck, ClipboardList, FileSignature, Flame, Hammer, Plug, ShieldCheck, Users, Wrench,
 } from "lucide-react";
 import UtilitiesTab from "@/components/carehome/operations/UtilitiesTab";
 import LeaseTab from "@/components/carehome/operations/LeaseTab";
@@ -17,8 +20,10 @@ import ServicesTab from "@/components/carehome/operations/ServicesTab";
 import MaintenanceLogTab from "@/components/carehome/operations/MaintenanceLogTab";
 import InsuranceTab from "@/components/carehome/operations/InsuranceTab";
 import LicensingTab from "@/components/carehome/operations/LicensingTab";
+import FireExtinguishersTab from "@/components/carehome/operations/FireExtinguishersTab";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewOperationsTab } from "@/lib/permissions";
+import { canViewFireExtinguishers } from "@/lib/fireExtinguisher";
 
 export const OPERATIONS_TABS = [
   { id: "utilities",    label: "Utilities",    icon: Plug },
@@ -30,6 +35,8 @@ export const OPERATIONS_TABS = [
   { id: "insurance",    label: "Insurance",    icon: ShieldCheck },
   { id: "licensing",    label: "Licensing",    icon: ClipboardList },
 ];
+
+export const FIRE_EXTINGUISHERS_TAB = { id: "fire_extinguishers", label: "Fire Extinguishers", icon: Flame };
 
 /**
  * @param {object} p
@@ -43,8 +50,9 @@ export default function OperationsTab({ facilityId, activeTab: requestedTab, onT
   // Licenses and Licensing are shown by role only (canViewOperationsTab); a
   // seat without them never gets the buttons, and a request for a hidden tab
   // (e.g. a Documents-tab link) falls back to the first visible one.
-  const { functionalRole } = useAuth();
+  const { functionalRole, user } = useAuth();
   const tabs = OPERATIONS_TABS.filter(t => canViewOperationsTab(t.id, functionalRole));
+  if (canViewFireExtinguishers(functionalRole, user?.role)) tabs.push(FIRE_EXTINGUISHERS_TAB);
   const activeTab = tabs.some(t => t.id === requestedTab) ? requestedTab : tabs[0].id;
 
   if (!facilityId) {
@@ -87,6 +95,7 @@ export default function OperationsTab({ facilityId, activeTab: requestedTab, onT
       {activeTab === "maintenance"  && <MaintenanceLogTab facilityId={facilityId} focusId={focusId} />}
       {activeTab === "insurance"    && <InsuranceTab facilityId={facilityId} focusId={focusId} />}
       {activeTab === "licensing"    && <LicensingTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "fire_extinguishers" && <FireExtinguishersTab facilityId={facilityId} focusId={focusId} />}
     </div>
   );
 }

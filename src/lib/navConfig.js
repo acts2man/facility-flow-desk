@@ -35,6 +35,7 @@ import {
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
+  canUseCheckDeposits, CHECK_DEPOSITS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -190,6 +191,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Manual Delivery Queue",  path: "/manual-delivery-queue",   icon: FileText, deliveryBadge: "manual_delivery_required" },
   { group: "Billing", label: "Invoice Automation",     path: "/invoice-automation",      icon: Zap },
   { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
+  // Check Deposits — canUseCheckDeposits (primary role), the client twin of public.can_use_check_deposits().
+  { group: "Billing", label: "Check Deposits",         path: CHECK_DEPOSITS_PATH,        icon: Landmark },
   // The control panel behind the Collections worklist: when each track gets
   // chased. Route-gated to the cadence read tier (see canReadCollectionsCadence).
   { group: "Billing", label: "Collections Cadence",    path: "/settings/collections-cadence", icon: CalendarClock },
@@ -514,6 +517,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // Weekly Insurance Check — same hard, both-directions filter, decided by the
     // primary functional role alone (the launch switch is applied in Layout).
     if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
+    // Check Deposits — same hard, both-directions filter, by primary functional role alone.
+    if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

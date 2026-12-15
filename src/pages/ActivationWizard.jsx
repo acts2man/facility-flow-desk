@@ -241,7 +241,7 @@ function ActivationWizardBody() {
     try {
       // ─── DATE-YEAR VALIDATION ─────────────────────────────────────────────
       // Block submission if any operator-entered date has a year outside
-      // [currentYear-1, currentYear+1]. Prevents the Patricia Greene
+      // [currentYear-1, currentYear+1]. Prevents the P.G.
       // class of bug (year 0026 → 1926 cascade into invoice prefixes).
       const dateFieldsToValidate = [
         draft?.billing_start_date,
@@ -476,7 +476,7 @@ function ActivationWizardBody() {
       // CRITICAL: the secondary gets the SAME full treatment as the primary
       // below (billing_setup_complete=true + go_live_date cleared in one write,
       // then the catch-up trigger). See the secondary sentinel block after the
-      // primary's catch-up fire — that is the Richard Shields fix.
+      // primary's catch-up fire — that is the R.S. fix.
       let secondaryProfile = null;
       let secondaryAlias = null;
       let secondaryAuditPayload = null;
@@ -773,7 +773,7 @@ function ActivationWizardBody() {
       }
 
       // ─── Secondary profile: SAME full treatment as the primary ───────────
-      // (Richard Shields fix.) Previously the secondary was created with status/
+      // (R.S. fix.) Previously the secondary was created with status/
       // billing_active/recurring fields but NEVER got billing_setup_complete=true,
       // its go_live_date cleared, or the catch-up trigger fired — so it didn't
       // appear in the Generate Invoice dropdown and never produced catch-up

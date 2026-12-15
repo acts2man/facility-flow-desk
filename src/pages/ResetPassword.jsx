@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { RESET_LINK_TIPS, isMissingSession, recoveryLinkFailed } from "@/lib/passwordReset";
 
 // Standalone "set a new password" screen reached from the recovery email.
 // Supabase fires a PASSWORD_RECOVERY auth event when the user lands here via
@@ -38,12 +39,19 @@ export default function ResetPassword({ onDone }) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   // "checking" -> AAL probe in flight; "mfa" -> ask for the authenticator code;
-  // "password" -> the new-password form (also the fallback if the probe fails).
-  const [step, setStep] = useState("checking");
+  // "password" -> the new-password form (also the fallback if the probe fails);
+  // "expired" -> the link was rejected (expired, used, or replaced by a newer email), so
+  // there is no recovery session and a password could never be saved from this page.
+  const [step, setStep] = useState(() =>
+    recoveryLinkFailed(typeof window !== "undefined" ? window.location.hash : "")
+      ? "expired"
+      : "checking"
+  );
   const [code, setCode] = useState("");
   const [verifying, setVerifying] = useState(false);
 
   useEffect(() => {
+    if (step === "expired") return undefined;
     let cancelled = false;
     (async () => {
       try {
@@ -102,17 +110,6 @@ export default function ResetPassword({ onDone }) {
     if (e.key === "Enter" && code.length === 6 && !verifying) handleVerifyCode();
   };
 
-  // Surface URL errors Supabase appends to the hash when the recovery link is
-  // expired/invalid so the user sees something useful instead of a blank form.
-  useEffect(() => {
-    const hash = window.location.hash || "";
-    if (hash.includes("error")) {
-      const params = new URLSearchParams(hash.replace(/^#/, ""));
-      const desc = params.get("error_description") || params.get("error");
-      if (desc) setError(decodeURIComponent(desc.replace(/\+/g, " ")));
-    }
-  }, []);
-
   const handleSubmit = async () => {
     setError("");
     if (password.length < 8) {
@@ -132,6 +129,9 @@ export default function ResetPassword({ onDone }) {
           // instead of showing the raw server message.
           setStep("mfa");
           setError("Please enter your authenticator code first, then set your new password.");
+        } else if (isMissingSession(updErr)) {
+          // No recovery session: the link was not accepted. Retrying here can never work.
+          setStep("expired");
         } else {
           setError(updErr.message);
         }
@@ -144,7 +144,8 @@ export default function ResetPassword({ onDone }) {
         if (typeof onDone === "function") onDone();
       }
     } catch (e) {
-      setError(e?.message || "Could not update password.");
+      if (isMissingSession(e)) setStep("expired");
+      else setError(e?.message || "Could not update password.");
     } finally {
       setSubmitting(false);
     }
@@ -186,7 +187,9 @@ export default function ResetPassword({ onDone }) {
         >
           {success
             ? "Password updated"
-            : step === "mfa"
+            : step === "expired"
+              ? "This reset link no longer works"
+              : step === "mfa"
               ? "Two-factor verification"
               : "Set a new password"}
         </h1>
@@ -200,7 +203,9 @@ export default function ResetPassword({ onDone }) {
         >
           {success
             ? "Your password has been changed. You can now sign in with your new password."
-            : step === "mfa"
+            : step === "expired"
+              ? "It has expired, was already used, or a newer reset email replaced it. Request a new link below."
+              : step === "mfa"
               ? "Enter the 6-digit code from your authenticator app to continue."
               : "Enter a new password for your account."}
         </p>
@@ -368,6 +373,34 @@ export default function ResetPassword({ onDone }) {
               }}
             >
               {submitting ? "Updating…" : "Update password"}
+            </button>
+          </div>
+        )}
+
+        {!success && step === "expired" && (
+          <div className="space-y-6" data-testid="reset-expired">
+            <p style={{ fontSize: "14px", color: "#5f584c" }}>{RESET_LINK_TIPS}</p>
+            <button
+              type="button"
+              onClick={() => {
+                // Drop the error hash and open the sign-in page on its "forgot password" view.
+                window.location.href = "/?forgot=1";
+              }}
+              className="w-full transition-all"
+              style={{
+                height: "58px",
+                borderRadius: "14px",
+                background:
+                  "linear-gradient(180deg, #E3C57E 0%, #C9A24B 55%, #A8842F 100%)",
+                color: "#1a1405",
+                fontWeight: 700,
+                fontSize: "17px",
+                boxShadow: "0 6px 18px rgba(201,162,75,0.28)",
+                border: "none",
+                cursor: "pointer",
+              }}
+            >
+              Send a new reset link
             </button>
           </div>
         )}

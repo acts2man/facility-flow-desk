@@ -19,7 +19,9 @@ const ALL_ROLES = [
 const ALLOWED = new Set(["executive_director", "app_manager", "home_director", "compliance_manager", "office_manager"]);
 // The tab ids in OperationsTab.jsx's OPERATIONS_TABS (that file imports React
 // components, so the ids are read from its source rather than imported).
+// Only the OPERATIONS_TABS array: Fire Extinguishers is appended separately by its own role rule (fireExtinguisher.test.js).
 const OPERATIONS_TAB_IDS = [...read("src/components/carehome/operations/OperationsTab.jsx")
+  .split("export const OPERATIONS_TABS = [")[1].split("];")[0]
   .matchAll(/\{\s*id:\s*"([a-z_]+)",\s*label:/g)].map((m) => m[1]);
 
 describe("care-home licensing access (client)", () => {

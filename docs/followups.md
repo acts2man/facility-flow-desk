@@ -647,7 +647,7 @@ The PIN verification parameter shape in `verifySSNPin` already accepts `vendor_i
 - **In-app `SystemAlert`** is the default for almost everything — **passive**: only visible when someone logs into the CRM and checks the alert center.
 - **Email** is added piecemeal by individual scheduled functions (`checkMCLongTermAuthExpiration`, `checkW9Expiration`, etc.) but there's no unified policy on which alerts get email backup.
 - **No push notifications.** Would require a native mobile app + APNS (iOS) / FCM (Android) wiring, neither of which exist today.
-- **No SMS.** Pingram is wired for outbound resident-side messaging; not used for internal staff alerts.
+- **No SMS.** No SMS provider is connected (Pingram, used in the Base44 era, is retired; the Telnyx SMS seam in `_shared/smsProvider.ts` is inert).
 
 **Owner intent:** alerts that actively reach people — email today, eventually push/text like a native app would deliver — rather than relying on staff to check the in-app inbox.
 

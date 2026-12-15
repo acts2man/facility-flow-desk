@@ -234,7 +234,7 @@ describe("groupReconcileCandidates — derived groups (legacy multi-resident che
   // arrived as separate deposits.
 
   describe("derived groups form for physical checks only", () => {
-    // The live over-merge: three MasterCare ACH payments to Mary McCracken, all
+    // The live over-merge: three MasterCare ACH payments to Casey Oakhurst, all
     // 2026-01-12, all $4,356.46, all ref "Acct 1364" (an ACCOUNT number), same
     // LLC. The bank shows three separate $4,356.46 deposits that day.
     const mccracken = (id) => ({
@@ -252,7 +252,7 @@ describe("groupReconcileCandidates — derived groups (legacy multi-resident che
       expect(cards.some(c => c.total === 13069.38)).toBe(false);
     });
 
-    it("each McCracken single card is an exact match for its own $4,356.46 deposit", () => {
+    it("each Res145 single card is an exact match for its own $4,356.46 deposit", () => {
       const deposit = { amount: 4356.46, transaction_date: "2026-01-12", check_number: null };
       const ranked = rankReconcileCards(buildReconcileCards({ payments: mccrackenRows }), deposit);
       expect(ranked).toHaveLength(3);
@@ -266,7 +266,7 @@ describe("groupReconcileCandidates — derived groups (legacy multi-resident che
       expect(derivedGroupKey(normalizeCandidate({ ...mccracken("m1"), reference_number: "1416149" }, "payment"))).toBeNull();
     });
 
-    it("method 'check' with reference 1416149 still groups — the original Peltier/Golsong case", () => {
+    it("method 'check' with reference 1416149 still groups — the original Res176/Res090 case", () => {
       expect(peltier.method).toBe("check");
       const cards = buildReconcileCards({ payments: [peltier, golsong] });
       expect(cards).toHaveLength(1);
@@ -492,7 +492,7 @@ describe("pniMatchesLlcScope", () => {
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, "LLC-0003")).toBe(false);
   });
 
-  // The live leak: Daniel Sloan's $124.83 Legacy Lane (LLC-0006) reimbursement,
+  // The live leak: Taylor Ironwood's $124.83 Legacy Lane (LLC-0006) reimbursement,
   // written with llc_id NULL, was offered on an Abundant Peace (LLC-0002)
   // deposit. A row that cannot be attributed to a company is EXCLUDED from a
   // scoped list, never offered with a badge.
@@ -504,7 +504,7 @@ describe("pniMatchesLlcScope", () => {
     expect(pniMatchesLlcScope(null, "LLC-0002")).toBe(false);
   });
 
-  it("drops the Sloan row from an LLC-0002 deposit once it carries its real LLC", () => {
+  it("drops the Res219 row from an LLC-0002 deposit once it carries its real LLC", () => {
     const sloan = { id: "t-sloan", llc_id: "LLC-0006", amount: 124.83, transaction_date: "2026-06-05", reference_number: "1419411" };
     expect(pniMatchesLlcScope(sloan, "LLC-0002")).toBe(false);
     expect(pniMatchesLlcScope(sloan, "LLC-0006")).toBe(true);
@@ -521,7 +521,7 @@ describe("pniMatchesLlcScope", () => {
 // The live failure this replaces: Reconcile on a $270.43 deposit dated
 // 2026-03-16 (Golden Heritage) showed 156 candidate rows led by 2026-07
 // payments, while the one correct row — a $270.43 PNI reimbursement for William
-// Echols dated 2026-03-16 — sat far down the list. Pool: 137 unlinked payments
+// Res056 dated 2026-03-16 — sat far down the list. Pool: 137 unlinked payments
 // + 19 unlinked PNI rows.
 const GH_DEPOSIT = { amount: 270.43, transaction_date: "2026-03-16", check_number: null };
 
@@ -614,7 +614,7 @@ describe("reconcileCardDate / scoreReconcileCard", () => {
 });
 
 describe("rankReconcileCards", () => {
-  it("puts the Echols PNI row first, ahead of newer July payments", () => {
+  it("puts the Res056 PNI row first, ahead of newer July payments", () => {
     const cards = buildReconcileCards({
       payments: [
         pay({ id: "p-jul-1", amount: 500, payment_date: "2026-07-15" }),
@@ -645,7 +645,7 @@ describe("rankReconcileCards", () => {
 });
 
 describe("bestReconcileCard", () => {
-  it("surfaces the Echols row as the single best match", () => {
+  it("surfaces the Res056 row as the single best match", () => {
     const cards = buildReconcileCards({
       payments: [pay({ id: "p-jul", amount: 500, payment_date: "2026-07-15" })],
       pniTransactions: [pni()],
