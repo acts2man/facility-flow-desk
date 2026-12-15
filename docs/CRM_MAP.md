@@ -303,9 +303,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
    them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it). The rate
    form's rate boxes are still blank: its template has only name / home / date tokens.
-   A service-role-only `{ inspect: true }` call (optionally with `resident_id`) returns the current templates and a
-   filled copy of each form as base64 without saving anything; signed-in users are refused. It is how template changes
-   are checked from the database (`pg_net` with the vault `service_role_key`).
+   (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
+   2026-12-15; it returned resident data.)
    **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
    the form's `word/document.xml` (resident and lead packets alike; no template or `document_template` row changes):
    a "Resident Name: ____" line gets the name (underlined), a "Resident Signature" line with no printed name above it
