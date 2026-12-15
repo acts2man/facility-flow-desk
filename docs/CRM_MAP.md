@@ -149,7 +149,9 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` tab rows swipe
   sideways; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables scroll sideways inside their
   own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
-  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones.
+  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; a row built
+  to swipe (`overflow-x-auto`) is left on one line. Long tab or section rows swipe on one line on phones instead of
+  stacking (the care-home page's tabs, the Full Assessment section chips); `.phone-no-scrollbar` hides their bar.
 - **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
   renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
   their action buttons under the text, full width.

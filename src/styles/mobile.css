@@ -91,9 +91,10 @@
   /* Toolbars: a row that holds two or more buttons side by side wraps onto a
      second line on a phone instead of pushing the page sideways. A row with a
      truncating label, a stretching field or a dropdown keeps its one-line
-     layout, and so do action buttons inside table cells. */
-  main .flex:not(td *, th *):is(:has(> button + button), :has(> a + button), :has(> button + a)):not(:has(> .truncate, > .flex-1, > [role="combobox"])),
-  [role="dialog"] .flex:has(> button + button):not(:has(> .truncate, > .flex-1, > [role="combobox"])) {
+     layout, and so do action buttons inside table cells. A row built to swipe
+     sideways (overflow-x-auto, e.g. section chips) keeps swiping. */
+  main .flex:not(td *, th *, .overflow-x-auto):is(:has(> button + button), :has(> a + button), :has(> button + a)):not(:has(> .truncate, > .flex-1, > [role="combobox"])),
+  [role="dialog"] .flex:not(.overflow-x-auto):has(> button + button):not(:has(> .truncate, > .flex-1, > [role="combobox"])) {
     flex-wrap: wrap;
   }
 
@@ -141,4 +142,11 @@
   .phone-swipe-row::-webkit-scrollbar { display: none; }
   .phone-swipe-row > * { flex-shrink: 0; }
   .phone-swipe-row > .ml-auto { margin-left: 0; }
+}
+
+/* .phone-no-scrollbar: a sideways-swipe row (tabs, section chips) shows no
+   scroll bar on phones; desktop keeps its normal bar. */
+@media (max-width: 767px) {
+  .phone-no-scrollbar { scrollbar-width: none; }
+  .phone-no-scrollbar::-webkit-scrollbar { display: none; }
 }

@@ -310,12 +310,12 @@ export default function CareHomeDetail() {
   const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
 
   const tabButtons = (
-    <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
+    <div className="flex gap-1 flex-wrap max-md:flex-nowrap phone-no-scrollbar max-md:-mx-4 max-md:px-4 mb-6 max-md:mb-4 border-b border-border pb-0 overflow-x-auto">
       {visibleTabs.map(t => (
         <button
           key={t.id}
           onClick={() => setActiveTab(t.id)}
-          className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px ${
+          className={`px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors -mb-px max-md:mb-0 ${
             currentTab === t.id
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"
