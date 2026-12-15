@@ -60,3 +60,28 @@ describe("collector report rules", () => {
     expect(addDays("2026-12-01", -1)).toBe("2026-11-30");
   });
 });
+
+import { myDayLine, queueCleared, plural } from "@/lib/collectorReport";
+describe("my day line", () => {
+  it("counts only, singular and plural", () => {
+    expect(plural(1, "call")).toBe("1 call");
+    expect(plural(3, "call")).toBe("3 calls");
+    expect(myDayLine({ attempts: { total: 0 }, work: {} })).toBe("0 attempts");
+    expect(
+      myDayLine({ attempts: { total: 4, accounts: 3, promises: 1 }, work: { payments_posted: 12, tasks_closed: 2 } }),
+    ).toBe("4 attempts on 3 accounts · 1 promise · 12 payments posted · 2 tasks done");
+  });
+  it("cleared means something was due and nothing is open", () => {
+    expect(queueCleared({ queue: { due: 5, open: 0 } })).toBe(true);
+    expect(queueCleared({ queue: { due: 5, open: 1 } })).toBe(false);
+    expect(queueCleared({ queue: { due: 0, open: 0 } })).toBe(false);
+  });
+  it("the day RPC is own-login only and the owner summary carries trends", () => {
+    const sql = fs.readFileSync("supabase/migrations/20261215064000_collector_day_review_and_weekly_trends.sql", "utf8");
+    expect(sql).toMatch(/v_uid uuid := auth\.uid\(\)/);
+    expect(sql).toMatch(/revoke all on function public\._collector_work\(uuid, date, date\) from public, anon, authenticated/);
+    expect(sql).toMatch(/No attempts on: /);
+    expect(sql).toMatch(/no attempt in 14\+ days/);
+    expect(sql).toMatch(/MasterCare is reported separately and not credited/);
+  });
+});

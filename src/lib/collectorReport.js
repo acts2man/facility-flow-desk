@@ -106,3 +106,30 @@ export function addDays(isoDate, n) {
   const dt = new Date(Date.UTC(y, m - 1, d + n));
   return dt.toISOString().slice(0, 10);
 }
+
+/** "1 call" / "3 calls". */
+export function plural(n, one, many) {
+  const k = Number(n) || 0;
+  return `${k} ${k === 1 ? one : many || `${one}s`}`;
+}
+
+/**
+ * The short neutral "My day" line shown above the worklist, built from
+ * get_collector_day. Counts only, no grade.
+ */
+export function myDayLine(day) {
+  if (!day) return "";
+  const a = day.attempts || {};
+  const w = day.work || {};
+  const parts = [plural(a.total, "attempt")];
+  if (a.total > 0) parts[0] += ` on ${plural(a.accounts, "account")}`;
+  if (a.promises > 0) parts.push(plural(a.promises, "promise"));
+  if (w.payments_posted > 0) parts.push(`${plural(w.payments_posted, "payment")} posted`);
+  if (w.tasks_closed > 0) parts.push(`${plural(w.tasks_closed, "task")} done`);
+  return parts.join(" · ");
+}
+
+/** Has the day's queue been cleared (nothing open)? */
+export function queueCleared(day) {
+  return !!day && (day.queue?.due || 0) > 0 && (day.queue?.open || 0) === 0;
+}
