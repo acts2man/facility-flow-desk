@@ -125,3 +125,20 @@
     white-space: normal;
   }
 }
+
+/* .phone-swipe-row: a row of action buttons that stays on ONE line on phones
+   and scrolls sideways inside itself (the page never scrolls sideways). Wins
+   over the toolbar-wrap rule above. Desktop is untouched. */
+@media (max-width: 767px) {
+  .phone-swipe-row {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-left: -1rem;
+    margin-right: -1rem;
+    padding: 2px 1rem;
+  }
+  .phone-swipe-row::-webkit-scrollbar { display: none; }
+  .phone-swipe-row > * { flex-shrink: 0; }
+  .phone-swipe-row > .ml-auto { margin-left: 0; }
+}
