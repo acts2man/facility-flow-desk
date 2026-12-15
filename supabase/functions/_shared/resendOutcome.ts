@@ -55,7 +55,7 @@ export interface SendKeyParts {
   sandbox: boolean;
   mode: "person" | "reminder" | "automatic";
   invoiceId: string;
-  kind: "invoice" | "pastdue" | "reminder";
+  kind: "invoice" | "pastdue" | "reminder" | "overdue_reminder";
   requestId?: string;        // person
   rung?: number | null;      // reminder
   pacificDate?: string;      // reminder, YYYY-MM-DD

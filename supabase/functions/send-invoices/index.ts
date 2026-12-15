@@ -1,10 +1,13 @@
 // send-invoices — the live invoice sender.
 //
-// THREE WORDINGS, one send path:
+// FOUR WORDINGS, one send path:
 //   default        "Please find attached invoice …"
 //   reminder:true  "This is a friendly reminder … due in N days"
 //   past due       driven by accounting_invoice.pending_past_due_notice, which
 //                  run_late_fees sets when it adds a fee.
+//   overdue_reminder:true (with reminder:true and an explicit invoice_id /
+//                  invoice_ids)  "… was due on <date> and is now N days past due"
+//                  See OVERDUE REMINDER below and ../_shared/overdueReminder.ts.
 //
 // LATE-FEE LINE ON THE FINAL REMINDER — only where the fee is genuinely
 // chargeable (profile has it enabled AND due_date >= late_fee_effective_from).
@@ -41,6 +44,37 @@
 // This also covers a 'sent' write that fails after Resend accepted the email
 // (now checked and logged as state_write_error).
 //
+// OVERDUE REMINDER (overdue_reminder:true). For an invoice that is ALREADY past
+// due and was already sent: a reminder-only send (the delivery state is put
+// back exactly as above) with overdue wording and no late-fee text. The server
+// works out days past due from due_date and the Pacific date. Refused, with a
+// plain reason and nothing claimed or sent, when the invoice is not past due,
+// has no balance, is not open / is paid / void / deleted, was never sent, or has
+// a past-due notice waiting. At most ONE email per invoice per Pacific day: the
+// check reads invoice_delivery_log AFTER the per-invoice claim, so a second
+// request can only get past the claim once the first has finished and logged.
+// It does not rely on Resend's idempotency replay (retention not verified).
+// The caller's days_until_due is ignored in this mode.
+//
+// "WAS IT EMAILED" in this mode is resend_id ONLY (Troy, 2026-12-10): a portal
+// upload or a hand delivery stamps delivered_at but is not an email, so such an
+// invoice is refused (code not_emailed). The shared rule for the other send paths
+// (resend_id OR delivered_at, the require_prior_send 422 above) is unchanged.
+//
+// IF THE LOG CANNOT BE WRITTEN after Resend accepted the email (two attempts), the
+// same-day guard would be blind. For a real send this mode leaves a second signal,
+// no schema change: a billing system_alert keyed per invoice per Pacific day and,
+// only if that insert also fails, a marker in last_delivery_error written in the
+// same update as the restore. The guard reads both (fail closed). The response says
+// the email went out but was not recorded (unlogged:true, guard_signal). See
+// ../_shared/overdueReminder.ts for exactly what this relies on.
+//
+// IF THE RESTORE FAILS it is tried once more; if it still fails the response
+// carries restore_error and the row stays 'sending'. Nothing recovers that
+// automatically: the 15-minute claim expiry only lets another explicit send claim
+// it again, and the sweep skips a row with a resend_id. A person must reset it
+// (scripts/check-stuck-invoice-deliveries.sql lists such rows).
+//
 // A reminder checks the address it will really send to (bad_address if it is
 // not one plain address). The fake DB in the tests does NOT model
 // concurrency; none of this has been tested under concurrent requests.
@@ -51,6 +85,10 @@ import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
 import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
+import {
+  overdueReminderEligibility, overdueReminderCopy, sameDayBlocker, unloggedSignalBlocker, sameDayAlertKeys,
+  unloggedAlertKey, unloggedMarker,
+} from "../_shared/overdueReminder.ts";
 import { bearerToken, decideInvoiceSendCaller, isBlanketSweepRequest, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
 
 // A Resend call that takes longer than this is aborted and treated as
@@ -207,7 +245,9 @@ Deno.serve(async (req) => {
     }
 
     const isReminder = (body as any).reminder === true;
-    const daysUntilDue = Number.isFinite(Number((body as any).days_until_due))
+    const overdueMode = (body as any).overdue_reminder === true;
+    // An overdue reminder never speaks of a due-in-N-days rung: ignore the caller's.
+    const daysUntilDue = !overdueMode && Number.isFinite(Number((body as any).days_until_due))
       ? Number((body as any).days_until_due) : null;
 
     let lateFeeFrom: string | null = null;
@@ -248,6 +288,12 @@ Deno.serve(async (req) => {
 
     if (forceReal && !singleId && !idList) {
       return json({ ok: false, error: "force_real requires invoice_id or invoice_ids — refusing to real-send a blanket sweep" }, 400);
+    }
+
+    // An overdue reminder is always an explicit, named send. Never a sweep, and
+    // never the first-send or past-due-notice wording.
+    if (overdueMode && (!isReminder || !(singleId || idList))) {
+      return json({ ok: false, error: "overdue_reminder requires reminder:true and an explicit invoice_id or invoice_ids — nothing was sent" }, 400);
     }
 
     const isBlanketSweep = !forceReal && !singleId && !idList;
@@ -408,7 +454,7 @@ Deno.serve(async (req) => {
     const keyFor = (inv: any, isPastDueSend: boolean, effectiveSandbox: boolean) =>
       idempotencyKeyFor(
         isReminder
-          ? { sandbox: effectiveSandbox, mode: "reminder", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "reminder", rung: daysUntilDue, pacificDate: pacificDate(new Date()) }
+          ? { sandbox: effectiveSandbox, mode: "reminder", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : overdueMode ? "overdue_reminder" : "reminder", rung: daysUntilDue, pacificDate: pacificDate(new Date()) }
           : isExplicit
           // A FIRST explicit send (no confirm_resend) gets a STABLE key, the
           // same invoice + scheduled_send_at pattern the automatic mode uses,
@@ -446,6 +492,7 @@ Deno.serve(async (req) => {
         break;
       }
       let reminderRestore: (() => Promise<string | null>) | null = null;
+      let thrownRestoreError: string | undefined;
       try {
         // SWEEP ONLY: proof of an earlier send. A stale 'sending' or a 'failed'
         // row is retried only if no email for it was accepted by Resend since
@@ -489,14 +536,18 @@ Deno.serve(async (req) => {
         // Reminder-only sends must not change delivery state. A past-due
         // notice sent with reminder:true is a real notice and keeps the normal
         // path (it writes 'sent' and clears the flag).
-        const reminderOnly = isReminder && inv.pending_past_due_notice !== true;
+        // An overdue reminder is ALWAYS reminder-only: a queued late-fee notice
+        // is refused below instead of being sent with this mode's words.
+        const reminderOnly = isReminder && (overdueMode || inv.pending_past_due_notice !== true);
 
         // Snapshot for the restore, read immediately before the claim (the
         // row from the top of the request can be minutes old by now).
         let prior: any = inv;
         if (reminderOnly) {
           const { data: fresh, error: freshErr } = await supa.from("accounting_invoice")
-            .select("delivery_status,delivery_attempts,last_delivery_attempted_at,delivered_at,resend_id")
+            .select(overdueMode
+              ? "delivery_status,delivery_attempts,last_delivery_attempted_at,delivered_at,resend_id,balance,status,due_date,is_soft_deleted,voided_at,pending_past_due_notice,last_delivery_error"
+              : "delivery_status,delivery_attempts,last_delivery_attempted_at,delivered_at,resend_id")
             .eq("id", inv.id).maybeSingle();
           if (freshErr || !fresh) {
             console.error(`[send-invoices] reminder skipped for ${inv.number}: re-read failed (${freshErr?.message ?? "row not found"})`);
@@ -506,9 +557,27 @@ Deno.serve(async (req) => {
           prior = fresh;
         }
 
+        // OVERDUE REMINDER: decide from the row as it is NOW, before the claim,
+        // so a refusal writes nothing at all. todayPT is the Pacific date.
+        let overdueDays = 0;
+        if (overdueMode) {
+          const cur = { ...inv, ...prior };
+          const elig = overdueReminderEligibility(cur, pacificDate(new Date()));
+          if (!elig.ok) {
+            results.push({ number: inv.number, status: "refused", reminder: true, overdue_reminder: true, code: elig.code, error: elig.reason });
+            failed++; continue;
+          }
+          overdueDays = elig.daysPastDue;
+          // The email prints these two; use the values just read, not the top-of-request copy.
+          inv.balance = cur.balance; inv.due_date = cur.due_date;
+        }
+
         // This call's own claim. The restore below matches on it, so it can
         // only ever undo this claim, never a later one.
         const claimStamp = new Date().toISOString();
+        // Extra columns the restore update also writes. Only ever set (to the
+        // last_delivery_error marker) when the log AND the alert both failed.
+        let restoreExtra: Record<string, unknown> = {};
 
         // Puts the snapshot back. Never writes a not-delivered state over a
         // delivery that happened after the snapshot (e.g. the sweep sent it
@@ -531,6 +600,7 @@ Deno.serve(async (req) => {
             delivery_status: target,
             delivery_attempts: prior.delivery_attempts ?? null,
             last_delivery_attempted_at: prior.last_delivery_attempted_at ?? null,
+            ...restoreExtra,
           }).eq("id", inv.id).eq("delivery_status", "sending").eq("last_delivery_attempted_at", claimStamp).select("id");
           if (restoreErr) {
             const msg = `reminder restore FAILED for ${inv.number}: ${restoreErr.message} (row left in 'sending')`;
@@ -556,7 +626,54 @@ Deno.serve(async (req) => {
           continue;
         }
         // Claimed: from here on a reminder-only send restores on every exit.
-        if (reminderOnly) reminderRestore = restoreAfterReminder;
+        // An overdue reminder retries a failed restore once before reporting it
+        // (a second pass is harmless: it matches on this call's own claim, so if
+        // the first pass did land, the second matches no row and changes nothing).
+        if (reminderOnly) {
+          reminderRestore = overdueMode
+            ? async () => {
+                const first = await restoreAfterReminder();
+                if (!first) return null;
+                console.warn(`[send-invoices] restore for ${inv.number} failed once, retrying: ${first}`);
+                return await restoreAfterReminder();
+              }
+            : restoreAfterReminder;
+        }
+
+        // OVERDUE REMINDER, one email per invoice per Pacific day. Read AFTER the
+        // claim: a concurrent request is stopped by the claim while this one is
+        // in flight, and this one logs BEFORE it restores, so whoever claims next
+        // sees its row. Fails closed (nothing sent) if the log cannot be read.
+        if (overdueMode) {
+          const dayWindow = new Date(Date.now() - 48 * 3600 * 1000).toISOString(); // covers any Pacific day
+          const { data: dayRows, error: dayErr } = await supa.from("invoice_delivery_log")
+            .select("sent_at,resend_id,error,sandbox").eq("invoice_id", inv.id).gte("sent_at", dayWindow).limit(50);
+          const todayPT = pacificDate(new Date());
+          let block = dayErr ? null : sameDayBlocker(dayRows as any, todayPT, effectiveSandbox);
+          // Second signal (see _shared/overdueReminder.ts): real sends only. Fails closed.
+          let signalErr: { message: string } | null = null;
+          if (!dayErr && !block && !effectiveSandbox) {
+            const { data: alertRows, error: aErr } = await supa.from("system_alert")
+              .select("id").in("context_key", sameDayAlertKeys(inv.id, todayPT)).limit(1);
+            if (aErr) signalErr = aErr;
+            else block = unloggedSignalBlocker({
+              alertExists: Array.isArray(alertRows) && alertRows.length > 0,
+              lastDeliveryError: prior?.last_delivery_error ?? null, todayPT,
+            });
+          }
+          const readErr = dayErr ?? signalErr;
+          if (readErr || block) {
+            if (readErr) console.error(`[send-invoices] overdue reminder NOT sent for ${inv.number}: cannot read the same-day record (${readErr.message})`);
+            const restoreError = reminderRestore ? await reminderRestore() : null;
+            results.push({
+              number: inv.number, status: "refused", reminder: true, overdue_reminder: true,
+              code: readErr ? "log_unreadable" : block!.code,
+              error: readErr ? "Could not check whether an email for this invoice already went out today, so nothing was sent." : block!.reason,
+              restore_error: restoreError ?? undefined,
+            });
+            failed++; continue;
+          }
+        }
 
         let path = inv.pdf_url ?? `${inv.id}.pdf`;
         try {
@@ -626,7 +743,10 @@ Deno.serve(async (req) => {
 
         const to = effectiveSandbox ? BOOKKEEPING : realTo;
         const residentName = res ? `${res.first_name ?? ""} ${res.last_name ?? ""}`.trim() : "";
-        const isPastDue = inv.pending_past_due_notice === true;
+        const isPastDue = !overdueMode && inv.pending_past_due_notice === true;
+        const overdueCopy = overdueMode
+          ? overdueReminderCopy({ number: inv.number, residentName, dueDate: inv.due_date, daysPastDue: overdueDays })
+          : null;
 
         const feeAmount = Number(prof?.late_fee_amount ?? 0);
         const graceDays = Number(prof?.grace_period_days ?? 5);
@@ -642,6 +762,7 @@ Deno.serve(async (req) => {
 
         const subject = (effectiveSandbox ? "[SANDBOX] " : "")
           + (isPastDue  ? `Past due: invoice ${inv.number} for ${residentName}`
+           : overdueCopy ? overdueCopy.subject
            : isReminder ? `Reminder: invoice ${inv.number} for ${residentName}${whenPhrase}`
                         : `Invoice ${inv.number} — ${residentName}`);
 
@@ -707,7 +828,7 @@ Deno.serve(async (req) => {
         }
         }
 
-        const feeLine = (isReminder && !isPastDue && daysUntilDue !== null && daysUntilDue <= 1 && feeChargeable)
+        const feeLine = (isReminder && !overdueMode && !isPastDue && daysUntilDue !== null && daysUntilDue <= 1 && feeChargeable)
           ? `<p style="color:#8a6d1f">Payment is due ${usDate(inv.due_date)}. A late fee of $${money(feeAmount)} applies to balances unpaid after ${usDate(feeAppliesAfter)}.</p>`
           : "";
 
@@ -715,6 +836,8 @@ Deno.serve(async (req) => {
           ? `<p>Invoice <b>${inv.number}</b> for ${residentName} is now <b>past due</b>. It was due on ${usDate(inv.due_date)}.</p>`
             + `<p>A late fee has been applied to the account, and the updated invoice is attached. The amount now owing is <b>$${money(inv.balance ?? inv.total)}</b>.</p>`
             + `<p style="color:#666">If payment has already been sent, thank you — please contact us so we can apply it and review the fee.</p>`
+          : overdueCopy
+          ? overdueCopy.openingHtml
           : isReminder
           ? `<p>This is a friendly reminder that invoice <b>${inv.number}</b> for ${residentName} `
             + (daysUntilDue === null ? "is coming due"
@@ -781,6 +904,35 @@ Deno.serve(async (req) => {
             : outcome.reason,
         }, inv.number);
 
+        // OVERDUE REMINDER, log write failed after Resend accepted the email (or
+        // may have): leave the second same-day signal NOW, before the restore, so
+        // the marker fallback can ride on the restore's own update. Real sends only.
+        let guardSignal: "log" | "alert" | "invoice_marker" | "none" | "not_needed" = "log";
+        if (overdueMode && !logged) {
+          if (effectiveSandbox || outcome.kind === "failed") {
+            guardSignal = "not_needed"; // a sandbox copy goes to bookkeeping; a definite failure sent nothing
+          } else {
+            const todayPT = pacificDate(new Date());
+            const alertKey = unknownOutcome ? reminderUnknownContextKey(inv.id, todayPT) : unloggedAlertKey(inv.id, todayPT);
+            const raised = await raiseOpenBillingAlert(supa, {
+              alertType: unknownOutcome ? "reminder_outcome_unknown" : "overdue_reminder_not_recorded",
+              contextKey: alertKey, dedupeScope: "any",
+              title: unknownOutcome
+                ? `Reminder outcome unknown — invoice ${inv.number}`
+                : `Overdue reminder sent but not recorded — invoice ${inv.number}`,
+              description: unknownOutcome
+                ? `An overdue reminder for invoice ${inv.number} was sent to Resend but the outcome could not be read (${unknownOutcome}) and the delivery log could not be written. Check Resend before sending another reminder for it today.`
+                : `An overdue reminder for invoice ${inv.number} was accepted by Resend (${resendId}) but the delivery log could not be written. Do not send another reminder for it today. Check invoice_delivery_log and Resend.`,
+              triggeredByAction: "send-invoices", invoice: inv,
+            });
+            if (raised === "error") {
+              restoreExtra = { last_delivery_error: unloggedMarker(todayPT, resendId) };
+              guardSignal = "invoice_marker";
+            } else guardSignal = "alert";
+            console.error(`[send-invoices] OVERDUE REMINDER ${inv.number}: delivery log write failed; same-day signal = ${guardSignal} (resend ${resendId ?? "unknown"})`);
+          }
+        }
+
         if (unknownOutcome) {
           console.error(`[send-invoices] OUTCOME UNKNOWN for ${inv.number}: ${unknownOutcome}`);
           if (reminderRestore) {
@@ -790,7 +942,7 @@ Deno.serve(async (req) => {
             // context_key is used by send-collections-reminders, so a reminder
             // driven by the collections run dedupes to one alert either way.
             const restoreError = await reminderRestore();
-            await raiseOpenBillingAlert(supa, {
+            if (!(overdueMode && !logged && !effectiveSandbox)) await raiseOpenBillingAlert(supa, {
               alertType: "reminder_outcome_unknown",
               contextKey: reminderUnknownContextKey(inv.id, pacificDate(new Date())),
               title: `Reminder outcome unknown — invoice ${inv.number}`,
@@ -798,7 +950,7 @@ Deno.serve(async (req) => {
               triggeredByAction: "send-invoices",
               invoice: inv,
             });
-            results.push({ number: inv.number, status: "outcome_unknown", reminder: true, error: unknownOutcome, restore_error: restoreError ?? undefined });
+            results.push({ number: inv.number, status: "outcome_unknown", reminder: true, error: unknownOutcome, restore_error: restoreError ?? undefined, unlogged: (overdueMode && !logged) || undefined, guard_signal: overdueMode && !logged ? guardSignal : undefined });
             failed++; continue;
           }
           await parkForPerson(inv,
@@ -823,7 +975,9 @@ Deno.serve(async (req) => {
 
         if (isReminder && !isPastDue) {
           const restoreError = reminderRestore ? await reminderRestore() : null;
-          results.push({ number: inv.number, status: "sent", reminder: true, arrears: Boolean(arrears) || undefined, from: fromHeader, to, resend_id: resendId, restore_error: restoreError ?? undefined });
+          results.push({ number: inv.number, status: "sent", reminder: true, overdue_reminder: overdueMode || undefined, days_past_due: overdueMode ? overdueDays : undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, resend_id: resendId, restore_error: restoreError ?? undefined,
+            // The email went out but no delivery-log row exists for it (overdue mode only).
+            unlogged: (overdueMode && !logged) || undefined, guard_signal: overdueMode && !logged ? guardSignal : undefined });
         } else {
           const { error: sentErr } = await supa.from("accounting_invoice").update({
             delivery_status: "sent", delivered_at: new Date().toISOString(),
@@ -853,7 +1007,10 @@ Deno.serve(async (req) => {
             // status back so the sweep does not retry it with invoice wording.
             // The error is kept in invoice_delivery_log / the caller's log.
             const restoreError = await reminderRestore();
-            if (restoreError) results.push({ number: inv.number, status: "restore_failed", reminder: true, restore_error: restoreError });
+            // An overdue reminder reports one entry per invoice, so the browser
+            // (which reads the first) cannot miss the restore failure.
+            if (restoreError && overdueMode) thrownRestoreError = restoreError;
+            else if (restoreError) results.push({ number: inv.number, status: "restore_failed", reminder: true, restore_error: restoreError });
           } else if (!isExplicit && (inv.delivery_attempts ?? 0) + 1 >= MAX_SWEEP_ATTEMPTS) {
             // The last automatic attempt: hand it to a person instead of
             // leaving it 'failed' at the cap, where the sweep never looks.
@@ -869,12 +1026,12 @@ Deno.serve(async (req) => {
         } catch (updErr) {
           console.warn(`[send-invoices] failed to mark invoice ${inv.number} as failed: ${updErr}`);
         }
-        results.push({ number: inv.number, status: "failed", error: String(err) });
+        results.push({ number: inv.number, status: "failed", error: String(err), restore_error: thrownRestoreError });
         failed++;
       }
     }
 
-    return json({ ok: true, sandbox, force_real: forceReal, reminder: isReminder, actor_source: actorSource, sent_by_email: actorEmail, sent, failed,
+    return json({ ok: true, sandbox, force_real: forceReal, reminder: isReminder, overdue_reminder: overdueMode || undefined, actor_source: actorSource, sent_by_email: actorEmail, sent, failed,
       time_budget_stopped: timeBudgetStopped || undefined,
       left_unstarted: timeBudgetStopped ? invs.length - stoppedAtIndex : undefined,
       results });

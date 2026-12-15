@@ -13,11 +13,12 @@ import { format, parseISO } from "date-fns";
 import { todayLA } from "@/lib/dateLA";
 import { resolveCurrentActor, displayActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
+import { overdueWarningMessages } from "@/lib/overdueReminder";
 import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoices";
 
 /**
- * SendGroupReminderDialog — remind ONE recipient about everything they owe
- * today, in one action.
+ * SendGroupReminderDialog — send overdue reminders to ONE recipient about
+ * everything they owe today, in one action.
  *
  * WHAT "IN ONE ACTION" HONESTLY MEANS
  * The accountant performs one action instead of opening six rows and
@@ -30,13 +31,21 @@ import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoice
  * the button counts messages, not recipients. Do not relabel it "send one
  * email" without building that digest first.
  *
- * It is the SAME sender as the per-case dialog, with the same two consequences,
- * both surfaced here:
+ * It is the SAME sender and the SAME mode as the per-case dialog
+ * (`resendInvoice` with `overdueReminder: true`: reminder-only, the invoice's
+ * delivery state is left exactly as it was, overdue wording, no late-fee text,
+ * never confirm_resend or force_real), with the same consequences, all
+ * surfaced here:
  *   - `app_config.email_sandbox` is respected, so while the sandbox is on the
  *     mail goes to bookkeeping, NOT the payer;
- *   - `require_prior_send: true` means an invoice never emailed before is
- *     refused with a 422 rather than quietly first-sent from a collections
- *     screen.
+ *   - an invoice never emailed before is refused (422) rather than quietly
+ *     first-sent from a collections screen;
+ *   - the server refuses, with a plain reason shown in "These did not send",
+ *     any invoice that is not past due, has no balance, is paid / void /
+ *     deleted, or already had an email go out today.
+ *
+ * The effort note below keeps its "Invoice reminder resent" prefix on purpose:
+ * collectionsReview.js (isResendEffort) matches it. Do not reword the prefix.
  *
  * ONE collection_effort is logged per CASE that actually sent — a reminder that
  * leaves no trace is one the ladder asks for again tomorrow — and only for
@@ -136,20 +145,26 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
   const mutation = useMutation({
     mutationFn: async () => {
       setSubmitError(null);
-      if (chosen.length === 0) throw new Error("Pick at least one invoice to resend.");
+      if (chosen.length === 0) throw new Error("Pick at least one invoice to remind.");
 
       const sent = [];
       const failed = [];
+      // Sent, but a person needs to look (the invoice record could not be reset,
+      // or the delivery log could not be written). Not a failure, not plain success.
+      const warned = [];
       let sandboxed = false;
 
       for (const inv of chosen) {
         const res = await base44.functions.invoke("resendInvoice", {
           invoice_id: inv.invoice_id,
-          resend: true,
+          overdueReminder: true,
         });
         if (res?.data?.success) {
           sent.push(inv);
           if (res.data.sandbox) sandboxed = true;
+          for (const message of overdueWarningMessages(res.data.warnings)) {
+            warned.push({ number: inv.number || "Draft", message });
+          }
         } else {
           failed.push({
             key: inv.invoice_id,
@@ -198,14 +213,14 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
         }
       }
 
-      return { sent, failed, sandboxed, loggedCaseIds };
+      return { sent, failed, warned, sandboxed, loggedCaseIds };
     },
-    onSuccess: ({ sent, failed, sandboxed, loggedCaseIds }) => {
+    onSuccess: ({ sent, failed, warned, sandboxed, loggedCaseIds }) => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["case-efforts"] });
       qc.invalidateQueries({ queryKey: ["collections-worklist"] });
-      setResults({ sent, failed, sandboxed });
+      setResults({ sent, failed, warned, sandboxed });
 
       if (failed.length > 0) {
         toast({
@@ -214,6 +229,18 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           variant: "destructive",
         });
         // Still close out what DID land, so the operator does not redo it.
+        onSent?.({ sent, failed, loggedCaseIds });
+        return;
+      }
+
+      if (warned.length > 0) {
+        // The email went out, so the cases are updated, but the dialog stays open:
+        // plain success would hide a record a person has to fix.
+        toast({
+          title: `${sent.length} reminder${sent.length === 1 ? "" : "s"} sent, but needs attention`,
+          description: "See the dialog for what to do.",
+          variant: "destructive",
+        });
         onSent?.({ sent, failed, loggedCaseIds });
         return;
       }
@@ -262,11 +289,13 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-2.5 text-xs text-blue-900">
             <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
             <span>
-              This sends <strong>{chosen.length} separate email{chosen.length === 1 ? "" : "s"}</strong> to{" "}
+              This sends <strong>{chosen.length} separate overdue-reminder email{chosen.length === 1 ? "" : "s"}</strong> to{" "}
               {group.recipientEmail} — the invoice sender attaches one PDF per invoice, so one
-              message per invoice. It is one action for you, not one message for them. An invoice
-              that has never been emailed is refused rather than first-sent from here, and while the
-              email sandbox is on the mail goes to bookkeeping, not the payer.
+              message per invoice. It is one action for you, not one message for them. It does not
+              re-send the invoice itself or change its delivery status. An invoice that was never
+              emailed, is not past due, has no balance, or already had an email go out today is not
+              sent (the reason is shown after), and while the email sandbox is on the mail goes to
+              bookkeeping, not the payer.
             </span>
           </div>
 
@@ -324,6 +353,17 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
               contact date.
             </p>
           </div>
+
+          {results?.warned?.length > 0 && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-1">
+              <p className="font-medium">Sent, but needs your attention:</p>
+              <ul className="list-disc pl-5 text-xs space-y-0.5">
+                {results.warned.map((w, i) => (
+                  <li key={`${w.number}-${i}`}>{w.number} — {w.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {results?.failed?.length > 0 && (
             <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 space-y-1">
