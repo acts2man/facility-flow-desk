@@ -76,6 +76,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import PizZip from "https://esm.sh/pizzip@3.1.7";
 import Docxtemplater from "https://esm.sh/docxtemplater@3.50.0";
 import { applySignatureNames } from "../_shared/admissionSignatureNames.ts";
+import { applyRateForm, validateRateForm, type RateFormInput, type RateVariant } from "../_shared/rateForm.ts";
 import {
   deriveLeadVariant,
   leadAsSubject,
@@ -358,6 +359,34 @@ const FORM_HANDLERS: Record<
 const PACKET_ORDER = ["lic_604", "admissions_addendum", "fee_schedule", "rate_disclosure", "house_rules"];
 
 // ---------------------------------------------------------------------------
+// RATE FORM (added 2026-12-15): the rate form dialog's answers tick the boxes and fill the blanks of the
+// Rate Disclosure & Change Addendum. Without `rate_form` in the request the form is generated blank, as before.
+// ---------------------------------------------------------------------------
+function rateFormFrom(payload: Record<string, unknown>): RateFormInput | null {
+  const rf = payload?.rate_form;
+  return rf && typeof rf === "object" ? (rf as RateFormInput) : null;
+}
+
+// Checked before anything is generated, so a bad answer never leaves half a packet behind.
+function rateFormUpfrontError(forms: string[], rateForm: RateFormInput | null, variant: string): string | null {
+  if (!rateForm || !forms.includes("rate_disclosure")) return null;
+  const errors = validateRateForm(rateForm, variant as RateVariant);
+  return errors.length ? `Rate form: ${errors.join(" ")}` : null;
+}
+
+// deno-lint-ignore no-explicit-any
+function fillRateForm(zip: any, formKey: string, rateForm: RateFormInput | null, variant: string): string | null {
+  if (formKey !== "rate_disclosure" || !rateForm) return null;
+  const res = applyRateForm(zip, rateForm, variant as RateVariant);
+  if (res.errors.length) return `Rate form: ${res.errors.join(" ")}`;
+  if (res.missing.length) {
+    return `The rate form template does not match what the CRM expects, so these answers could not be placed: ${res.missing.join(", ")}. ` +
+      "Nothing was saved for this form. Generate it blank and fill it in by hand, and ask for the template to be checked.";
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // LEAD MODE
 // ---------------------------------------------------------------------------
 // Fill a template for one form and return the bytes, or an error message.
@@ -366,6 +395,7 @@ async function fillTemplate(
   handler: (typeof FORM_HANDLERS)[string],
   templateVariant: string,
   tokens: Record<string, string>,
+  rate?: { formKey: string; rateForm: RateFormInput | null; variant: string },
 ): Promise<{ bytes?: Uint8Array; error?: string }> {
   const { data: tpl, error: tErr } = await supa
     .from("document_template")
@@ -391,6 +421,9 @@ async function fillTemplate(
       nullGetter: () => "",
     });
     doc.render(tokens);
+    // Rate form answers first, so the ticked boxes also get the checkbox font below.
+    const rateErr = rate ? fillRateForm(doc.getZip(), rate.formKey, rate.rateForm, rate.variant) : null;
+    if (rateErr) return { error: rateErr };
     // Resident name in every signature area + checkbox font (no template change).
     applySignatureNames(doc.getZip(), tokens.resident_name);
     return { bytes: doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" }) };
@@ -460,6 +493,9 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
     return json({ success: !blocker, preview: true, blocker, ...variantFields, ...(blocker ? { error: blocker } : {}) });
   }
   if (blocker) return json({ success: false, error: blocker, ...variantFields });
+  const rateForm = rateFormFrom(payload);
+  const rateUpfront = rateFormUpfrontError(forms, rateForm, variantInfo.variant);
+  if (rateUpfront) return json({ success: false, error: rateUpfront, ...variantFields });
 
   const subject = leadAsSubject(lead as LeadRow);
   const personName = residentFullName(subject);
@@ -516,7 +552,11 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
       continue;
     }
     const templateVariant = handler.variant_source === "shared" ? "shared" : variantInfo.variant;
-    const filled = await fillTemplate(supa, handler, templateVariant, handler.buildTokens(subject, facility));
+    const filled = await fillTemplate(supa, handler, templateVariant, handler.buildTokens(subject, facility), {
+      formKey,
+      rateForm,
+      variant: variantInfo.variant,
+    });
     if (!filled.bytes) {
       results.push({ form: formKey, status: "error", error: filled.error });
       continue;
@@ -703,6 +743,18 @@ Deno.serve(async (req) => {
       });
     }
 
+    const rateForm = rateFormFrom(payload);
+    const rateUpfront = rateFormUpfrontError(forms, rateForm, variantInfo.variant);
+    if (rateUpfront) {
+      return json({
+        success: false,
+        error: rateUpfront,
+        variant: variantInfo.variant,
+        variant_reason: variantInfo.reason,
+        variant_confidence: variantInfo.confidence,
+      });
+    }
+
     // Resolve the facility once for all forms. The llc table is intentionally
     // NOT read: the licensee block mirrors facility info (owner rule — real
     // licensee names must never appear on a 604).
@@ -818,6 +870,9 @@ Deno.serve(async (req) => {
           nullGetter: () => "",
         });
         doc.render(tokens);
+        // Rate form answers first, so the ticked boxes also get the checkbox font below.
+        const rateErr = fillRateForm(doc.getZip(), formKey, rateForm, variantInfo.variant);
+        if (rateErr) throw new Error(rateErr);
         // Resident name in every signature area + checkbox font (no template change).
         applySignatureNames(doc.getZip(), tokens.resident_name);
         outBytes = doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" });
