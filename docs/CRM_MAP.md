@@ -373,6 +373,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - **Switches turned on 2026-12-15 (owner):** `page_open.my_reports`, `duty_alerts_enabled` + cron `overseer-duty-engine-daily`,
   `walkthrough_escalation_enabled` + cron `walkthrough-task-escalation-daily` (in-app alerts only). Still off:
   `document_requirements_enabled` (every requirement row is an unreviewed proposal) and `page_open.verify` (not built).
+- **Care-home Checklist and To-Do tabs (2026-12-15).** Both read the live `task` table by the home's `facility_id` (row
+  security decides which rows a login sees; cancelled tasks hidden). Checklist = every task grouped by kind; To-Do = open
+  tasks, oldest due first. "Add photo" uploads to `care-home-files` at `care-home/<task id>/<ms>-0.<image ext>` (the path
+  `care_home_task_photo_can_add()` accepts) and appends the URL to `task.attachments`; it never closes the task (done on
+  `/tasks?task=<id>`). Before this they read the retired `ComplianceTask` / `care_home_id` and always showed nothing. Rules:
+  `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`. Other old care-home tabs (Meals, Appointments, Staff Association,
+  Maintenance, Licensing list, Daily Ops, the old Weekly Walkthrough tab) still read `ComplianceTask` and show nothing.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
