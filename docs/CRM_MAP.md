@@ -130,6 +130,8 @@ rules are CLAUDE.md §10.
 
 ### 4.1 Phone layout (below 768px)
 
+**Staying on the newest deploy (added 2026-12-15).** A home-screen copy on an iPhone is resumed from memory, not reloaded, so it can keep running an old build. `src/lib/appUpdate.js` (started from `src/main.jsx` on the live host only) fetches `/` with no cache and compares its hashed entry script with the running one: at launch a newer build reloads the page once (a sessionStorage guard stops loops); later, on a return to the app or every 15 minutes, the next in-app navigation becomes a full page load and `AppUpdateBar` offers "Refresh". Nothing typed is thrown away. `public/_headers` keeps `/`, `/index.html`, `/sw.js` and the manifest uncached and the hashed `/assets/*` files cacheable. `/sw.js` is still only the kill switch for the retired offline cache.
+
 Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,
 page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `MobileBottomTabBar`, and `MobileDrawer`
 (the full menu, built from the same `navConfig.js` groups as the sidebar; the light/dark switch is in its footer).
