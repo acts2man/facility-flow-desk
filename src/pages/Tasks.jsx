@@ -54,6 +54,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
@@ -3523,6 +3524,7 @@ function sourceEntityRoute(type, _id, task) {
     const week = weekForTaskDueDate(task?.due_date);
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
+  if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
   return null;
 }
 
@@ -3541,6 +3543,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open the Weekly Birthday Report for this task's week",
     plain: "Weekly birthday list task",
   },
+  check_deposit: {
+    label: "Check deposit",
+    linked: "Open this check in Check Deposits",
+    plain: "Mobile deposit a posted check",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3548,7 +3555,8 @@ function SourceChip({ task }) {
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
   // Never offer a link straight into an Access Denied panel.
-  const to = task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole)
+  const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
+    || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole))
     ? null
     : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";

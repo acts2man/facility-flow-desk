@@ -112,7 +112,7 @@ including the 83 tables no migration creates).
 | Facilities | `/facilities`, `/facilities/:id`, `/care-home`, `/bed-lease`, `/partner-facilities` | Care homes (rooms, beds, leases, licensing, staff, reports tabs), bed-lease program |
 | Workforce | `/staff`, `/scheduling`, `/scheduling/board`, `/timelogs`, `/timesheets`, `/timecard-approval`, `/unavailability`, `/time-off`, `/training-dashboard`, attendance pages | Staff records, schedule board, time cards |
 | Payroll | `/payout-preview`, `/payout-runs`, `/payments`, `/loans`, `/payroll-dashboard`, `/contractors`, `/form-1099-report`, `/payout-statements`, `/transportation-payouts`, `/placement-payouts`, `/ach-setup` | Contractor payouts (`PayrollAccessGuard`: app_manager, executive_director, office_manager) |
-| Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
+| Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/check-deposits`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
 | Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
@@ -145,7 +145,8 @@ SNF holds (one row per hold, history appended).
 `recurring_enabled`, `status`, `billing_active`), `accounting_invoice` (number, LLC, facility, period, `total`, `balance`,
 `status`, `delivery_status`), `invoice_line_item`, `accounting_payment` (**one row per invoice**; a multi-invoice payment
 is several rows sharing `reference_number`), `payment_allocation`, `collection_case` / `collection_effort` /
-`promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe).
+`promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe), `check_deposit` / `check_deposit_payment` /
+`check_deposit_event` (mobile deposit + audit queue for posted checks, §6.4).
 
 **Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
 `check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
@@ -241,6 +242,23 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+- **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
+  "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
+  `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
+  ONE `check_deposit` item per physical check (key: `check_group_id`, else LLC + check number + date, else the payment
+  id) and one task for the depositor (oldest active primary `office_manager`, `task_type` / `source_entity_type`
+  `check_deposit`, due today). She mobile deposits it, photographs the bank's receipt (private bucket
+  `check-deposit-receipts`) and types the account's last 4, the amount and the confirmation number
+  (`check_deposit_record`), which closes her task; her task cannot be marked done any other way. The CRM compares the
+  last 4 against the active `bank_account` of the company the check paid and the amount against the live payment rows
+  (plus PNI rows in the same group), and flags wrong account / amount / several companies / duplicate confirmation.
+  The audit tab (`check_deposit_audit`: approve, approve-anyway with a note, problem, resolve) refuses the depositor
+  auditing her own deposit; "Approve all that match" approves only unflagged items. A check that is voided before it is
+  deposited drops off by itself; "Not mobile depositing this check" removes one with a reason
+  (`check_deposit_remove`). Who: active login whose PRIMARY role is `accounting_manager`, `office_manager`,
+  `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
+  `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
+  (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when

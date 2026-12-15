@@ -54,6 +54,7 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'user-profile-photos',
   'resident-documents', // storage lockdown stage 3a
   'task-attachments', // task Attach: private from day one (migration 20261211150000); older task files stay public in care-home-files
+  'check-deposit-receipts', // Check Deposits: private from day one (migration 20261215163300)
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
