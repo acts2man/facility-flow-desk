@@ -46,7 +46,7 @@ export const EXPIRING_SOON_DAYS = 60;
 /** facility_document_entity_type_check */
 export const ENTITY_TYPES = [
   "general", "insurance_policy", "lease", "license", "utility_account",
-  "association", "service_contract", "maintenance", "licensing_visit",
+  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher",
 ];
 
 /** facility_document_document_type_check */
@@ -101,6 +101,7 @@ const ENTITY_TYPE_LABELS = {
   service_contract: "Services",
   maintenance: "Maintenance",
   licensing_visit: "Licensing visit",
+  fire_extinguisher: "Fire Extinguishers",
 };
 
 /**
@@ -117,6 +118,7 @@ const ENTITY_TYPE_OPERATIONS_TAB = {
   service_contract: "services",
   maintenance: "maintenance",
   licensing_visit: "licensing",
+  fire_extinguisher: "fire_extinguishers",
 };
 
 /**
@@ -133,6 +135,7 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   service_contract: ["service_agreement", "invoice", "receipt", "correspondence", "other"],
   maintenance: ["invoice", "receipt", "warranty", "photo", "correspondence", "other"],
   licensing_visit: ["inspection_report", "deficiency_notice", "plan_of_correction", "civil_penalty", "correspondence", "other"],
+  fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
 

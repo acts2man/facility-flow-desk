@@ -491,6 +491,20 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
   (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
   nothing was deleted.
+- **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
+  Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
+  `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with
+  entity `fire_extinguisher`); the home's current expiration is the latest on file. Read / write:
+  `can_use_fire_extinguisher_records()` = primary role app_manager, executive_director, office_manager, compliance_manager,
+  home_director, accounting_manager, resident_services_coordinator, or an active platform admin, and never an overseer
+  login (`overseer_lock_applies()`); delete: platform admins only. Reminder: when the current expiration is 60 days out,
+  `fire_extinguisher_sync_facility()` makes one task (`task_type 'fire_extinguisher_service'`, due 14 days before expiry,
+  never before today) per Administrator Overseer of the home, else per active Team Lead, else the first app_manager. It
+  runs on every save (AFTER trigger) and daily (`fire-extinguisher-reminders-daily`, 15:35 UTC). One task per person per
+  record (unique index); saving a later expiration closes it as approved with a `task_event`; `task_fire_extinguisher_guard`
+  refuses Mark done / submit before that, a hand-made copy, and a cancel by anyone but a platform admin. The overseer cannot
+  open Operations, so her task tells her to send the receipt to her Team Lead or the office. No alert or email of its own;
+  `task-reminder-sweep` reminds like any assigned task. Proof: `supabase/tests/fire_extinguisher/verify_local.sh`.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
@@ -529,6 +543,7 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00, `close-lapsed-pay-periods` 15:15,
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
+`fire-extinguisher-reminders-daily` 15:35,
 timesheet-link checks 15:32-15:40, `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
 `escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
