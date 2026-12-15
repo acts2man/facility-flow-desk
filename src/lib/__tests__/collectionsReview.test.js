@@ -4,6 +4,7 @@ import {
   buildCollectionsReview, collectionsReviewCsvRows,
   effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
   hasQualifyingRecoveryEffort, recoveredSummary, isResendEffort, noEffortLabel,
+  groupAccountsByResident, payerWorkStatus, otherOpenPayers,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -479,5 +480,40 @@ describe("first contact not due yet (payer contact floor)", () => {
     const a = build(false).groups.flatMap(g => g.accounts).find(x => x.resident_id === "r2");
     expect(a.noEffort).toBe(true);
     expect(noEffortLabel(a)).toBe("NO EFFORT LOGGED");
+  });
+});
+
+describe("one card per resident, one row per payer", () => {
+  it("gathers a resident's payer balances under one card, oldest-due resident first", () => {
+    const accs = [
+      { key: "a", resident_id: "r1", payer_alias_id: "ks", total: 1000, oldestDue: "2026-09-01", noEffort: false },
+      { key: "b", resident_id: "r2", payer_alias_id: "pp", total: 50, oldestDue: "2026-09-05", noEffort: true },
+      { key: "c", resident_id: "r1", payer_alias_id: "pp", total: 200, oldestDue: "2026-10-01", noEffort: true },
+    ];
+    const g = groupAccountsByResident(accs);
+    expect(g.map(r => r.resident_id)).toEqual(["r1", "r2"]);
+    expect(g[0].accounts.map(a => a.key)).toEqual(["a", "c"]);
+    expect(g[0].total).toBe(1200);
+    expect(g[0].oldestDue).toBe("2026-09-01");
+    expect(g[0].notWorked).toBe(1);
+  });
+  it("names each payer's status on its own", () => {
+    expect(payerWorkStatus({ noEffort: true }).kind).toBe("not_worked");
+    expect(payerWorkStatus({ firstContactDue: "2027-01-06" })).toEqual({ kind: "waiting", label: "Not due for contact yet - first contact 2027-01-06" });
+    expect(payerWorkStatus({ lastEffortDate: "2026-10-10", lastEffortDaysAgo: 6 }).label).toBe("Worked - last attempt 2026-10-10 (6 days ago)");
+  });
+  it("lists the resident's other payers with an open balance, split into not yet due and past due elsewhere", () => {
+    const invs = [
+      inv({ id: "o1", resident_id: "r1", payer_alias_id: "ks", due_date: "2026-11-01", balance: 900 }),
+      inv({ id: "o2", resident_id: "r1", payer_alias_id: "lt", due_date: "2026-10-01", balance: 300 }),
+      inv({ id: "o3", resident_id: "r1", payer_alias_id: "pp", due_date: "2026-10-01", balance: 50 }),
+      inv({ id: "o4", resident_id: "r1", payer_alias_id: "ks", due_date: "2026-11-01", balance: 0 }),
+      inv({ id: "o5", resident_id: "r2", payer_alias_id: "ks", due_date: "2026-11-01", balance: 70 }),
+    ];
+    const o = otherOpenPayers("r1", invs, ["pp"], TODAY);
+    expect(o).toEqual([
+      { payer_alias_id: "ks", balance: 900, pastDue: 0, nextDue: "2026-11-01" },
+      { payer_alias_id: "lt", balance: 300, pastDue: 300, nextDue: "2026-10-01" },
+    ]);
   });
 });

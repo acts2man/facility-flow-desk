@@ -271,6 +271,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   account has no queue item by design. The Collections Review report (`buildCollectionsReview`, `contactFloorByTrack`
   from `collections_cadence`) shows such an account as grey "First contact due <date>" instead of red "NO EFFORT LOGGED".
   Done on a queue item requires an attempt or a skip reason (`collections_worklist_close_guard`, since #1537).
+- Collections Review layout: one card per resident (`groupAccountsByResident`), one row per payer with its own past-due
+  amount, invoices and status (`payerWorkStatus`: red "Not worked", grey "first contact <date>", green "Worked - last
+  attempt"), and an "Also billed" line for the resident's other open payers (`otherOpenPayers`). Screen and print match;
+  the CSV stays one row per payer effort. Display only.
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
