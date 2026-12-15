@@ -34,8 +34,8 @@ function ChipCard({ icon: Icon, label, value, tone = "default" }) {
       : tone === "info" ? "border-primary/40 bg-primary/5"
       : "border-border bg-card";
   return (
-    <div className={`min-w-[124px] rounded-xl border p-3 ${toneClass}`}>
-      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+    <div className={`min-w-0 rounded-xl border p-3 ${toneClass}`}>
+      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider leading-tight text-muted-foreground">
         <Icon className="w-3 h-3" />
         {label}
       </div>
@@ -137,8 +137,8 @@ export default function MobileOccupancy() {
       </div>
 
       {/* 6 summary chips */}
-      <div className="-mx-1 px-1 overflow-x-auto mobile-scroll">
-        <div className="flex gap-2 min-w-max">
+      <div>
+        <div className="grid grid-cols-3 gap-2">
           <ChipCard icon={BedDouble} label="Vacant"        value={vacantBeds}            tone="info" />
           <ChipCard icon={Calendar}  label="Reserved"      value={reservedCount}         tone="info" />
           <ChipCard icon={Hospital}  label="Hospital hold" value={holdBuckets.hospital}  tone="warning" />

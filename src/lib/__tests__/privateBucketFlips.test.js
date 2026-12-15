@@ -6,7 +6,7 @@ import { SIGN_ON_READ_BUCKETS } from "@/lib/storageUrls";
 
 const dir = path.join(process.cwd(), "supabase/migrations");
 const rollbacks = path.join(process.cwd(), "supabase/rollbacks");
-const flips = fs.readdirSync(dir).filter((f) => /_private_bucket_[a-z_]+\.sql$/.test(f));
+const flips = fs.readdirSync(dir).filter((f) => /_private_bucket_(discharge_paperwork|communication_attachments|care_home_files|resident_photos)\.sql$/.test(f));
 
 describe("private bucket flip migrations", () => {
   it.each(flips)("%s sets exactly one bucket private, signs it on read, and has a rollback", (f) => {

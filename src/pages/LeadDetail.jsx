@@ -23,6 +23,7 @@ import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentFo
 import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm";
 import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
 import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
+import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
@@ -277,7 +278,7 @@ export default function LeadDetail() {
 
   return (
     <div>
-      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
@@ -565,8 +566,11 @@ export default function LeadDetail() {
       {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SupplementalAssessments leadId={id} />
-          <WrapPacketChecklist leadId={id} />
+          {/* A MasterCare Long-Term lead uploads and sends its Wrap packet from the MasterCare Long-Term card instead. */}
+          {!mcLtEnabled && <WrapPacketChecklist leadId={id} />}
           <LeadDocumentsSection leadId={id} />
+          {/* LIC 604 + admission forms from the lead card (lead mode of generate-admission-document). */}
+          {!lead.converted_resident_id && lead.status !== "closed_lost" && <LeadAdmissionPacketCard leadId={id} lead={lead} />}
         </div>
       )}
 
@@ -669,9 +673,9 @@ export default function LeadDetail() {
 function Row({ label, value, capitalize, children }) {
   if (!children && !value) return null;
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      {children || <span className={`text-sm font-medium text-foreground ${capitalize ? "capitalize" : ""}`}>{value}</span>}
+    <div className="flex items-center justify-between max-md:items-start max-md:gap-3">
+      <span className="text-sm text-muted-foreground max-md:shrink-0">{label}</span>
+      {children || <span className={`text-sm font-medium text-foreground max-md:text-right max-md:min-w-0 max-md:break-words ${capitalize ? "capitalize" : ""}`}>{value}</span>}
     </div>
   );
 }

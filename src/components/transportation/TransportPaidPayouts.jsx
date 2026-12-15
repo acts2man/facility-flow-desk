@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertTriangle, ChevronDown, ChevronRight, Info } from "lucide-react";
 import { fetchTransportPayoutHistory } from "@/lib/transportPayoutsApi";
+import CorrectTransportPayoutDialog from "@/components/transportation/CorrectTransportPayoutDialog";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const fmtDate = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—");
@@ -12,7 +13,8 @@ export const PAID_PAYOUTS_QUERY_KEY = ["transport-paid-payouts"];
 
 /**
  * The "Paid" tab on Transportation Payouts: one row per transportation payout, newest
- * first. READ ONLY — nothing here records, voids or restores a payment.
+ * first. Nothing here records, voids or restores a payment; a recorded payout can be
+ * corrected (driver pay) with "Correct this payout" (correct_transport_payout).
  *
  * Each row: pay date, who it was paid to (the vendor on the check, never the staff
  * name), the company it was paid FROM, the total, and recorded / voided. Open a row to
@@ -27,6 +29,8 @@ export const PAID_PAYOUTS_QUERY_KEY = ["transport-paid-payouts"];
  */
 export default function TransportPaidPayouts({ llcName = (id) => id || "", defaultExpanded = [] }) {
   const [open, setOpen] = useState(() => new Set(defaultExpanded));
+  const [correcting, setCorrecting] = useState(null);
+  const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: PAID_PAYOUTS_QUERY_KEY,
     queryFn: () => fetchTransportPayoutHistory(),
@@ -129,11 +133,26 @@ export default function TransportPaidPayouts({ llcName = (id) => id || "", defau
                     ))}
                   </div>
                 )}
+                {!voided && p.ride_list_recorded && (
+                  <div className="flex justify-end pt-2">
+                    <Button size="sm" variant="outline" onClick={() => setCorrecting(p)}>Correct this payout</Button>
+                  </div>
+                )}
               </div>
             )}
           </div>
         );
       })}
+      <CorrectTransportPayoutDialog
+        open={!!correcting}
+        onOpenChange={(v) => { if (!v) setCorrecting(null); }}
+        payout={correcting}
+        onCorrected={() => {
+          queryClient.invalidateQueries({ queryKey: PAID_PAYOUTS_QUERY_KEY });
+          queryClient.invalidateQueries({ queryKey: ["transport-payout-rides"] });
+          queryClient.invalidateQueries({ queryKey: ["vendor-1099-ytd"] });
+        }}
+      />
     </div>
   );
 }

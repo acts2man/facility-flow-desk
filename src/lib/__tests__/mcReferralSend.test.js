@@ -90,9 +90,10 @@ describe("the recipient is not a request parameter", () => {
     expect(fn).toContain("roles: MC_LT_REFERRAL_ROLES");
   });
 
-  it("it is hand-deployed: not declared in config.toml, and the file says so", () => {
-    expect(read("supabase/config.toml")).not.toContain("mc-referral-send");
-    expect(fn).toMatch(/HAND-DEPLOYED/);
+  it("it deploys on merge: declared in config.toml with JWT verification on, and the file says so", () => {
+    expect(read("supabase/config.toml")).toMatch(/\[functions\.mc-referral-send\]\s*\nverify_jwt = true/);
+    expect(fn).toMatch(/DEPLOYED ON MERGE/);
+    expect(fn).not.toMatch(/HAND-DEPLOYED/);
   });
 
   it("the base44 route exists and the payload never carries an address", () => {
@@ -265,12 +266,12 @@ const previewOf = (parts, o = {}) => ({
 describe("the preview shows everything before the button works", () => {
   it("To, CC, Reply-To, subject, body, the attachment name and a size meter", () => {
     const html = renderToStaticMarkup(React.createElement(ReferralPreviewBody, {
-      preview: previewOf([part(1, "MC REFERRAL PACKET - ANN WEBB", [["MC Referral Ann Webb.pdf", 2]])]),
+      preview: previewOf([part(1, "MC REFERRAL PACKET - FRANKIE KESTREL", [["MC Referral Frankie Kestrel.pdf", 2]])]),
     }));
     for (const s of [
       "notification@mastercareplan.com", "senioradvisors@inbox.sacseniorcarecrm.com",
-      "residentservices@inbox.sacseniorcarecrm.com", "MC REFERRAL PACKET - ANN WEBB",
-      "Please find the attached packet for processing.", "MC Referral Ann Webb.pdf", "2.0 MB",
+      "residentservices@inbox.sacseniorcarecrm.com", "MC REFERRAL PACKET - FRANKIE KESTREL",
+      "Please find the attached packet for processing.", "MC Referral Frankie Kestrel.pdf", "2.0 MB",
       "2.0 MB of 18.0 MB per email",
     ]) expect(html).toContain(s);
     expect(html).not.toMatch(/will send as/);
@@ -279,9 +280,9 @@ describe("the preview shows everything before the button works", () => {
   it("more than one email: says 'This will send as 3 emails.', numbers every subject, lists each email's files", () => {
     const html = renderToStaticMarkup(React.createElement(ReferralPreviewBody, {
       preview: previewOf([
-        part(1, "MC REFERRAL PACKET - ANN WEBB (1 of 3)", [["a.pdf", 12], ["b.pdf", 5]]),
-        part(2, "MC REFERRAL PACKET - ANN WEBB (2 of 3)", [["c.pdf", 17]]),
-        part(3, "MC REFERRAL PACKET - ANN WEBB (3 of 3)", [["d.pdf", 9]]),
+        part(1, "MC REFERRAL PACKET - FRANKIE KESTREL (1 of 3)", [["a.pdf", 12], ["b.pdf", 5]]),
+        part(2, "MC REFERRAL PACKET - FRANKIE KESTREL (2 of 3)", [["c.pdf", 17]]),
+        part(3, "MC REFERRAL PACKET - FRANKIE KESTREL (3 of 3)", [["d.pdf", 9]]),
       ]),
     }));
     expect(html).toContain("This will send as 3 emails.");
@@ -322,7 +323,7 @@ describe("size meter and wording match the server's helper", () => {
 describe("the log shows each send, and an unfinished one plainly", () => {
   const rows = [1, 2].map((n) => ({
     id: `r${n}`, send_group: "G", part_no: n, part_count: 3, test_mode: false, is_resend: false,
-    to_email: "notification@mastercareplan.com", cc_emails: [], subject: `MC REFERRAL PACKET - ANN WEBB (${n} of 3)`,
+    to_email: "notification@mastercareplan.com", cc_emails: [], subject: `MC REFERRAL PACKET - FRANKIE KESTREL (${n} of 3)`,
     document_ids: [`d${n}`], document_names: [`f${n}.pdf`], sent_by: "u", sent_at: `2026-12-01T10:00:0${n}Z`,
   }));
   it("names the email that has not gone out and offers to continue", () => {

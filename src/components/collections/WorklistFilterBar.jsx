@@ -89,7 +89,7 @@ export default function WorklistFilterBar({
       </div>
 
       {/* ── Filters ───────────────────────────────────────────────────────── */}
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-wrap items-end gap-2 max-md:grid max-md:grid-cols-2 max-md:gap-3 max-md:[&>div]:min-w-0 max-md:[&_label]:block max-md:[&_button]:w-full max-md:[&_input]:w-full">
         <div className="space-y-1">
           <Label className="text-[11px] text-muted-foreground">Payer</Label>
           <MultiSelect

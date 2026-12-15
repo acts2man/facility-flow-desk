@@ -26,6 +26,13 @@ verify_jwt = true
 [functions.set-user-lock]
 verify_jwt = true
 
+# mc-referral-send: emails the MasterCare Long-Term referral and Wrap packets from
+# the lead card. Called from the browser with the user's session, so JWT
+# verification stays ON. Real sends stay off until the function secret
+# MC_REFERRAL_LIVE_SEND is "on". Declared 2026-12-15 so a merge deploys it.
+[functions.mc-referral-send]
+verify_jwt = true
+
 # ai-dev-github: the CRM's bridge to GitHub. It builds the assignment brief the
 # engineering run reads (supabase/functions/_shared/githubHandoff.ts), so a
 # change to that brief only takes effect once this function is deployed.
@@ -53,3 +60,55 @@ verify_jwt = true
 # role in Postgres on every action. Do not add --no-verify-jwt for it.
 [functions.sensitive-doc-access]
 verify_jwt = true
+
+# ai-dev-assess: the AI developer's dispatcher (cron 'ai-dev-assess-tickets'
+# turns eligible tickets into GitHub assessment / implementation assignments).
+# It bundles _shared/githubHandoff.ts, the assignment brief the engineering run
+# reads. Declared 2026-12-14 for the same reason as ai-dev-github above: it was
+# hand-deployed, and live version 12 still served an older brief (it lacked the
+# three-tier / "a migration is not protected" text and the "research the CRM's
+# own records before asking the reporter" rule). Owner approved deploying it.
+# verify_jwt = false matches live: pg_cron sends no Authorization header; the
+# function refuses any call whose cron_token does not match its CRON_TOKEN.
+[functions.ai-dev-assess]
+verify_jwt = false
+
+# render-payment-receipt: payment receipt PDF / email (Billing). Declared
+# 2026-12-14 so the TKT-01080 change (LIVE_EMAIL_APPROVED_IN_WRITING = true in
+# _shared/receiptAccess.ts, owner decision) reaches production on merge.
+# verify_jwt stays ON (matches live version 67); the function also checks the
+# caller is active and passes can_use_billing_money_tables().
+[functions.render-payment-receipt]
+verify_jwt = true
+
+# send-invoices + send-collections-reminders: declared 2026-12-15 with the
+# invoice auto-send kill switch (PR #1498). Before this they were hand-deployed
+# only (live send-invoices v101, send-collections-reminders v25), and a hand
+# deploy from these sessions is refused, so without this the kill-switch check
+# added to both functions would never reach production. Merging therefore
+# DEPLOYS both. verify_jwt stays ON, matching both live versions. Cron jobs 16
+# and 33 (the only automatic callers) are off; deploying does not turn them on.
+[functions.send-invoices]
+verify_jwt = true
+
+[functions.send-collections-reminders]
+verify_jwt = true
+
+# generate-admission-document: admission packet (LIC 604 + forms). Declared
+# 2026-12-15 with the lead mode (generate from a lead before move-in). Before
+# this it was hand-deployed only (live v66, deployed 2026-07-06 from commit
+# b159b145, whose resident path is unchanged here). Merging DEPLOYS it.
+# verify_jwt stays ON, matching live; lead mode also asks the database
+# can_access_pipeline() with the caller's token.
+[functions.generate-admission-document]
+verify_jwt = true
+
+# timesheet-portal: the caregiver time-report page (no CRM login; the per-shift
+# link token is the authentication). Declared 2026-12-15 so main reaches
+# production: live v72 (deployed 2026-09-30) lacked the stale-token refusal that
+# main already had, so a revoked link, or a link for a caregiver no longer on the
+# shift, could still file a time report (incident 2026-11-14). Live v72 and main
+# were otherwise identical (index.ts and both _shared files compared line by
+# line). verify_jwt = false matches live.
+[functions.timesheet-portal]
+verify_jwt = false

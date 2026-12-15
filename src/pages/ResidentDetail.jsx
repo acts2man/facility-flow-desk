@@ -58,6 +58,7 @@ import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import { useMobileTitle } from "@/contexts/MobileTitleContext";
 
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
@@ -371,6 +372,13 @@ function FullResidentDetail() {
     }
   };
 
+  // Phone top bar shows the resident's name (no-op on desktop).
+  useMobileTitle(
+    resident
+      ? (resident.full_name || `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident")
+      : "Resident",
+  );
+
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
@@ -399,7 +407,7 @@ function FullResidentDetail() {
         canTransfer={canTransferDischarge && !!activeAssignment && !isInactiveResident(resident.status)}
       />
 
-      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
@@ -427,8 +435,9 @@ function FullResidentDetail() {
         }}
       />
 
-      {/* Quick Actions Bar */}
-      <div className="flex flex-wrap items-center gap-2 mb-5">
+      {/* Quick Actions Bar. On phones it is a grid of small tiles, four
+          across (phone-action-grid in mobile.css), so every action shows. */}
+      <div className="flex flex-wrap items-center gap-2 mb-5 phone-action-grid">
         <Button size="sm" variant="outline" onClick={() => document.getElementById("photo-input")?.click()} disabled={uploading}>
           <Upload className="w-3.5 h-3.5 mr-1.5" />{uploading ? "Uploading..." : "Change Photo"}
         </Button>

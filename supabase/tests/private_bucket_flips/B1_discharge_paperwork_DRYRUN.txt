@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261213063300_private_bucket_discharge_paperwork.sql (2026-12-12, project ntkmjjfjlipdqxkykrtw; the statement run inside a DO block that always raises).
-storage.buckets rows updated = 1 (discharge-paperwork true -> false); files in the bucket untouched = 6; still public afterwards: care-home-files, communication-attachments, resident-photos.
-Every other bucket flag identical before and after. No table row other than that one storage.buckets row is touched. Afterwards nothing persisted.
+Rolled-back live dry run of 20261215234700_private_bucket_discharge_paperwork.sql (re-run 2026-12-15, project ntkmjjfjlipdqxkykrtw; the statement run inside a DO block that always raises).
+Before: discharge-paperwork public = true, 6 files, 8 own-project resident_document rows, 0 rows whose file is missing, 4 role-gated storage policies (select/insert/update/delete).
+Result: storage.buckets rows updated = 1 (discharge-paperwork true -> false, the only flag that changed); files 6 -> 6. Nothing persisted.
 Not covered by this dry run (and by nothing else): a real download of a signed link, the MasterCare move-in email with a real resident (owner decision 2026-11-28: it cannot be rehearsed).

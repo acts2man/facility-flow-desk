@@ -102,7 +102,7 @@ function MyTasksCard({ myActive, counts }) {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-4 gap-3 mb-4">
+            <div className="grid grid-cols-4 gap-3 mb-4 max-md:grid-cols-2">
               <Count label="Open"      value={counts.open}     tone="plain" />
               <Count label="Due today" value={counts.dueToday} tone={counts.dueToday > 0 ? "amber" : "plain"} />
               <Count label="Overdue"   value={counts.overdue}  tone={counts.overdue > 0 ? "red" : "plain"} />

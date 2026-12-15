@@ -9,7 +9,8 @@ import sscLogo from "@/assets/ssc-logo.png";
 // PreAuthBoot re-evaluates and the app loads normally.
 export default function ForceMfaEnroll({ onEnabled }) {
   const handleSignOut = async () => {
-    try { await supabase.auth.signOut(); } catch { /* noop */ }
+    // This device only: backing out of enrollment must not end her sessions on other devices.
+    try { await supabase.auth.signOut({ scope: "local" }); } catch { /* noop */ }
   };
 
   return (

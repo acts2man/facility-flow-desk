@@ -17,6 +17,7 @@
 //     initialPaths    optional string[]: the photo path(s) already uploaded but not yet recorded (read once, when the panel mounts).
 //     blockRecord     optional boolean. true = Record is disabled (the form uses it on departure while the over-time reason is incomplete or
 //                     the visit check has not answered). Added when #1421's over-time reason was merged in. Absent = no effect.
+//     blockReason     optional string: the plain sentence shown under Record while blockRecord is true (guided only).
 //     onPathsChange   optional (paths) => void, called whenever the photo list changes. Both were added when #1388 was rebased onto main, so the
 //                     form can keep the photo in its per-person/home/week phone draft (main's overseerWalkthroughDrafts test pins that).
 //                     A caller that passes neither gets exactly the old behaviour.
@@ -30,6 +31,7 @@
 // the phone is still asked, nothing is saved.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { stampApi } from "@/lib/stampApi";
+import { recordDisabledReason } from "@/lib/checkoutReasons";
 import {
   emptySide, emptyStamps, withSide, skipReasonOk, readLocation, locationLine, STAMP_PHOTO_NOTE, locationStatusText, fmtStampTime,
   skipReasonStorageKey, readStoredSkipReason, writeStoredSkipReason, clearStoredSkipReason,
@@ -38,7 +40,7 @@ import {
 const NOT_AVAILABLE = "Not available yet.";
 
 export default function useStampPanel({
-  kind, walkthroughId, isPractice = false, guided = false, value, onChange, beforeStamp, onError, geolocation, initialPaths, onPathsChange, blockRecord = false,
+  kind, walkthroughId, isPractice = false, guided = false, value, onChange, beforeStamp, onError, geolocation, initialPaths, onPathsChange, blockRecord = false, blockReason = "",
 }) {
   const [paths, setPathsState] = useState(() => (Array.isArray(initialPaths) ? initialPaths : []));
   const onPathsChangeRef = useRef(onPathsChange);
@@ -80,6 +82,11 @@ export default function useStampPanel({
     if (saved) { setReasonState((cur) => cur || saved); setSkipping(true); }
   }, [storageKey, recorded]);
   const canRecord = !busy && !recorded && !blockRecord && (skipMode ? reasonOk : paths.length > 0);
+
+  // Guided only: one plain line saying why Record is grey (unguided keeps today's markup exactly).
+  const disabledReason = guided
+    ? recordDisabledReason({ kind, recorded, busy, skipMode, hasPhoto: paths.length > 0, skipReasonOk: reasonOk, blockRecord, blockReason })
+    : "";
 
   const commit = useCallback((patch) => {
     const next = withSide(latest.current, kind, patch);
@@ -153,7 +160,7 @@ export default function useStampPanel({
   return {
     kind, guided, isPractice, side, recorded, recordedAt: fmtStampTime(side.at),
     paths, setPaths, skipping: skipMode, startSkip, cancelSkip, reason, setReason, reasonOk,
-    busy, error, canRecord, record,
+    busy, error, canRecord, record, disabledReason,
     noteText: guided ? STAMP_PHOTO_NOTE : undefined,
     locationLine: guided ? locationLine({ isPractice, skipping: skipMode || side.photo === "skipped" }) : null,
     locationStatus: guided && !isPractice && recorded ? locationStatusText(side, { pending: locPending, storeFailed: locStoreFailed }) : null,

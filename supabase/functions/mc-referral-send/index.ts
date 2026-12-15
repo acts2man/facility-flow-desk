@@ -1,14 +1,20 @@
 /**
- * mc-referral-send (Supabase Edge Function) - emails the MasterCare Long-Term REFERRAL packet to MasterCare.
+ * mc-referral-send (Supabase Edge Function) - emails the MasterCare Long-Term REFERRAL packet, or (packet: "wrap") the
+ * WRAP packet, to MasterCare.
+ *
+ * WRAP PACKET (added 2026-12-15). `packet: "wrap"` sends the lead's own Wrap packet uploads (_shared/mcWrapSend.ts): the
+ * newest LIC 602A, Rate Justification letter, Discharge paperwork and Medications list, and EVERY proof-of-income /
+ * charity letter and "Other" file. LIC 602A, Rate Justification and proof of income are required. Allowed only at the
+ * Submit Wrap Packet stage. Same callers, same To / CC / Reply-To, same size rules, lock, test mode and live switch as
+ * the referral; it is recorded by mc_lt_record_wrap_send (kind 'wrap' in mc_lt_send_log), which stamps
+ * wrap_submitted_at/by. The request names the documents it previewed (document_ids); a different set is refused.
+ * Without `packet` (or "referral") everything below is exactly the referral send as before.
  *
  * Invoked from the lead page's MasterCare Long-Term card:
  *   base44.functions.invoke("mcReferralSend", { action, lead_id, document_id?, note?, test_mode?, resend? })
  *     -> FUNCTION_ROUTES.mcReferralSend = { edge: "mc-referral-send" }
  *
- * HAND-DEPLOYED. This function is NOT declared in supabase/config.toml, so merging does not deploy it (CLAUDE.md
- * section 11). Deploy with the default JWT check ON (it is called from the browser with the user's session):
- *   supabase functions deploy mc-referral-send
- * It needs the secrets RESEND_API_KEY (the same key submit-wrap-packet uses) and, to allow REAL sends,
+ * DEPLOYED ON MERGE (declared in supabase/config.toml since 2026-12-15, verify_jwt = true). It needs the secrets RESEND_API_KEY (the same key submit-wrap-packet uses) and, to allow REAL sends,
  * MC_REFERRAL_LIVE_SEND=on. Without that secret every real send is refused and only the owner's test send works.
  *
  * TWO ACTIONS, same checks, same server-side resolution:
@@ -89,6 +95,13 @@ import {
   stageAllowsSend,
 } from "../_shared/mcReferralSend.ts";
 import { partFailureMessage, planBatches, runParts, type BatchItem } from "../_shared/emailBatching.ts";
+import {
+  missingRequired,
+  pickWrapDocs,
+  sameDocumentSet,
+  WRAP_NOT_OWN_DOCUMENT_MESSAGE,
+  wrapStageAllowsSend,
+} from "../_shared/mcWrapSend.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -147,6 +160,11 @@ Deno.serve(async (req) => {
     const payload = await req.json().catch(() => ({}));
     const action = String(payload?.action ?? "");
     if (action !== "preview" && action !== "send") return json({ success: false, error: "Unknown action." });
+    const packetRaw = payload?.packet == null ? "referral" : String(payload.packet);
+    if (packetRaw !== "referral" && packetRaw !== "wrap") return json({ success: false, error: "Unknown packet." });
+    const packet = packetRaw as "referral" | "wrap";
+    const isWrap = packet === "wrap";
+    const word = isWrap ? "Wrap packet" : "referral";
     const leadId = String(payload?.lead_id ?? "");
     if (!UUID.test(leadId)) return json({ success: false, error: "lead_id is required." });
     // The stable id of THIS send (the dialog makes a new one each time it opens). Required for a send, unused by preview.
@@ -189,41 +207,55 @@ Deno.serve(async (req) => {
 
     // ── The track and its stage ───────────────────────────────────────────────────────────────────────────────────
     const { data: track, error: tErr } = await supabase
-      .from("mc_lt_track").select("id, stage, referral_sent_at").eq("lead_id", leadId).maybeSingle();
+      .from("mc_lt_track").select("id, stage, referral_sent_at, wrap_submitted_at").eq("lead_id", leadId).maybeSingle();
     if (tErr) throw tErr;
     if (!track) return json({ success: false, error: "This lead has no MasterCare Long-Term track yet. Start it first." });
-    if (!stageAllowsSend(track.stage)) {
+    if (!isWrap && !stageAllowsSend(track.stage)) {
       return json({ success: false, error: "Move the track to Submit Referral Packet before sending the referral." });
+    }
+    if (isWrap && !wrapStageAllowsSend(track.stage)) {
+      return json({ success: false, error: "The Wrap packet can only be sent while the track is at Submit Wrap Packet." });
     }
 
     // ── The referral document: the newest mc_referral row of THIS lead ────────────────────────────────────────────
     const { data: docs, error: dErr } = await supabase.from("lead_document").select("*").eq("lead_id", leadId);
     if (dErr) throw dErr;
-    const doc = pickCurrentDoc(docs as Record<string, unknown>[]);
-    if (!doc) return json({ success: false, error: "Upload the MasterCare referral document first." });
-    if (payload?.document_id && String(payload.document_id) !== String(doc.id)) {
-      return json({ success: false, error: "A newer referral document was uploaded. Review the preview again." });
+    let selected: Record<string, unknown>[];
+    if (isWrap) {
+      selected = pickWrapDocs(docs as Record<string, unknown>[]);
+      const missing = missingRequired(selected);
+      if (missing.length > 0) {
+        return json({ success: false, blocked: "missing_required", missing, error: `Upload these first: ${missing.join(", ")}.` });
+      }
+      if (payload?.document_ids != null && !sameDocumentSet(payload.document_ids, selected.map((d) => String(d.id)))) {
+        return json({ success: false, error: "The Wrap packet documents changed. Review the preview again." });
+      }
+    } else {
+      const doc = pickCurrentDoc(docs as Record<string, unknown>[]);
+      if (!doc) return json({ success: false, error: "Upload the MasterCare referral document first." });
+      if (payload?.document_id && String(payload.document_id) !== String(doc.id)) {
+        return json({ success: false, error: "A newer referral document was uploaded. Review the preview again." });
+      }
+      // The referral is the one current document; the splitting below is written for any number (the Wrap packet).
+      selected = [doc];
     }
     const ownHost = ownStorageHost(supabaseUrl);
-    // The documents of this send. Today that is the one current referral document; the splitting below is written for
-    // any number (the Wrap packet will pass several).
-    const selected = [doc];
     const signedById = new Map<string, string>();
     const items: BatchItem[] = [];
     for (const d of selected) {
       const parsed = parseOwnStorageObject(String(d.file_url), ownHost);
-      if (!parsed) return json({ success: false, error: "Could not prepare the referral document. Re-upload it and try again." });
+      if (!parsed) return json({ success: false, error: `Could not prepare the ${word} document. Re-upload it and try again.` });
       // Only THIS lead's own file is ever signed: bucket resident-documents, <lead id>/<file>. Nothing about the file is said.
       if (!isOwnLeadObject(parsed, leadId)) {
-        console.warn(`[mc-referral-send] refused: the referral document is not under lead ${leadId}'s own folder (caller ${access.userId})`);
-        return json({ success: false, blocked: "not_lead_document", error: NOT_OWN_DOCUMENT_MESSAGE });
+        console.warn(`[mc-referral-send] refused: a ${word} document is not under lead ${leadId}'s own folder (caller ${access.userId})`);
+        return json({ success: false, blocked: "not_lead_document", error: isWrap ? WRAP_NOT_OWN_DOCUMENT_MESSAGE : NOT_OWN_DOCUMENT_MESSAGE });
       }
       const { data: signedData, error: sErr } = await supabase.storage
         .from(parsed.bucket).createSignedUrl(parsed.path, SIGNED_URL_TTL_SECONDS);
       const signedRaw = signedData?.signedUrl ?? "";
       const signed = signedRaw.startsWith("http") ? signedRaw : `${supabaseUrl.replace(/\/$/, "")}${signedRaw.startsWith("/") ? "" : "/"}${signedRaw}`;
       if (sErr || !signedRaw || !isOwnSignedUrl(signed, ownHost)) {
-        return json({ success: false, error: "Could not prepare the referral document. Re-upload it and try again." });
+        return json({ success: false, error: `Could not prepare the ${word} document. Re-upload it and try again.` });
       }
       signedById.set(String(d.id), signed);
       items.push({ id: String(d.id), name: attachmentName(d), bytes: await contentLength(signed) });
@@ -241,7 +273,7 @@ Deno.serve(async (req) => {
 
     const plan = buildEmailPlan({
       aliasEmail, ownerEmail: access.email, testMode: wantTest,
-      firstName: lead.first_name, lastName: lead.last_name, senderName, note: noteResult.note,
+      firstName: lead.first_name, lastName: lead.last_name, senderName, note: noteResult.note, packet,
     });
     const N = batches.partCount;
     const mails = batches.parts.map((group, i) => {
@@ -273,11 +305,13 @@ Deno.serve(async (req) => {
     // ── Earlier sends of this lead ────────────────────────────────────────────────────────────────────────────────
     // A send is COMPLETE when every one of its emails is logged. Only a complete real send counts as "already sent"; a
     // real send that stopped part-way is the one a new press of send RESUMES.
-    const { data: priorRows, error: pErr } = await supabase
+    const { data: allPriorRows, error: pErr } = await supabase
       .from("mc_lt_send_log")
-      .select("id, sent_at, sent_by, test_mode, send_group, part_no, part_count, document_ids, stamped_track")
+      .select("id, kind, sent_at, sent_by, test_mode, send_group, part_no, part_count, document_ids, stamped_track")
       .eq("lead_id", leadId);
     if (pErr) throw pErr;
+    // Only this packet's sends count (a row with no kind is an older referral row).
+    const priorRows = (allPriorRows ?? []).filter((r: Record<string, any>) => String(r.kind ?? "referral") === packet);
     const groups = new Map<string, Record<string, any>[]>();
     for (const r of (priorRows ?? []) as Record<string, any>[]) {
       if (r.test_mode !== false) continue;
@@ -298,8 +332,9 @@ Deno.serve(async (req) => {
     // The track says "referral sent" but the log has no real send: an older manual advance. WARN only - never blocks. A
     // stamp that only an owner TEST send made is not a warning.
     const stampedByTestOnly = (priorRows ?? []).some((r: Record<string, any>) => r.test_mode === true && r.stamped_track === true);
-    const referralMarkedSent = track.referral_sent_at && !alreadySent && !stampedByTestOnly
-      ? { at: track.referral_sent_at }
+    const trackStamp = isWrap ? track.wrap_submitted_at : track.referral_sent_at;
+    const referralMarkedSent = trackStamp && !alreadySent && !stampedByTestOnly
+      ? { at: trackStamp }
       : null;
 
     // Resume only a send whose logged emails are exactly what this plan would send for those emails.
@@ -335,7 +370,8 @@ Deno.serve(async (req) => {
           referral_marked_sent: referralMarkedSent,
           resume: resume ? { parts_done: resume.done, part_count: N } : null,
           stale_unfinished: staleUnfinished,
-          live_enabled: liveEnabled, owner: isOwner(access.userId),
+          live_enabled: liveEnabled, owner: isOwner(access.userId), packet,
+          document_ids: selected.map((d) => String(d.id)),
         },
       });
     }
@@ -366,12 +402,13 @@ Deno.serve(async (req) => {
       continuingOwnSend = true;
     }
     if (!plan.test_mode && alreadySent && !continuingOwnSend && payload?.resend !== true) {
-      return json({ success: false, already_sent: true, error: "The referral was already sent. Confirm Resend to send it again." });
+      return json({ success: false, already_sent: true, error: `The ${word} was already sent. Confirm Resend to send it again.` });
     }
 
     // The send group IS the stable send id (so the log, the lock and the Resend key all name the same send); an earlier
     // unfinished send of this lead keeps its own group.
     const sendGroup = resume?.send_group ?? sendId;
+    const recorder = isWrap ? "mc_lt_record_wrap_send" : "mc_lt_record_referral_send";
     const argsFor = (k: number) => {
       const m = mails[k - 1];
       return {
@@ -390,14 +427,14 @@ Deno.serve(async (req) => {
       firstPart: (resume?.done ?? 0) + 1,
       // Dry run first: every database rule, nothing written. A refusal stops THIS email from going out.
       check: async (k) => {
-        const dry = await supabase.rpc("mc_lt_record_referral_send", { ...argsFor(k), p_resend_message_id: null, p_dry_run: true });
+        const dry = await supabase.rpc(recorder, { ...argsFor(k), p_resend_message_id: null, p_dry_run: true });
         return dry.error ? { ok: false, error: dry.error.message } : { ok: true };
       },
       send: async (k) => {
         const m = mails[k - 1];
         const idempotencyKey = await sendIdempotencyKey({
           leadId, documentIds: m.items.map((it) => it.id), sendGroup, partNo: k,
-          testMode: plan.test_mode, to: plan.to, cc: plan.cc,
+          testMode: plan.test_mode, to: plan.to, cc: plan.cc, packet,
         });
         const sendResp = await fetch("https://api.resend.com/emails", {
           method: "POST",
@@ -430,7 +467,7 @@ Deno.serve(async (req) => {
         return { ok: true, messageId: typeof sent?.id === "string" ? sent.id : null };
       },
       record: async (k, messageId) => {
-        const rec = await supabase.rpc("mc_lt_record_referral_send", { ...argsFor(k), p_resend_message_id: messageId, p_dry_run: false });
+        const rec = await supabase.rpc(recorder, { ...argsFor(k), p_resend_message_id: messageId, p_dry_run: false });
         if (rec.error) {
           console.error(`[mc-referral-send] SENT email ${k} of ${N} (resend id ${messageId}) but the record failed: ${rec.error.message}`);
           return { ok: false, error: rec.error.message };
@@ -445,7 +482,7 @@ Deno.serve(async (req) => {
       // Every email is out and only the FINAL record is missing: report the send as made, with the record error, so
       // nobody sends it again. Anything else is a failure that names the email.
       if (run.allEmailsOut) {
-        return json({ success: true, sent_to: plan.to, cc: plan.cc, test_mode: plan.test_mode, part_count: N, resend_message_ids: run.messageIds, record_error: `${error} The referral is not marked as sent.` });
+        return json({ success: true, sent_to: plan.to, cc: plan.cc, test_mode: plan.test_mode, part_count: N, resend_message_ids: run.messageIds, record_error: `${error} The ${word} is not marked as sent.` });
       }
       return json({ success: false, failed_part: run.failedPart, part_count: N, part_emailed: run.emailed, error });
     }

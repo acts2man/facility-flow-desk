@@ -11,6 +11,7 @@ import { CheckCircle2, BedDouble, ArrowRight, AlertTriangle } from "lucide-react
 import { format, parseISO } from "date-fns";
 import { useAuth } from "@/lib/AuthContext";
 import { canTransferOrDischargeResident } from "@/lib/permissions";
+import { describeFinalInvoice } from "@/lib/transferFinalInvoice";
 
 /**
  * TransferDialog — CLEAN ARCHITECTURE (April 2026 rewrite)
@@ -131,6 +132,8 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
     },
   });
 
+  const finalInvoiceNote = describeFinalInvoice(result?.final_invoice);
+
   const handleClose = () => {
     setFacilityId(""); setRoomId(""); setBedId("");
     setTransferDate(format(new Date(), "yyyy-MM-dd"));
@@ -160,13 +163,14 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
                 {result?.transfer_type && (
                   <p className="text-muted-foreground">Type: {String(result.transfer_type).replace(/_/g, " ")}</p>
                 )}
-                {result?.final_invoice && (
-                  <p className="text-muted-foreground">
-                    {result.final_invoice.invoice_number
-                      ? `Final invoice #${result.final_invoice.invoice_number} created at the old facility.`
-                      : result.final_invoice.invoices_generated != null
-                        ? `${result.final_invoice.invoices_generated} final invoice(s) generated, ${result.final_invoice.invoices_skipped ?? 0} skipped.`
-                        : "Final invoice processed at the old facility."}
+                {finalInvoiceNote && (
+                  <p
+                    className={finalInvoiceNote.level === "warning"
+                      ? "text-amber-800 bg-amber-50 border border-amber-200 rounded p-2"
+                      : "text-muted-foreground"}
+                    role={finalInvoiceNote.level === "warning" ? "alert" : undefined}
+                  >
+                    {finalInvoiceNote.text}
                   </p>
                 )}
                 {result?.move_history && <p className="text-muted-foreground">Move recorded in transfer history.</p>}

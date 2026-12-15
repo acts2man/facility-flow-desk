@@ -12,15 +12,15 @@ const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const MIGRATION = "supabase/migrations/20261029132630_duplicate_person_check.sql";
 
 const george = {
-  kind: "resident", id: "r1", display_name: "George Cortez Chavez", date_of_birth: "1962-05-28",
+  kind: "resident", id: "r1", display_name: "George Marquez Ibarra", date_of_birth: "1962-05-28",
   status: "active", home_or_stage: "#12 Sunrise Care", discharge_date: null, match_score: 1, strong: true,
 };
 
 describe("duplicate person check — client helpers", () => {
   it("runs only when first name, last name and DOB are all filled", () => {
-    expect(isCheckReady("George ", "Cortiz-Chavez", "1962-05-28")).toBe(true);
-    expect(isCheckReady("George", "Cortiz-Chavez", "")).toBe(false);
-    expect(isCheckReady("  ", "Chavez", "1962-05-28")).toBe(false);
+    expect(isCheckReady("George ", "Marquiz-Ibarra", "1962-05-28")).toBe(true);
+    expect(isCheckReady("George", "Marquiz-Ibarra", "")).toBe(false);
+    expect(isCheckReady("  ", "Ibarra", "1962-05-28")).toBe(false);
   });
 
   it("splits strong (blocking) from weak (warning) matches and can drop one lead", () => {
@@ -92,7 +92,7 @@ describe("duplicate person check — drift guards", () => {
 // is gated on resident services, so a placement agent could take neither.
 describe("duplicate override - the returning-resident case (TKT-01067)", () => {
   const discharged = { ...george, id: "r2", status: "discharged", discharge_date: "2026-03-04" };
-  const openLead = { kind: "lead", id: "l9", display_name: "George Chavez", status: "new", strong: true };
+  const openLead = { kind: "lead", id: "l9", display_name: "George Ibarra", status: "new", strong: true };
 
   it("offers the returning acknowledgement against a resident record, and not against a lead alone", () => {
     expect(returningOverrideApplies([discharged])).toBe(true);

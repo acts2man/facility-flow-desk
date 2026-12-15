@@ -61,10 +61,10 @@ became the system of record in May 2026 and nobody closed the QuickBooks side.
 of anything until the CRM is checked.
 
 ### Failure 2 — Called a name variant a missing resident
-Claude reported Annette Amery as a resident missing from the CRM with
-**$9,324.20** of unimported invoices. Annette Amery and Annette Emery are the
+Claude reported A.A. as a resident missing from the CRM with
+**$9,324.20** of unimported invoices. A.A. and A.E. are the
 same person; the CRM had her under the other spelling.
-Same error earlier with Gregory Williams, reported as not in the CRM when he was
+Same error earlier with G.W., reported as not in the CRM when he was
 fully imported and tied to the cent.
 **Caught by:** Troy, twice.
 **Rule it produced:** normalise names against the existing data BEFORE
@@ -131,7 +131,7 @@ FUNCTIONS_DEPLOYED. [INFERRED] This suggests the pipeline recovered, but that
 deploy applied zero migrations, so it is not proof. The test is a merge
 containing a real migration. Not yet run."
 
-**WRONG:** "Eddie Banya owes $28,446 that needs importing."
+**WRONG:** "E.B. owes $28,446 that needs importing."
 **RIGHT:** "[VERIFIED] QuickBooks shows 7 overdue invoices totalling $28,446.
 [VERIFIED] All 7 already exist in the CRM — numbers 154974, 155068, 220, 277,
 331. [INFERRED] Importing them again would double-count. The import should add
@@ -140,7 +140,7 @@ $0 open balance for him."
 **WRONG:** "Abounding Peace is complete."
 **RIGHT:** "[VERIFIED] 158 invoices imported, $431,732.31, all balances
 unchanged. [VERIFIED] 30 payments unlinked, 7 paid invoices with no payment,
-Marcyes duplicate still live, Kyrie Orduno not created. [INFERRED] Not complete
+M. duplicate still live, K.O. not created. [INFERRED] Not complete
 by the standing definition."
 
 ---
@@ -274,8 +274,8 @@ resolved in data Claude had not looked at.
 ## WHAT TROY SHOULD KNOW ABOUT PUSHING BACK
 
 On 2026-09-30, every time Troy challenged a confident statement, he was right
-and Claude was wrong: Gregory Williams, the three residents owing $10,813.85,
-Eddie Banya's $12,600, Annette Amery.
+and Claude was wrong: G.W., the three residents owing $10,813.85,
+E.B.'s $12,600, A.A..
 
 **That is not luck.** Troy holds context Claude does not — the May cutover, who
 actually lives where, which accounts belong to the same person, what was

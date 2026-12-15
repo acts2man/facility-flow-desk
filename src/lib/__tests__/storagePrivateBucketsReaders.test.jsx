@@ -189,12 +189,9 @@ describe("no raw read of a stored value of these buckets comes back", () => {
   const CHF_FILES = {
     "src/components/workforce/StaffDocumentsTab.jsx": /href=\{f\.file_url\}/,
     "src/components/carehome/CareHomeFilesSection.jsx": /href=\{f\.file_url\}/,
-    "src/components/carehome/MaintenanceTab.jsx": /href=\{(photo\.file_url|url)\}/,
     "src/components/carehome/FacilityInformationTab.jsx": /href=\{(photo\.file_url|url)\}/,
-    "src/components/carehome/ToDoTab.jsx": /href=\{url\}/,
-    "src/components/carehome/StaffAssociationTab.jsx": /href=\{att\}/,
+    "src/components/carehome/CareHomeTaskList.jsx": /href=\{url\}/,
     "src/components/carehome/BlankFormsTab.jsx": /href=\{att\}/,
-    "src/components/carehome/MealsTab.jsx": /href=\{att\}/,
   };
   for (const [f, raw] of Object.entries(CHF_FILES)) {
     it(`${f}: file links go through StorageLink`, () => {

@@ -32,6 +32,8 @@ import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
 import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
+import PhoneTableStacker from "@/components/mobile/PhoneTableStacker";
+import PhoneFitText from "@/components/mobile/PhoneFitText";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
@@ -648,12 +650,14 @@ function LayoutShell() {
     const accessGranted = canAccess(functionalRole, authUser?.role, location.pathname, additionalRoles, tabAccess);
     return (
       <>
-        <div className="flex flex-col h-screen overflow-hidden bg-background">
+        {/* 100dvh, not 100vh: on iOS / Android 100vh includes the area behind
+            the browser's address bar, which pushed the tab bar off-screen. */}
+        <div className="flex flex-col h-[100dvh] overflow-hidden bg-background">
           <MobileTopBar />
 
           <main
             className="flex-1 overflow-y-auto mobile-scroll p-4"
-            style={{ paddingBottom: "calc(64px + env(safe-area-inset-bottom))" }}
+            style={{ paddingBottom: "calc(64px + 24px + env(safe-area-inset-bottom))" }}
           >
             {user && !accessGranted ? (
               <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
@@ -674,6 +678,8 @@ function LayoutShell() {
 
         <MobileDrawer />
         <MobilePWAInstallPrompt />
+        <PhoneTableStacker />
+        <PhoneFitText />
 
         <UserProfileModal
           open={profileOpen}

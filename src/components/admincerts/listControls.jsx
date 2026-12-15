@@ -127,7 +127,7 @@ export function SortStrip({ columns, sort, onSort }) {
   return (
     // Two layers: the outer one sticks, the inner one scrolls sideways.
     <div ref={ref} className="sticky z-20 -mx-4 bg-background border-b" style={{ top: -pad }} data-testid="sort-strip">
-      <div className="px-4 py-2 flex items-center gap-2 overflow-x-auto" role="group" aria-label="Sort by column">
+      <div className="px-4 py-2 flex items-center gap-2 overflow-x-auto max-md:flex-wrap max-md:overflow-visible" role="group" aria-label="Sort by column">
         <span className="text-xs text-muted-foreground shrink-0">Sort</span>
         {columns.map((c) => {
           const active = !!sort && sort.column === c.id;

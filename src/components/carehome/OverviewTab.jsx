@@ -97,22 +97,22 @@ export default function OverviewTab({ careHome, facility, onUpdate, occupancySta
   return (
     <div className="space-y-6">
       {/* Stats — passed in from CareHomeDetail (single source of truth) */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-3 gap-4 max-md:gap-2">
         <Card>
-          <CardContent className="p-4 flex items-center gap-3">
+          <CardContent className="p-4 flex items-center gap-3 max-md:p-3 max-md:flex-col max-md:items-start max-md:gap-2">
             <div className="p-2 bg-blue-100 rounded-lg"><TrendingUp className="w-4 h-4 text-blue-600" /></div>
-            <div>
-              <p className="text-xs text-muted-foreground">Occupancy Rate</p>
+            <div className="min-w-0">
+              <p className="text-xs text-muted-foreground leading-tight">Occupancy Rate</p>
               <p className="text-xl font-bold text-blue-600">{occupancyPct}%</p>
               <p className="text-xs text-muted-foreground">{occupied}/{total} beds</p>
             </div>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4 flex items-center gap-3">
+          <CardContent className="p-4 flex items-center gap-3 max-md:p-3 max-md:flex-col max-md:items-start max-md:gap-2">
             <div className="p-2 bg-green-100 rounded-lg"><ShieldCheck className="w-4 h-4 text-green-600" /></div>
-            <div>
-              <p className="text-xs text-muted-foreground">Compliance Score</p>
+            <div className="min-w-0">
+              <p className="text-xs text-muted-foreground leading-tight">Compliance Score</p>
               <p className="text-xl font-bold text-green-600">
                 {careHome?.compliance_score != null ? `${careHome.compliance_score}%` : "—"}
               </p>
@@ -120,10 +120,10 @@ export default function OverviewTab({ careHome, facility, onUpdate, occupancySta
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4 flex items-center gap-3">
+          <CardContent className="p-4 flex items-center gap-3 max-md:p-3 max-md:flex-col max-md:items-start max-md:gap-2">
             <div className="p-2 bg-purple-100 rounded-lg"><Users className="w-4 h-4 text-purple-600" /></div>
-            <div>
-              <p className="text-xs text-muted-foreground">Staff Members</p>
+            <div className="min-w-0">
+              <p className="text-xs text-muted-foreground leading-tight">Staff Members</p>
               <p className="text-xl font-bold text-purple-600">{staffCount}</p>
             </div>
           </CardContent>

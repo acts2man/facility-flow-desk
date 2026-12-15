@@ -232,6 +232,8 @@ export function eventHeading(event) {
     case "referral_accepted": return "Referral accepted";
     case "wrap_submitted": return "Wrap packet submitted";
     case "wrap_approved": return "Wrap approved";
+    case "wrap_sent": return "Wrap packet emailed";
+    case "mc_score_completed": return "MasterCare Score completed";
     case "note": return "Note";
     default: return "Update";
   }
