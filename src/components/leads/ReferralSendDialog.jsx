@@ -95,7 +95,9 @@ export function ReferralPreviewBody({ preview }) {
   );
 }
 
-export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest }) {
+export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest, packet = "referral" }) {
+  const isWrap = packet === "wrap";
+  const word = isWrap ? "Wrap packet" : "referral";
   const qc = useQueryClient();
   const { toast } = useToast();
   const [note, setNote] = useState("");
@@ -119,8 +121,8 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
   }, [note]);
 
   const previewQ = useQuery({
-    queryKey: ["mc-referral-preview", leadId, debouncedNote, testMode],
-    queryFn: () => previewReferral({ leadId, note: debouncedNote, testMode }),
+    queryKey: ["mc-referral-preview", leadId, packet, debouncedNote, testMode],
+    queryFn: () => previewReferral({ leadId, note: debouncedNote, testMode, packet }),
     enabled: !!open && !!leadId,
     staleTime: 0,
     gcTime: 0,
@@ -138,7 +140,9 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
 
   const sendM = useMutation({
     mutationFn: () => sendReferral({
-      leadId, note: debouncedNote, testMode, documentId: preview?.parts?.[0]?.attachments?.[0]?.document_id, resend: resendConfirmed,
+      leadId, note: debouncedNote, testMode, resend: resendConfirmed, packet,
+      documentId: isWrap ? undefined : preview?.parts?.[0]?.attachments?.[0]?.document_id,
+      documentIds: isWrap ? preview?.document_ids : undefined,
       sendId: sendIdRef.current,
     }),
     onMutate: () => setSendError(null),
@@ -151,7 +155,7 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
       } else {
         const many = res.part_count > 1 ? ` (${res.part_count} emails)` : "";
         toast({
-          title: (res.test_mode ? "Test email sent to you" : "Referral sent to MasterCare") + many,
+          title: (res.test_mode ? "Test email sent to you" : `${isWrap ? "Wrap packet" : "Referral"} sent to MasterCare`) + many,
           description: `To ${res.sent_to.join(", ")}${res.cc?.length ? `, copy to ${res.cc.join(", ")}` : ""}.`,
         });
       }
@@ -164,14 +168,14 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
 
   const alreadySent = !!preview?.already_sent;
   const blocker = sendBlocker({
-    preview: previewCurrent ? preview : null, testMode, resendConfirmed, pending: sendM.isPending,
+    preview: previewCurrent ? preview : null, testMode, resendConfirmed, pending: sendM.isPending, word,
   });
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!sendM.isPending) onOpenChange(v); }}>
       <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Send the referral to MasterCare</DialogTitle>
+          <DialogTitle>Send the {word} to MasterCare</DialogTitle>
           <DialogDescription>
             Review exactly what will be emailed. Nothing is sent until you press the button at the bottom.
           </DialogDescription>
@@ -249,7 +253,7 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
                 onChange={(e) => setResendConfirmed(e.target.checked)}
               />
               <span>
-                <strong>Resend.</strong> This referral was already sent to MasterCare. Tick to send it again; the new
+                <strong>Resend.</strong> This {word} was already sent to MasterCare. Tick to send it again; the new
                 send is logged as a separate row.
               </span>
             </label>

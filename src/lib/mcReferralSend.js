@@ -76,6 +76,9 @@ export function newSendId() {
 export function markedSentWarning(preview) {
   const at = preview?.referral_marked_sent?.at;
   if (!at) return null;
+  if (preview?.packet === "wrap") {
+    return "This lead is already marked as \"Wrap packet submitted\", although no send from the CRM is on file. Make sure MasterCare has not already received the Wrap packet before you send it again.";
+  }
   return "This lead is already marked as \"referral sent\", although no send from the CRM is on file. Make sure MasterCare has not already received the referral before you send it again.";
 }
 
@@ -102,7 +105,7 @@ export function groupSends(sends) {
     const first = parts[0];
     const part_count = first.part_count || 1;
     return {
-      send_group, parts, part_count,
+      send_group, parts, part_count, kind: first.kind || "referral",
       complete: parts.length >= part_count,
       test_mode: first.test_mode === true,
       is_resend: first.is_resend === true,
@@ -111,6 +114,11 @@ export function groupSends(sends) {
     };
   });
   return groups.sort((a, b) => String(b.sent_at).localeCompare(String(a.sent_at)));
+}
+
+/** The log rows of one packet ("referral" or "wrap"). A row with no kind is an older referral row. */
+export function sendsOfKind(sends, kind) {
+  return (Array.isArray(sends) ? sends : []).filter((r) => r && (r.kind || "referral") === kind);
 }
 
 /** Sends that really went to MasterCare (test sends excluded), newest first - including unfinished ones. */
@@ -127,7 +135,8 @@ export function lastRealSend(sends) {
 export function sendHeading(group) {
   if (group?.test_mode) return group.part_count > 1 ? "TEST send (not sent to MasterCare), several emails" : "TEST send (not sent to MasterCare)";
   if (group && !group.complete) return `Send stopped after email ${group.parts.length} of ${group.part_count} - NOT marked as sent`;
-  return group?.is_resend ? "Referral sent again" : "Referral sent";
+  const what = group?.kind === "wrap" ? "Wrap packet" : "Referral";
+  return group?.is_resend ? `${what} sent again` : `${what} sent`;
 }
 
 // ── size ─────────────────────────────────────────────────────────────────────
@@ -170,14 +179,14 @@ export function sendButtonLabel({ testMode, alreadySent, pending }) {
  *  - a real send needs the server to say live sending is on;
  *  - a real send after an earlier real send needs the explicit Resend tick.
  */
-export function sendBlocker({ preview, testMode, resendConfirmed, pending }) {
+export function sendBlocker({ preview, testMode, resendConfirmed, pending, word = "referral" }) {
   if (pending) return "Sending...";
   if (!preview) return "Loading the preview...";
   if (!testMode && !preview.live_enabled) {
     return "Live sending to MasterCare is not switched on yet. The owner approves the first real send.";
   }
   if (!testMode && preview.already_sent && !resendConfirmed) {
-    return "This referral was already sent. Tick the box to confirm you want to send it again.";
+    return `This ${word} was already sent. Tick the box to confirm you want to send it again.`;
   }
   return null;
 }

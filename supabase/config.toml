@@ -26,6 +26,13 @@ verify_jwt = true
 [functions.set-user-lock]
 verify_jwt = true
 
+# mc-referral-send: emails the MasterCare Long-Term referral and Wrap packets from
+# the lead card. Called from the browser with the user's session, so JWT
+# verification stays ON. Real sends stay off until the function secret
+# MC_REFERRAL_LIVE_SEND is "on". Declared 2026-12-15 so a merge deploys it.
+[functions.mc-referral-send]
+verify_jwt = true
+
 # ai-dev-github: the CRM's bridge to GitHub. It builds the assignment brief the
 # engineering run reads (supabase/functions/_shared/githubHandoff.ts), so a
 # change to that brief only takes effect once this function is deployed.
