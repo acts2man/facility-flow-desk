@@ -267,7 +267,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
     facility and LLC. Holds from `resident_hold_event` are applied per segment by `apply_hold_adjustment` (recuperative
     and long-term rules), the recuperative 90-day cap is applied (`recuperative_stop_date`), and a segment with an
     existing invoice for the same exact period is skipped. `next_invoice_date` advances **only when every segment is
-    either created or already covered**.
+    either created or already covered**. A segment that only PARTLY overlaps an existing invoice is not created; it
+    raises an `invoice_period_overlap` alert and the date does not advance.
+  - **Overlap guard (2026-12-15, migration `20261215174500`).** Every generator (recurring, transfer final, discharge
+    final, admission catch-up) asks one rule, `invoice_period_overlap(profile, payer, start, end)`: any non-void,
+    non-soft-deleted, non-credit-memo invoice on the profile with `start <= other_end AND end >= other_start`. A blocked
+    invoice is not created; `invoice_overlap_alert_raise` writes one `invoice_period_overlap` alert per profile and
+    period to `accounting_manager`. Since migration `20261215181100` the daily `promote_alerts_to_tasks` (cron 37) turns
+    that alert into a task for the first active accounting manager, so a skipped month cannot sit unseen. Transfer final
+    invoices still auto-send (`transfer_invoice_delivery_mode()` = `'auto_send'`, owner decision 2026-12-13).
   - Invoice numbers always come from `claim_invoice_number(llc, year)`. Each invoice gets a line item, then
     `apply_held_cash_to_invoice` applies any unapplied cash.
   - Delivery status is set at creation: `portal_required` (portal payers / manual-only), `queued` with
