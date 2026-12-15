@@ -256,3 +256,24 @@ describe("ridePayAmount (driver pay, not the resident charge)", () => {
     expect(ridePayAmount({ ride_total: 150, payout_amount: 0 })).toBe(0);
   });
 });
+
+describe("card payouts", () => {
+  it("offers a card method", async () => {
+    const { PAYOUT_METHODS } = await import("../transportPayouts");
+    expect(PAYOUT_METHODS.map((m) => m.value)).toContain("card");
+  });
+  it("needs exactly the last 4 digits", async () => {
+    const { isCardLast4 } = await import("../transportPayouts");
+    expect(isCardLast4("7400")).toBe(true);
+    expect(isCardLast4(" 7400 ")).toBe(true);
+    for (const bad of ["740", "74000", "74a0", "", null, undefined, "4111 1111 1111 7400"]) {
+      expect(isCardLast4(bad)).toBe(false);
+    }
+  });
+  it("migration keeps card payouts off the register and out of 1099", () => {
+    const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215183000_transport_card_payout.sql"), "utf8");
+    expect(sql).toMatch(/taxable_1099[\s\S]*not v_card/);
+    expect(sql).toMatch(/\^\[0-9\]\{4\}\$/);
+    expect(sql).toMatch(/revoke all on function public\.record_transport_payout/i);
+  });
+});
