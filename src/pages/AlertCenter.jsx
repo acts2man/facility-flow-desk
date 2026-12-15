@@ -328,13 +328,28 @@ export default function AlertCenter() {
       const visible = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
       const skipped = visible.filter(a => isSbaResolveAlertType(a.alert_type));
       const toResolve = visible.filter(a => !isSbaResolveAlertType(a.alert_type));
-      await Promise.all(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
+      // allSettled, not all: the database refuses (42501) to let someone resolve an alert that is linked to a task
+      // belonging to someone else, because resolving it cancels that task (migration 20261215065100). One refused
+      // alert must not hide that the rest were cleared, so the refused ones are counted and left open.
+      const results = await Promise.allSettled(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
         resolved_at: new Date().toISOString(),
         resolved_by: user?.email,
       })));
+      const refused = results.filter(r => r.status === "rejected");
+      const clearedCount = results.length - refused.length;
       qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
       qc.invalidateQueries({ queryKey: ["system-alerts"] });
-      toast({ title: `Cleared ${toResolve.length} alert${toResolve.length !== 1 ? "s" : ""}` });
+      if (refused.length > 0 && clearedCount === 0) {
+        // Nothing cleared: keep the old behaviour of showing the real error.
+        throw refused[0].reason;
+      }
+      toast({ title: `Cleared ${clearedCount} alert${clearedCount !== 1 ? "s" : ""}` });
+      if (refused.length > 0) {
+        toast({
+          title: `${refused.length} alert${refused.length !== 1 ? "s" : ""} left open`,
+          description: "An alert linked to someone else's task can only be resolved by the person it is addressed to, or by someone who can see that task.",
+        });
+      }
       if (skipped.length > 0) {
         toast({
           title: `${skipped.length} revised SBA alert${skipped.length !== 1 ? "s" : ""} left open`,
