@@ -384,9 +384,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   three types); Appointments = `resident_transportation` for residents placed in the home (`residentsInHome`, Assignment
   chain), filters Upcoming / Needs outcome / Completed / Cancelled; Maintenance = walkthrough repair tasks + the
   `facility_maintenance` log; Daily Operations = tasks due today, today's appointments, incidents reported today
-  (`incident_report`). Still on `ComplianceTask`: the Licensing list in `FacilityLicensingTab`, the old-attachments list in
-  `FacilityInformationTab` and the old Weekly
-  Walkthrough tab (hidden for overseers).
+  (`incident_report`). Facility Licensing = this home's licensing items
+  (`licensing_item_summary` by `facility_id`, Licensing seats only, linked to `/licensing/:id`); Facility Information's
+  attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
+  (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
+  nothing was deleted.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
