@@ -75,6 +75,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import PizZip from "https://esm.sh/pizzip@3.1.7";
 import Docxtemplater from "https://esm.sh/docxtemplater@3.50.0";
+import { applySignatureNames } from "../_shared/admissionSignatureNames.ts";
 import {
   deriveLeadVariant,
   leadAsSubject,
@@ -390,7 +391,9 @@ async function fillTemplate(
       nullGetter: () => "",
     });
     doc.render(tokens);
-    return { bytes: doc.getZip().generate({ type: "uint8array" }) };
+    // Resident name in every signature area + checkbox font (no template change).
+    applySignatureNames(doc.getZip(), tokens.resident_name);
+    return { bytes: doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" }) };
   } catch (fillErr) {
     return { error: `Template fill failed: ${(fillErr as Error)?.message || String(fillErr)}` };
   }
@@ -571,7 +574,7 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
 // ---------------------------------------------------------------------------
 // SERVICE-ROLE INSPECTION (added 2026-12-15)
 // ---------------------------------------------------------------------------
-// { inspect: true } returns every current template (base64 + its word/document.xml) and, with a resident_id, the
+// { inspect: true } returns every current template (base64; with xml: true also its word/document.xml) and, with a resident_id, the
 // filled forms for that resident as base64. It uploads nothing and inserts nothing. Only a caller holding the
 // service-role key may use it (verify_jwt has already checked the signature; the role claim is read here), so a
 // signed-in user cannot reach it. It exists so template changes can be checked from the database (pg_net), which
@@ -618,7 +621,9 @@ async function handleInspect(payload: Record<string, unknown>) {
       continue;
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    templates.push({ ...t, docx_base64: toBase64(bytes) });
+    const entry: Record<string, unknown> = { ...t, docx_base64: toBase64(bytes) };
+    if (payload.xml === true) entry.document_xml = new PizZip(bytes).file("word/document.xml")?.asText() ?? null;
+    templates.push(entry);
   }
 
   const filled: Record<string, unknown>[] = [];
@@ -634,7 +639,13 @@ async function handleInspect(payload: Record<string, unknown>) {
         const handler = FORM_HANDLERS[formKey];
         const templateVariant = handler.variant_source === "shared" ? "shared" : variantInfo.variant;
         const out = await fillTemplate(supa, handler, templateVariant, handler.buildTokens(resident, facility));
-        filled.push({ form: formKey, variant: templateVariant, error: out.error, docx_base64: out.bytes ? toBase64(out.bytes) : undefined });
+        filled.push({
+          form: formKey,
+          variant: templateVariant,
+          error: out.error,
+          docx_base64: out.bytes ? toBase64(out.bytes) : undefined,
+          document_xml: payload.xml === true && out.bytes ? new PizZip(out.bytes).file("word/document.xml")?.asText() ?? null : undefined,
+        });
       }
     }
   }
@@ -807,7 +818,9 @@ Deno.serve(async (req) => {
           nullGetter: () => "",
         });
         doc.render(tokens);
-        outBytes = doc.getZip().generate({ type: "uint8array" });
+        // Resident name in every signature area + checkbox font (no template change).
+        applySignatureNames(doc.getZip(), tokens.resident_name);
+        outBytes = doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" });
       } catch (fillErr) {
         results.push({
           form: formKey,
