@@ -127,6 +127,34 @@ Roles (`functional_assignment.assigned_role`, the **primary** role decides almos
 `home_admin`, `caregiver`, `it_department`. Platform role `user_profile.role = 'admin'` is separate. The full access
 rules are CLAUDE.md §10.
 
+### 4.1 Phone layout (below 768px)
+
+Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,
+page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `MobileBottomTabBar`, and `MobileDrawer`
+(the full menu, built from the same `navConfig.js` groups as the sidebar; the light/dark switch is in its footer).
+History of the earlier build: `MOBILE_CHANGELOG.md`.
+
+- **Tab bar by primary role** (`tabsForRole` / `visibleTabs` in `MobileBottomTabBar.jsx`): executives and office_manager
+  Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Occupancy,
+  Tasks; resident_services_coordinator Home, Residents, Leads, Tasks; home_director, home_admin, compliance_manager and
+  unknown roles Home, Residents, Tasks, Occupancy; caregiver and home_overseer have their own sets. Every set ends with
+  More. A tab the person's `canAccess` refuses is swapped for one they can open, so a tab never leads to Access Denied.
+  Tabs are navigation only; no access changes there.
+- **Top bar title** is the page's `useMobileTitle("...")`, else its menu name or a detail-page name from
+  `src/lib/mobileTitles.js`. Detail pages listed there (`/residents/:id`, `/leads/:id`, `/staff/:id`, `/support/:id`, ...)
+  show a Back arrow instead of the menu button.
+- **Shared components adapt by themselves** with `max-md:` classes, so desktop is untouched: `ui/dialog` opens as a
+  bottom sheet (full width, at most 92% of the screen tall, scrolls inside, `DialogFooter` sticks to the bottom);
+  `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` tab rows swipe
+  sideways; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables scroll sideways inside their
+  own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free.
+- **Conventions for new screens:** nothing may make `<main>` scroll sideways; header button rows use `flex-wrap`; long
+  lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
+  `<ResponsiveContainer mobileView desktopView>` (as `/`, `/residents`, `/pipeline` do). The help assistant has no
+  floating button on phones (the top bar's Ask AI opens it full screen).
+- **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
+  wide) and make sure no page scrolls sideways.
+
 ---
 
 ## 5. Data model (the tables that matter)

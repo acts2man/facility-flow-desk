@@ -129,7 +129,9 @@ describe("RepairQueue tap sizes and Close sheet", () => {
     await click(byText("Close"));
     panel = document.body.querySelector('[role="dialog"]');
     expect(panel?.textContent).toContain("Close this repair");
-    expect(panel.className).not.toContain("rounded-t-2xl");
+    // A whole class token, not a substring: the shared dialog carries
+    // "max-md:rounded-t-2xl" (phone-only) since the 2026-12-15 phone pass.
+    expect(panel.className.split(/\s+/)).not.toContain("rounded-t-2xl");
     expect(panel.className).toContain("translate-x-[-50%]"); // centred dialog, as before
     await unmount();
   });

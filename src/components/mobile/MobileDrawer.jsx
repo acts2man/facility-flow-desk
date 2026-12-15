@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import ThemeToggle from "@/components/ThemeToggle";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search, LinkIcon } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -218,7 +219,10 @@ export default function MobileDrawer() {
 
         {/* Footer */}
         <div className="px-4 py-3 border-t border-border flex items-center justify-between gap-3">
-          <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          <span className="flex items-center gap-1">
+            <ThemeToggle className="h-9 w-9" />
+            <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          </span>
           <button
             type="button"
             onClick={handleLogout}
