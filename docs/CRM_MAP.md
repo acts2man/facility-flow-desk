@@ -154,7 +154,7 @@ History of the earlier build: `MOBILE_CHANGELOG.md`.
   `data-phone-table="grid"` on a wrapper. A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
   also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; chip and filter
   rows wrap. **No primary navigation swipes sideways on a phone** (owner decision 2026-12-15): the care-home page uses
-  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses its own step list sheet (PR 1286). Grid children get
+  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses its own step list sheet (PR 1286), and Backfill Planning offers an "Assign a candidate" picker on each vacancy instead of drag and drop (it opens the same confirm step). Grid children get
   `min-width: 0` on phones so long text wraps instead of pushing a card past the screen edge, and no item in a
   wrapping (`flex-wrap`) row may be wider than the row. `PhoneFitText` (mounted beside `PhoneTableStacker`) shrinks a
   large figure (`text-xl` to `text-4xl`, e.g. "$582,538.00" in a stat tile) a pixel at a time until it fits its box,

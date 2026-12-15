@@ -81,7 +81,7 @@ export default function DunningTemplates() {
             <CardTitle>{editingTemplate ? "Edit Template" : "Create Template"}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 max-md:grid-cols-1 gap-4">
               <div>
                 <label className="text-sm font-medium">Stage</label>
                 <Select value={formData.stage} onValueChange={v => setFormData({ ...formData, stage: v })}>
@@ -112,8 +112,8 @@ export default function DunningTemplates() {
             </div>
             <div className="bg-blue-50 p-4 rounded-lg grid grid-cols-2 md:grid-cols-4 gap-4">
               {[{ field: "{{resident_first_name}}", desc: "First name" }, { field: "{{resident_last_name}}", desc: "Last name" }, { field: "{{balance_due}}", desc: "Total balance" }, { field: "{{days_overdue}}", desc: "Days overdue" }].map((item, idx) => (
-                <div key={idx}>
-                  <p className="text-xs font-medium text-blue-900">{item.field}</p>
+                <div key={idx} className="min-w-0">
+                  <p className="text-xs font-medium text-blue-900 break-all">{item.field}</p>
                   <p className="text-xs text-blue-700">{item.desc}</p>
                 </div>
               ))}
