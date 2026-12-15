@@ -12,7 +12,7 @@ import { BankAccountField } from "@/components/payments/BankAccountField";
 import { getBankAccounts, getAchEnrollment } from "@/lib/paymentsData";
 import { defaultBankAccount, payeeNotice } from "@/lib/paymentDecisions";
 import { PayeeNoticeBox } from "@/components/payments/PaymentContextNotes";
-import { PAYOUT_METHODS, payoutCategorySplit, ridePayAmount } from "@/lib/transportPayouts";
+import { PAYOUT_METHODS, isCardLast4, payoutCategorySplit, ridePayAmount } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, projectVendor1099, yearOf } from "@/lib/vendor1099";
 import { todayLA } from "@/lib/dateLA";
@@ -112,8 +112,10 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
   });
 
   const amountMismatch = amount !== "" && money(amount) !== total;
+  const isCard = method === "card";
   const canSave = chosen.length > 0 && payDate && method && !amountMismatch && !saving
-    && (method !== "check" || reference.trim()) && (bankAccountId || defaultBankAccount(bankQ.data).single);
+    && (method !== "check" || reference.trim())
+    && (isCard ? isCardLast4(reference) : (bankAccountId || defaultBankAccount(bankQ.data).single));
 
   const save = async () => {
     setSaving(true);
@@ -127,7 +129,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
         p_amount: money(amount),
         p_method: method,
         p_reference: reference.trim() || null,
-        p_bank_account_id: bankAccountId || null,
+        p_bank_account_id: isCard ? null : (bankAccountId || null),
         p_period_start: group.period_start,
         p_period_end: group.period_end,
         p_notes: notes.trim() || null,
@@ -184,7 +186,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           {split.backbill > 0 && <div>• {USD.format(split.backbill)} to <b>960 Reimbursable – Resident</b> (backbilled; the resident repays through PNI)</div>}
         </div>
 
-        {ytd && (
+        {ytd && !isCard && (
           <div className={`rounded border px-3 py-2 text-xs ${ytd.needsW9 ? "border-amber-300 bg-amber-50 text-amber-900" : "text-muted-foreground"}`}>
             <div>
               {group.driver_name} — paid in {ytd.year} so far: <b>{USD.format(ytd.ytd)}</b>; after this payment: <b>{USD.format(ytd.after)}</b>
@@ -225,16 +227,28 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
             </Select>
           </div>
           <div>
-            <Label>{method === "check" ? "Check number *" : "Reference number"}</Label>
+            <Label>{method === "check" ? "Check number *" : isCard ? "Card last 4 digits *" : "Reference number"}</Label>
             <Input className="mt-1" value={reference} onChange={(e) => setReference(e.target.value)}
-              placeholder={method === "check" ? "e.g. 4112" : method === "zelle" ? "Zelle confirmation" : "ACH trace / confirmation"} />
+              inputMode={isCard ? "numeric" : undefined} maxLength={isCard ? 4 : undefined}
+              placeholder={method === "check" ? "e.g. 4112" : isCard ? "e.g. 1234" : method === "zelle" ? "Zelle confirmation" : "ACH trace / confirmation"} />
+            {isCard && reference.trim() !== "" && !isCardLast4(reference) && (
+              <p className="text-[11px] text-destructive mt-1">Enter exactly the last 4 digits.</p>
+            )}
           </div>
         </div>
 
         {payee && <PayeeNoticeBox notice={payee} />}
 
-        <BankAccountField accounts={bankQ.data || []} value={bankAccountId} onChange={setBankAccountId}
-          loading={bankQ.isLoading} emptyText={`${group.llc_name || "This company"} has no active bank account on file.`} />
+        {isCard ? (
+          <p className="rounded border px-3 py-2 text-xs text-muted-foreground">
+            Paid by card: the rides are marked paid and kept in the payout history, but no bank account is charged
+            in the CRM and it does not count toward the driver's 1099-NEC (the card company reports it). Code the
+            card statement line to 240 / 960 when it posts.
+          </p>
+        ) : (
+          <BankAccountField accounts={bankQ.data || []} value={bankAccountId} onChange={setBankAccountId}
+            loading={bankQ.isLoading} emptyText={`${group.llc_name || "This company"} has no active bank account on file.`} />
+        )}
 
         <div>
           <Label>Note (optional)</Label>

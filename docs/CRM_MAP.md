@@ -494,6 +494,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
   still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
   `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
+- Card payouts (2026-12-15): Record Payout offers "Credit / debit card" for a driver paid by a company card (Square,
+  Stripe and the like). Only the card's last 4 digits are kept (reference `Card ending NNNN`); no bank account and NO
+  `check_register` row, because no money leaves a CRM bank account. The `contractor_payment` row is method `other`,
+  `taxable_1099 = false` (the card processor reports it, so it stays out of the 1099-NEC total), and its rides are
+  marked paid like any other payout; voiding it puts them back to unpaid. Rule: `isCardLast4` in
+  `src/lib/transportPayouts.js`; migration `20261215183000`.
 
 ---
 
