@@ -277,3 +277,27 @@ describe("card payouts", () => {
     expect(sql).toMatch(/revoke all on function public\.record_transport_payout/i);
   });
 });
+
+describe("correctionChanges (Correct this payout)", () => {
+  it("keeps only valid amounts that differ from what was paid", async () => {
+    const { correctionChanges } = await import("../transportPayouts");
+    const rides = [{ ride_id: "a", amount: 150 }, { ride_id: "b", amount: 50 }, { ride_id: "c", amount: 65 }];
+    expect(correctionChanges(rides, { a: "50", b: "50.00", c: "" })).toEqual({ changes: { a: 50 }, invalid: [] });
+    expect(correctionChanges(rides, { a: "0", b: "12.345", c: "abc" }).invalid).toEqual(["a", "b", "c"]);
+    expect(correctionChanges(rides, { b: ".5" }).changes).toEqual({ b: 0.5 });
+    expect(correctionChanges(rides, {}).changes).toEqual({});
+  });
+  it("migration: payroll seats only, reason, cleared / matched checks refused, flag-limited guards", () => {
+    const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215190000_transport_correct_payout.sql"), "utf8");
+    const fn = sql.slice(sql.indexOf("create or replace function public.correct_transport_payout"));
+    expect(fn).toMatch(/if not public\.can_run_payout\(\) then/);
+    expect(fn).toMatch(/length\(v_reason\) < 5/);
+    expect(fn).toMatch(/v_cr\.status in \('cleared', 'void'\) or v_cr\.matched_bank_transaction_id is not null or v_cr\.matched_at is not null/);
+    expect(fn).toMatch(/p_dry_run\s+boolean default true/);
+    expect(fn).not.toMatch(/override_total\s*=|calculated_total\s*=/); // never the resident charge
+    expect(sql).toMatch(/revoke all on function public\.correct_transport_payout\(uuid, jsonb, text, boolean\) from public, anon/);
+    // the flag only ever relaxes the fields a correction changes
+    expect((sql.match(/app\.transport_payout_correct/g) || []).length).toBe(9);
+    expect(sql).toMatch(/correct_transport_payout changes only driver pay, never the resident charge/);
+  });
+});
