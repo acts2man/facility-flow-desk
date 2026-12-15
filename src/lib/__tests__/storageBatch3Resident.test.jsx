@@ -289,8 +289,8 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   it("resident-documents is signed on read", () => {
     expect(SIGN_ON_READ_BUCKETS.has("resident-documents")).toBe(true);
   });
-  it("discharge-paperwork is NOT signed on read in this PR (owner decision 2026-11-28: it is split out and joins the set in its own PR, with its migration, so the MasterCare move-in email keeps using the stored link until that PR)", () => {
-    expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(false);
+  it("discharge-paperwork IS signed on read (private-buckets PR B1: it joins the set together with its migration)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(true);
   });
   it("care-home-files, resident-photos and communication-attachments are not (other stages)", () => {
     for (const b of ["care-home-files", "resident-photos", "communication-attachments"]) {
@@ -299,7 +299,7 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   });
   it("the stored shapes are recognised as needing a signature", () => {
     expect(needsSigning(RD_URL)).toBe(true);
-    expect(needsSigning(DP_URL)).toBe(false); // discharge-paperwork joins the set in its own PR
+    expect(needsSigning(DP_URL)).toBe(true);
   });
 });
 
@@ -321,13 +321,14 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(tab.location.href).toBe(SIGNED);
   });
 
-  it("StorageLink: a discharge-paperwork link stays the plain old anchor in this PR (no interception, no request)", async () => {
+  it("StorageLink: a discharge-paperwork link opens signed (createSignedUrl(misc/..., 3600)) like every private bucket", async () => {
     loginAs(seat);
     const host = await mount(<StorageLink value={DP_URL}>Open discharge</StorageLink>);
     const ev = await click(linkByText(host, "Open discharge"));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(createSignedUrl).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(createSignedUrl).toHaveBeenCalledWith(DP_PATH, 3600);
+    expect(h.buckets).toEqual(["discharge-paperwork"]);
+    expect(tab.location.href).toBe(SIGNED);
   });
 
   it("SensitiveDocLink (ordinary document type): plain click signs and opens a new tab", async () => {
@@ -353,7 +354,7 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(tab.location.href).toBe(SIGNED);
   });
 
-  it("Resident Documents tab (real component): a resident-documents row opens signed; a discharge-paperwork row stays plain", async () => {
+  it("Resident Documents tab (real component): a resident-documents row and a discharge-paperwork row both open signed", async () => {
     loginAs(seat);
     h.rows.ResidentDocument = [
       { id: "d1", document_name: "Care plan", document_type: "poi_charity_letter", file_url: RD_URL, created_date: "2026-11-01T00:00:00Z" },
@@ -363,8 +364,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     await click(linkByText(host, "Care plan"));
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH, 3600);
     createSignedUrl.mockClear();
-    await click(linkByText(host, "Discharge x")); // discharge-paperwork is not signed in this PR: plain anchor
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    await click(linkByText(host, "Discharge x"));
+    expect(createSignedUrl).toHaveBeenLastCalledWith(DP_PATH, 3600);
   });
 
   it("mobile Documents tab (real component): open icon signs at click", async () => {
@@ -409,8 +410,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     await click(linkByText(host, "Attachment 1"));
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH, 3600);
     createSignedUrl.mockClear();
-    await click(linkByText(host, "Attachment 2")); // a discharge-paperwork link: plain in this PR
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    await click(linkByText(host, "Attachment 2")); // a discharge-paperwork link: signed too
+    expect(createSignedUrl).toHaveBeenLastCalledWith(DP_PATH, 3600);
   });
 
   it("Custom rate banner approval document (real component): signs at click", async () => {
@@ -445,7 +446,7 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH_B, 3600);
   });
 
-  it("Hold history discharge document (real component): still the plain link in this PR (discharge-paperwork is not signed yet)", async () => {
+  it("Hold history discharge document (real component): a discharge-paperwork link opens signed", async () => {
     loginAs(seat);
     h.rows.ResidentHoldEvent = [
       {
@@ -455,8 +456,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     ];
     const host = await mount(withQuery(<HoldHistory residentId="r1" resident={{ id: "r1" }} billingProfiles={[]} />));
     const ev = await click(linkByText(host, "View Discharge Document"));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(createSignedUrl).toHaveBeenCalledWith(DP_PATH, 3600);
   });
 });
 
@@ -719,8 +720,8 @@ describe("fetchStoredFile", () => {
 });
 
 // The MasterCare move-in email: send-mc-notification (an edge function, no login) downloads attachment_url itself, so the
-// wizard must hand it a signed link once discharge-paperwork is private. Until discharge-paperwork joins SIGN_ON_READ_BUCKETS (its own PR)
-// resolveStorageUrl returns the stored link unchanged, so the email path is byte-for-byte what it was. Source-level check; too heavy to mount.
+// wizard must hand it a signed link once discharge-paperwork is private. discharge-paperwork is in SIGN_ON_READ_BUCKETS (PR B1),
+// so resolveStorageUrl hands the edge function a signed link. Source-level check; too heavy to mount.
 describe("activation wizard: the MasterCare email attachment link is signed before it is sent", () => {
   const src = fs.readFileSync(path.join(process.cwd(), "src/components/activation/ActivationSteps.jsx"), "utf8");
   it("imports resolveStorageUrl and awaits it for attachment_url", () => {
