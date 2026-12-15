@@ -7,7 +7,7 @@ python3 - "$H" "$R" <<'PY'
 import sys
 h, r = sys.argv[1], sys.argv[2]
 t = open(f"{h}/live_batch.template.sql").read()
-mig = open(f"{r}/supabase/migrations/20261213063100_definer_search_path_pg_temp.sql").read()
+mig = open(f"{r}/supabase/migrations/20261215234000_definer_search_path_pg_temp.sql").read()
 assert "$mig$" not in mig
 open(f"{h}/live_batch.sql", "w").write(t.replace("@@MIG@@", mig))
 print("live_batch.sql", len(open(f"{h}/live_batch.sql").read()), "bytes")

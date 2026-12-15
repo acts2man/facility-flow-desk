@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261213063100_definer_search_path_pg_temp (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
+# Prove 20261215234000_definer_search_path_pg_temp (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
 #   ./scripts/verify-definer-search-path-sql.sh     (as root it re-runs itself as `nobody`: PostgreSQL refuses root)
 # MIG / RB may be overridden to prove the proof fails on a broken migration (scripts/mutate-definer-search-path-sql.sh).
 set -euo pipefail
@@ -25,8 +25,8 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 run -d t -q -f "$L/00_fixture.sql" >/dev/null
 run -d t -q -f "$T/00_fixture.sql" >/dev/null
 set +e
-run -d t -v mig="${MIG:-$REPO/supabase/migrations/20261213063100_definer_search_path_pg_temp.sql}" \
-         -v rb="${RB:-$REPO/supabase/rollbacks/20261213063100_rollback_definer_search_path_pg_temp.sql}" \
+run -d t -v mig="${MIG:-$REPO/supabase/migrations/20261215234000_definer_search_path_pg_temp.sql}" \
+         -v rb="${RB:-$REPO/supabase/rollbacks/20261215234000_rollback_definer_search_path_pg_temp.sql}" \
          -v lg="$REPO/supabase/migrations/20261212191500_facility_lease_role_gate.sql" \
          -v lp="$REPO/supabase/migrations/20261212191600_facility_lease_payment_payout_seats_only.sql" \
          -f "$T/01_proof.sql" > "$WORK/raw.txt" 2>&1

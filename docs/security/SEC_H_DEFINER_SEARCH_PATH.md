@@ -1,6 +1,6 @@
 # SEC-H: temp-table shadowing in SECURITY DEFINER functions
 
-Migration `20261213063100_definer_search_path_pg_temp.sql` (rollback `supabase/rollbacks/20261213063100_rollback_definer_search_path_pg_temp.sql`).
+Migration `20261215234000_definer_search_path_pg_temp.sql` (rollback `supabase/rollbacks/20261215234000_rollback_definer_search_path_pg_temp.sql`).
 Proof: `bash scripts/verify-definer-search-path-sql.sh` (throwaway PostgreSQL), `bash scripts/mutate-definer-search-path-sql.sh` (each broken copy must fail it), `supabase/tests/definer_search_path/live_batch.sql` (rolled back on live; result in `PROOF_RESULT.txt`), `src/lib/__tests__/definerSearchPath.test.js`.
 
 Every claim below is tagged **[verified]** (read or run, 2026-12-13), **[reported]** (stated by the independent reviewer of PR #1288, reproduced here only on a model) or **[inferred]** (follows from the code, not run).
@@ -88,4 +88,4 @@ Evaluated, left out. [verified facts, inferred conclusion]
 
 ## Ledger / ordering
 
-Live ledger max read 2026-12-13: `20261213063000` (`admin_certificate_files`). This stamp, `20261213063100`, is above it and above every open PR stamp seen that day. Re-read the ledger and the open PR stamps right before merge (CLAUDE.md section 0A rule 3). Other open PRs carry stamps below the live max (for example #1480 `20261212194800`, #1481 `20261212194900`, #1485 `20261212195000`, #1490 `20261212195100`, #1495 `20261212192000`, #1500 `20261212194750`, #1501 `20261212194760`) and will be refused until their owners re-stamp them; this PR does not touch them.
+Live ledger max read 2026-12-15: `20261215231500`. This stamp, `20261215234000`, is above it and above every open PR stamp that day (re-stamped twice before because other merges moved the ledger). Before merging, the migration was run on live inside a rolled-back batch together with every billing, catch-up, late-fee, invoice-delivery and collections job, before and after: same outputs, same row counts (a January 2027 billing run made 264 invoices both times), and 0 definer functions left without pg_temp last.

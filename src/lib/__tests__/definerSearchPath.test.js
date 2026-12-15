@@ -1,4 +1,4 @@
-// Pins the temp-table shadowing fix (migration 20261213063100_definer_search_path_pg_temp.sql). Reads files only; the behavioural proof is
+// Pins the temp-table shadowing fix (migration 20261215234000_definer_search_path_pg_temp.sql). Reads files only; the behavioural proof is
 // scripts/verify-definer-search-path-sql.sh (throwaway PostgreSQL) and supabase/tests/definer_search_path/live_batch.sql (rolled back on live).
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 const ROOT = path.resolve(__dirname, "../../..");
-const STAMP = "20261213063100";
+const STAMP = "20261215234000";
 const MIG = path.join(ROOT, "supabase/migrations", `${STAMP}_definer_search_path_pg_temp.sql`);
 const RB = path.join(ROOT, "supabase/rollbacks", `${STAMP}_rollback_definer_search_path_pg_temp.sql`);
 const T = path.join(ROOT, "supabase/tests/definer_search_path");

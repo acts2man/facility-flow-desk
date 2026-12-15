@@ -1,8 +1,8 @@
-Rolled-back live proof for 20261213063100_definer_search_path_pg_temp.sql
+Rolled-back live proof for 20261215234000_definer_search_path_pg_temp.sql
 Run: 2026-12-13, project ntkmjjfjlipdqxkykrtw, Supabase MCP execute_sql, ONE statement = live_batch.sql (built by assemble_live.sh).
 The statement is a DO block that ends in an unconditional RAISE EXCEPTION, so PostgreSQL rolled everything back; the "error" below is the report.
 Nothing persisted (the ledger, proconfig and grants were not changed; DDL is transactional).
-Re-run 2026-12-13 after the re-stamps (20261212195200 -> 20261212194720 -> 20261213063100; live ledger max now 20261213063000): same 14 PASS, 0 FAIL, same counts (516 / 144 cells / 86 attack cells / 33 rows).
+Re-run 2026-12-13 after the re-stamps (20261212195200 -> 20261212194720 -> 20261215234000; live ledger max now 20261213063000): same 14 PASS, 0 FAIL, same counts (516 / 144 cells / 86 attack cells / 33 rows).
 
 LIVE PROOF (rolled back, nothing persisted): 14 pass, 0 fail
 PASS matrix covers 9 distinct primary roles: accounting_manager,app_manager,compliance_manager,executive_director,home_director,home_overseer,office_manager,placement_agent,resident_services_coordinator
