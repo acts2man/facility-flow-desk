@@ -16,6 +16,7 @@ import PhotosTab from "@/components/carehome/PhotosTab";
 import TimeCardsTab from "@/components/carehome/TimeCardsTab";
 import ChecklistTab from "@/components/carehome/ChecklistTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
+import { residentsInHome } from "@/lib/careHomeAppointments";
 import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
 import MealsTab from "@/components/carehome/MealsTab";
@@ -73,7 +74,8 @@ const TABS = [
   { id: "maintenance",         label: "Maintenance" },
   { id: "appointments",        label: "Appointments" },
   // The old "Weekly Walkthrough" tab (id "walkthrough", components/carehome/WeeklyWalkthroughTab.jsx) is hidden for every role.
-  // It read the retired compliance_task table. The component file is kept (the caregiver portal still imports it).
+  // It read the retired compliance_task table; the guided visit (Walkthrough tab) replaced it. Since 2026-12-15 the
+  // caregiver portal no longer offers it either (?section=walkthrough falls back to Overview). Nothing was deleted.
   { id: "licensing",           label: "Facility Licensing" },
   { id: "training",            label: "Training" },
   { id: "meals",               label: "Meals & Diet Menus" },
@@ -266,6 +268,12 @@ export default function CareHomeDetail() {
     const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
     return { occupied, total, pct, roomIds, facilityBeds, facilityBedIds };
   }, [rooms, allBeds, activeAssignments]);
+
+  // Residents placed in this home (Assignment -> Bed -> Room -> Facility), for Appointments and Daily Operations.
+  const homeResidents = useMemo(
+    () => residentsInHome(facilityResidents, activeAssignments, occupancyStats.facilityBedIds),
+    [facilityResidents, activeAssignments, occupancyStats],
+  );
 
   const isLoading = loadingCareHome || loadingFacility || loadingLinked || creating;
 
@@ -460,7 +468,7 @@ export default function CareHomeDetail() {
           // Overseer: the existing scheduling board for this home (view only), not the old placeholder.
           ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
           : <ScheduleTab careHome={resolved} />)}
-        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
+        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} residents={homeResidents} />}
         {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
         {currentTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
@@ -481,8 +489,8 @@ export default function CareHomeDetail() {
         )}
         {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
         {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
-        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
-        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
+        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} residents={homeResidents} />}
+        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} onOpenOperationsLicensing={showLicensingChips ? openLicensing : undefined} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}

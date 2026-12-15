@@ -293,6 +293,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   shows a "My day" line (printable report at `/collector-report`, same seats as `/collector-performance`) and
   `DayReviewDialog` opens once when the list is cleared. No grade is stored. The Friday summary adds the week-before
   comparison, workdays with no attempts, open non-MasterCare accounts with no attempt in 14+ days and that work.
+- When an account first reaches the queue: `build_collections_worklist` follows `collections_cadence` per
+  `payer_alias.collections_track`. private_pay is queued from day 1 past due; program_fast (Alta, ASC, Sutter) from day
+  14; program_slow (Kaiser, ILS, CalAIM) and mastercare from day 45 (`contact_floor_days`). Before that floor an
+  account has no queue item by design. The Collections Review report (`buildCollectionsReview`, `contactFloorByTrack`
+  from `collections_cadence`) shows such an account as grey "First contact due <date>" instead of red "NO EFFORT LOGGED".
+  Done on a queue item requires an attempt or a skip reason (`collections_worklist_close_guard`, since #1537).
+- Collections Review layout: one card per resident (`groupAccountsByResident`), one row per payer with its own past-due
+  amount, invoices and status (`payerWorkStatus`: red "Not worked", grey "first contact <date>", green "Worked - last
+  attempt"), and an "Also billed" line for the resident's other open payers (`otherOpenPayers`). Screen and print match;
+  the CSV stays one row per payer effort. Display only.
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
@@ -405,9 +415,18 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   security decides which rows a login sees; cancelled tasks hidden). Checklist = every task grouped by kind; To-Do = open
   tasks, oldest due first. "Add photo" uploads to `care-home-files` at `care-home/<task id>/<ms>-0.<image ext>` (the path
   `care_home_task_photo_can_add()` accepts) and appends the URL to `task.attachments`; it never closes the task (done on
-  `/tasks?task=<id>`). Before this they read the retired `ComplianceTask` / `care_home_id` and always showed nothing. Rules:
-  `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`. Other old care-home tabs (Meals, Appointments, Staff Association,
-  Maintenance, Licensing list, Daily Ops, the old Weekly Walkthrough tab) still read `ComplianceTask` and show nothing.
+  `/tasks?task=<id>`). Rules: `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`.
+- **Other old care-home tabs rewired (2026-12-15).** They all read the retired `ComplianceTask` table and showed nothing:
+  Meals & Diet Menus = `facility_document` (entity `general`) of types `meal_plan` / `diet_order` (overseer views only; the
+  table refuses her inserts); Staff Association = types `staff_association` / `lic500` (migration `20261215073200` added the
+  three types); Appointments = `resident_transportation` for residents placed in the home (`residentsInHome`, Assignment
+  chain), filters Upcoming / Needs outcome / Completed / Cancelled; Maintenance = walkthrough repair tasks + the
+  `facility_maintenance` log; Daily Operations = tasks due today, today's appointments, incidents reported today
+  (`incident_report`). Facility Licensing = this home's licensing items
+  (`licensing_item_summary` by `facility_id`, Licensing seats only, linked to `/licensing/:id`); Facility Information's
+  attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
+  (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
+  nothing was deleted.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
