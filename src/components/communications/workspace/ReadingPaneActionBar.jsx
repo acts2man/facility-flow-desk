@@ -28,7 +28,7 @@ export default function ReadingPaneActionBar({
         onClick={enabled ? onClick : undefined}
         disabled={!enabled}
         title={title}
-        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold
+        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold whitespace-nowrap
           transition-colors duration-150 motion-reduce:transition-none
           ${enabled
             ? "text-foreground cursor-pointer hover:bg-muted/60"
@@ -47,6 +47,7 @@ export default function ReadingPaneActionBar({
 
       <div className="flex-1" />
 
+      {onToggleContactPanel && (
       <button
         type="button"
         onClick={onToggleContactPanel}
@@ -61,6 +62,7 @@ export default function ReadingPaneActionBar({
           : <PanelRight className="w-3.5 h-3.5" />}
         {contactPanelOpen ? "Hide details" : "Details"}
       </button>
+      )}
     </div>
   );
 }
