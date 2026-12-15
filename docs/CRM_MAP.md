@@ -492,8 +492,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 ### 6.7 Communications
 - Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
   routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
-- Outbound: `crm-send-messages` (Resend email). **SMS is not connected**: `_shared/smsProvider.ts` is a Telnyx-shaped
-  adapter with no credential, so a text is refused with `sms_provider_not_configured`.
+- Outbound: `crm-send-messages` (Resend email; declared in `supabase/config.toml` with `verify_jwt = false`, so a merge
+  deploys it). When the send names a thread it writes the `communication_message` row and then one
+  `communication_attachment` row per attached file (`_shared/outboundAttachments.ts`: bucket-relative `storage_path`,
+  the filename the recipient saw), so sent files show on the thread like received ones. A failure writing those rows is
+  logged and never fails the send. **SMS is not connected**: a text is answered `sms_not_enabled` until the
+  `SMS_SEND_ENABLED` function secret is `true`; past that, `_shared/smsProvider.ts` is a Telnyx-shaped adapter that
+  refuses with `sms_provider_not_configured` when it has no credential.
 - Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by
   `email_recipient_access()`; the thread tables themselves are open to any signed-in login. CLAUDE.md §8.
 - IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording
