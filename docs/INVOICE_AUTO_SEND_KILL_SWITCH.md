@@ -19,7 +19,7 @@ Status: DRAFT. Not live until (1) the migration is merged and applied by the mer
 
 ## To resume after a pause
 1. Check the delivery log for the invoice named in the alert.
-2. Set `app_config.invoice_auto_send_paused` back to `'false'` (needs `can_write_app_config()`), then resolve the alert.
+2. Set `app_config.invoice_auto_send_paused` back to `'false'` (needs `can_write_app_config()`: an active executive_director or app_manager login; the alert goes to accounting_manager, who cannot unpause it, so accounting tells an executive), then resolve the alert.
    Note: rows already in the log inside the 24 h window will trip it again on the next duplicate, not on resume.
 
 ## Deploy order (after Leadership "go")
