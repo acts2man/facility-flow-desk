@@ -26,6 +26,15 @@
     min-height: 44px;
   }
 
+  /* Checkboxes, switches and radio buttons are drawn as buttons but must keep
+     their own size; the 44px rule above stretched them into tall bars. Their
+     label row is the tap target. */
+  button[role="checkbox"],
+  button[role="switch"],
+  button[role="radio"] {
+    min-height: 0;
+  }
+
   /* Momentum scrolling on iOS for any container that overflows. */
   .mobile-scroll,
   main {
@@ -103,4 +112,16 @@
     flex-wrap: wrap;
   }
 
+}
+
+/* Pipeline Work list rows (phones): the lead's name gets its own full line
+   instead of being squeezed beside the stage, SLA and Open. Styled here, not in
+   PipelineWorkRow.jsx, because that component's markup is pinned by a hash test. */
+@media (max-width: 767px) {
+  main .flex.items-center.gap-3.flex-wrap:has(> .w-8.h-8.rounded-full) > .min-w-0.flex-1 {
+    flex-basis: calc(100% - 4.5rem);
+  }
+  main .flex.items-center.gap-3.flex-wrap:has(> .w-8.h-8.rounded-full) > .min-w-0.flex-1 p.truncate {
+    white-space: normal;
+  }
 }
