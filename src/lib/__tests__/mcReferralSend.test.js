@@ -90,9 +90,10 @@ describe("the recipient is not a request parameter", () => {
     expect(fn).toContain("roles: MC_LT_REFERRAL_ROLES");
   });
 
-  it("it is hand-deployed: not declared in config.toml, and the file says so", () => {
-    expect(read("supabase/config.toml")).not.toContain("mc-referral-send");
-    expect(fn).toMatch(/HAND-DEPLOYED/);
+  it("it deploys on merge: declared in config.toml with JWT verification on, and the file says so", () => {
+    expect(read("supabase/config.toml")).toMatch(/\[functions\.mc-referral-send\]\s*\nverify_jwt = true/);
+    expect(fn).toMatch(/DEPLOYED ON MERGE/);
+    expect(fn).not.toMatch(/HAND-DEPLOYED/);
   });
 
   it("the base44 route exists and the payload never carries an address", () => {

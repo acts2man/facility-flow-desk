@@ -48,10 +48,12 @@ const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundatio
 //   PR 3 adds the SEVENTH, mc_lt_track_list: the bulk READ behind the pipeline
 //   board and the Work list (migration 20261201040612). It is a read only — it
 //   takes no p_dry_run because it writes nothing.
+//   The Wrap packet build adds the EIGHTH, mc_lt_record_mc_score: the
+//   MasterCare Score check-off (migration 20261215210000), dry run first.
 const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
   "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision",
-  "mc_lt_track_list",
+  "mc_lt_track_list", "mc_lt_record_mc_score",
 ];
 
 // Real alias rows (ids and canonicals read from live 2026-11-18).
@@ -77,7 +79,7 @@ const trackAt = (stage, extra = {}) => ({
 });
 
 describe("the API file is the only door, and it is RPC-only", () => {
-  it("names exactly the seven RPCs and no other", () => {
+  it("names exactly the eight RPCs and no other", () => {
     const called = [...API_CODE.matchAll(/supabase\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const viaHelper = [...API_CODE.matchAll(/dryThenReal\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const all = new Set([...called, ...viaHelper]);

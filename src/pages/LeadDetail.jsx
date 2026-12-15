@@ -565,7 +565,8 @@ export default function LeadDetail() {
       {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SupplementalAssessments leadId={id} />
-          <WrapPacketChecklist leadId={id} />
+          {/* A MasterCare Long-Term lead uploads and sends its Wrap packet from the MasterCare Long-Term card instead. */}
+          {!mcLtEnabled && <WrapPacketChecklist leadId={id} />}
           <LeadDocumentsSection leadId={id} />
         </div>
       )}

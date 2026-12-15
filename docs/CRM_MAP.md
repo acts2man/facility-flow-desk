@@ -258,6 +258,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
    2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
    `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
+   **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
+   the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
+   `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of
+   income required; discharge paperwork, medications list and "Other" optional; several proof-of-income and Other files
+   allowed) and sends them with `packet: "wrap"`, recorded by `mc_lt_record_wrap_send` (kind `wrap` in `mc_lt_send_log`,
+   stamps `wrap_submitted_at/by`, event `wrap_sent`). Same To / CC / Reply-To, 18 MB split, per-lead lock, owner test
+   mode and live switch (`MC_REFERRAL_LIVE_SEND`) as the referral. The MasterCare Score is a check-off with a Pacific
+   date and time (`mc_lt_record_mc_score`, columns `mc_score_completed_at/_by/_recorded_at`), not an upload. A MasterCare
+   Long-Term lead no longer shows the generic Wrap Packet checklist on the lead page.
 3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
@@ -269,6 +278,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    catalog flags are added; mapping in `lead_carry_over_flag_name()`). Each item is logged once in
    `lead_carry_over_item` (RLS on, no client grant), so nothing is copied twice; it acts only when the resident's
    `source_lead_id` is that lead (or the lead took the returning-resident route), and a failure only warns.
+   When the lead's track says the Wrap packet was submitted, trigger `trg_lead_wrap_submitted_on_convert` also sets the
+   resident's `wrap_packet_submitted` / `_at` / `_by` (only if not already set); the carried-over Wrap documents keep
+   their types, so they fill the resident's Wrap packet section.
    Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up

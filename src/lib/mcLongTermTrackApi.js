@@ -127,3 +127,14 @@ export async function logAttempt(leadId, notes) {
 export async function recordDecision(leadId, kind) {
   return dryThenReal("mc_lt_record_decision", { p_lead_id: leadId, p_kind: kind });
 }
+
+/**
+ * Check off the MasterCare Score (scorecard). It is filled in online from
+ * MasterCare's emailed link, so the CRM only records that it was done and when.
+ * `completedAt` is an ISO timestamp (null = now). The database refuses a time
+ * in the future or before the track began, and any stage before Submit Wrap
+ * Packet.
+ */
+export async function recordMcScore(leadId, completedAt) {
+  return dryThenReal("mc_lt_record_mc_score", { p_lead_id: leadId, p_completed_at: completedAt || null });
+}

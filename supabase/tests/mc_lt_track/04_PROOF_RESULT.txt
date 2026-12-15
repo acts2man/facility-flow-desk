@@ -1,0 +1,22 @@
+Wrap packet send + MasterCare Score + carry-over flag (migration 20261215210000_mc_lt_wrap_packet_send.sql)
+
+Run on live 2026-12-15 (project ntkmjjfjlipdqxkykrtw) as ONE batch built by 04_assemble.sh: the migration text, then
+04_wrap_send_rollback_test.sql. The block always ends in RAISE EXCEPTION, so nothing persisted. The batch contained
+no DROP text (constraint swaps routed through EXECUTE).
+
+PROOF RESULT: 15 passed, 0 failed. none
+
+  A1/A2  send-log kind and track-event type checks accept 'wrap', 'wrap_sent', 'mc_score_completed'
+  B      a send with only the LIC 602A is refused: "Missing: rate_justification, poi_charity_letter"
+  C      an mc_referral document in a wrap send is refused
+  D      an actor without a track role gets 42501
+  E1/E2  a 2-email send: email 1 does not stamp wrap_submitted_at, email 2 does; 2 'wrap' log rows, 2 'wrap_sent' events
+  F1/F2  a second real send without resend -> unique_violation; with resend -> is_resend true, would_stamp false
+  G      the referral recorder's dry run still reports is_resend false (wrap rows are not counted as referral sends)
+  H1-H3  a future score time is refused; the score is recorded with the Pacific event text; a track at
+         verify_eligibility is refused
+  I      grants: wrap recorder service_role only; score authenticated; trigger function not callable by clients
+  J      converting the lead sets resident.wrap_packet_submitted / _at (= track.wrap_submitted_at) / _by
+
+Not shown here: the edge function's email (sending is off until MC_REFERRAL_LIVE_SEND=on), concurrency of two sends
+(the per-lead lock from 20261212060600 is unchanged).
