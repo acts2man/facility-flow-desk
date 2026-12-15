@@ -527,7 +527,7 @@ export default function BankImportPage() {
 function Stepper({ step }) {
   const labels = ["Account", "Upload", "Map", "Preview", "Result"];
   return (
-    <div className="flex items-center gap-2 mb-6 text-xs">
+    <div className="flex items-center gap-2 mb-6 text-xs max-md:flex-wrap max-md:gap-y-1">
       {labels.map((label, idx) => {
         const n = idx + 1;
         const active = n === step;

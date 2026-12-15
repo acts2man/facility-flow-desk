@@ -127,6 +127,63 @@ Roles (`functional_assignment.assigned_role`, the **primary** role decides almos
 `home_admin`, `caregiver`, `it_department`. Platform role `user_profile.role = 'admin'` is separate. The full access
 rules are CLAUDE.md §10.
 
+### 4.1 Phone layout (below 768px)
+
+Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,
+page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `MobileBottomTabBar`, and `MobileDrawer`
+(the full menu, built from the same `navConfig.js` groups as the sidebar; the light/dark switch is in its footer).
+History of the earlier build: `MOBILE_CHANGELOG.md`.
+
+- **Tab bar by primary role** (`tabsForRole` / `visibleTabs` in `MobileBottomTabBar.jsx`): executives and office_manager
+  Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Occupancy,
+  Tasks; resident_services_coordinator Home, Residents, Leads, Tasks; home_director, home_admin, compliance_manager and
+  unknown roles Home, Residents, Tasks, Occupancy; caregiver and home_overseer have their own sets. Every set ends with
+  More. A tab the person's `canAccess` refuses is swapped for one they can open (Tasks, Alerts, Residents, Occupancy,
+  Timecards, Attendance, in that order), so a tab never leads to Access Denied.
+  Tabs are navigation only; no access changes there.
+- **Top bar title** is the page's `useMobileTitle("...")`, else its menu name or a detail-page name from
+  `src/lib/mobileTitles.js`. Detail pages listed there (`/residents/:id`, `/leads/:id`, `/staff/:id`, `/support/:id`, ...)
+  show a Back arrow instead of the menu button.
+- **Shared components adapt by themselves** with `max-md:` classes, so desktop is untouched: `ui/dialog` opens as a
+  bottom sheet (full width, at most 92% of the screen tall, scrolls inside, `DialogFooter` sticks to the bottom);
+  `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` tab rows swipe
+  sideways; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables scroll sideways inside their
+  own box (`ui/table` wrapper). A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
+  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; a row built
+  to swipe (`overflow-x-auto`) is left on one line. Long tab or section rows swipe on one line on phones instead of
+  stacking (the care-home page's tabs, the Full Assessment section chips); `.phone-no-scrollbar` hides their bar.
+- **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
+  renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
+  their action buttons under the text, full width.
+- **The resident page is the same on every screen size.** `/residents/:id` renders `ResidentDetail` on phones (the old
+  `MobileResidentDetail` had six tabs, a Billing tab that ignored the placement-agent rule, a care-note button that wrote
+  the unused `care_note` table and "More" links that led back to itself; it is no longer routed). On phones the top bar
+  shows the resident's name, the in-page Back link is hidden, the quick actions are one sideways-swipe row
+  (`.phone-swipe-row` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
+  Edit. Incidents are still reported from the care home's Incidents tab and the caregiver home screen.
+- **Phone home screen** (`MobileHome.jsx` `pickVariant`, by primary role): caregiver, placement (placement_agent,
+  resident_services_coordinator), accounting (accounting_manager, office_manager), executive (app_manager,
+  executive_director, it_department), administrator (home_admin, home_director, compliance_manager, unknown roles), and
+  the overseer's Today. A home card links only when the person's role may open that page, and the + button lists only
+  pages they may open (no "coming soon" items); both ask `useCanOpen()` (`src/hooks/useCanOpen.js`, the router's
+  `canAccess`). Display only.
+- **Full-height desktop pages on phones.** A page that sizes itself to the window and scrolls inside its own boxes
+  (Collections: `h-[calc(100vh-4rem)]` + `overflow-auto` panes) drops that on phones (`max-md:h-auto`,
+  `max-md:overflow-visible`) so the shell's `<main>` scrolls it like every other page. A two-pane list + detail shows one
+  pane at a time on phones with a back link to the list (Collections "View all cases").
+- **Pipeline and lead pages are the same on every screen size.** `/pipeline` and `/leads/:id` render `Pipeline` and
+  `LeadDetail` on phones too (the old `MobilePipeline` / `MobileLeadDetail` were read-only summaries and are no longer
+  routed). So a placement agent on a phone has the stage menu, SLA chips, Work list / Focus / Board, Call / Text / Email,
+  Next best action, pre-assessment, updates and the MasterCare Long-Term card. Work list rows give the name its own line
+  on phones through `mobile.css` (the row's markup is pinned by a hash test, so do not restyle it in the JSX).
+  Checkboxes, switches and radios keep their own size (the 44px tap rule skips them).
+- **Conventions for new screens:** nothing may make `<main>` scroll sideways; header button rows use `flex-wrap`; long
+  lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
+  `<ResponsiveContainer mobileView desktopView>` (as `/` and `/residents` do). The help assistant has no
+  floating button on phones (the top bar's Ask AI opens it full screen).
+- **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
+  wide) and make sure no page scrolls sideways.
+
 ---
 
 ## 5. Data model (the tables that matter)

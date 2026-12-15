@@ -96,9 +96,9 @@ export default function DashboardCommunications() {
   }
 
   return (
-    <div className="flex h-full min-h-0 gap-6">
+    <div className="flex h-full min-h-0 gap-6 max-md:flex-col max-md:gap-3">
       {/* Left Sidebar: Threads & Contacts */}
-      <div className="w-80 flex flex-col shrink-0 bg-card rounded-lg border border-border overflow-hidden">
+      <div className="w-80 max-md:w-full max-md:max-h-[60vh] flex flex-col shrink-0 bg-card rounded-lg border border-border overflow-hidden">
         {/* Tabs */}
         <div className="flex border-b border-border shrink-0">
           {["conversations", "contacts"].map(tab => (

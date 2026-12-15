@@ -26,7 +26,7 @@ vi.mock("@/components/overseer/WalkthroughForm", () => ({ default: () => <div da
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: "home_overseer", user: { first_name: "Test" } }) }));
 vi.mock("@/contexts/MobileDrawerContext", () => ({ useMobileDrawer: () => ({ openDrawer: () => {} }) }));
 
-import { tabsForRole, TAB_SETS } from "@/components/mobile/MobileBottomTabBar";
+import { tabsForRole, TAB_SETS, visibleTabs } from "@/components/mobile/MobileBottomTabBar";
 import { pickVariant } from "@/pages/MobileHome";
 import MobileOverseerToday from "@/components/mobile/overseer/MobileOverseerToday";
 import MobileOverseerMyHomes from "@/components/mobile/overseer/MobileOverseerMyHomes";
@@ -191,39 +191,33 @@ describe("(c) every other role is unchanged", () => {
     { key: "schedule", label: "Schedule", to: "/?section=schedule", icon: "CalendarDays" },
     { key: "more", label: "More", to: "__drawer__", icon: "Ellipsis" },
   ];
-  const ADMINISTRATOR = [
-    { key: "home", label: "Home", to: "/", icon: "House" },
-    { key: "residents", label: "Residents", to: "/residents", icon: "Users" },
-    { key: "occupancy", label: "Occupancy", to: "/occupancy", icon: "Bed" },
-    { key: "alerts", label: "Alerts", to: "/alerts", icon: "Bell" },
-    { key: "more", label: "More", to: "__drawer__", icon: "Ellipsis" },
-  ];
-  const PLACEMENT = [
-    { key: "home", label: "Home", to: "/", icon: "House" },
-    { key: "leads", label: "Leads", to: "/pipeline", icon: "Kanban" },
-    { key: "occupancy", label: "Occupancy", to: "/occupancy", icon: "Bed" },
-    { key: "residents", label: "Residents", to: "/residents", icon: "Users" },
-    { key: "more", label: "More", to: "__drawer__", icon: "Ellipsis" },
-  ];
-  const ACCOUNTING = [
-    { key: "home", label: "Home", to: "/", icon: "House" },
-    { key: "approvals", label: "Approvals", to: "/PendingApprovals", icon: "ShieldCheck" },
-    { key: "receipts", label: "Receipts", to: "/expense-coding", icon: "Receipt" },
-    { key: "statements", label: "Statements", to: "/finance-dashboard", icon: "FileText" },
-    { key: "more", label: "More", to: "__drawer__", icon: "Ellipsis" },
-  ];
+  const HOME = { key: "home", label: "Home", to: "/", icon: "House" };
+  const TASKS = { key: "tasks", label: "Tasks", to: "/tasks", icon: "SquareCheckBig" };
+  const INBOX = { key: "inbox", label: "Inbox", to: "/communications", icon: "Mail" };
+  const RESIDENTS = { key: "residents", label: "Residents", to: "/residents", icon: "Users" };
+  const OCCUPANCY = { key: "occupancy", label: "Occupancy", to: "/occupancy", icon: "Bed" };
+  const LEADS = { key: "leads", label: "Leads", to: "/pipeline", icon: "Kanban" };
+  const COLLECTIONS = { key: "collections", label: "Collections", to: "/finance-collections", icon: "HandCoins" };
+  const MORE = { key: "more", label: "More", to: "__drawer__", icon: "Ellipsis" };
+  // 2026-12-15 phone redesign: every office seat gets Tasks; the seats that
+  // live in email get the Inbox; home_director no longer gets the Accounting set.
+  const ADMINISTRATOR = [HOME, RESIDENTS, TASKS, OCCUPANCY, MORE];
+  const PLACEMENT = [HOME, LEADS, OCCUPANCY, TASKS, MORE];
+  const RESIDENT_SERVICES = [HOME, RESIDENTS, LEADS, TASKS, MORE];
+  const ACCOUNTING = [HOME, TASKS, COLLECTIONS, INBOX, MORE];
+  const EXECUTIVE = [HOME, TASKS, INBOX, RESIDENTS, MORE];
   const BY_ROLE = {
     caregiver: CAREGIVER,
     home_admin: ADMINISTRATOR,
     placement_agent: PLACEMENT,
-    resident_services_coordinator: PLACEMENT,
+    resident_services_coordinator: RESIDENT_SERVICES,
     accounting_manager: ACCOUNTING,
-    office_manager: ACCOUNTING,
-    home_director: ACCOUNTING, // unchanged on purpose: home_director keeps the Accounting tabs
-    app_manager: ADMINISTRATOR,
-    executive_director: ADMINISTRATOR,
+    office_manager: EXECUTIVE,
+    home_director: ADMINISTRATOR,
+    app_manager: EXECUTIVE,
+    executive_director: EXECUTIVE,
     compliance_manager: ADMINISTRATOR,
-    it_department: ADMINISTRATOR,
+    it_department: EXECUTIVE,
     [String(null)]: ADMINISTRATOR,
     some_unknown_role: ADMINISTRATOR,
     home_overseer_typo: ADMINISTRATOR,
@@ -231,12 +225,23 @@ describe("(c) every other role is unchanged", () => {
   it.each(Object.entries(BY_ROLE))("tabs for %s", (role, expected) => {
     expect(shape(tabsForRole(role === "null" ? null : role))).toEqual(expected);
   });
-  it("the five pre-existing tab sets are unchanged", () => {
+  it("the tab sets are pinned", () => {
     expect(shape(TAB_SETS.caregiver)).toEqual(CAREGIVER);
     expect(shape(TAB_SETS.administrator)).toEqual(ADMINISTRATOR);
     expect(shape(TAB_SETS.placement)).toEqual(PLACEMENT);
+    expect(shape(TAB_SETS.residentServices)).toEqual(RESIDENT_SERVICES);
     expect(shape(TAB_SETS.accounting)).toEqual(ACCOUNTING);
-    expect(shape(TAB_SETS.executive)).toEqual(ADMINISTRATOR);
+    expect(shape(TAB_SETS.executive)).toEqual(EXECUTIVE);
+  });
+  it("a tab the role cannot open is replaced, never shown", () => {
+    // accounting_manager who could not open Collections or the Inbox
+    const tabs = visibleTabs("accounting_manager", (p) => !["/finance-collections", "/communications"].includes(p));
+    expect(tabs.map((t) => t.key)).toEqual(["home", "tasks", "alerts", "residents", "more"]);
+    // nothing but Home open: the bar shrinks to Home + More
+    expect(visibleTabs("executive_director", (p) => p === "/").map((t) => t.key)).toEqual(["home", "more"]);
+    // caregiver and overseer sets are drawn as they are
+    expect(visibleTabs("caregiver", () => false)).toBe(TAB_SETS.caregiver);
+    expect(visibleTabs("home_overseer", () => false)).toBe(TAB_SETS.overseer);
   });
   it.each([
     ["caregiver", CaregiverHome, "caregiver", "Caregiver"],
@@ -245,10 +250,10 @@ describe("(c) every other role is unchanged", () => {
     ["resident_services_coordinator", PlacementHome, "placement", "Placement"],
     ["accounting_manager", AccountingHome, "accounting", "Accounting"],
     ["office_manager", AccountingHome, "accounting", "Accounting"],
-    ["home_director", AccountingHome, "accounting", "Accounting"],
+    ["home_director", AdministratorHome, "administrator", "Administrator"],
     ["app_manager", ExecutiveHome, "executive", "Executive"],
     ["executive_director", ExecutiveHome, "executive", "Executive"],
-    ["compliance_manager", ExecutiveHome, "executive", "Executive"],
+    ["compliance_manager", AdministratorHome, "administrator", "Administrator"],
     ["it_department", ExecutiveHome, "executive", "Executive"],
     [null, AdministratorHome, "administrator", "Administrator"],
     ["some_unknown_role", AdministratorHome, "administrator", "Administrator"],
