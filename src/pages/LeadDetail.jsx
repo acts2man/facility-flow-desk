@@ -23,6 +23,7 @@ import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentFo
 import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm";
 import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
 import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
+import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
@@ -568,6 +569,8 @@ export default function LeadDetail() {
           {/* A MasterCare Long-Term lead uploads and sends its Wrap packet from the MasterCare Long-Term card instead. */}
           {!mcLtEnabled && <WrapPacketChecklist leadId={id} />}
           <LeadDocumentsSection leadId={id} />
+          {/* LIC 604 + admission forms from the lead card (lead mode of generate-admission-document). */}
+          {!lead.converted_resident_id && lead.status !== "closed_lost" && <LeadAdmissionPacketCard leadId={id} lead={lead} />}
         </div>
       )}
 

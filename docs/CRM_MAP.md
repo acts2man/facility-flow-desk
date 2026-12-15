@@ -292,6 +292,17 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    resident's `wrap_packet_submitted` / `_at` / `_by` (only if not already set); the carried-over Wrap documents keep
    their types, so they fill the resident's Wrap packet section.
    Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
+   **Admission packet from the lead** (added 2026-12-15): the lead page's "Admission packet (LIC 604 + forms)" card
+   (`LeadAdmissionPacketCard`, shown while the lead is open and not converted) calls edge function
+   `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
+   unchanged). The caller must pass `can_access_pipeline()` (asked of the database with the caller's token). It fills
+   the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
+   birth, admission/effective date = `expected_move_in_date`, Private Pay vs Program-Funded from the lead's Primary +
+   Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
+   `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
+   `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
+   them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it). The rate
+   form's rate boxes are still blank: its template has only name / home / date tokens.
    The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
    Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
    the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
