@@ -109,3 +109,13 @@ verify_jwt = true
 # check lives in the code (_shared/crmSendAuth.ts). SMS stays off until the SMS_SEND_ENABLED secret is "true".
 [functions.crm-send-messages]
 verify_jwt = false
+
+# timesheet-portal: the caregiver time-report page (no CRM login; the per-shift
+# link token is the authentication). Declared 2026-12-15 so main reaches
+# production: live v72 (deployed 2026-09-30) lacked the stale-token refusal that
+# main already had, so a revoked link, or a link for a caregiver no longer on the
+# shift, could still file a time report (incident 2026-11-14). Live v72 and main
+# were otherwise identical (index.ts and both _shared files compared line by
+# line). verify_jwt = false matches live.
+[functions.timesheet-portal]
+verify_jwt = false

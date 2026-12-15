@@ -540,7 +540,7 @@ export default function MastercareOutstandingReport() {
       `<li>YTD Net: <b>${formatCurrency(exportModel.ytd.net)}</b></li>` +
       collectedRow +
       `</ul>` +
-      `<p>Thank you,<br>Sacramento Senior Care</p>`
+      `<p>Thank you,<br><br>Accounting Department<br>(916) 538-6066 Office</p>`
     );
   }, [exportModel, totalOwing, totalPastDue, latestDispatch]);
 
