@@ -320,6 +320,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    (`ai_dev_implement_candidates()`). The release gate (`scripts/agent/lib/releasePolicy.mjs`) decides whether a PR may
    be released automatically; billing objects and destructive migrations are always held.
 6. When the PR merges, a trigger closes the ticket and sends the reporter one "fixed and live" reply.
+- **Sidebar badges on Help & Support.** Blue (admin) = `get_admin_unread_support_count()`: tickets assigned to the
+  viewer (or unassigned, for the `support_default_admin_id` admin) with a reporter message newer than their
+  `ticket_seen.last_seen_at`, counting a resolved / closed ticket only when that message came after it was resolved
+  (a reply does not reopen a ticket). Opening a ticket (`mark_ticket_seen`) clears it. The reporter badge
+  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply.
 - Detail: `docs/agent/README.md`, `TICKET_ASSESSMENT.md`, `AUTO_IMPLEMENT.md`, `ACTIVITY_AND_FOLLOWUPS.md`,
   CLAUDE.md "AI Developer" sections.
 
