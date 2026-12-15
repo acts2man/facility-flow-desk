@@ -25,3 +25,64 @@ verify_jwt = true
 # administrator. Do not add --no-verify-jwt anywhere for it.
 [functions.set-user-lock]
 verify_jwt = true
+
+# ai-dev-github: the CRM's bridge to GitHub. It builds the assignment brief the
+# engineering run reads (supabase/functions/_shared/githubHandoff.ts), so a
+# change to that brief only takes effect once this function is deployed.
+#
+# Declared on 2026-12-02 because it was NOT declared, and that silently cost a
+# day: #1316 changed the brief, merged to main, and changed nothing in
+# production - the live function (version 22) still served the old text. Every
+# other file it bundles was byte-identical to main, so the drift was invisible
+# until someone diffed live against the repository.
+#
+# verify_jwt stays ON: it matches version 22's setting, and the function is
+# called by the CRM with a signed-in user's token.
+[functions.ai-dev-github]
+verify_jwt = true
+
+# sensitive-doc-access: the only code path that touches the PRIVATE
+# resident-sensitive-documents and staff-sensitive-documents buckets (view /
+# upload / delete of PIN-locked documents, after the server-side PIN check).
+# Declared 2026-12-11 because it was NOT declared: a merge never deployed it, so
+# a change to which roles may upload (the Team Lead decision in PR #1454) would
+# have stayed off in production until someone deployed it by hand. Live version
+# 19 was byte-identical to main when this was declared; version 20 adds the
+# documents-only `can_access_docs` check. verify_jwt stays ON (matches live and
+# the function's own header); the function also re-checks the caller's PIN and
+# role in Postgres on every action. Do not add --no-verify-jwt for it.
+[functions.sensitive-doc-access]
+verify_jwt = true
+
+# ai-dev-assess: the AI developer's dispatcher (cron 'ai-dev-assess-tickets'
+# turns eligible tickets into GitHub assessment / implementation assignments).
+# It bundles _shared/githubHandoff.ts, the assignment brief the engineering run
+# reads. Declared 2026-12-14 for the same reason as ai-dev-github above: it was
+# hand-deployed, and live version 12 still served an older brief (it lacked the
+# three-tier / "a migration is not protected" text and the "research the CRM's
+# own records before asking the reporter" rule). Owner approved deploying it.
+# verify_jwt = false matches live: pg_cron sends no Authorization header; the
+# function refuses any call whose cron_token does not match its CRON_TOKEN.
+[functions.ai-dev-assess]
+verify_jwt = false
+
+# render-payment-receipt: payment receipt PDF / email (Billing). Declared
+# 2026-12-14 so the TKT-01080 change (LIVE_EMAIL_APPROVED_IN_WRITING = true in
+# _shared/receiptAccess.ts, owner decision) reaches production on merge.
+# verify_jwt stays ON (matches live version 67); the function also checks the
+# caller is active and passes can_use_billing_money_tables().
+[functions.render-payment-receipt]
+verify_jwt = true
+
+# send-invoices + send-collections-reminders: declared 2026-12-15 with the
+# invoice auto-send kill switch (PR #1498). Before this they were hand-deployed
+# only (live send-invoices v101, send-collections-reminders v25), and a hand
+# deploy from these sessions is refused, so without this the kill-switch check
+# added to both functions would never reach production. Merging therefore
+# DEPLOYS both. verify_jwt stays ON, matching both live versions. Cron jobs 16
+# and 33 (the only automatic callers) are off; deploying does not turn them on.
+[functions.send-invoices]
+verify_jwt = true
+
+[functions.send-collections-reminders]
+verify_jwt = true

@@ -16,12 +16,13 @@ import AppManagerDashboard from "@/components/dashboard/AppManagerDashboard";
 import ResidentServicesCoordinatorDashboard from "@/components/dashboard/ResidentServicesCoordinatorDashboard";
 import OfficeManagerDashboard from "@/components/dashboard/OfficeManagerDashboard";
 import TeamLeadDashboard from "@/components/dashboard/TeamLeadDashboard";
+import OverseerDashboard from "@/components/dashboard/OverseerDashboard";
 import BillingExceptionsPanel from "@/components/billing/BillingExceptionsPanel";
 import { Building2, Users, DollarSign, UserCog, AlertTriangle, AlertCircle, Clock, CalendarOff, FileX, ChevronRight, ShieldCheck } from "lucide-react";
 import InsuranceAlertsBanner from "@/components/dashboard/InsuranceAlertsBanner";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import LIC602AlertsBanner from "@/components/dashboard/LIC602AlertsBanner";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import { formatDateOnly } from "@/lib/timezone";
@@ -113,6 +114,8 @@ export const ROLE_DASHBOARDS = {
   placement_agent:                PlacementAgentDashboard,
   app_manager:                    AppManagerDashboard,
   resident_services_coordinator:  ResidentServicesCoordinatorDashboard,
+  // Administrator Overseer (My Homes overseer portal). Having an entry here also keeps the company-wide fallback queries off.
+  home_overseer:                  OverseerDashboard,
 };
 
 export default function Dashboard() {

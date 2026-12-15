@@ -39,6 +39,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
 import { raiseOpenBillingAlert, billingAlertExists, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
 import { pacificDate } from "../_shared/resendOutcome.ts";
+import { readAutoSendPause } from "../_shared/invoiceAutoSendPause.ts";
 
 // A claim left in 'claimed' this long with no resend_id means a run stopped
 // part way (timeout, crash, or an unclear answer from send-invoices). It MAY
@@ -85,6 +86,21 @@ Deno.serve(async (req) => {
         const { data } = await supa.auth.getUser(jwt);
         firedBy = data?.user?.email ?? "unresolved";
       } catch (_) { firedBy = "unresolved"; }
+    }
+
+    // KILL SWITCH (app_config invoice_auto_send_paused), read FIRST, before any claim, scan or send. It stops REAL runs started by
+    // automation (the cron job); a dry run sends nothing and a run started by a signed-in person (firedBy is an email address)
+    // is not automatic, so neither is blocked. Fails closed: an unreadable or missing switch counts as paused.
+    {
+      const realRunRequested = (body as any).dry_run === false;
+      const startedByPerson = firedBy.includes("@");
+      if (realRunRequested && !startedByPerson) {
+        const pause = await readAutoSendPause(supa);
+        if (pause.paused) {
+          console.warn(`[send-collections-reminders] run NOT started: auto-send paused (${pause.reason}: ${pause.detail})`);
+          return json({ ok: true, skipped: "auto_send_paused", reason: pause.reason, sent: 0 });
+        }
+      }
     }
 
     // START OF RUN: surface reminder claims stuck in 'claimed' with no outcome

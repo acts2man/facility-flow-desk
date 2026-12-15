@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditPCP } from "@/lib/permissions";
-import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE, medicareChosenDoctor } from "@/lib/pcpStatus";
+import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE, medicareChosenDoctor, medicarePcpNote } from "@/lib/pcpStatus";
 import { saveDialogPcp } from "@/lib/pcpSave";
 
 /**
@@ -44,6 +44,7 @@ export default function PCPSection({ resident, onUpdated }) {
     current_pcp_name: resident.current_pcp_name || "",
     current_pcp_phone: resident.current_pcp_phone || "",
     pcp_address: resident.pcp_address || "",
+    pcp_notes: resident.pcp_notes || "",
     pcp_appointment_date: resident.pcp_appointment_date || "",
     pcp_appointment_time: resident.pcp_appointment_time || "",
     pcp_override_reason: resident.pcp_override_reason || "",
@@ -84,6 +85,7 @@ export default function PCPSection({ resident, onUpdated }) {
                   current_pcp_name: resident.current_pcp_name || "",
                   current_pcp_phone: resident.current_pcp_phone || "",
                   pcp_address: resident.pcp_address || "",
+                  pcp_notes: resident.pcp_notes || "",
                   pcp_appointment_date: resident.pcp_appointment_date || "",
                   pcp_appointment_time: resident.pcp_appointment_time || "",
                   pcp_override_reason: resident.pcp_override_reason || "",
@@ -160,6 +162,7 @@ export default function PCPSection({ resident, onUpdated }) {
         {/* MEDICARE — no PCP required; chosen doctor optional */}
         {resident.pcp_status === PCP_STATUS_MEDICARE && (() => {
           const doctor = medicareChosenDoctor(resident);
+          const note = medicarePcpNote(resident);
           return (
             <div className="space-y-1.5">
               <div><span className="text-xs text-muted-foreground block">PCP Status</span>
@@ -170,6 +173,12 @@ export default function PCPSection({ resident, onUpdated }) {
                   {doctor.name && <span className="text-sm font-medium text-foreground block">{doctor.name}</span>}
                   {doctor.phone && <span className="text-sm text-foreground block">{doctor.phone}</span>}
                   {doctor.address && <span className="text-sm text-foreground block">{doctor.address}</span>}
+                </div>
+              )}
+              {note && (
+                <div>
+                  <span className="text-xs text-muted-foreground block">Notes</span>
+                  <span className="text-sm text-foreground block whitespace-pre-wrap">{note}</span>
                 </div>
               )}
             </div>
@@ -224,7 +233,7 @@ export default function PCPSection({ resident, onUpdated }) {
       <Dialog open={editPCPOpen} onOpenChange={setEditPCPOpen}>
         <DialogContent className="max-w-sm max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>Edit Primary Care Physician</DialogTitle></DialogHeader>
-          <PCPEditForm pcpForm={pcpForm} setPcpForm={setPcpForm} />
+          <PCPEditForm pcpForm={pcpForm} setPcpForm={setPcpForm} hasNotesColumn={Object.prototype.hasOwnProperty.call(resident || {}, "pcp_notes")} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditPCPOpen(false)}>Cancel</Button>
             <Button onClick={handleSavePCP} disabled={savingPCP}>{savingPCP ? "Saving..." : "Save"}</Button>
@@ -239,7 +248,7 @@ export default function PCPSection({ resident, onUpdated }) {
  * The Edit Primary Care Physician dialog's fields (status radios + the
  * per-status inputs). Exported so the form can be rendered by tests.
  */
-export function PCPEditForm({ pcpForm, setPcpForm }) {
+export function PCPEditForm({ pcpForm, setPcpForm, hasNotesColumn = true }) {
   return (
     <div className="space-y-3">
       <div>
@@ -354,6 +363,12 @@ export function PCPEditForm({ pcpForm, setPcpForm }) {
             <Label>Doctor Address</Label>
             <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
           </div>
+          {hasNotesColumn && (
+            <div>
+              <Label>Notes (optional)</Label>
+              <Textarea placeholder="Prior PCP information or other notes" value={pcpForm.pcp_notes || ""} onChange={e => setPcpForm(f => ({ ...f, pcp_notes: e.target.value }))} className="mt-1" rows={3} />
+            </div>
+          )}
         </>
       )}
       {pcpForm.pcp_status === "unknown" && (

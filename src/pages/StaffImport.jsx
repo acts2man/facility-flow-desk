@@ -151,12 +151,12 @@ function StepperHeader({ currentStep }) {
               }`}>
                 {done ? <Check className="w-4 h-4" /> : step.id}
               </div>
-              <span className={`text-xs mt-1 whitespace-nowrap ${active ? "text-primary font-medium" : "text-muted-foreground"}`}>
+              <span className={`text-xs mt-1 whitespace-nowrap ${active ? "text-primary font-medium" : "text-muted-foreground max-md:hidden"}`}>
                 {step.label}
               </span>
             </div>
             {i < STEPS.length - 1 && (
-              <div className={`flex-1 h-0.5 mx-2 mb-5 ${done ? "bg-primary" : "bg-muted"}`} />
+              <div className={`flex-1 h-0.5 mx-2 mb-5 max-md:mx-1 ${done ? "bg-primary" : "bg-muted"}`} />
             )}
           </React.Fragment>
         );

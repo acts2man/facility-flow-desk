@@ -17,7 +17,7 @@ import { safeFormat } from "@/lib/financeUtils";
 import { roleDisplayName } from "@/lib/permissions";
 import CollectionCaseActionModal from "@/components/alerts/CollectionCaseActionModal";
 import RevisedSbaResolveDialog from "@/components/alerts/RevisedSbaResolveDialog";
-import { REVISED_SBA_ALERT_TYPE } from "@/lib/revisedSba";
+import { isSbaResolveAlertType } from "@/lib/revisedSba";
 import {
   filterVisibleAlerts,
   canSeeAlertCategory,
@@ -221,7 +221,7 @@ export default function AlertCenter() {
   // front rather than silently under-delivering.
   const clearAllCounts = useMemo(() => {
     const visible = filteredAlerts.filter(a => !a.isRecuperativeTracking);
-    const skipped = visible.filter(a => a.alert_type === REVISED_SBA_ALERT_TYPE).length;
+    const skipped = visible.filter(a => isSbaResolveAlertType(a.alert_type)).length;
     return { visible: visible.length, skipped, willClear: visible.length - skipped };
   }, [filteredAlerts]);
 
@@ -326,15 +326,30 @@ export default function AlertCenter() {
       // exact loop this whole flow exists to stop. It has to go through the
       // dialog one at a time, because each one needs its own document.
       const visible = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
-      const skipped = visible.filter(a => a.alert_type === REVISED_SBA_ALERT_TYPE);
-      const toResolve = visible.filter(a => a.alert_type !== REVISED_SBA_ALERT_TYPE);
-      await Promise.all(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
+      const skipped = visible.filter(a => isSbaResolveAlertType(a.alert_type));
+      const toResolve = visible.filter(a => !isSbaResolveAlertType(a.alert_type));
+      // allSettled, not all: the database refuses (42501) to let someone resolve an alert that is linked to a task
+      // belonging to someone else, because resolving it cancels that task (migration 20261215065100). One refused
+      // alert must not hide that the rest were cleared, so the refused ones are counted and left open.
+      const results = await Promise.allSettled(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
         resolved_at: new Date().toISOString(),
         resolved_by: user?.email,
       })));
+      const refused = results.filter(r => r.status === "rejected");
+      const clearedCount = results.length - refused.length;
       qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
       qc.invalidateQueries({ queryKey: ["system-alerts"] });
-      toast({ title: `Cleared ${toResolve.length} alert${toResolve.length !== 1 ? "s" : ""}` });
+      if (refused.length > 0 && clearedCount === 0) {
+        // Nothing cleared: keep the old behaviour of showing the real error.
+        throw refused[0].reason;
+      }
+      toast({ title: `Cleared ${clearedCount} alert${clearedCount !== 1 ? "s" : ""}` });
+      if (refused.length > 0) {
+        toast({
+          title: `${refused.length} alert${refused.length !== 1 ? "s" : ""} left open`,
+          description: "An alert linked to someone else's task can only be resolved by the person it is addressed to, or by someone who can see that task.",
+        });
+      }
       if (skipped.length > 0) {
         toast({
           title: `${skipped.length} revised SBA alert${skipped.length !== 1 ? "s" : ""} left open`,
@@ -361,7 +376,7 @@ export default function AlertCenter() {
   // the transfer on the resident first. Every other resolve surface must do the
   // same: handleClearAll excludes this type outright.
   const openResolveFlow = (alert) => {
-    if (alert?.alert_type === REVISED_SBA_ALERT_TYPE && alert?.resident_id) {
+    if (isSbaResolveAlertType(alert?.alert_type) && alert?.resident_id) {
       setRevisedSbaAlert(alert);
       setRevisedSbaOpen(true);
       return;

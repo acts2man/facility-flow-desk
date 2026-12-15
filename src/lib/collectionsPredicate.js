@@ -29,6 +29,18 @@ export function todayISO() {
 }
 
 /**
+ * True when the invoice is under an active collections hold (funds in
+ * transit, e.g. an intercompany transfer). Display-only helper: it changes
+ * no status or balance.
+ * @param {object} invoice  AccountingInvoice row
+ * @param {string} [today]  reference date 'YYYY-MM-DD'
+ */
+export function isInvoiceOnCollectionsHold(invoice, today = todayISO()) {
+  const holdUntil = invoice?.collections_hold_until;
+  return !!holdUntil && String(holdUntil) >= today;
+}
+
+/**
  * @param {object} invoice  AccountingInvoice row
  * @param {string} [today]  reference date 'YYYY-MM-DD' (defaults to local today)
  * @returns {boolean}
@@ -45,8 +57,7 @@ export function isCollectibleInvoice(invoice, today = todayISO()) {
 
   // Additional exclusion: active collections hold (funds in transit).
   // Date columns come back as 'YYYY-MM-DD' strings, so lexical >= is correct.
-  const holdUntil = invoice.collections_hold_until;
-  if (holdUntil && String(holdUntil) >= today) return false;
+  if (isInvoiceOnCollectionsHold(invoice, today)) return false;
 
   return true;
 }

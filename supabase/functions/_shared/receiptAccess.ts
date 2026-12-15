@@ -35,8 +35,11 @@ export const EMAIL_NOT_ENABLED_BODY = { ok: false, error: "email delivery is not
  * Owner decision 2026-11-29: the email_to path may only run while app_config.email_sandbox is ON (every receipt is then
  * redirected to the bookkeeping inboxes). Sending to the address a caller typed, with the sandbox off, needs the
  * owner's written approval - flipping this constant is that approval, in a reviewed commit, and a redeploy.
+ *
+ * Owner decision 2026-12-14 (TKT-01080): approved. Receipts go to the address typed in the Email Receipt dialog, with
+ * the bookkeeping BCC unchanged. render-payment-receipt is hand-deployed: this takes effect only after a redeploy.
  */
-export const LIVE_EMAIL_APPROVED_IN_WRITING = false;
+export const LIVE_EMAIL_APPROVED_IN_WRITING = true;
 
 /** The slice of a supabase-js client this module uses, so tests can pass a plain object. */
 export type UserClient = {

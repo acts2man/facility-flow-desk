@@ -32,9 +32,11 @@ function fmtSize(bytes) {
  *   onReject(message)      — called when a file is skipped (e.g. > 25 MB).
  *   onFilesChange(count)   — called whenever the pending count changes.
  *   disabled               — disables the controls.
+ *   accept                 — optional file-input accept list (default: images + docs).
+ *   validate(file)         — optional; returns a reason string to skip a file, else null.
  */
 const AttachmentPicker = forwardRef(function AttachmentPicker(
-  { onReject, onFilesChange, disabled = false, className = "" },
+  { onReject, onFilesChange, disabled = false, className = "", accept = ACCEPT, validate },
   ref,
 ) {
   const [items, setItems] = useState([]); // [{ id, file, previewUrl|null }]
@@ -57,6 +59,11 @@ const AttachmentPicker = forwardRef(function AttachmentPicker(
     if (!incoming.length) return;
     const accepted = [];
     for (const f of incoming) {
+      const problem = validate?.(f);
+      if (problem) {
+        onReject?.(problem);
+        continue;
+      }
       if (f.size > MAX_ATTACHMENT_BYTES) {
         onReject?.(`"${f.name}" is ${(f.size / 1024 / 1024).toFixed(1)} MB — the limit is 25 MB.`);
         continue;
@@ -72,7 +79,7 @@ const AttachmentPicker = forwardRef(function AttachmentPicker(
         previewUrl: file.type?.startsWith("image/") ? URL.createObjectURL(file) : null,
       })),
     ]);
-  }, [onReject]);
+  }, [onReject, validate]);
 
   const removeItem = useCallback((id) => {
     setItems((prev) => {
@@ -144,7 +151,7 @@ const AttachmentPicker = forwardRef(function AttachmentPicker(
             ref={inputRef}
             type="file"
             multiple
-            accept={ACCEPT}
+            accept={accept}
             className="hidden"
             onChange={onInputChange}
           />

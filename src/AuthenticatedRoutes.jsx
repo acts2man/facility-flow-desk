@@ -14,8 +14,8 @@ import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
 import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
+import OverseerPagesGate from '@/components/residents/OverseerPagesGate';
 import MobileResidents from '@/pages/MobileResidents';
-import MobileResidentDetail from '@/pages/MobileResidentDetail';
 import Assignments from '@/pages/Assignments';
 import Roster from '@/pages/Roster';
 import MyFollowUps from '@/pages/MyFollowUps';
@@ -106,8 +106,6 @@ import DataAudit from '@/pages/DataAudit';
 import Occupancy from '@/pages/Occupancy';
 import MobileOccupancy from '@/pages/MobileOccupancy';
 import MobileFacilityDetail from '@/pages/MobileFacilityDetail';
-import MobilePipeline from '@/pages/MobilePipeline';
-import MobileLeadDetail from '@/pages/MobileLeadDetail';
 import FacilityMatching from '@/pages/FacilityMatching';
 import BackfillPlanning from '@/pages/BackfillPlanning';
 import ResidentTransfers from '@/pages/ResidentTransfers';
@@ -123,6 +121,7 @@ import CodedTransactions from '@/pages/CodedTransactions';
 import DepositMatching from '@/pages/DepositMatching';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
+import OverseerCareHomeRoute from '@/components/mobile/overseer/OverseerCareHomeRoute';
 import BedLease from '@/pages/BedLease';
 import BedLeaseDetail from '@/pages/BedLeaseDetail';
 import BedLeasePayoutDashboard from '@/pages/BedLeasePayoutDashboard';
@@ -139,6 +138,7 @@ import InvoiceAutomation from '@/pages/InvoiceAutomation';
 import RevenueLedger from '@/pages/RevenueLedger';
 import FinanceCollections from '@/pages/FinanceCollections';
 import FinanceReports from '@/pages/FinanceReports';
+import CareHomeReports from '@/pages/CareHomeReports';
 import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
@@ -153,6 +153,7 @@ import CustomReports from '@/pages/CustomReports';
 import TransfersReport from '@/pages/TransfersReport';
 import IntercompanyTransfersReport from '@/pages/IntercompanyTransfersReport';
 import CollectorPerformance from '@/pages/CollectorPerformance';
+import CollectorReport from '@/pages/CollectorReport';
 import TrelloImportParser from '@/pages/TrelloImportParser';
 import TrelloImportWizard from '@/pages/TrelloImportWizard';
 import TrelloFileMigration from '@/pages/TrelloFileMigration';
@@ -161,6 +162,7 @@ import BillingHierarchyAudit from '@/pages/BillingHierarchyAudit';
 import BankAccounts from '@/pages/BankAccounts';
 import BankConnections from '@/pages/BankConnections';
 import CardholdersManagement from '@/pages/CardholdersManagement';
+import CardCheckout from '@/pages/CardCheckout';
 import ReceiptSubmission from '@/pages/ReceiptSubmission';
 import ProfitabilityReport from '@/pages/ProfitabilityReport';
 import FinanceAlerts from '@/pages/FinanceAlerts';
@@ -198,6 +200,7 @@ import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
 import WeeklyInsuranceCheck from '@/pages/WeeklyInsuranceCheck';
+import CheckDeposits from '@/pages/CheckDeposits';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import CustomRatesReport from '@/pages/CustomRatesReport';
@@ -209,6 +212,7 @@ import PermitsProjects from '@/pages/PermitsProjects';
 import PermitDetail from '@/pages/PermitDetail';
 import Licensing from '@/pages/Licensing';
 import LicensingDetail from '@/pages/LicensingDetail';
+import AdministratorCertificates from '@/pages/AdministratorCertificates';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -349,7 +353,9 @@ export default function AuthenticatedRoutes() {
           path="/facilities/:id"
           element={<ResponsiveContainer mobileView={<MobileFacilityDetail />} desktopView={<FacilityDetail />} />}
         />
-        <Route path="/care-home" element={<CareHomeDetail />} />
+        {/* Administrator Overseer only: on a phone, /care-home with no home chosen (her "My Homes" tab) lists her homes.
+            Everyone else, and every /care-home address that names a home, gets the care-home page as before. */}
+        <Route path="/care-home" element={actualFunctionalRole === 'home_overseer' ? <OverseerCareHomeRoute /> : <CareHomeDetail />} />
         <Route path="/bed-lease" element={<BedLease />} />
         <Route path="/bed-lease/payouts" element={<BedLeasePayoutDashboard />} />
         <Route path="/bed-lease-detail" element={<BedLeaseDetail />} />
@@ -357,30 +363,30 @@ export default function AuthenticatedRoutes() {
         <Route path="/rooms/:id" element={<RoomDetail />} />
         <Route
           path="/residents"
-          element={<ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><Residents /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
         />
         <Route
           path="/residents/:id"
-          element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentDetail /></OverseerPagesGate> : <ResidentDetail />}
         />
         {/* Printable face sheet. Same single layout on mobile and desktop (it is
             a document, not a screen), and gated by the same role check as the
             resident profile — see ROLE_NAV_ACCESS in src/lib/permissions.js. */}
-        <Route path="/residents/:residentId/face-sheet" element={<ResidentFaceSheet />} />
+        <Route path="/residents/:residentId/face-sheet" element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentFaceSheet /></OverseerPagesGate> : <ResidentFaceSheet />} />
         <Route path="/assignments" element={<Assignments />} />
         <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />
         <Route path="/my-followups" element={<MyFollowUps />} />
         <Route
           path="/pipeline"
-          element={<ResponsiveContainer mobileView={<MobilePipeline />} desktopView={<Pipeline />} />}
+          element={<Pipeline />}
         />
         <Route path="/pending-activations" element={<PendingActivations />} />
         <Route path="/intake-queue/compliance" element={<IntakeQueue track="compliance" />} />
         <Route path="/intake-queue/billing" element={<IntakeQueue track="billing" />} />
         <Route
           path="/leads/:id"
-          element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
+          element={<LeadDetail />}
         />
         <Route path="/activation/:residentId" element={<ActivationWizard />} />
         {/* /reactivate/:residentId retired — reactivation is now the
@@ -439,6 +445,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/permits-projects/:id" element={<PermitDetail />} />
         <Route path="/licensing" element={<Licensing />} />
         <Route path="/licensing/:id" element={<LicensingDetail />} />
+        {/* Workforce > Administrator Certificates. Five seats only: canAccess() resolves it from the primary role (ADMIN_CERT_ROLES), and the tables are RLS-gated by is_admin_cert_access(). */}
+        <Route path="/administrator-certificates" element={<AdministratorCertificates />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />
@@ -523,12 +531,14 @@ export default function AuthenticatedRoutes() {
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
         <Route path="/agent-metrics" element={<PlacementReports />} />
+        <Route path="/care-home-reports" element={<CareHomeReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />
         <Route path="/transfers-report" element={<TransfersReport />} />
         <Route path="/intercompany-transfers-report" element={<IntercompanyTransfersReport />} />
         <Route path="/collector-performance" element={<CollectorPerformance />} />
+        <Route path="/collector-report" element={<CollectorReport />} />
         <Route path="/trello-import" element={<TrelloImportParser />} />
         <Route path="/trello-import-wizard" element={<TrelloImportWizard />} />
         <Route path="/trello-file-migration" element={<TrelloFileMigration />} />
@@ -537,6 +547,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-accounts" element={<BankAccounts />} />
         <Route path="/bank-connections" element={<BankConnections />} />
         <Route path="/cardholders" element={<CardholdersManagement />} />
+        <Route path="/card-checkout" element={<CardCheckout />} />
         <Route path="/submit-receipt/:token" element={<ReceiptSubmission />} />
         <Route path="/profitability" element={<ProfitabilityReport />} />
         <Route path="/finance-alerts" element={<FinanceAlerts />} />
@@ -570,6 +581,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
         <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
         <Route path="/weekly-insurance-check" element={<WeeklyInsuranceCheck />} />
+        <Route path="/check-deposits" element={<CheckDeposits />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />

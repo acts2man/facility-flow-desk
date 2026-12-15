@@ -23,7 +23,7 @@ const TYPE_COLORS = {
 
 const empty = { name: "", relationship: "", phone: "", email: "", type: "family", notes: "" };
 
-export default function ResidentContactsSection({ residentId }) {
+export default function ResidentContactsSection({ residentId, allowDelete = true }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -100,7 +100,7 @@ export default function ResidentContactsSection({ residentId }) {
                   </div>
                   <div className="flex gap-1 shrink-0">
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(c)}><Pencil className="w-3 h-3" /></Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(c.id)}><Trash2 className="w-3 h-3" /></Button>
+                    {allowDelete && <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(c.id)}><Trash2 className="w-3 h-3" /></Button>}
                   </div>
                 </div>
               ))}

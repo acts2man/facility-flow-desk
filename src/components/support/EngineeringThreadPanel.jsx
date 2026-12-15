@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, GitPullRequest, Lock } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
-import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
+import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, fetchTicketProtectionReview, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
 import { formatTimestamp } from "@/lib/dates";
 import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
@@ -33,9 +33,10 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion }) {
+export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, compactProtection = false, compactPlan = false, compactDetails = false, protectionLink, requestTitle }) {
   const key = ticketId ?? threadId;
   const reassessmentTicketId = ticketId ?? supportTicketId;
+  const compact = compactClarification || compactProtection || compactPlan || compactDetails;
   const isAnswering = focusTarget === "questions" && !!assessmentSummary?.questions?.length;
   const detailsRef = useRef(null);
   const questionsRef = useRef(null);
@@ -45,6 +46,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const qc = useQueryClient();
   const [reply, setReply] = useState("");
   const [error, setError] = useState("");
+  const [answerSaved, setAnswerSaved] = useState(false);
   const [ack, setAck] = useState(false);
   const [reassessReason, setReassessReason] = useState("");
   const [reconsiderProtection, setReconsiderProtection] = useState(false);
@@ -53,16 +55,31 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
     queryKey: ["eng-thread", key], enabled: !!key,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_thread")
-        .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,assess_blocked_at,assess_blocked_reason,source,created_at,updated_at")
+        .select("id,title,request_text,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,assess_blocked_at,assess_blocked_reason,source,created_at,updated_at")
         .eq(ticketId ? "ticket_id" : "id", key).maybeSingle();
       if (e && e.code !== "PGRST116") throw e;
       return data;
     },
   });
   const thread = threadQ.data;
+  const requestQ = useQuery({
+    queryKey: ["eng-ticket-request", reassessmentTicketId],
+    enabled: compact && !!reassessmentTicketId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("support_ticket").select("description")
+        .eq("id", reassessmentTicketId).maybeSingle();
+      if (error) throw error;
+      return data?.description;
+    },
+  });
+  const ticketProtection = useQuery({
+    queryKey: ["ticket-protection-review", reassessmentTicketId],
+    enabled: compactProtection && !!reassessmentTicketId,
+    queryFn: () => fetchTicketProtectionReview(reassessmentTicketId),
+  });
   const canRequestReassessment = thread?.source === "ticket_auto" && thread.engineering_status === "assessed" && thread.protected_review;
   const assessmentQ = useQuery({
-    queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && canRequestReassessment,
+    queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && (canRequestReassessment || (compactProtection && !!thread?.id)),
     queryFn: () => fetchAssessment(thread.id), refetchInterval: 15000,
   });
   const ticketReassessmentKey = ["ticket-reassessment", reassessmentTicketId];
@@ -73,7 +90,9 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const reassessment = reassessmentTicketId ? ticketReassessmentQ.data : (canRequestReassessment && assessmentQ.data
     ? { ...assessmentQ.data, thread_id: thread.id } : null);
   const messagesQ = useQuery({
-    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id, refetchInterval: 15000,
+    // compactPlan reads the proposed plan out of the message list, so it is the
+    // one compact mode that still needs the messages.
+    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && (!compact || compactPlan), refetchInterval: 15000,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_message")
         .select("id,author_kind,kind,body,created_at").eq("thread_id", thread.id).order("id", { ascending: true }).limit(200);
@@ -100,6 +119,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       qc.invalidateQueries({ queryKey: ["eng-thread", key] });
       qc.invalidateQueries({ queryKey: ["ai-dev-overview"] });
       qc.invalidateQueries({ queryKey: ["ai-dev-ticket-progress"] });
+      qc.invalidateQueries({ queryKey: ["ticket-protection-review", request.ticketId] });
     },
     onError: (e) => setError(e?.message || "Could not request a new assessment."),
   });
@@ -118,7 +138,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       const { error: e } = await supabase.rpc("ai_developer_post_message", { p_thread_id: thread.id, p_body: body });
       if (e) throw e;
     },
-    onSuccess: () => { setReply(""); setError(""); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
+    onSuccess: () => { setReply(""); setError(""); setAnswerSaved(true); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
     onError: (e) => setError(e?.message || "Could not post the message."),
   });
   const approve = useMutation({
@@ -140,10 +160,10 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   }, [messagesQ.data]);
 
   useEffect(() => {
-    if (!focusTarget || thread && messagesQ.isPending) return;
+    if (compact || !focusTarget || thread && messagesQ.isPending) return;
     const target = { questions: questionsRef, plan: planRef, protection: protectionRef }[focusTarget];
     (target?.current || detailsRef.current)?.focus();
-  }, [focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
+  }, [compact, focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
 
   const reassessmentQueued = reassessment?.reassessment_pending === true;
   const reassessmentForm = reassessment?.revision ? (
@@ -169,6 +189,175 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       </>}
     </form>
   ) : null;
+  const clarifying = [...new Set([
+    ...(thread?.engineering_status === "needs_clarification" && Array.isArray(thread.clarifying_questions) ? thread.clarifying_questions : []),
+    ...(Array.isArray(assessmentSummary?.questions) ? assessmentSummary.questions : []),
+    openQuestion,
+  ].filter(Boolean))];
+  const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
+  // Same concise shape as the clarification view: what was asked, what the AI
+  // Developer wants, and the decision - directly under the ticket instead of a
+  // full thread at the bottom of the page.
+  if (compactPlan) {
+    const planText = latestPlan?.body?.trim();
+    const canApprove = !!latestPlan && thread?.engineering_status === "plan_proposed"
+      && thread?.approved_plan_message_id !== latestPlan.id;
+    return (
+      <section aria-label="Proposed plan" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the AI Developer proposes</p>
+          {messagesQ.isPending ? <p className="mt-1" role="status">Loading the plan…</p>
+            : messagesQ.isError ? <p className="mt-1" role="alert">The plan could not be loaded. Try reopening this section.</p>
+            : planText ? <p className="mt-1 whitespace-pre-wrap break-words">{planText}</p>
+            : <p className="mt-1" role="status">No plan text is recorded yet. Check GitHub for the latest updates.</p>}
+        </div>
+        {thread?.approved_plan_message_id && latestPlan && thread.approved_plan_message_id === latestPlan.id
+          ? <p role="status" className="font-medium text-emerald-700">This plan is approved.</p>
+          : canApprove && <div className="space-y-2">
+              {thread.protected_review && (
+                <label className="flex items-start gap-2 text-xs text-rose-900">
+                  <input type="checkbox" checked={ack} onChange={event => setAck(event.target.checked)} className="mt-0.5" />
+                  <span>I understand this plan touches protected billing / payroll / access code. I have read it in full and I take responsibility for the merged pull request.</span>
+                </label>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => approve.mutate(latestPlan)}
+                  disabled={approve.isPending || (thread.protected_review && !ack)}>
+                  {approve.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Approving…</> : "Approve this plan"}
+                </Button>
+              </div>
+            </div>}
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </section>
+    );
+  }
+
+  // Failed checks, a deployment problem or another blocker. The row above
+  // already states the reason, so this adds the request and the evidence.
+  if (compactDetails) {
+    const link = protectionLink || {};
+    const facts = [
+      link.tests_state === "passed" ? "Tests passed" : link.tests_state === "failed" ? "Tests FAILED" : null,
+      link.policy_state === "protected" ? "Protected files changed" : null,
+      link.release_state ? `Release: ${String(link.release_state).replace(/_/g, " ")}` : null,
+      link.status ? `Assignment: ${String(link.status).replace(/_/g, " ")}` : null,
+    ].filter(Boolean);
+    return (
+      <section aria-label="What needs attention" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        {!!facts.length && <div>
+          <p className="font-semibold">What is recorded</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">{facts.map(fact => <li key={fact}>{fact}</li>)}</ul>
+        </div>}
+        {(link.issue_url || link.pr_url) && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {link.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline">GitHub issue{link.issue_number ? ` #${link.issue_number}` : ""}</a>}
+          {link.pr_url && <a href={link.pr_url} target="_blank" rel="noopener noreferrer" className="underline">Pull request{link.pr_number ? ` #${link.pr_number}` : ""}</a>}
+        </div>}
+      </section>
+    );
+  }
+
+  if (compactProtection) {
+    const assessment = ticketProtection.data ?? assessmentQ.data ?? assessmentSummary;
+    const list = value => Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
+    const needed = clarifying.length ? clarifying : list(assessment?.requirements);
+    const impact = list(assessment?.cross_module_risks);
+    const expected = list(assessment?.acceptance_criteria);
+    const summary = assessment?.summary?.trim();
+    const reason = assessment?.protection_finding ?? (protectionLink?.policy_state === "protected"
+      ? "The code check found protected files in the proposed change."
+      : assessment?.protected_area
+        ? "The assessment found that the proposed change reaches a protected workflow."
+        : "A protected-code finding was recorded for this ticket.");
+    return (
+      <section aria-label="Protected review" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        {ticketProtection.fetchStatus === "fetching" && !ticketProtection.data ? <p role="status">Loading the recorded review…</p>
+          : ticketProtection.isError ? <p role="alert">The recorded review could not be loaded. <Button size="sm" variant="link" onClick={() => ticketProtection.refetch()}>Try again</Button></p> : <>
+        <div>
+          <p className="font-semibold">What the AI Developer needs</p>
+          {needed.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{needed.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            : <p className="mt-1">No specific information or decision was recorded.</p>}
+        </div>
+        <div>
+          <p className="font-semibold">Why this needs protected review</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{summary || reason}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the change would affect</p>
+          {impact.length || expected.length ? <ul className="mt-1 list-disc space-y-1 pl-5">
+            {(impact.length ? impact : expected).map((item, index) => <li key={index}>{item}</li>)}
+          </ul> : <p className="mt-1">No specific impact was recorded.</p>}
+        </div>
+        </>}
+        {reassessmentForm}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </section>
+    );
+  }
+  if (compactClarification) {
+    const waiting = reassessmentTicketId ? ticketReassessmentQ.isPending : threadQ.isPending;
+    const readError = reassessmentTicketId ? ticketReassessmentQ.isError : threadQ.isError;
+    const answer = reply.trim();
+    return (
+      <section aria-label="Information needed" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the AI Developer needs</p>
+          {clarifying.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{clarifying.map(question => <li key={question}>{question}</li>)}</ul>
+            : <p className="mt-1">Describe the screen, what you did, and what should happen.</p>}
+        </div>
+        {reassessmentQueued ? <p role="status">A fresh assessment is queued.</p>
+          : answerSaved ? <>
+              <p role="status">Answer saved.</p>
+              {thread && <GithubHandoffPanel thread={thread} compactFollowup />}
+            </>
+          : waiting ? <p role="status">Loading the reply form…</p>
+          : readError || !reassessment?.revision && !thread ? <p role="alert">The reply form could not be loaded. Try reopening this section.</p>
+          : <form className="space-y-2" onSubmit={event => {
+              event.preventDefault();
+              if (!answer || reassess.isPending || post.isPending) return;
+              if (reassessment?.revision) {
+                reassess.mutate({ threadId: reassessment.thread_id, ticketId: reassessmentTicketId,
+                  revision: reassessment.revision, reason: `Answer to the ticket clarification: ${answer}`, reconsiderProtection: false });
+              } else {
+                post.mutate(answer);
+              }
+            }}>
+              <label className="block font-medium">
+                Your answer
+                <Textarea className="mt-1" rows={3} value={reply} onChange={event => setReply(event.target.value)}
+                  maxLength={reassessment?.revision ? 460 : 2000} />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm" disabled={!answer || reassess.isPending || post.isPending}>
+                  {reassess.isPending || post.isPending ? "Submitting…" : "Submit answer"}
+                </Button>
+                {reassessment?.revision && <Button type="button" size="sm" variant="outline" disabled={reassess.isPending || post.isPending}
+                  onClick={() => reassess.mutate({ threadId: reassessment.thread_id, ticketId: reassessmentTicketId,
+                    revision: reassessment.revision, reconsiderProtection: false,
+                    reason: "Research the open questions using the ticket, linked context and relevant code. Report what is known and ask only for the smallest missing fact that the available evidence cannot establish." })}>
+                  Ask AI Developer to research again
+                </Button>}
+              </div>
+            </form>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </section>
+    );
+  }
   if (!thread && ticketId && (ticketReassessmentQ.isPending || threadQ.isPending)) return null;
   if (!thread && reassessmentForm) {
     return (
@@ -203,11 +392,6 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
 
   const status = STATUS_LABELS[thread.engineering_status] || { label: thread.engineering_status, icon: CircleDashed, cls: "bg-gray-100 text-gray-700 border-gray-200" };
   const StatusIcon = status.icon;
-  const clarifying = [...new Set([
-    ...(thread.engineering_status === "needs_clarification" && Array.isArray(thread.clarifying_questions) ? thread.clarifying_questions : []),
-    ...(Array.isArray(assessmentSummary?.questions) ? assessmentSummary.questions : []),
-    openQuestion,
-  ].filter(Boolean))];
 
   return (
     <Card className="mb-4 border-slate-200">

@@ -14,6 +14,9 @@
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
+import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
+import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -24,6 +27,9 @@ function flattenChildPaths(group) {
 
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
+  // Administrator Overseer: the same transportation permission the staff PCP & Transportation tab uses (Troy 2026-12-04).
+  // The database limits it to residents in her own homes (overseer_can_access_resident); nothing else is granted here.
+  home_overseer: ["manage_transportation"],
   caregiver: [
     "clock_in_out",
     "view_own_timesheet",
@@ -174,6 +180,14 @@ export const ROLE_NAV_ACCESS = {
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
   home_admin: ["/", "/attendance-alerts", "/residents/:id"],
+  // Administrator Overseer (My Homes overseer portal): the dashboard and the care-home page only.
+  // The tabs inside a home are narrowed in CareHomeDetail (src/lib/overseerAccess.js); the database
+  // enforces what she may really read or write.
+  // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
+  // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
+  // The list itself lives in overseerAccess.js (OVERSEER_ROUTE_ALLOW_LIST) so the phone tab bar and Today screen are checked
+  // against the same array. Copied, so nothing that holds ROLE_NAV_ACCESS can change the shared list.
+  home_overseer: [...OVERSEER_ROUTE_ALLOW_LIST],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -259,11 +273,13 @@ export const ROLE_NAV_ACCESS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/daily-operations",
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/billing-entity-audit",
     "/billing-portal-queue",
@@ -359,6 +375,7 @@ export const ROLE_NAV_ACCESS = {
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/pcp-override-report",
     "/LLCList",
@@ -547,6 +564,7 @@ const TAB_ACCESS_PATHS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
   ],
@@ -569,6 +587,7 @@ const TAB_ACCESS_PATHS = {
     "/agent-metrics",
     "/executive-overview",
     "/collector-performance",
+    "/collector-report",
     "/pcp-override-report",
     "/transfers-report",
     "/custom-reports",
@@ -870,7 +889,7 @@ export function isPermitsProjectsPath(path) {
 // app_manager, enforced in the database.
 export const LICENSING_PATH = "/licensing";
 const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
-const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director", "compliance_manager"]);
 const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
 
 /**
@@ -891,6 +910,30 @@ export function canRemoveLicensing(functionalRole) {
 /** True when `path` is a Licensing route (case-insensitive, trailing slash ignored). */
 export function isLicensingPath(path) {
   return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Administrator Certificates (/administrator-certificates) — a Workforce-group page for the CCLD RCFE administrator
+// certificates. By PRIMARY functional role only (additional_roles, tab_access and platform 'admin' do not widen it).
+// Client twin of public.is_admin_cert_access(), which every admin_cert_* policy uses: the five seats below, the same
+// set as FACILITY_LICENSING_ROLES but a SEPARATE list so neither moves with the other. home_director is listed
+// on purpose: it reaches only PART of Workforce (ROLE_NAV_ACCESS), so this page is opened to it explicitly, here, and
+// the route gate in canAccess() resolves it before the allow-list is consulted. adminCertificatesAccess.test.js
+// checks this list against the migration's array.
+export const ADMIN_CERT_PATH = "/administrator-certificates";
+export const ADMIN_CERT_ROLES = new Set([
+  "executive_director", "app_manager", "home_director", "compliance_manager", "office_manager",
+]);
+
+/** Whether this seat may open Administrator Certificates (page, staff card, facility line). Twin of public.is_admin_cert_access(). */
+export function canViewAdminCertificates(functionalRole) {
+  // No legacy-alias handling, on purpose: the SQL gate compares assigned_role exactly, and AuthContext has already
+  // normalized care_home_director to home_director before a role reaches here.
+  return ADMIN_CERT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Administrator Certificates route (case-insensitive, trailing slash ignored; the query string is not part of the path). */
+export function isAdminCertPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === ADMIN_CERT_PATH;
 }
 
 // Weekly Birthday Report (/reports/birthdays). By PRIMARY functional role only
@@ -932,6 +975,35 @@ export function canViewPlacementReports(functionalRole, platformRole, additional
   return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
 }
 
+// Overseer accountability (a report inside Care Home Reports, /care-home-reports?report=overseer_accountability).
+// Executives only, by PRIMARY functional role (additional_roles, tab_access and platform 'admin' do not widen it).
+// The role list is the report's `roles` in the Care Home Reports list (src/lib/careHomeReports.js), the one place it is written.
+// Client twin of public.can_view_overseer_accountability(), which public.overseer_accountability_report() enforces
+// (42501 otherwise); overseerAccountability.test.js fails if this list and the migration's /* exec_roles */ array differ.
+// Widening it later (e.g. to home directors) is one change on each side, deliberately separate from lawsuit access.
+export const OVERSEER_ACCOUNTABILITY_ROLES = new Set(careHomeReportRoles("overseer_accountability"));
+
+/** Whether this seat may run the Overseer accountability report. */
+export function canViewOverseerAccountability(functionalRole) {
+  return OVERSEER_ACCOUNTABILITY_ROLES.has(functionalRole);
+}
+
+// Care Home Reports (/care-home-reports). Access is per REPORT, not per page: the page and its sidebar item are open to a
+// seat exactly when at least one report in the list (src/lib/careHomeReports.js) lists that seat's PRIMARY functional role.
+// Resolved totally in canAccess, so no tab_access token, additional role or blanket functional role (office_manager,
+// compliance_manager) widens it; each report then applies its own role list again on the page.
+export { CARE_HOME_REPORTS_PATH };
+
+/** True when `path` is the Care Home Reports route (case-insensitive, trailing slash ignored). */
+export function isCareHomeReportsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CARE_HOME_REPORTS_PATH;
+}
+
+/** Whether this seat may open Care Home Reports (it can open at least one report in it). */
+export function canViewCareHomeReports(functionalRole) {
+  return canOpenAnyCareHomeReport(functionalRole);
+}
+
 // Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
 // role only (additional_roles, tab_access and platform 'admin' do not widen it).
 // Client twin of public.can_record_weekly_insurance_check(), which every RPC and
@@ -953,6 +1025,25 @@ export function canRecordWeeklyInsuranceCheck(functionalRole) {
 /** True when `path` is the Weekly Insurance Check route (case-insensitive, trailing slash ignored). */
 export function isWeeklyInsuranceCheckPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === WEEKLY_INSURANCE_CHECK_PATH;
+}
+
+// Check Deposits (/check-deposits): every posted check waits for a mobile deposit, then an audit. By PRIMARY
+// functional role only (additional_roles, tab_access and platform 'admin' do not widen it). Client twin of
+// public.can_use_check_deposits() (migration 20261215163300_check_deposit_queue.sql), which every RPC and the private
+// receipt bucket enforce; checkDeposits.test.js checks this list matches the migration's array.
+export const CHECK_DEPOSITS_PATH = "/check-deposits";
+export const CHECK_DEPOSIT_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Check Deposits. */
+export function canUseCheckDeposits(functionalRole) {
+  return CHECK_DEPOSIT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Check Deposits route (case-insensitive, trailing slash ignored). */
+export function isCheckDepositsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
@@ -987,8 +1078,32 @@ export function canViewFacilityLicensing(functionalRole) {
 /** The care-home Operations sub-tabs that read those tables. */
 export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensing"]);
 
+// Facility leases (facility_lease: landlord contact, rent, deposit, portal login). By PRIMARY functional role.
+// Client twins of public.can_write_facility_lease() / public.can_read_facility_lease() (migration
+// 20261212191500_facility_lease_role_gate.sql), which the table's row-security policies call - hiding a button is not the gate.
+//   WRITE: the three payout seats (public.can_run_payout()).
+//   READ:  those three plus accounting_manager and resident_services_coordinator.
+// The database ALSO lets a login through whose ADDITIONAL roles hold one of the three write seats (can_run_payout() counts
+// additional_roles) and refuses an inactive login; the screens use the primary role only, so they are never wider than the database.
+// facilityLeaseGate.test.js fails if these lists drift from the migration.
+export const FACILITY_LEASE_WRITE_ROLES = new Set(["app_manager", "executive_director", "office_manager"]);
+export const FACILITY_LEASE_READ_ROLES = new Set([
+  ...FACILITY_LEASE_WRITE_ROLES, "accounting_manager", "resident_services_coordinator",
+]);
+
+/** Whether this seat may see lease records and the Reserve Planning section (get_reserve_targets loses homes without lease access). Twin of public.can_read_facility_lease(). */
+export function canViewFacilityLease(functionalRole) {
+  return FACILITY_LEASE_READ_ROLES.has(functionalRole);
+}
+
+/** Whether this seat may add or edit a lease. Twin of public.can_write_facility_lease(). */
+export function canWriteFacilityLease(functionalRole) {
+  return FACILITY_LEASE_WRITE_ROLES.has(functionalRole);
+}
+
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
+  if (tabId === "lease") return canViewFacilityLease(functionalRole);
   return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
 }
 
@@ -1283,6 +1398,8 @@ export function canWriteBillingData(functionalRole) {
  * nobody has thought about yet keeps the tab it has today.
  */
 export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
+/** The Administrator Overseer seat never sees the Billing tab either. Kept OUT of the list above on purpose: that list is pinned to exactly placement_agent by placementAgentWrites.test.js. */
+export const BILLING_TAB_HIDDEN_FOR_OVERSEER = ["home_overseer"];
 
 /**
  * Whether the Billing tab on a resident is shown. False ONLY when the PRIMARY functional role is placement_agent;
@@ -1297,7 +1414,7 @@ export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
  * @returns {boolean}
  */
 export function canSeeResidentBillingTab(functionalRole) {
-  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole);
+  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole) && !BILLING_TAB_HIDDEN_FOR_OVERSEER.includes(functionalRole);
 }
 
 /**
@@ -1471,6 +1588,28 @@ export function canApproveDoubleShift(functionalRole) {
  * Only these functional roles may set a PIN, view, or edit SSNs.
  * Platform `admin` is a fallback for users not yet assigned a functional role.
  *
+ * This is the SQL twin of public._can_access_ssn(); the two lists must match.
+ * The newest migration that redefines that function is the authority — today
+ * 20261211133000_can_access_ssn_add_home_director.sql, before it
+ * 20261210234200_can_access_ssn_add_compliance_manager.sql. The drift guard
+ * src/lib/__tests__/ssnTeamLeadAccess.test.js reads the newest one, so adding a
+ * role means editing this list and shipping one migration, nothing else.
+ *
+ * `home_director` (Home Director) added 2026-12-11 by owner decision: she is the
+ * Team Leads' boss, so she gets at least what they get. Like a Team Lead she
+ * reveals / edits SSNs, sets her own PIN, and opens the SSN-bearing documents
+ * (Social Security Card, Cheema packet, staff W-9) — and like a Team Lead she is
+ * still refused the resident ACH / Credit Card form and the staff ACH file,
+ * because those hang off _can_access_sensitive_docs(), which she is NOT in.
+ *
+ * `compliance_manager` (Team Lead) added 2026-12-10 by owner decision. The screens
+ * also pre-flight getSSNPinStatus -> sensitive_doc_pin_status(). Owner decision
+ * 2026-12-11 (option 2): its `can_access` is now documents OR SSN (so a Team Lead
+ * can reach SSN screens and set her PIN), and a separate `can_access_docs` flag is
+ * documents ONLY. _can_access_sensitive_docs() is unchanged: a Team Lead cannot
+ * open Cheema / SS Card / ACH / Credit Card documents or any other PIN-locked
+ * document. Document screens read `canOpenLockedDocs()` (src/lib/pinPolicy.js).
+ *
  * Inline-copied byte-for-byte into each Deno backend function that gates SSN access.
  * If this changes, update every backend copy (grep for `canAccessSSN`).
  *
@@ -1484,7 +1623,9 @@ export function canAccessSSN(functionalRole, platformRole) {
     functionalRole === "accounting_manager" ||
     functionalRole === "resident_services_coordinator" ||
     functionalRole === "app_manager" ||
-    functionalRole === "it_department"
+    functionalRole === "it_department" ||
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_director"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -1693,7 +1834,8 @@ export function canEditPCP(functionalRole, platformRole) {
     functionalRole === "home_admin" ||
     functionalRole === "home_director" ||
     functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager"
+    functionalRole === "accounting_manager" ||
+    functionalRole === "home_overseer"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
@@ -1812,8 +1954,12 @@ export function canEditTask(task, user, functionalRole) {
   return task.assigned_by === user.id || task.reviewer_id === user.id;
 }
 
-/** Cancel (soft close) carries the exact same standing as edit. */
+/**
+ * Cancel (soft close) carries the exact same standing as edit, EXCEPT a task a walkthrough made: only leadership cancels that one
+ * (owner decision 2026-12-12; the database enforces it, see src/lib/walkthroughTaskCancel.js).
+ */
 export function canCancelTask(task, user, functionalRole) {
+  if (isWalkthroughItemTask(task)) return canCancelWalkthroughTask(functionalRole);
   return canEditTask(task, user, functionalRole);
 }
 
@@ -2008,10 +2154,16 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
+  // Administrator Certificates — same shape, its own rule (canViewAdminCertificates; opens home_director explicitly).
+  if (isAdminCertPath(path)) return canViewAdminCertificates(functionalRole);
   // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
+  // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
+  if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Check Deposits — same shape, its own rule (canUseCheckDeposits).
+  if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
@@ -2217,12 +2369,12 @@ export const NOTE_TYPES = [
 // any role that can read a note_type can also author it).
 //
 // This is an explicit whitelist. There is NO admin / executive_director / FULL_ACCESS
-// fallthrough — roles not present here (including `compliance_manager`, which IS in
-// FULL_ACCESS_ROLES for nav but is intentionally excluded from Notes, and
-// `it_department`) get NO note access at all. Unlisted role => [].
+// fallthrough — roles not present here (including `it_department`) get NO note
+// access at all. Unlisted role => [].
 const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
 export const NOTE_TYPE_MATRIX = Object.freeze({
   caregiver: ["care"],
+  home_overseer: ["care"], // Administrator Overseer: care notes only
   placement_agent: ALL_NOTE_TYPES, // owner decision 2026-11-12: full resident-tab access (PIN-locked items stay locked via canAccessSSN)
   accounting_manager: ALL_NOTE_TYPES,
   home_admin: ALL_NOTE_TYPES,
@@ -2231,7 +2383,13 @@ export const NOTE_TYPE_MATRIX = Object.freeze({
   executive_director: ALL_NOTE_TYPES,
   app_manager: ALL_NOTE_TYPES,
   resident_services_coordinator: ALL_NOTE_TYPES,
-  // compliance_manager: intentionally omitted -> no access (explicit exclusion)
+  // compliance_manager (Team Lead): all five types, read and write — owner
+  // decision 2026-12-10, reversing the earlier explicit exclusion. This grants
+  // VIEW and ADD only. Deleting is a separate rule in notesAccess.js
+  // (canSoftDeleteNote) and in the note_soft_delete RPC, and neither is changed
+  // here, so a Team Lead can still only delete their own note inside the usual
+  // one-hour author window.
+  compliance_manager: ALL_NOTE_TYPES,
 });
 
 /**
@@ -2260,7 +2418,7 @@ export function canAccessNoteType(role, noteType, action = "read") {
 // as ordinary back-office roles with all-facility access (allowedFacilityIds =
 // null at bootstrap). Removing them here also drops the CaregiverPortal
 // "No facility assigned" gate. Their behavioral role-permissions are unchanged.
-export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin"]);
+export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin", "home_overseer"]);
 
 /**
  * Human-readable DISPLAY labels for functional roles.
@@ -2283,6 +2441,8 @@ export const ROLE_LABELS = {
   // If you're confused why the UI says "Accountant" but the role is accounting_manager — this is why. Nothing functional changed.
   accounting_manager: "Accountant",
   it_department: "IT Department",
+  // My Homes overseer portal. Never reuse home_admin for this seat.
+  home_overseer: "Administrator Overseer",
   // DISPLAY-ONLY relabel (July 2026): the seat formerly shown as "Compliance
   // Manager" is now called "Team Lead". The canonical functional-role VALUE is
   // STILL "compliance_manager" everywhere that matters (permissions logic,
@@ -2294,6 +2454,25 @@ export const ROLE_LABELS = {
   // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
   operations: "Operations",
 };
+
+/** The platform owner's login id (Troy). Same id as OWNER_USER_ID in the edge functions. */
+export const PLATFORM_OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+/** Whether a login id may be offered in a person picker to this viewer. The owner's name is not shown to Administrator Overseers. */
+export function canSeePersonInPicker(viewerRole, personId) {
+  return !(viewerRole === "home_overseer" && personId === PLATFORM_OWNER_USER_ID);
+}
+
+/** My Homes overseer portal: the Administrator Overseer seat. */
+export function canUseOverseerPortal(role) {
+  return role === "home_overseer";
+}
+
+/** Leadership as the overseer portal defines it (they see the new tabs read-only, never get a walkthrough task). */
+export const OVERSEER_LEADERSHIP_ROLES = ["executive_director", "app_manager", "home_director", "compliance_manager"];
+export function isOverseerLeadershipRole(role) {
+  return OVERSEER_LEADERSHIP_ROLES.includes(role);
+}
 
 /**
  * Returns the human-readable label for a functional role string.

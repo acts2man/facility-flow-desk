@@ -52,36 +52,65 @@ export function validateAssignment({ title, request }) {
   return null;
 }
 
-/** A stored hold needs an administrator decision before work can advance. */
-export function holdReason(row) {
+/** Describe the active blocker and its next action from the same evidence. */
+export function holdAction(row) {
   const link = row?.link;
   if (!row || ["resolved", "closed", "archived"].includes(row.ticket_status) ||
       row.engineering_status === "closed" || link?.release_state === "deployed") return null;
+  const questions = row.assessment?.questions?.join(" ");
+  const clarification = { target: "questions", label: "See what information is needed" };
   if (row.open_question || link?.status === "needs_info" || row.engineering_status === "needs_clarification") {
-    return row.open_question || "The AI Developer needs clarification.";
+    return { ...clarification, reason: row.open_question || questions || "The AI Developer needs clarification." };
   }
-  if (row.plan_awaiting_approval || link?.status === "plan_proposed") return "Review the proposed plan.";
-  if (row.assessment?.questions?.length) return row.assessment.questions.join(" ");
+  if (row.plan_awaiting_approval || link?.status === "plan_proposed") {
+    return { target: "plan", label: "Review proposed plan", reason: "Review the proposed plan." };
+  }
+  if (questions) return { ...clarification, reason: questions };
   if (link?.kind === "assess" && row.assessment?.recommendation === "training_reply" && !link.pr_number) return null;
-  if (link?.tests_state === "failed") return "The latest checks failed.";
-  if (["deploy_failed", "health_failed"].includes(link?.release_state)) return "Deployment needs attention.";
-  if (row.protected_review && (row.assessment?.classification || link?.kind !== "assess") ||
-      row.assessment?.protected_area || link?.policy_state === "protected" ||
-      link?.release_state === "blocked") return "Review the protected change.";
-  if (link?.status === "blocked" || link?.status === "failed") return "The latest assignment needs attention.";
+  if (link?.tests_state === "failed") {
+    return { target: "details", label: "Review failed checks", reason: "The latest checks failed." };
+  }
+  if (["deploy_failed", "health_failed"].includes(link?.release_state)) {
+    return { target: "details", label: "Review deployment", reason: "Deployment needs attention." };
+  }
+  if ((row.protected_review && (row.assessment?.classification || link?.kind !== "assess")) ||
+      row.assessment?.protected_area || link?.policy_state === "protected") {
+    return { target: "protection", label: "Review protection decision", reason: "Review the protected change." };
+  }
+  if (link?.release_state === "blocked") {
+    return { target: "details", label: "Review release blocker", reason: "Automatic release is blocked." };
+  }
+  if (link?.status === "blocked" || link?.status === "failed") {
+    return { target: "details", label: "Review blocker", reason: "The latest assignment needs attention." };
+  }
   return null;
 }
 
-/** The action follows the recorded reason for a hold. */
-export function holdAction(row) {
-  if (!holdReason(row)) return null;
-  if (row.open_question || row.link?.status === "needs_info" || row.engineering_status === "needs_clarification") {
-    return { target: "questions", label: "See what information is needed" };
+/** Every target holdAction can return. Each one must have a concise inline panel. */
+export const HOLD_TARGETS = ["questions", "plan", "protection", "details"];
+
+/**
+ * Which compact view the thread panel shows for a hold, so a held ticket states
+ * its decision under its own row instead of opening the full thread at the
+ * bottom of the page. Exactly one is true for every target in HOLD_TARGETS.
+ */
+export function compactPanelProps(target) {
+  return {
+    compactClarification: target === "questions",
+    compactProtection: target === "protection",
+    compactPlan: target === "plan",
+    compactDetails: target === "details",
+  };
+}
+
+export const holdReason = (row) => holdAction(row)?.reason ?? null;
+
+/** Both views combine the same assessment, release and engineering-thread signals. */
+export function mergeTicketQueueRows(ticketRows, engineeringRows) {
+  const byId = new Map((Array.isArray(engineeringRows) ? engineeringRows : []).map(row => [row.id, row]));
+  for (const ticket of Array.isArray(ticketRows) ? ticketRows : []) {
+    const engineering = byId.get(ticket.id);
+    byId.set(ticket.id, engineering ? { ...engineering, ...ticket, assessment: { ...ticket.assessment, ...engineering.assessment } } : ticket);
   }
-  if (row.plan_awaiting_approval || row.link?.status === "plan_proposed") return { target: "plan", label: "Review proposed plan" };
-  if (row.assessment?.questions?.length) return { target: "questions", label: "See what information is needed" };
-  if (row.protected_review || row.assessment?.protected_area || row.link?.policy_state === "protected") {
-    return { target: "protection", label: "Review protection decision" };
-  }
-  return { target: "details", label: "Review blocker" };
+  return byId;
 }

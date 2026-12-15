@@ -1,0 +1,151 @@
+{
+    "ok": true,
+    "scores": {
+        "gap": null,
+        "basis": "monday",
+        "computed": null,
+        "gap_flag": false,
+        "overseer": null,
+        "rating_only": [
+            {
+                "rating": 8,
+                "item_code": "ZT-R7"
+            }
+        ],
+        "counted_items": null
+    },
+    "answers": [
+        {
+            "kind": "rated",
+            "label": "Test resident item 1",
+            "rating": 9,
+            "reason": null,
+            "status": "met",
+            "item_code": "ZT-R1",
+            "starts_na": false,
+            "source_codes": [
+                "ZW1"
+            ],
+            "source_labels": [
+                "Test question one"
+            ],
+            "computed_points": 10,
+            "computed_status": "met"
+        },
+        {
+            "kind": "rated",
+            "label": "Test resident item 2 (two sources)",
+            "rating": 6,
+            "reason": "Short",
+            "status": "needs_attention",
+            "item_code": "ZT-R2",
+            "starts_na": false,
+            "source_codes": [
+                "ZW1",
+                "ZW2"
+            ],
+            "source_labels": [
+                "Test question one",
+                "Test question two"
+            ],
+            "computed_points": 5,
+            "computed_status": "needs_attention"
+        },
+        {
+            "kind": "rated",
+            "label": "Test resident item 3 (shared source)",
+            "rating": 1,
+            "reason": null,
+            "status": "not_met",
+            "item_code": "ZT-R3",
+            "starts_na": false,
+            "source_codes": [
+                "ZW3"
+            ],
+            "source_labels": [
+                "Test question three (shared)"
+            ],
+            "computed_points": 1,
+            "computed_status": "not_met"
+        },
+        {
+            "kind": "rated",
+            "label": "Test resident item 4 (shared source)",
+            "rating": 2,
+            "reason": null,
+            "status": "not_met",
+            "item_code": "ZT-R4",
+            "starts_na": false,
+            "source_codes": [
+                "ZW3"
+            ],
+            "source_labels": [
+                "Test question three (shared)"
+            ],
+            "computed_points": 1,
+            "computed_status": "not_met"
+        },
+        {
+            "kind": "rated",
+            "label": "Test resident item 5 (source never answered)",
+            "rating": null,
+            "reason": null,
+            "status": "na",
+            "item_code": "ZT-R5",
+            "starts_na": false,
+            "source_codes": [
+                "ZW4"
+            ],
+            "source_labels": [
+                "Test question four (never answered)"
+            ],
+            "computed_points": null,
+            "computed_status": null
+        },
+        {
+            "kind": "rated",
+            "label": "Test resident item 6 (starts N/A)",
+            "rating": 10,
+            "reason": null,
+            "status": "met",
+            "item_code": "ZT-R6",
+            "starts_na": true,
+            "source_codes": [
+                "ZW5"
+            ],
+            "source_labels": [
+                "Test question five"
+            ],
+            "computed_points": 10,
+            "computed_status": "met"
+        },
+        {
+            "kind": "rating_only",
+            "label": "Test resident item 7 (rating only)",
+            "rating": 8,
+            "reason": null,
+            "status": null,
+            "item_code": "ZT-R7",
+            "starts_na": false,
+            "source_codes": [
+            ],
+            "source_labels": [
+            ],
+            "computed_points": null,
+            "computed_status": null
+        }
+    ],
+    "scorecard": {
+        "id": "b057346a-d422-4f19-b598-03b33adfa870",
+        "kind": "resident",
+        "basis": "monday",
+        "notes": "Looks fine overall.",
+        "status": "draft",
+        "due_date": "2027-09-10",
+        "week_start": "2027-09-06",
+        "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+        "is_practice": false,
+        "submitted_at": null,
+        "late_work_days": 0
+    }
+}

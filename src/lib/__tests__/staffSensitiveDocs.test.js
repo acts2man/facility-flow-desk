@@ -73,7 +73,7 @@ describe("staff upload PIN rule (edge function)", () => {
   const src = read("supabase/functions/sensitive-doc-access/index.ts");
 
   it("only the first file on a tab skips the PIN", () => {
-    expect(src).toContain("const firstSave = (count ?? 0) === 0;");
+    expect(src).toContain("const firstSave = (existing?.length ?? 0) === 0;");
     expect(src).toContain("if (!firstSave) {");
     expect(src).toContain('return fail("PIN_REQUIRED")');
   });

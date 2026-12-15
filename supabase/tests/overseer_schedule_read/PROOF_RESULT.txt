@@ -1,0 +1,107 @@
+Four-seat proof (01_proof.sql.in, built with UNATTENDED=1 assemble_proof.sh), run on live 2026-12-04 through the Supabase connector
+(project ntkmjjfjlipdqxkykrtw) against commit 000c1277, rolled back on purpose. Output kept verbatim. The same run is followed by a read-only
+leftover check (bottom). Seats: overseer (1 home), accountant, executive, Home Admin (no active care_home_staff / caregiver login exists on live).
+
+ERROR:  P0001: DRY RUN, ROLLED BACK ON PURPOSE
+overseer homes: 1 (ebf47aef-5504-4508-885a-2b23a82b0018)  |  table rows as owner: her homes=500, all=19561
+BEFORE overseer   TABLE schedule_assignment       her_homes=0 other_homes=0
+BEFORE overseer   pay_period                      rows=0
+BEFORE overseer   pay_cycle_setting               rows=0
+BEFORE overseer   staff                           rows=0
+BEFORE overseer   staff_role_assignment           rows=0
+BEFORE overseer   staff_directory                 rows=178
+BEFORE overseer   get_pay_period start= end=
+BEFORE accountant TABLE schedule_assignment       her_homes=0 other_homes=0
+BEFORE accountant pay_period                      rows=0
+BEFORE accountant pay_cycle_setting               rows=0
+BEFORE accountant staff                           rows=0
+BEFORE accountant staff_role_assignment           rows=0
+BEFORE accountant staff_directory                 rows=178
+BEFORE accountant get_pay_period start= end=
+BEFORE executive  TABLE schedule_assignment       her_homes=500 other_homes=19061
+BEFORE executive  pay_period                      rows=62
+BEFORE executive  pay_cycle_setting               rows=1
+BEFORE executive  staff                           rows=178
+BEFORE executive  staff_role_assignment           rows=202
+BEFORE executive  staff_directory                 rows=178
+BEFORE executive  get_pay_period start=2026-11-28 end=2026-12-11
+BEFORE home_admin TABLE schedule_assignment       her_homes=0 other_homes=2945
+BEFORE home_admin pay_period                      rows=0
+BEFORE home_admin pay_cycle_setting               rows=0
+BEFORE home_admin staff                           rows=0
+BEFORE home_admin staff_role_assignment           rows=0
+BEFORE home_admin staff_directory                 rows=178
+BEFORE home_admin get_pay_period start= end=
+--- migration 20261204011000 applied inside this block ---
+view columns: id, facility_id, service_date, slot, staff_id, shift_start, shift_end, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end, status
+function EXECUTE: authenticated=true anon=false
+view privileges for authenticated: select=true insert=false update=false delete=false; anon select=false
+function EXECUTE overseer_schedule_homes: authenticated=true anon=false
+AFTER overseer   TABLE schedule_assignment       her_homes=0 other_homes=0
+AFTER overseer   VIEW  schedule_assignment_overseer her_homes=500 other_homes=0
+AFTER overseer   overseer_schedule_homes() returns 1 home(s)
+AFTER overseer   pay_period                      rows=62
+AFTER overseer   pay_cycle_setting               rows=1
+AFTER overseer   staff                           rows=0
+AFTER overseer   staff_role_assignment           rows=0
+AFTER overseer   staff_directory                 rows=178
+AFTER overseer   get_pay_period start=2026-11-28 end=2026-12-11
+AFTER accountant TABLE schedule_assignment       her_homes=0 other_homes=0
+AFTER accountant VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER accountant overseer_schedule_homes() returns 0 home(s)
+AFTER accountant pay_period                      rows=0
+AFTER accountant pay_cycle_setting               rows=0
+AFTER accountant staff                           rows=0
+AFTER accountant staff_role_assignment           rows=0
+AFTER accountant staff_directory                 rows=178
+AFTER accountant get_pay_period start= end=
+AFTER executive  TABLE schedule_assignment       her_homes=500 other_homes=19061
+AFTER executive  VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER executive  overseer_schedule_homes() returns 0 home(s)
+AFTER executive  pay_period                      rows=62
+AFTER executive  pay_cycle_setting               rows=1
+AFTER executive  staff                           rows=178
+AFTER executive  staff_role_assignment           rows=202
+AFTER executive  staff_directory                 rows=178
+AFTER executive  get_pay_period start=2026-11-28 end=2026-12-11
+AFTER home_admin TABLE schedule_assignment       her_homes=0 other_homes=2945
+AFTER home_admin VIEW  schedule_assignment_overseer her_homes=0 other_homes=0
+AFTER home_admin overseer_schedule_homes() returns 0 home(s)
+AFTER home_admin pay_period                      rows=0
+AFTER home_admin pay_cycle_setting               rows=0
+AFTER home_admin staff                           rows=0
+AFTER home_admin staff_role_assignment           rows=0
+AFTER home_admin staff_directory                 rows=178
+AFTER home_admin get_pay_period start= end=
+COLUMN view.source_name: 42703 (expected 42703)
+COLUMN view.note: 42703 (expected 42703)
+COLUMN view.lead_note: 42703 (expected 42703)
+COLUMN view.absence_reason: 42703 (expected 42703)
+COLUMN view.unavailability_override_reason: 42703 (expected 42703)
+COLUMN view.created_by: 42703 (expected 42703)
+WRITE view insert: 42501 (expected 42501)
+WRITE view update: 42501 (expected 42501)
+WRITE view delete: 42501 (expected 42501)
+WRITE table insert: 42501 (expected 42501)
+WRITE table update her homes: changed 0 (expected 0)
+WRITE table delete her homes: deleted 0 (expected 0)
+WRITE pay_period update: changed 0 (expected 0)
+WRITE pay_cycle_setting update: changed 0 (expected 0)
+PAY staff rows with pay_rate visible: 0 (expected 0)
+PAY staff_role_assignment rows with pay_rate visible: 0 (expected 0)
+PAY staff_directory.pay_rate: 42703 (expected 42703)
+LEAK PROBE via the view: rows returned=500, rows of OTHER homes handed to the probe=0 (expected 0)
+STAFF period 2026-11-28..2026-12-11: caregivers on shifts at her homes=1
+STAFF narrowed read returns 1 people; people NOT on her homes=0 (expected 0); columns={aka_names,first_name,id,last_name,role,status}
+STAFF old board read (whole directory): 178 people, 82 phones, 86 emails, of which 82 phones and 85 emails belong to people NOT on her homes; new board read: 0 phones, 0 emails
+RESIDUAL (not changed by this migration, reported only): a direct read of staff_directory by the overseer still returns the whole directory, because any signed-in login can read it.
+FAILURES: 0
+
+Limits, stated plainly
+- The test overseer has ONE home and only ONE caregiver on shifts there in the current pay period, so "0 staff from other homes" was tested against a
+  set of one. It is a real check of the query's shape and columns, not a wide sample.
+- staff_directory still returns 178 rows to the overseer on a direct read (unchanged by this migration).
+
+Read-only leftover check, run on live right after (select only):
+ledger_max=20261203172000  ledger_rows_20261204_or_later=0  overseer_view=null  first_draft_view=null  homes_fn=null  gate_fn=null  leak_fn=null
+overseer_policies=0  schedule_assignment_rows=19561  staff_rows=178  stuck_txns=0

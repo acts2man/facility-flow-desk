@@ -26,6 +26,15 @@
     min-height: 44px;
   }
 
+  /* Checkboxes, switches and radio buttons are drawn as buttons but must keep
+     their own size; the 44px rule above stretched them into tall bars. Their
+     label row is the tap target. */
+  button[role="checkbox"],
+  button[role="switch"],
+  button[role="radio"] {
+    min-height: 0;
+  }
+
   /* Momentum scrolling on iOS for any container that overflows. */
   .mobile-scroll,
   main {
@@ -58,4 +67,86 @@
 }
 .safe-pr {
   padding-right: env(safe-area-inset-right);
+}
+
+/* Sideways-scrolling rows (tab lists, chip filters) without a visible bar. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* Wide tables keep their columns and swipe sideways inside their own box
+     (ui/table.jsx wraps every table in an overflow-auto div), so the page
+     itself never scrolls sideways. Column headings stay on one line so they
+     do not break into a tall stack of half-words. */
+  table th {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 767px) {
+  /* Toolbars: a row that holds two or more buttons side by side wraps onto a
+     second line on a phone instead of pushing the page sideways. A row with a
+     truncating label, a stretching field or a dropdown keeps its one-line
+     layout, and so do action buttons inside table cells. A row built to swipe
+     sideways (overflow-x-auto, e.g. section chips) keeps swiping. */
+  main .flex:not(td *, th *, .overflow-x-auto):is(:has(> button + button), :has(> a + button), :has(> button + a)):not(:has(> .truncate, > .flex-1, > [role="combobox"])),
+  [role="dialog"] .flex:not(.overflow-x-auto):has(> button + button):not(:has(> .truncate, > .flex-1, > [role="combobox"])) {
+    flex-wrap: wrap;
+  }
+
+  /* Fixed-width search boxes and selects never exceed the screen. */
+  main input,
+  main [role="combobox"] {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 767px) {
+  /* Page headers: a title block with a button beside it puts the button on its
+     own line when both do not fit. Only rows whose first block holds a
+     heading count, so list rows (name + button) keep their one-line layout. */
+  main .flex.justify-between:has(> div > :is(h1, h2, h3)):is(:has(> button), :has(> a), :has(> div > button)) {
+    flex-wrap: wrap;
+  }
+
+}
+
+/* Pipeline Work list rows (phones): the lead's name gets its own full line
+   instead of being squeezed beside the stage, SLA and Open. Styled here, not in
+   PipelineWorkRow.jsx, because that component's markup is pinned by a hash test. */
+@media (max-width: 767px) {
+  main .flex.items-center.gap-3.flex-wrap:has(> .w-8.h-8.rounded-full) > .min-w-0.flex-1 {
+    flex-basis: calc(100% - 4.5rem);
+  }
+  main .flex.items-center.gap-3.flex-wrap:has(> .w-8.h-8.rounded-full) > .min-w-0.flex-1 p.truncate {
+    white-space: normal;
+  }
+}
+
+/* .phone-swipe-row: a row of action buttons that stays on ONE line on phones
+   and scrolls sideways inside itself (the page never scrolls sideways). Wins
+   over the toolbar-wrap rule above. Desktop is untouched. */
+@media (max-width: 767px) {
+  .phone-swipe-row {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-left: -1rem;
+    margin-right: -1rem;
+    padding: 2px 1rem;
+  }
+  .phone-swipe-row::-webkit-scrollbar { display: none; }
+  .phone-swipe-row > * { flex-shrink: 0; }
+  .phone-swipe-row > .ml-auto { margin-left: 0; }
+}
+
+/* .phone-no-scrollbar: a sideways-swipe row (tabs, section chips) shows no
+   scroll bar on phones; desktop keeps its normal bar. */
+@media (max-width: 767px) {
+  .phone-no-scrollbar { scrollbar-width: none; }
+  .phone-no-scrollbar::-webkit-scrollbar { display: none; }
 }

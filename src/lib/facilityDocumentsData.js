@@ -56,6 +56,7 @@ export const DOCUMENT_TYPES = [
   "ccld_license", "fire_clearance", "inspection_report", "deficiency_notice",
   "plan_of_correction", "civil_penalty", "invoice", "receipt", "warranty",
   "service_agreement", "utility_bill", "photo", "correspondence", "other",
+  "meal_plan", "diet_order", "staff_association",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -81,6 +82,9 @@ const DOCUMENT_TYPE_LABELS = {
   photo: "Photo",
   correspondence: "Correspondence",
   other: "Other",
+  meal_plan: "Meal plan / menu",
+  diet_order: "Diet order",
+  staff_association: "Staff association",
 };
 
 /**

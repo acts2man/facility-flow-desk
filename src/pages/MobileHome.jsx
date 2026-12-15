@@ -10,6 +10,7 @@ import AdministratorHome from "@/components/mobile/home/AdministratorHome";
 import PlacementHome from "@/components/mobile/home/PlacementHome";
 import AccountingHome from "@/components/mobile/home/AccountingHome";
 import ExecutiveHome from "@/components/mobile/home/ExecutiveHome";
+import MobileOverseerToday from "@/components/mobile/overseer/MobileOverseerToday";
 
 // Mobile-only home screen rendered at "/".
 // Desktop "/" continues to render the existing Dashboard component — see
@@ -22,13 +23,14 @@ import ExecutiveHome from "@/components/mobile/home/ExecutiveHome";
 //
 // Role mapping (matches the approved Phase 2 + Phase 3 mapping):
 //   caregiver                                                       -> CaregiverHome
-//   home_admin                                                      -> AdministratorHome
+//   home_admin, home_director, compliance_manager                   -> AdministratorHome
+//   home_overseer (Administrator Overseer)                          -> MobileOverseerToday (no FAB)
 //   placement_agent, resident_services_coordinator                  -> PlacementHome
-//   accounting_manager, office_manager, home_director               -> AccountingHome
-//   app_manager, executive_director, compliance_manager, it_dept    -> ExecutiveHome
+//   accounting_manager, office_manager                              -> AccountingHome
+//   app_manager, executive_director, it_department                  -> ExecutiveHome
 //   null / unrecognized                                             -> AdministratorHome (safe default)
 
-function pickVariant(functionalRole) {
+export function pickVariant(functionalRole) {
   switch (functionalRole) {
     case "caregiver":
       return { key: "caregiver", Component: CaregiverHome, fabVariant: "caregiver", label: "Caregiver" };
@@ -37,15 +39,21 @@ function pickVariant(functionalRole) {
       return { key: "placement", Component: PlacementHome, fabVariant: "placement", label: "Placement" };
     case "accounting_manager":
     case "office_manager":
-    case "home_director":
       return { key: "accounting", Component: AccountingHome, fabVariant: "accounting", label: "Accounting" };
     case "app_manager":
     case "executive_director":
-    case "compliance_manager":
     case "it_department":
       return { key: "executive", Component: ExecutiveHome, fabVariant: "executive", label: "Executive" };
+    // Home Directors and Team Leads run homes, not the books: they get the
+    // care-home screen (occupancy, alerts, admissions, hospitalized), not
+    // A/R or uncoded charges (2026-12-15).
     case "home_admin":
+    case "home_director":
+    case "compliance_manager":
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };
+    case "home_overseer":
+      // No FAB: HomeFAB has no overseer actions and falls back to the Administrator ones, which are pages she cannot open.
+      return { key: "overseer", Component: MobileOverseerToday, fabVariant: null, label: "Administrator Overseer" };
     default:
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };
   }
@@ -93,7 +101,7 @@ export default function MobileHome() {
         </div>
       </PullToRefresh>
 
-      <HomeFAB variant={variant.fabVariant} />
+      {variant.fabVariant && <HomeFAB variant={variant.fabVariant} />}
     </>
   );
 }

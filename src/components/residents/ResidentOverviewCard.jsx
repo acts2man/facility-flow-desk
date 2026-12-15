@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useQueryClient } from "@tanstack/react-query";
+import SignedImage from "@/components/ui/SignedImage";
 
 const RP_RELATIONSHIPS = [
   { value: "conservator", label: "Conservator" },
@@ -50,7 +51,7 @@ function InfoRow({ icon: IconComponent, label, value }) {
   );
 }
 
-export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef }) {
+export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef, overseer = false }) {
   const [editRPOpen, setEditRPOpen] = useState(false);
   const [editCINOpen, setEditCINOpen] = useState(false);
   const [cinValue, setCINValue] = useState(resident.medi_cal_cin || "");
@@ -71,6 +72,8 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   const qc = useQueryClient();
 
   const handleSaveCIN = async () => {
+    // Administrator Overseer: the Medi-Cal / CIN number is view only.
+    if (overseer) return;
     setSavingCIN(true);
     await base44.entities.Resident.update(resident.id, { medi_cal_cin: cinValue.trim() || null });
     qc.invalidateQueries({ queryKey: ["residents"] });
@@ -116,12 +119,12 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   return (
     <Card className="overflow-hidden">
       {/* Top banner */}
-      <div className="bg-gradient-to-r from-primary/10 to-primary/5 px-6 pt-6 pb-4">
+      <div className="bg-gradient-to-r from-primary/10 to-primary/5 px-6 pt-6 pb-4 max-md:px-4 max-md:pt-4">
         <div className="flex items-start gap-4">
           {/* Photo or avatar */}
           <div className="shrink-0">
             {resident.profile_image_url ? (
-              <img src={resident.profile_image_url} alt={fullName} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow" />
+              <SignedImage src={resident.profile_image_url} alt={fullName} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow" />
             ) : (
               <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center border-2 border-white shadow">
                 <User className="w-7 h-7 text-primary" />
@@ -138,9 +141,9 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 </div>
               </div>
               {activeFacility?.address && (
-                <div className="text-right shrink-0">
+                <div className="text-right shrink-0 max-md:text-left max-md:shrink max-md:min-w-0 max-md:w-full">
                   <p className="text-xs text-muted-foreground uppercase tracking-wide font-semibold mb-0.5">Facility Address</p>
-                  <p className="text-sm text-foreground font-medium">{activeFacility.address}</p>
+                  <p className="text-sm text-foreground font-medium break-words">{activeFacility.address}</p>
                   {/* Facility phone — secondary line under the address, tappable
                       on mobile via tel:. Rendered ONLY when public.facility.phone
                       holds a dialable value; NULL / "" / whitespace (common for
@@ -178,12 +181,17 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 <CreditCard className="w-3 h-3 text-muted-foreground" />
                 <span className="text-xs text-muted-foreground">Medi-Cal / CIN #:</span>
                 <span className="text-xs font-mono font-semibold text-foreground">{resident.medi_cal_cin}</span>
-                <button onClick={() => { setCINValue(resident.medi_cal_cin || ""); setEditCINOpen(true); }} className="ml-1 text-muted-foreground hover:text-foreground transition">
-                  <Pencil className="w-3 h-3" />
-                </button>
+                {!overseer && (
+                  <button onClick={() => { setCINValue(resident.medi_cal_cin || ""); setEditCINOpen(true); }} className="ml-1 text-muted-foreground hover:text-foreground transition">
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             )}
-            {!resident.medi_cal_cin && (
+            {!resident.medi_cal_cin && overseer && (
+              <p className="text-xs text-muted-foreground mt-1">No Medi-Cal / CIN # on file</p>
+            )}
+            {!resident.medi_cal_cin && !overseer && (
               <button onClick={() => { setCINValue(""); setEditCINOpen(true); }} className="text-xs text-muted-foreground hover:text-foreground mt-1 flex items-center gap-1 underline underline-offset-2">
                 <CreditCard className="w-3 h-3" />Add Medi-Cal / CIN #
               </button>

@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, holdAction, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, compactPanelProps, groupQueue, holdAction, holdReason, mergeTicketQueueRows, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -19,33 +19,38 @@ import { syncOnce, SYNC_INTERVAL_MS } from "@/lib/aiDeveloperAutoSync";
 
 const rpc = async (fn, args) => { const { data, error } = await supabase.rpc(fn, args); if (error) throw error; return data; };
 
-function Row({ row, selected, onSelect, reason, action }) {
+function Row({ row, selected, onSelect, reason, action, inlinePanel }) {
+  const isInline = ["questions", "protection"].includes(action?.target) || !!inlinePanel;
   const link = row.link;
   const tests = testsText(link); const policy = policyText(link);
   return (
     <div className={`rounded-md border px-3 py-2 text-xs ${selected ? "border-indigo-400 bg-indigo-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
-      <button type="button" onClick={() => onSelect(row.id)} className="w-full text-left" aria-label={`Open ${row.title}`}>
+      <button type="button" onClick={() => onSelect(row.id, isInline ? action?.target ?? "details" : "details")} className="w-full text-left" aria-label={`Open ${row.title}`}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-slate-900 truncate max-w-full">{row.title}</span>
           <Badge variant="outline" className="h-4 px-1 text-[10px]">{sourceText(row)}</Badge>
-          {row.protected_review && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-rose-100 text-rose-900 border-rose-300"><ShieldAlert className="w-2.5 h-2.5 mr-0.5" />Protected</Badge>}
+          {action?.target === "protection" && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-rose-100 text-rose-900 border-rose-300"><ShieldAlert className="w-2.5 h-2.5 mr-0.5" />Protected review</Badge>}
         </div>
         <p className="mt-0.5 text-slate-600">
           {link ? (STATUS_TEXT[link.status] || link.status) : "Not sent to GitHub yet"}
           {row.module_id ? ` · ${row.module_id}` : ""}
         </p>
-        {reason && <p className="mt-1 text-amber-900">{reason}</p>}
-        {!reason && row.open_question && <p className="mt-1 text-amber-900 flex gap-1"><MessageCircleQuestion className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.open_question}</span></p>}
-        {row.latest_finding && <p className="mt-1 text-slate-700 flex gap-1"><FileText className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.latest_finding}</span></p>}
-        {(tests || policy) && <p className="mt-1 text-slate-700">{[tests, policy].filter(Boolean).join(" · ")} <span className="text-slate-400">(reported by GitHub Actions)</span></p>}
+        {!isInline && reason && <p className="mt-1 text-amber-900">{reason}</p>}
+        {!isInline && !reason && row.open_question && <p className="mt-1 text-amber-900 flex gap-1"><MessageCircleQuestion className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.open_question}</span></p>}
+        {!isInline && row.latest_finding && <p className="mt-1 text-slate-700 flex gap-1"><FileText className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.latest_finding}</span></p>}
+        {!isInline && (tests || policy) && <p className="mt-1 text-slate-700">{[tests, policy].filter(Boolean).join(" · ")} <span className="text-slate-400">(reported by GitHub Actions)</span></p>}
       </button>
       <div className="mt-1 flex flex-wrap items-center gap-3">
-        {action && <Button type="button" size="sm" variant="outline"
-          onClick={() => onSelect(row.id, action.target)}>{action.label}</Button>}
+        {(action || inlinePanel) && <Button type="button" size="sm" variant="outline"
+          aria-expanded={isInline ? !!inlinePanel : undefined}
+          onClick={() => inlinePanel ? onSelect(null) : onSelect(row.id, action.target)}>
+          {inlinePanel ? "Hide details" : action.label}
+        </Button>}
         {row.ticket_id && <Link to={`/support/${row.ticket_id}`} className="underline text-slate-500">Ticket →</Link>}
-        {link?.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline text-slate-500">Issue #{link.issue_number}</a>}
-        {(link?.pr_url || row.draft_pr_url) && <a href={link?.pr_url || row.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline text-indigo-700 inline-flex items-center gap-1"><GitPullRequest className="w-3 h-3" />{link?.pr_draft === false ? "Pull request" : "Draft PR"}</a>}
+        {!isInline && link?.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline text-slate-500">Issue #{link.issue_number}</a>}
+        {!isInline && (link?.pr_url || row.draft_pr_url) && <a href={link?.pr_url || row.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline text-indigo-700 inline-flex items-center gap-1"><GitPullRequest className="w-3 h-3" />{link?.pr_draft === false ? "Pull request" : "Draft PR"}</a>}
       </div>
+      {inlinePanel}
     </div>
   );
 }
@@ -95,17 +100,23 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
     const first = setTimeout(run, 4000); const t = setInterval(run, SYNC_INTERVAL_MS);
     return () => { stop = true; clearTimeout(first); clearInterval(t); };
   }, [qc]);
-  const ticketRows = Array.isArray(ticketProgress.data) ? ticketProgress.data : [];
-  const byId = new Map(rows.map(row => [row.id, row]));
-  for (const ticket of ticketRows) {
-    const own = byId.get(ticket.id);
-    byId.set(ticket.id, { ...own, ...ticket, assessment: { ...ticket.assessment, ...own?.assessment } });
-  }
-  const held = [...byId.values()].filter(holdReason);
+  const byId = mergeTicketQueueRows(ticketProgress.data, rows);
+  // Every hold shows its decision inline, under its own ticket. Before this only
+  // "questions" and "protection" did; a proposed plan or a failed check fell
+  // through to the full thread panel rendered after the whole list, which put
+  // the thing you had just clicked at the bottom of the page.
+  //
+  // `target` always holds a value ("details" when nothing more specific was
+  // asked for), so on the hold page this is simply on, and the trailing panel
+  // that used to render below every row is gone rather than left unreachable.
+  const inlineReview = onHold;
+  const held = [...byId.values()].filter(row => holdReason(row) || (inlineReview && row.id === selected));
   const chosen = byId.get(selected);
   const panel = chosen && <EngineeringThreadPanel key={chosen.id}
     {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })}
-    focusTarget={target} assessmentSummary={chosen.assessment}
+    focusTarget={target}
+    {...(inlineReview ? compactPanelProps(target) : {})}
+    protectionLink={chosen.link} requestTitle={chosen.title} assessmentSummary={chosen.assessment}
     openQuestion={chosen.open_question} supportTicketId={chosen.ticket_id} />;
   const groups = groupQueue(rows.filter(row => !holdReason(byId.get(row.id))));
   if (onHold) return <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
@@ -115,8 +126,8 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
         <p role="alert" className="text-sm text-destructive">Some held work could not be loaded.</p>}
       {!overview.isLoading && !ticketProgress.isLoading && !held.length && !overview.isError && !ticketProgress.isError &&
         <p className="text-sm text-muted-foreground">Nothing needs a decision right now.</p>}
-      {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={select} reason={holdReason(row)} action={holdAction(row)} />)}
-      {panel}
+      {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={select}
+        reason={holdReason(row)} action={holdAction(row)} inlinePanel={selected === row.id ? panel : null} />)}
     </CardContent>
   </Card>;
 

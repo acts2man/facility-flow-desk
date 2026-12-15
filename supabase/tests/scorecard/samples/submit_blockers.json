@@ -1,0 +1,26 @@
+{
+    "ok": false,
+    "code": "blockers",
+    "blockers": [
+        {
+            "code": "rating_status_disagree",
+            "item_code": "ZT-R1"
+        },
+        {
+            "code": "answer_missing",
+            "item_code": "ZT-R3"
+        },
+        {
+            "code": "answer_missing",
+            "item_code": "ZT-R4"
+        },
+        {
+            "code": "answer_missing",
+            "item_code": "ZT-R5"
+        },
+        {
+            "code": "answer_missing",
+            "item_code": "ZT-R7"
+        }
+    ]
+}

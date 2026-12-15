@@ -59,9 +59,12 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
 });
 
 describe("compliance_manager with NO tab_access sees only the universal top-level items", () => {
-  it("renders just the ungrouped cluster, no operational groups", () => {
-    const labels = groupLabels(buildNavGroups("compliance_manager", "user", [], []));
-    expect(labels).toEqual([null]);
+  it("renders the ungrouped cluster plus ONE Workforce item (Administrator Certificates), no other operational group", () => {
+    const groups = buildNavGroups("compliance_manager", "user", [], []);
+    // Administrator Certificates is a role-locked item inside the Workforce group (canViewAdminCertificates), so a Team Lead
+    // with no grant gets that single item and nothing else from Workforce; every other operational group stays hidden.
+    expect(groupLabels(groups)).toEqual([null, "Workforce"]);
+    expect(labelsFor(groups, "Workforce")).toEqual(["Administrator Certificates"]);
   });
 });
 

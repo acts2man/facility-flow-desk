@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { isInvoiceOnCollectionsHold } from "@/lib/collectionsPredicate";
 import { applyPaymentsToInvoice } from "@/lib/autoApplyFunds";
 import { Loader2, ChevronDown, ChevronUp, AlertTriangle } from "lucide-react";
 
@@ -276,6 +277,16 @@ export default function ApplyPaymentDialog({ open, onOpenChange, openInvoices = 
               <p className="text-xs text-muted-foreground mt-1">
                 Balance: <span className="font-semibold text-orange-600">${invoiceBalance.toFixed(2)}</span>
               </p>
+            )}
+            {invoice && isInvoiceOnCollectionsHold(invoice) && (
+              <div className="mt-2 flex items-start gap-1 text-xs font-medium text-sky-800 bg-sky-50 border border-sky-200 rounded px-2.5 py-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Transfer pending — an intercompany transfer is in progress for this invoice
+                  (expected by {invoice.collections_hold_until}). Confirm the transfer has not already
+                  paid it before applying money.
+                </span>
+              </div>
             )}
             {selectedMismatch && (
               <div className="mt-2 flex items-start gap-1 text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded px-2.5 py-2">

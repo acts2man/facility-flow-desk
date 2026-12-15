@@ -5,7 +5,10 @@ import { differenceInDays, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Download, ArrowUp, ArrowDown, CornerDownRight } from "lucide-react";
+import { Download, ArrowUp, ArrowDown, CornerDownRight, ChevronDown } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Checkbox } from "@/components/ui/checkbox";
+import { buildCarrierOptions, residentMatchesCarriers } from "@/lib/insuranceCarrierFilter";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
 
@@ -74,6 +77,7 @@ const COLUMNS = [
  */
 export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [] }) {
   const [cardFilter, setCardFilter] = useState(null);
+  const [selectedCarriers, setSelectedCarriers] = useState([]);
   const [sortKey, setSortKey] = useState("resident");
   const [sortDir, setSortDir] = useState("asc");
 
@@ -121,9 +125,19 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
     return m;
   }, [policies]);
 
+  // Carrier options come from the residents in scope (before the carrier filter itself).
+  const carrierOptions = useMemo(
+    () => buildCarrierOptions(filteredResidents.flatMap(r => policiesByResident[r.id] || [])),
+    [filteredResidents, policiesByResident]
+  );
+  const toggleCarrier = (key) =>
+    setSelectedCarriers(prev => (prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]));
+
   // One grouped row per resident.
   const residentRows = useMemo(() => {
-    return filteredResidents.map(r => {
+    return filteredResidents
+      .filter(r => residentMatchesCarriers(policiesByResident[r.id] || [], selectedCarriers))
+      .map(r => {
       const ordered = orderPolicies(policiesByResident[r.id] || []);
       return {
         resident: r,
@@ -134,7 +148,7 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
         segments: residentSegments(ordered, asOfDate),
       };
     });
-  }, [filteredResidents, policiesByResident, facilityMap, asOfDate]);
+  }, [filteredResidents, policiesByResident, facilityMap, asOfDate, selectedCarriers]);
 
   // Summary counts are RESIDENT counts so they reconcile with the grouped table.
   const counts = useMemo(() => {
@@ -271,6 +285,30 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
             <Download className="w-3.5 h-3.5 mr-1" />CSV
           </Button>
         </div>
+      </div>
+
+      <div className="flex items-center gap-2 mb-2">
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button size="sm" variant="outline" type="button">
+              {selectedCarriers.length ? `Insurance type (${selectedCarriers.length})` : "Insurance type: All"}
+              <ChevronDown className="w-3.5 h-3.5 ml-1" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-72 max-h-72 overflow-y-auto p-2">
+            {carrierOptions.length === 0 ? (
+              <p className="text-xs text-muted-foreground p-2">No insurance policies on file.</p>
+            ) : carrierOptions.map(opt => (
+              <label key={opt.key} className="flex items-center gap-2 px-2 py-1 text-xs rounded hover:bg-accent cursor-pointer">
+                <Checkbox checked={selectedCarriers.includes(opt.key)} onCheckedChange={() => toggleCarrier(opt.key)} />
+                {opt.label}
+              </label>
+            ))}
+          </PopoverContent>
+        </Popover>
+        {selectedCarriers.length > 0 && (
+          <Button size="sm" variant="ghost" type="button" onClick={() => setSelectedCarriers([])}>Clear</Button>
+        )}
       </div>
 
       <p className="text-xs text-muted-foreground mb-2">{scopeCaption}</p>

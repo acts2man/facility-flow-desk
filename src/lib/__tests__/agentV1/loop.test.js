@@ -48,10 +48,10 @@ describe("FEATURE: test-and-repair loop (stub model)", () => {
     expect(r.status).toBe("passed"); expect(r.attempts).toBe(2);
     expect(JSON.parse(fs.readFileSync(path.join(out, "repair-ledger.json"), "utf8"))[0].detail).toContain("no-new-test");
   });
-  it("repairs a protected-path change when told to revert it, and a sensitive-directory change", async () => {
-    const r = await run([[...GOODSTEP(), wr("package.json", "{}\n"), wr("src/components/billing/X.jsx", "x\n")], [{ file: path.join(repo, "package.json"), delete: true }, { file: path.join(repo, "src/components/billing/X.jsx"), delete: true }]]);
+  it("repairs a protected-path change when told to revert it, and a billing-core change", async () => {
+    const r = await run([[...GOODSTEP(), wr("package.json", "{}\n"), wr("src/components/billing/InvoiceList.jsx", "x\n")], [{ file: path.join(repo, "package.json"), delete: true }, { file: path.join(repo, "src/components/billing/InvoiceList.jsx"), delete: true }]]);
     expect(r.status).toBe("passed"); expect(r.files).not.toContain("package.json");
-    expect(JSON.parse(fs.readFileSync(path.join(out, "repair-ledger.json"), "utf8"))[0].detail).toMatch(/hard-deny|sensitive-dir/);
+    expect(JSON.parse(fs.readFileSync(path.join(out, "repair-ledger.json"), "utf8"))[0].detail).toMatch(/oversight-control|billing-core/);
   });
   it("stops after three repair cycles (four attempts) and exports no patch", async () => {
     const r = await run([[wr("src/lib/thing.js", "bad\n"), wr("src/lib/__tests__/thing.test.js", NEWTEST)]]);

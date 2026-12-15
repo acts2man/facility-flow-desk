@@ -25,9 +25,9 @@ import { canEditPCP } from "@/lib/permissions";
  */
 const EMPTY = { dentist_name: "", dentist_address: "", dentist_phone: "", dentist_notes: "" };
 
-export default function DentistSection({ resident, onUpdated }) {
+export default function DentistSection({ resident, onUpdated, forceCanEdit = false }) {
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role);
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);

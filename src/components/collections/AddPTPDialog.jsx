@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -94,11 +95,8 @@ export default function AddPTPDialog({ open, onOpenChange, collectionCase }) {
   // Filter: same predicate the Invoices tab's "Unpaid" view uses — open or
   // overdue, positive balance, not a credit memo.
   const openInvoices = useMemo(() => {
-    return (rawInvoices || []).filter(i =>
-      ["open", "overdue"].includes(i.status)
-      && (i.balance || 0) > 0
-      && i.invoice_type !== "credit_memo"
-    );
+    // Excludes invoices with funds in transit (intercompany transfer hold).
+    return (rawInvoices || []).filter(i => isCollectibleInvoice(i));
   }, [rawInvoices]);
 
   // Sort oldest first so distribution order matches visual order.

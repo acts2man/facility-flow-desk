@@ -22,6 +22,8 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
+import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
 import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
@@ -409,7 +411,7 @@ export default function StaffDetail() {
                   {showPayroll && (() => {
                     const lbl = homeRateLabel(ra, staff);
                     return (
-                      <span className={`whitespace-nowrap ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
+                      <span className={`whitespace-nowrap max-md:whitespace-normal ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
                         {lbl.text}
                         {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
                       </span>
@@ -770,7 +772,11 @@ export default function StaffDetail() {
         </CardContent>
       </Card>
 
+      {/* Administrator certificate: read-only, only when a certificate person is linked to this staff row and the viewer is one of the five seats. */}
+      <StaffAdminCertCard staffId={staff.id} />
+
       {/* Documents */}
+      <MissingDocumentsList kind="staff" id={staff.id} />
       <StaffDocumentsTab
         staffId={staff.id}
         staffName={staff.full_name || `${staff.first_name || ""} ${staff.last_name || ""}`.trim()}

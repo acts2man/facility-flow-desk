@@ -177,7 +177,8 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           const resp = await base44.functions.invoke("logCollectionEffort", {
             collection_case_id: caseId,
             contact_method: "email",
-            outcome: "other",
+            // Recorded, but not a collection attempt (see SendReminderDialog).
+            outcome: "reminder_resent",
             notes:
               `Invoice reminder resent to ${group.recipientEmail} as part of a recipient batch: ${numbers}.` +
               (sandboxed ? " Email sandbox was ON — delivered to bookkeeping, not the payer." : ""),
@@ -219,9 +220,9 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
 
       toast({
         title: `${sent.length} reminder${sent.length === 1 ? "" : "s"} sent to ${group.recipientEmail}`,
-        description: sandboxed
-          ? "Email sandbox is on — sent to bookkeeping, not the payer."
-          : undefined,
+        description:
+          (sandboxed ? "Email sandbox is on — sent to bookkeeping, not the payer. " : "") +
+          "A resend is not a collection attempt, so these items stay on your list until you reach out.",
       });
       onSent?.({ sent, failed, loggedCaseIds });
       onOpenChange(false);

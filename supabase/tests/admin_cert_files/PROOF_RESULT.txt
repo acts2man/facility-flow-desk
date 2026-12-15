@@ -1,0 +1,240 @@
+ADMINISTRATOR CERTIFICATE FILES - ROLLED-BACK PROOF ON THE LIVE DATABASE
+=========================================================================
+Date: 2026-12-13 (UTC). Run through the Supabase SQL tool as database role postgres.
+Shape of every run: BEGIN; one DO block that applies the migration, checks it, and always ends in RAISE EXCEPTION
+(the read-out is the exception text); ROLLBACK. No COMMIT was sent. Nothing was applied to live.
+
+Committed migration: supabase/migrations/20261213063000_admin_certificate_files.sql
+  sha256 of the committed file            10c88aeafe3b2b1a09d3484f6c63875f09a693fd461d61bd4359eca74c608361
+  sha256 of the text executed on live     10c88aeafe3b2b1a09d3484f6c63875f09a693fd461d61bd4359eca74c608361
+  identical=true (computed on the server, in both runs)
+
+The batch is built by:  python3 -I supabase/tests/admin_cert_files/assemble.py --compact
+Run 2 added:            --from '=== (c)' --to '=== (e) per seat'   (prints only that part of the same read-out)
+
+RESULT: run 1: checks: 58 PASS, 0 FAIL.   run 2: checks: 58 PASS, 0 FAIL.
+
+WHY TWO RUNS
+  1. The tool that shows the read-out cut 1,437 characters out of the middle of run 1 (the end of section (c) and
+     section (e0)). Run 2 prints exactly that part.
+  2. Between run 1 and the count re-read after it, four of the existing tables gained rows on live:
+     admin_cert_person 0 -> 28, admin_certificate 0 -> 26, admin_cert_home 0 -> 31, admin_cert_session 0 -> 5.
+     Every one of the 28 people and 26 certificates carries the same created_at, 2026-12-13 06:42:44.77 UTC (one
+     transaction). The proof batch adds one person named "zz dry run person" and two certificates, then rolls back;
+     no row with that name exists on live. So the rows came from another writer, not from this proof. Who loaded them
+     was not found (these tables have no audit trigger). Run 2 was taken with a fresh before / after pair around it.
+
+BEFORE / AFTER (supabase/tests/admin_cert_files/counts.sql, SELECT only)
+                                                        before run 1      before run 2      after run 2
+                                                        (~06:30 UTC)      (06:45:04 UTC)    (06:47:35 UTC)
+  ledger: newest version / rows                         20261212194700 / 631   same          same
+  admin_cert_person rows                                0                 28                28
+  admin_certificate rows                                0                 26                26
+  admin_cert_home rows                                  0                 31                31
+  admin_cert_session rows                               0                 5                 5
+  admin_cert_packet_item rows                           0                 0                 0
+  admin_cert_update rows                                0                 0                 0
+  admin_cert_settings rows                              1                 1                 1
+  admin_cert_file                                       table does not exist   same          same
+  bucket list: count / md5                              28 / 6728fb3afaf2df3be187dc8a84de1bd5   same   same
+  bucket admin-certificate-files present                0                 0                 0
+  storage.objects in admin-certificate-files            0                 0                 0
+  storage.objects policies: count / md5                 60 / e55ac295aa7b3bedce5327b3e290e353   same   same
+  storage.objects policies naming the new bucket        0                 0                 0
+  care-home-files: public / objects / md5 of names      true / 272 / e19d00f0f75e5adb0affbd2699d058f2   same   same
+  facility columns                                      22                22                22
+  facility rows / md5 of rows                           48 / 138626425225a33ef787f77090ce5a5c   same   same
+  admin_certificate columns / certificate_file_url      15 / true         15 / true         15 / true
+  trigger functions admin_cert_file_*                   0                 0                 0
+  people named like "zz dry run"                        (not read)        0                 0
+  admin_certificate.certificate_file_url non-empty      0                 0                 0
+  ("before run 2" for the rows after the seven table counts was read at about 06:44 UTC, after run 1.)
+
+READ-OUT, RUN 1 (as shown; "[cut by the tool]" marks the 1,437 characters it left out)
+---------------------------------------------------------------------------------------
+running as: postgres
+
+=== (a) bucket ===
+id=admin-certificate-files public=f file_size_limit=10485760 allowed_mime_types={application/pdf,image/png,image/jpeg}
+PASS  bucket exists
+PASS  bucket is private (public = false)
+PASS  file size limit is 10 MB (10485760 bytes)
+PASS  allowed types are exactly application/pdf, image/png, image/jpeg
+PASS  bucket list grew by exactly one (28 -> 29)
+PASS  every other bucket row (id, public, limit, types) is unchanged
+
+=== (b1) admin_cert_file: row security, columns, constraints, indexes, triggers ===
+rls=t force_rls=f owner=postgres
+col id uuid NOT NULL DEFAULT gen_random_uuid()
+col certificate_id uuid NOT NULL
+col storage_path text NOT NULL
+col file_name text NOT NULL
+col mime_type text NOT NULL
+col size_bytes bigint NOT NULL
+col uploaded_by uuid
+col uploaded_at timestamp with time zone NOT NULL DEFAULT now()
+col is_current boolean NOT NULL DEFAULT true
+col replaced_at timestamp with time zone
+con admin_cert_file_current_or_replaced CHECK ((is_current = (replaced_at IS NULL)))
+con admin_cert_file_file_name_check CHECK ((length(btrim(file_name)) > 0))
+con admin_cert_file_mime_type_check CHECK ((mime_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text])))
+con admin_cert_file_path_in_certificate_folder CHECK (((length(storage_path) > 37) AND ("left"(storage_path, 37) = ((certificate_id)::text || '/'::text))))
+con admin_cert_file_size_bytes_check CHECK (((size_bytes > 0) AND (size_bytes <= 10485760)))
+con admin_cert_file_certificate_id_fkey FOREIGN KEY (certificate_id) REFERENCES admin_certificate(id) ON DELETE RESTRICT
+con admin_cert_file_pkey PRIMARY KEY (id)
+con admin_cert_file_storage_path_uniq UNIQUE (storage_path)
+idx CREATE INDEX admin_cert_file_certificate_idx ON public.admin_cert_file USING btree (certificate_id, uploaded_at DESC)
+idx CREATE UNIQUE INDEX admin_cert_file_one_current_per_certificate ON public.admin_cert_file USING btree (certificate_id) WHERE is_current
+idx CREATE UNIQUE INDEX admin_cert_file_pkey ON public.admin_cert_file USING btree (id)
+idx CREATE UNIQUE INDEX admin_cert_file_storage_path_uniq ON public.admin_cert_file USING btree (storage_path)
+trg admin_cert_file_replace_only
+trg admin_cert_file_stamp
+
+=== (b2) policies: admin_cert_file, and storage.objects policies that name the bucket ===
+admin_cert_file | admin_cert_file_insert | PERMISSIVE | INSERT | roles=authenticated | using=- | check=( SELECT is_admin_cert_access() AS is_admin_cert_access)
+admin_cert_file | admin_cert_file_select | PERMISSIVE | SELECT | roles=authenticated | using=( SELECT is_admin_cert_access() AS is_admin_cert_access) | check=-
+admin_cert_file | admin_cert_file_update | PERMISSIVE | UPDATE | roles=authenticated | using=( SELECT is_admin_cert_access() AS is_admin_cert_access) | check=( SELECT is_admin_cert_access() AS is_admin_cert_access)
+storage.objects | admin_certificate_files_insert | PERMISSIVE | INSERT | roles=authenticated | using=- | check=((bucket_id = 'admin-certificate-files'::text) AND ( SELECT is_admin_cert_access() AS is_admin_cert_access))
+storage.objects | admin_certificate_files_select | PERMISSIVE | SELECT | roles=authenticated | using=((bucket_id = 'admin-certificate-files'::text) AND ( SELECT is_admin_cert_access() AS is_admin_cert_access)) | check=-
+PASS  admin_cert_file has exactly one policy each for SELECT, INSERT, UPDATE and none for DELETE
+PASS  every admin_cert_file policy is for authenticated only and gated by is_admin_cert_access()
+PASS  storage.objects policies naming the bucket: exactly SELECT and INSERT (no UPDATE, no DELETE)
+PASS  both storage policies are for authenticated only and gated by is_admin_cert_access()
+PASS  no existing storage.objects policy was removed or changed
+PASS  storage.objects policies added: exactly admin_certificate_files_insert, admin_certificate_files_select
+
+=== (b3) privileges on admin_cert_file ===
+anon=[] authenticated=[INSERT,SELECT] authenticated column UPDATE=[is_current,replaced_at] PUBLIC=[]
+PASS  anon and PUBLIC hold nothing; authenticated holds SELECT, INSERT and UPDATE of is_current / replaced_at only (no DELETE, TRUNCATE, REFERENCES, TRIGGER)
+PASS  the two trigger functions are SECURITY INVOKER and not executable by anon / authenticated
+
+=== (c) existing objects vs before the migration ===
+the 7 admin_cert tables, rows: admin_cert_home=0 admin_cert_packet_item=0 admin_cert_person=0 admin_cert_session=0 admin_cert_settings=1 admin_cert_update=0 admin_certificate=0
+PASS  row counts of the 7 existing admin_cert tables are unchanged
+[cut by the tool; see run 2 below for this part]
+NOTE  no active login without a functional role exists here; the "no role" seat below is a signed-in token whose user id has no profile and no role
+
+=== (e) per seat: storage.objects in the bucket, then admin_cert_file (every attempt undone) ===
+legend: sees N = rows visible; ok N = statement ran and touched N rows; x42501 = refused
+
+--- seat: app_manager   gate=true
+  storage.objects  read=sees 1  add=ok 1  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 1  add=ok 1  mark_replaced=ok 1  edit_name=x42501  remove=x42501
+PASS  app_manager: can read and add in both places; cannot change or remove a stored object; may only mark a file replaced
+
+--- seat: compliance_manager   gate=true
+  storage.objects  read=sees 1  add=ok 1  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 1  add=ok 1  mark_replaced=ok 1  edit_name=x42501  remove=x42501
+PASS  compliance_manager: can read and add in both places; cannot change or remove a stored object; may only mark a file replaced
+
+--- seat: executive_director   gate=true
+  storage.objects  read=sees 1  add=ok 1  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 1  add=ok 1  mark_replaced=ok 1  edit_name=x42501  remove=x42501
+PASS  executive_director: can read and add in both places; cannot change or remove a stored object; may only mark a file replaced
+
+--- seat: home_director   gate=true
+  storage.objects  read=sees 1  add=ok 1  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 1  add=ok 1  mark_replaced=ok 1  edit_name=x42501  remove=x42501
+PASS  home_director: can read and add in both places; cannot change or remove a stored object; may only mark a file replaced
+
+--- seat: office_manager   gate=true
+  storage.objects  read=sees 1  add=ok 1  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 1  add=ok 1  mark_replaced=ok 1  edit_name=x42501  remove=x42501
+PASS  office_manager: can read and add in both places; cannot change or remove a stored object; may only mark a file replaced
+
+--- seat: accounting_manager   gate=false
+  storage.objects  read=sees 0  add=x42501  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 0  add=x42501  mark_replaced=ok 0  edit_name=x42501  remove=x42501
+PASS  accounting_manager: reads nothing and is refused every write in both places
+
+--- seat: home_overseer   gate=false
+  storage.objects  read=sees 0  add=x42501  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 0  add=x42501  mark_replaced=ok 0  edit_name=x42501  remove=x42501
+PASS  home_overseer: reads nothing and is refused every write in both places
+
+--- seat: signed-in, user id with no profile and no role   gate=false
+  storage.objects  read=sees 0  add=x42501  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 0  add=x42501  mark_replaced=ok 0  edit_name=x42501  remove=x42501
+PASS  signed-in, user id with no profile and no role: reads nothing and is refused every write in both places
+
+--- seat: anon (not signed in)
+  storage.objects  read=sees 0  add=x42501  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=x42501  add=x42501  mark_replaced=x42501  edit_name=x42501  remove=x42501
+PASS  anon (not signed in): reads nothing and is refused every write in both places
+
+--- seat: signed-in role, no user id in the token   gate=false
+  storage.objects  read=sees 0  add=x42501  change=ok 0  remove=x42501  remove(guard lifted)=ok 0
+  admin_cert_file  read=sees 0  add=x42501  mark_replaced=ok 0  edit_name=x42501  remove=x42501
+PASS  signed-in role, no user id in the token: reads nothing and is refused every write in both places
+PASS  after all seat probes: still exactly the one seed object and the one seed file row, unchanged (every probe was undone)
+
+=== (f) rules, run as one allowed seat (all undone) ===
+PASS  the rules block ran to its end
+PASS  a second current file on the same certificate is refused: 23505
+PASS  insert: forged uploaded_by / uploaded_at / is_current / replaced_at are overwritten by the database: true
+PASS  a path outside the certificate's own folder is refused: 23514
+PASS  a type other than PDF / PNG / JPEG is refused: 23514
+PASS  a size over 10 MB is refused: 23514
+PASS  changing another column of a file row (storage_path) is refused: 42501
+PASS  setting replaced_at while the file stays current is refused: 42501
+PASS  marking a file replaced works and replaced_at is stamped by the database (forged value ignored): true
+PASS  bringing a replaced file back is refused: 42501
+PASS  after replacing, a new current file is accepted and history keeps both: 2 rows / 1 current
+PASS  delete on admin_cert_file is refused: 42501
+
+READ-OUT, RUN 2 (the part run 1's display cut; whole text as shown)
+--------------------------------------------------------------------
+checks: 58 PASS, 0 FAIL
+=== (c) existing objects vs before the migration ===
+the 7 admin_cert tables, rows: admin_cert_home=31 admin_cert_packet_item=0 admin_cert_person=28 admin_cert_session=5 admin_cert_settings=1 admin_cert_update=0 admin_certificate=26
+PASS  row counts of the 7 existing admin_cert tables are unchanged
+PASS  admin_cert_file starts empty (the migration writes no file row)
+PASS  facility columns unchanged (22 -> 22 columns, same list)
+PASS  facility rows unchanged (48 -> 48 rows, same data)
+PASS  admin_certificate columns unchanged (certificate_file_url still there)
+PASS  admin_certificate.certificate_file_url exists, type text
+PASS  care-home-files objects unchanged (272 -> 272 objects, same names and update times)
+PASS  storage.objects row count unchanged by the migration (it copies and moves no file)
+PASS  no column added, changed or removed on any other public table
+PASS  no policy added, changed or removed on any other public table
+PASS  no table grant added or removed on any other public table
+PASS  no trigger added, changed or removed on any other public table
+PASS  no existing public function was removed or changed (is_admin_cert_access() included)
+PASS  public functions added: exactly the two trigger functions
+
+=== (e0) seats found ===
+PASS  an active login with primary role executive_director exists to probe
+PASS  an active login with primary role app_manager exists to probe
+PASS  an active login with primary role home_director exists to probe
+PASS  an active login with primary role compliance_manager exists to probe
+PASS  an active login with primary role office_manager exists to probe
+PASS  an active login with primary role accounting_manager exists to probe
+PASS  an active login with primary role home_overseer exists to probe
+NOTE  no active login without a functional role exists here; the "no role" seat below is a signed-in token whose user id has no profile and no role
+
+HOW TO READ THE SEAT LINES
+  "change=ok 0" on storage.objects means the UPDATE ran and matched no row: there is no UPDATE policy, so row security
+  hides every row from an UPDATE. It is not a refusal code, and no row changed.
+  "remove=x42501" is the storage delete guard already on live (direct SQL deletes are refused for everyone).
+  "remove(guard lifted)=ok 0" repeats the delete with that guard switched off for the statement: it then matches no
+  row, because there is no DELETE policy. That is the line that shows the missing DELETE policy by itself.
+  "mark_replaced=ok 0" for a refused seat: the UPDATE matched no row (the seat cannot see the file row).
+
+WHAT THIS DOES NOT SHOW
+  * A real upload, download or signed link through the Storage API. The probes are SQL statements on storage.objects
+    with each seat's role and token claims. That the Storage API behaves the same way for a bucket with only SELECT
+    and INSERT policies is inferred from the licensing-documents bucket, which uses that pattern.
+  * The bucket's 10 MB limit and file-type list being enforced: those are settings the Storage API enforces, not SQL.
+    The proof shows the settings are stored as asked. The table's own CHECKs (type, size) are exercised in (f).
+  * A login with no functional role: none is active on live. The seat used instead is a signed-in token whose user id
+    has no profile and no role. The local run (run_local.sh) has a login of that kind and gives the same lines.
+  * Two uploads for one certificate at the same instant (concurrency). The unique index decides; not exercised.
+  * The rollback file on live. It was run only on a throwaway PostgreSQL 16 (run_local.sh).
+  * Anything after a merge: the migration was not applied, so no object from it exists on live.
+
+LOCAL RUNS (throwaway PostgreSQL 16, not live)
+  bash supabase/tests/admin_cert_files/run_local.sh      identical=true, checks: 59 PASS, 0 FAIL (one more seat than
+                                                         live: a real login with no role); nothing persisted after
+                                                         the batch; a second apply stops; rollback file; re-apply.
+  bash supabase/tests/admin_cert_files/mutate_local.sh   20 deliberately wrong copies of the migration, each produced
+                                                         at least one FAIL.

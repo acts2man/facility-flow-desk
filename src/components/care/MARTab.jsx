@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageSensitiveResidentData } from "@/lib/permissions";
+import { MAR_LOG_BUTTONS_ENABLED, canOverseerEditMar } from "@/lib/marPhase";
 import { Plus, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertCircle, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +14,26 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
+import PharmacyCard from "@/components/care/PharmacyCard";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
+import useFormDraft from "@/hooks/useFormDraft";
+import { draftKey, isDirty } from "@/lib/formDraft";
+
+// Each dialog below keeps what was typed on this device as it is typed (a draft per login and record), brings it back when the
+// dialog is opened again, and closes only with the X or Cancel (a tap outside or Escape does nothing). If text was typed,
+// closing asks "Discard?". Tablets are treated like desktop, so this holds at every width.
+function useDialogDraft({ open, scope, recordId, form, setForm, initial }) {
+  const { actualUser } = useAuth();
+  const key = open ? draftKey([actualUser?.id || actualUser?.email || "", scope, recordId]) : null;
+  const draft = useFormDraft(key, form, { enabled: open, initial, isDirty });
+  const restore = draft.restore;
+  useEffect(() => {
+    if (!open) return;
+    const saved = restore();
+    setForm(saved ? { ...initial, ...saved } : initial);
+  }, [open]);
+  return draft;
+}
 
 const LOG_STATUS = {
   given:   { label: "Given",   color: "bg-emerald-50 text-emerald-700 border-emerald-200", icon: CheckCircle2 },
@@ -27,6 +48,11 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState(emptyLog);
+  const draft = useDialogDraft({ open, scope: "mar-log", recordId: medicationId, form, setForm, initial: emptyLog });
+  const guard = useDiscardGuard({
+    dirty: open && isDirty(form, emptyLog),
+    onDiscard: () => { draft.clear(); setForm(emptyLog); onOpenChange(false); },
+  });
 
   const logMutation = useMutation({
     mutationFn: () => base44.entities.MedicationLog.create({
@@ -39,6 +65,7 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["med-logs", medicationId] });
+      draft.clear();
       setForm(emptyLog);
       onOpenChange(false);
       toast({ title: "Log recorded" });
@@ -47,8 +74,9 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+    <>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) guard.requestClose(); }}>
+      <DialogContent className="max-w-sm" {...BLOCK_OUTSIDE_CLOSE}>
         <DialogHeader><DialogTitle>Log Administration</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <div>
@@ -77,13 +105,15 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button onClick={() => logMutation.mutate()} disabled={!form.administered_by || logMutation.isPending}>
             {logMutation.isPending ? "Saving..." : "Record"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {guard.prompt}
+    </>
   );
 }
 
@@ -136,27 +166,33 @@ function MedicationFormFields({ form, setForm, showStatus = false }) {
   );
 }
 
+function medToForm(med) {
+  if (!med) return emptyMed;
+  return {
+    medication_name: med.medication_name || "",
+    dosage: med.dosage || "",
+    frequency: med.frequency || "",
+    route: med.route || "oral",
+    prescribing_physician: med.prescribing_physician || "",
+    start_date: med.start_date || "",
+    end_date: med.end_date || "",
+    status: med.status || "active",
+  };
+}
+
 // Edit an existing medication. Pre-fills from `med`; allows changing status
 // (active <-> discontinued) and applies the same blank-date guard as create.
 function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState(emptyMed);
-
-  useEffect(() => {
-    if (med) {
-      setForm({
-        medication_name: med.medication_name || "",
-        dosage: med.dosage || "",
-        frequency: med.frequency || "",
-        route: med.route || "oral",
-        prescribing_physician: med.prescribing_physician || "",
-        start_date: med.start_date || "",
-        end_date: med.end_date || "",
-        status: med.status || "active",
-      });
-    }
-  }, [med]);
+  const initial = medToForm(med);
+  // The start is the medication as saved; a restored draft is laid over it when the dialog opens.
+  const draft = useDialogDraft({ open, scope: "mar-edit-med", recordId: med?.id, form, setForm, initial });
+  const guard = useDiscardGuard({
+    dirty: open && isDirty(form, initial),
+    onDiscard: () => { draft.clear(); setForm(initial); onOpenChange(false); },
+  });
 
   const saveMutation = useMutation({
     mutationFn: () => base44.entities.Medication.update(med.id, {
@@ -172,6 +208,7 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
+      draft.clear();
       onOpenChange(false);
       toast({ title: "Medication updated" });
     },
@@ -179,12 +216,13 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+    <>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) guard.requestClose(); }}>
+      <DialogContent className="max-w-lg" {...BLOCK_OUTSIDE_CLOSE}>
         <DialogHeader><DialogTitle>Edit Medication</DialogTitle></DialogHeader>
         <MedicationFormFields form={form} setForm={setForm} showStatus />
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             onClick={() => saveMutation.mutate()}
             disabled={!form.medication_name || !form.dosage || !form.frequency || !form.route || !form.start_date || saveMutation.isPending}
@@ -194,10 +232,12 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {guard.prompt}
+    </>
   );
 }
 
-function MedicationRow({ med, residentId, canManage }) {
+function MedicationRow({ med, residentId, canManage, canEditMed }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [expanded, setExpanded] = useState(false);
@@ -247,12 +287,12 @@ function MedicationRow({ med, residentId, canManage }) {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {med.status === "active" && (
+            {MAR_LOG_BUTTONS_ENABLED && med.status === "active" && (
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setLogOpen(true)}>
                 <Plus className="w-3 h-3 mr-1" />Log
               </Button>
             )}
-            {canManage && (
+            {canEditMed && (
               <Button variant="ghost" size="icon" className="h-7 w-7" title="Edit medication" onClick={() => setEditOpen(true)}>
                 <Pencil className="w-3.5 h-3.5" />
               </Button>
@@ -332,8 +372,18 @@ export default function MARTab({ residentId }) {
   // Permission gates use the REAL identity, never the impersonated one.
   const { actualUser, actualFunctionalRole } = useAuth();
   const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
+  // Administrator Overseer may edit a medication (the database records who and when) but never delete.
+  // Phase 1 (owner decision 2026-12-02): the overseer's MAR tab is view-only until the medication tables are locked (PR C).
+  const isOverseer = actualFunctionalRole === "home_overseer";
+  const canEditMed = canManage || (isOverseer && canOverseerEditMar());
+  const canAddMed = !isOverseer || canOverseerEditMar();
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState(emptyMed);
+  const addDraft = useDialogDraft({ open: addOpen, scope: "mar-add-med", recordId: residentId, form, setForm, initial: emptyMed });
+  const addGuard = useDiscardGuard({
+    dirty: addOpen && isDirty(form, emptyMed),
+    onDiscard: () => { addDraft.clear(); setForm(emptyMed); setAddOpen(false); },
+  });
   const [showDiscontinued, setShowDiscontinued] = useState(false);
 
   const { data: medications = [], isLoading } = useQuery({
@@ -354,6 +404,7 @@ export default function MARTab({ residentId }) {
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
+      addDraft.clear();
       setForm(emptyMed);
       setAddOpen(false);
       toast({ title: "Medication added" });
@@ -366,11 +417,14 @@ export default function MARTab({ residentId }) {
 
   return (
     <div className="space-y-4">
+      <PharmacyCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
-        <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}>
-          <Plus className="w-3.5 h-3.5 mr-1.5" />Add Medication
-        </Button>
+        {canAddMed && (
+          <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}>
+            <Plus className="w-3.5 h-3.5 mr-1.5" />Add Medication
+          </Button>
+        )}
       </div>
 
       {isLoading ? (
@@ -380,7 +434,7 @@ export default function MARTab({ residentId }) {
       ) : (
         <>
           <div className="space-y-3">
-            {active.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} />)}
+            {active.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} canEditMed={canEditMed} />)}
           </div>
 
           {discontinued.length > 0 && (
@@ -393,7 +447,7 @@ export default function MARTab({ residentId }) {
               </button>
               {showDiscontinued && (
                 <div className="space-y-3 mt-3">
-                  {discontinued.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} />)}
+                  {discontinued.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} canEditMed={canEditMed} />)}
                 </div>
               )}
             </div>
@@ -402,12 +456,12 @@ export default function MARTab({ residentId }) {
       )}
 
       {/* Add Medication Dialog */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="max-w-lg">
+      <Dialog open={addOpen} onOpenChange={(o) => { if (o) setAddOpen(true); else addGuard.requestClose(); }}>
+        <DialogContent className="max-w-lg" {...BLOCK_OUTSIDE_CLOSE}>
           <DialogHeader><DialogTitle>Add Medication</DialogTitle></DialogHeader>
           <MedicationFormFields form={form} setForm={setForm} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={addGuard.requestClose}>Cancel</Button>
             <Button
               onClick={() => addMutation.mutate()}
               disabled={!form.medication_name || !form.dosage || !form.frequency || !form.route || !form.start_date || addMutation.isPending}
@@ -417,6 +471,7 @@ export default function MARTab({ residentId }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {addGuard.prompt}
     </div>
   );
 }

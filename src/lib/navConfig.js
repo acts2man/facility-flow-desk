@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, BadgeCheck,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
@@ -31,8 +31,11 @@ import {
   canViewLawsuits, LAWSUITS_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
+  canViewAdminCertificates, ADMIN_CERT_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
+  canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
+  canUseCheckDeposits, CHECK_DEPOSITS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -97,6 +100,10 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
   { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
+  // Administrator Certificates (CCLD RCFE). Hard, both-directions role filter in buildNavGroups below
+  // (canViewAdminCertificates): the five seats see it even where they hold only part of Workforce
+  // (home_director) or a tab-grant-only sidebar (compliance_manager); nobody else does, whatever grants they hold.
+  { group: "Workforce", label: "Administrator Certificates", path: ADMIN_CERT_PATH,              icon: BadgeCheck },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
@@ -184,6 +191,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Manual Delivery Queue",  path: "/manual-delivery-queue",   icon: FileText, deliveryBadge: "manual_delivery_required" },
   { group: "Billing", label: "Invoice Automation",     path: "/invoice-automation",      icon: Zap },
   { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
+  // Check Deposits — canUseCheckDeposits (primary role), the client twin of public.can_use_check_deposits().
+  { group: "Billing", label: "Check Deposits",         path: CHECK_DEPOSITS_PATH,        icon: Landmark },
   // The control panel behind the Collections worklist: when each track gets
   // chased. Route-gated to the cadence read tier (see canReadCollectionsCadence).
   { group: "Billing", label: "Collections Cadence",    path: "/settings/collections-cadence", icon: CalendarClock },
@@ -218,6 +227,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Setup", label: "Bank Accounts",      path: "/bank-accounts",      icon: CreditCard },
   { group: "Setup", label: "Bank Connections",   path: "/bank-connections",   icon: LinkIcon },
   { group: "Setup", label: "Card Holders",       path: "/cardholders",        icon: CreditCard },
+  { group: "Setup", label: "Card Checkout",      path: "/card-checkout",      icon: CreditCard },
   { group: "Setup", label: "Expense Categories", path: "/expense-categories", icon: DollarSign },
   { group: "Setup", label: "Billing Flags",      path: "/settings/billing-flags", icon: Tag },
   { group: "Setup", label: "Income Pathways",    path: "/settings/income-pathways", icon: ClipboardList },
@@ -251,6 +261,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Weekly Birthday Report", path: BIRTHDAY_REPORT_PATH,    icon: Cake },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
   { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
+  { group: "Reports", label: "Care Home Reports",     path: CARE_HOME_REPORTS_PATH,   icon: BarChart2 },
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
   { group: "Reports", label: "Custom Reports",        path: "/custom-reports",        icon: FileText },
   { group: "Reports", label: "Transfer Report",       path: "/transfers-report",      icon: TrendingUp },
@@ -491,15 +502,23 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
     // Licensing — same hard, both-directions filter, its own rule.
     if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
+    // Administrator Certificates — same hard, both-directions filter, its own rule. It sits in the Workforce group, but a
+    // "Workforce" tab grant neither shows nor opens it, and the seats that may open it need no grant.
+    if (item.path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
     // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
     // never sees it. Seats it allows go through the normal group rules below
     // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab
     // grant), so Team Lead's tab_access-only sidebar stays default-deny
     // (navGroupGating.test.js). Team Leads open the report from their task.
     if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+    // Care Home Reports — same hard, both-directions filter: shown only to a seat that can open
+    // at least one report in it (canViewCareHomeReports); no tab_access token or group rule moves it.
+    if (item.path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
     // Weekly Insurance Check — same hard, both-directions filter, decided by the
     // primary functional role alone (the launch switch is applied in Layout).
     if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
+    // Check Deposits — same hard, both-directions filter, by primary functional role alone.
+    if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

@@ -20,6 +20,8 @@ import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
 import { getPlacementStatus } from "@/lib/placementStatus";
 import { useAuth } from "@/lib/AuthContext";
+import { useFacilityAccess } from "@/lib/facilityAccess";
+import { isOverseerResidentViewer, filterResidentsForOverseer } from "@/lib/overseerResident";
 import { canReactivateResident } from "@/lib/permissions";
 import { format } from "date-fns";
 import { isLiveResidentStatus, getResidentStatus } from "@/lib/residentStatus";
@@ -27,13 +29,17 @@ import { isDischargeStatus } from "@/lib/dischargeTypes";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
+import SignedImage from "@/components/ui/SignedImage";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
 
 export default function Residents() {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
-  const { actualFunctionalRole, actualUser } = useAuth();
+  const { actualFunctionalRole, actualUser, functionalRole } = useAuth();
+  // Administrator Overseer: list only the residents active in her own homes, view only (no add / edit / delete / reactivate).
+  const isOverseer = isOverseerResidentViewer(functionalRole);
+  const { allowedFacilityIds, isReady: facilityAccessReady } = useFacilityAccess();
   const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -81,7 +87,7 @@ export default function Residents() {
     queryFn: () => base44.entities.Facility.list(),
   });
 
-  const isLoading = residentsLoading || assignmentsLoading || bedsLoading || roomsLoading || facilitiesLoading;
+  const isLoading = residentsLoading || assignmentsLoading || bedsLoading || roomsLoading || facilitiesLoading || (isOverseer && !facilityAccessReady);
 
   const facilityMap = React.useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const roomMap = React.useMemo(() => Object.fromEntries(allRooms.map(r => [r.id, r])), [allRooms]);
@@ -97,11 +103,14 @@ export default function Residents() {
     return facilityMap[room.facility_id] || null;
   }, [allAssignments, bedMap, roomMap, facilityMap]);
 
-  const residents = [...rawResidents].sort((a, b) => {
+  const allResidentsSorted = [...rawResidents].sort((a, b) => {
     const nameA = `${a.first_name} ${a.last_name}`.toLowerCase();
     const nameB = `${b.first_name} ${b.last_name}`.toLowerCase();
     return nameA.localeCompare(nameB);
   });
+  const residents = isOverseer
+    ? filterResidentsForOverseer(allResidentsSorted, (rid) => getResidentFacility(rid)?.id ?? null, allowedFacilityIds)
+    : allResidentsSorted;
 
   const sortedResidents = useMemo(() => {
     if (!sortColumn) return residents;
@@ -197,7 +206,7 @@ export default function Residents() {
     return (
       <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-muted flex items-center justify-center">
         {resident.profile_image_url ? (
-          <img src={resident.profile_image_url} alt={resident.first_name} className="w-full h-full object-cover" />
+          <SignedImage src={resident.profile_image_url} alt={resident.first_name} className="w-full h-full object-cover" />
         ) : (
           <User className="w-5 h-5 text-muted-foreground" />
         )}
@@ -292,7 +301,7 @@ export default function Residents() {
   return (
     <div>
       <PageHeader title="Residents" description="Manage resident records">
-        <Button onClick={openNew} size="sm"><Plus className="w-4 h-4 mr-2" />Add Resident</Button>
+        {!isOverseer && <Button onClick={openNew} size="sm"><Plus className="w-4 h-4 mr-2" />Add Resident</Button>}
       </PageHeader>
 
       <p className="text-sm text-muted-foreground -mt-4 mb-6">Tip: click a column header to sort — click again to reverse.</p>
@@ -344,7 +353,7 @@ export default function Residents() {
           ))}
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm cursor-pointer select-none">
+        {!isOverseer && <label className="inline-flex items-center gap-2 text-sm cursor-pointer select-none">
           <input
             type="checkbox"
             checked={showInactive}
@@ -353,7 +362,7 @@ export default function Residents() {
           />
           <span className="text-foreground">Show inactive</span>
           <span className="text-xs text-muted-foreground">(discharged / deceased)</span>
-        </label>
+        </label>}
       </div>
 
       <Card>
@@ -370,7 +379,7 @@ export default function Residents() {
                   <SortableHeader column="facility" label="Facility" className="hidden sm:table-cell" />
                   <SortableHeader column="address" label="Address" className="hidden md:table-cell" />
                   <SortableHeader column="status" label="Status" />
-                  <TableHead className="w-24">Actions</TableHead>
+                  {!isOverseer && <TableHead className="w-24">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -392,7 +401,7 @@ export default function Residents() {
                     <TableCell>
                       <ResidentStatusBadge assignments={allAssignments.filter(a => a.resident_id === r.id)} />
                     </TableCell>
-                    <TableCell>
+                    {!isOverseer && <TableCell>
                       <div className="flex gap-1">
                         {isInactiveResident(r) && canReactivate && (
                           <Button
@@ -408,7 +417,7 @@ export default function Residents() {
                         <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(r)}><Pencil className="w-3.5 h-3.5" /></Button>
                         <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => setDeleteId(r.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
                       </div>
-                    </TableCell>
+                    </TableCell>}
                   </TableRow>
                 ))}
               </TableBody>
