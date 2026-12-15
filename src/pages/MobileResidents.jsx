@@ -161,18 +161,19 @@ export default function MobileResidents() {
       </MobileChipRow>
 
       {facilities.length > 1 ? (
-        <MobileChipRow>
-          <MobileChip active={facilityFilter === "all"} onClick={() => { setFacilityFilter("all"); setPage(1); }}>All homes</MobileChip>
-          {facilities.map(f => (
-            <MobileChip
-              key={f.id}
-              active={facilityFilter === f.id}
-              onClick={() => { setFacilityFilter(f.id); setPage(1); }}
-            >
-              {f.name.replace(/^#\d+\s*/, "")}
-            </MobileChip>
-          ))}
-        </MobileChipRow>
+        <label className="block">
+          <span className="sr-only">Home</span>
+          <select
+            value={facilityFilter}
+            onChange={(e) => { setFacilityFilter(e.target.value); setPage(1); }}
+            className="h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground"
+          >
+            <option value="all">All homes</option>
+            {facilities.map(f => (
+              <option key={f.id} value={f.id}>{f.name}</option>
+            ))}
+          </select>
+        </label>
       ) : null}
 
       {/* Results */}
@@ -183,7 +184,7 @@ export default function MobileResidents() {
           <MobileEmptyState
             icon={User}
             title="No residents match"
-            subtitle="Try a different search or clear the filter chips."
+            subtitle="Try a different search, status or home."
           />
         </div>
       ) : (

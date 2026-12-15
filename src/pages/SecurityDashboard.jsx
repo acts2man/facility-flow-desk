@@ -536,7 +536,7 @@ export default function SecurityDashboard() {
         {/* SECURITY POSTURE */}
         <div className="mb-7">
           <SectionLabel>Security Posture</SectionLabel>
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
             {/* TODO(phase-2b): Sessions card — needs a Session entity. */}
             <MetricCard
               icon={Users}
@@ -595,7 +595,7 @@ export default function SecurityDashboard() {
         {/* HIPAA */}
         <div className="mb-7">
           <SectionLabel>HIPAA Compliance Posture</SectionLabel>
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
             <div className="bg-white border border-slate-200 rounded-2xl p-5">
               <div className="flex items-start justify-between mb-4">
                 <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${ICON_BG.green}`}><Lock size={18} /></div>
@@ -671,16 +671,16 @@ export default function SecurityDashboard() {
         </div>
 
         {/* LIVE FEED + ALERTS */}
-        <div className="mb-7 grid grid-cols-3 gap-4">
-          <div className="col-span-2 bg-white border border-slate-200 rounded-2xl p-5">
-            <div className="flex items-center justify-between mb-4">
+        <div className="mb-7 grid grid-cols-3 gap-4 max-md:grid-cols-1">
+          <div className="col-span-2 max-md:col-span-1 bg-white border border-slate-200 rounded-2xl p-5">
+            <div className="flex items-center justify-between mb-4 max-md:flex-wrap max-md:gap-2">
               <div className="flex items-center gap-3">
                 <SectionLabel>Live Audit Feed</SectionLabel>
                 <div className="flex items-center gap-1.5 text-[11px] font-mono font-medium px-2 py-0.5 rounded bg-red-100 text-red-800 -mt-3">
                   <PulseDot color="bg-red-500" /> LIVE
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 max-md:flex-wrap">
                 {["All", "PHI", "Auth", "Privileged", "Financial"].map(f => (
                   <FilterChip key={f} active={feedFilter === f} onClick={() => setFeedFilter(f)}>{f}</FilterChip>
                 ))}
@@ -699,10 +699,10 @@ export default function SecurityDashboard() {
                 <table className="w-full text-sm">
                   <tbody>
                     {filteredFeed.map(row => (
-                      <tr key={row.key} className="border-b border-slate-100 last:border-0">
+                      <tr key={row.key} className="border-b border-slate-100 last:border-0 max-md:flex max-md:flex-wrap max-md:items-start max-md:gap-x-3 max-md:py-2 max-md:[&>td]:py-0.5">
                         <td className="py-3 pr-3 w-[80px]"><span className="font-mono text-xs text-slate-400">{row.ts}</span></td>
                         <td className="py-3 pr-3"><div className={`w-2 h-2 rounded-full ${SEV_COLOR[row.sev]}`}></div></td>
-                        <td className="py-3 pr-3">
+                        <td className="py-3 pr-3 max-md:basis-full max-md:order-first">
                           <div className="font-medium text-[13px] text-slate-900">{row.title}</div>
                           <div className="text-xs text-slate-500">{row.sub}</div>
                         </td>
@@ -710,7 +710,7 @@ export default function SecurityDashboard() {
                           <div className="text-[13px] font-medium text-slate-900">{row.user}</div>
                           <div className="text-xs font-mono text-slate-400">{row.role}</div>
                         </td>
-                        <td className="py-3 text-right">
+                        <td className="py-3 text-right max-md:text-left">
                           <div className="text-xs font-mono text-slate-500">{row.ip}</div>
                           <div className={`text-xs ${row.locWarn ? "text-red-600" : "text-slate-400"}`}>{row.loc}</div>
                         </td>
@@ -720,7 +720,7 @@ export default function SecurityDashboard() {
                 </table>
               )}
             </div>
-            <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between">
+            <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between max-md:flex-wrap max-md:gap-2">
               <div className="text-xs text-slate-500">
                 Showing <span className="font-mono font-medium">{filteredFeed.length}</span> of{" "}
                 <span className="font-mono font-medium">{todayCount}</span> events today
@@ -776,7 +776,7 @@ export default function SecurityDashboard() {
         {/* SYSTEM HEALTH */}
         <div className="mb-7">
           <SectionLabel>System Health</SectionLabel>
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
             {/* TODO(phase-3): pull uptime / latency / error metrics from hosting provider. */}
             <MetricCard
               icon={Server}
@@ -825,7 +825,7 @@ export default function SecurityDashboard() {
         {/* ACCESS GOVERNANCE */}
         <div className="mb-7">
           <SectionLabel>Access Governance</SectionLabel>
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
             <MetricCard
               icon={UserCheck}
               iconColor="blue"
@@ -891,7 +891,7 @@ export default function SecurityDashboard() {
         {/* SECURITY OPERATIONS — action grid */}
         <div className="mb-10">
           <SectionLabel>Security Operations</SectionLabel>
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
             <ActionCard
               icon={Search}
               iconColor="blue"

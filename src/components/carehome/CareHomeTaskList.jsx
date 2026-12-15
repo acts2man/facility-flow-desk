@@ -149,7 +149,7 @@ export default function CareHomeTaskList({ careHome, grouped = false, defaultFil
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-4 gap-3 max-md:grid-cols-2">
         {[
           { label: "Total", value: counts.total, color: "text-foreground" },
           { label: "Open", value: counts.open, color: "text-amber-600" },

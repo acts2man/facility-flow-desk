@@ -530,7 +530,7 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
   return (
     <div className="space-y-4">
       {/* Summary tiles */}
-      <div className="grid grid-cols-5 gap-3">
+      <div className="grid grid-cols-5 gap-3 max-md:grid-cols-2">
         <SummaryTile count={summary.new}                label="New"              color="green" note="(will create)" />
         <SummaryTile count={summary.possible_matches}   label="Possible Matches" color="amber" note="(need review)" />
         <SummaryTile count={summary.duplicates}         label="Duplicates"       color="red"   note="(will skip)" />
@@ -871,7 +871,7 @@ function Step5Import({ validationData, onBack, onReset }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-4 gap-3 max-md:grid-cols-2">
         <SummaryTile count={r.created}           label="Created"        color="green" />
         <SummaryTile count={r.skipped_duplicate} label="Skipped (dup)"  color="red"   />
         <SummaryTile count={r.skipped_error}     label="Skipped (err)"  color="red"   />

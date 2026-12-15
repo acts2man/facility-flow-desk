@@ -435,10 +435,9 @@ function FullResidentDetail() {
         }}
       />
 
-      {/* Quick Actions Bar. On phones it is one row you swipe sideways
-          (phone-swipe-row in mobile.css) so the resident's details start
-          right below it instead of after four rows of buttons. */}
-      <div className="flex flex-wrap items-center gap-2 mb-5 phone-swipe-row">
+      {/* Quick Actions Bar. On phones it is a grid of small tiles, four
+          across (phone-action-grid in mobile.css), so every action shows. */}
+      <div className="flex flex-wrap items-center gap-2 mb-5 phone-action-grid">
         <Button size="sm" variant="outline" onClick={() => document.getElementById("photo-input")?.click()} disabled={uploading}>
           <Upload className="w-3.5 h-3.5 mr-1.5" />{uploading ? "Uploading..." : "Change Photo"}
         </Button>

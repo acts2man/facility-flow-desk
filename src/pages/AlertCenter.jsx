@@ -573,7 +573,7 @@ export default function AlertCenter() {
       </PageHeader>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-4 gap-4 mb-6 max-md:grid-cols-2">
         <Card>
           <CardContent className="pt-6">
             <div className="text-center">
