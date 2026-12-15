@@ -68,14 +68,13 @@ export function groupCodingCategories(categories) {
   return { expense, nonExpense };
 }
 
-// Staff offered by the allocation-line picker: ACTIVE staff only, sorted by
-// last name. `keepId` keeps the currently-selected staff member in the list even
-// if they have since gone inactive, so editing an old check still shows who the
-// advance went to instead of silently blanking the field.
+// Staff offered by the allocation-line picker: ALL staff (status never hides a
+// payee: 1099s go to everyone paid), active first, then inactive, each group
+// sorted by last name. `keepId` is accepted for old call sites and is a no-op.
 export function staffPickerOptions(staff, { keepId = null } = {}) {
-  return (staff || [])
-    .filter(s => s.status === "active" || (keepId && s.id === keepId))
-    .sort(byStaffName);
+  void keepId;
+  return [...(staff || [])]
+    .sort((a, b) => (a.status === "active" ? 0 : 1) - (b.status === "active" ? 0 : 1) || byStaffName(a, b));
 }
 
 // Display name for a staff member in the picker: "Last, First", so the label

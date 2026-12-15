@@ -1,3 +1,5 @@
+import { vendorPayeeOptions, isInactiveVendor } from "@/lib/payeeSearch";
+import { InactiveTag } from "@/components/finance/StaffPayeePicker";
 import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -150,7 +152,7 @@ function VendorPicker({ vendors, value, onChange, disabled }) {
                   onClick={() => { onChange(v.id); setOpen(false); setQuery(""); }}
                   className={`w-full text-left px-3 py-2 text-sm hover:bg-accent ${v.id === value ? "bg-accent/50" : ""}`}
                 >
-                  <div className="font-medium">{v.display_name}</div>
+                  <div className="font-medium flex items-center gap-1.5">{v.display_name}{isInactiveVendor(v) && <InactiveTag />}</div>
                   {v.legal_name && v.legal_name !== v.display_name && (
                     <div className="text-xs text-muted-foreground">{v.legal_name}</div>
                   )}
@@ -330,8 +332,8 @@ export default function CheckRegister() {
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors-active-for-register"],
     queryFn: async () => {
-      const all = await listAll("Vendor", "display_name");
-      return all.filter(v => v.is_active !== false);
+      // Inactive vendors stay listed: a paid payee must be findable (1099s).
+      return vendorPayeeOptions(await listAll("Vendor", "display_name"), v => v.display_name || "");
     },
     enabled: allowed,
   });
@@ -1213,7 +1215,7 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, staff, o
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="none">None</SelectItem>
-              {staffOptions.map(s => <SelectItem key={s.id} value={s.id}>{staffLabels.get(s.id)}</SelectItem>)}
+              {staffOptions.map(s => <SelectItem key={s.id} value={s.id}>{staffLabels.get(s.id)}{s.status !== "active" ? " (Inactive)" : ""}</SelectItem>)}
             </SelectContent>
           </Select>
           {staffMissing && (
@@ -1299,7 +1301,7 @@ function find970Category(gridCategories) {
 // check_register, so their name is recorded in memo on save.
 function buildRefundPayeeOptions({ vendors, payerAliases, residents, billingContacts }) {
   const opts = [];
-  vendors.forEach(v => opts.push({ value: `vendor:${v.id}`, label: v.display_name || v.legal_name || "Vendor", sublabel: "Vendor" }));
+  vendors.forEach(v => opts.push({ value: `vendor:${v.id}`, label: v.display_name || v.legal_name || "Vendor", sublabel: v.is_active === false ? "Vendor (inactive)" : "Vendor" }));
   payerAliases.forEach(p => opts.push({ value: `payer_alias:${p.id}`, label: p.alias || "Payer", sublabel: "Payer / insurer" }));
   residents.forEach(r => opts.push({ value: `resident:${r.id}`, label: `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Resident", sublabel: "Resident" }));
   billingContacts.forEach(bc => opts.push({ value: `billing_contact:${bc.id}`, label: bc.name || "Billing contact", sublabel: bc.type ? `Billing contact · ${bc.type}` : "Billing contact" }));

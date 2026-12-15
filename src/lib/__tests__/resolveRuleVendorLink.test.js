@@ -66,11 +66,10 @@ describe("resolveRuleVendorLink", () => {
     expect(r.resolved).toBe(true);
   });
 
-  it("never sets staff when the linked staff row is inactive", () => {
-    // Prefilling this would set an id the active-only picker cannot render.
+  it("still links a contractor whose staff row is inactive (the picker lists inactive staff)", () => {
     const r = resolveRuleVendorLink("v-gone", VENDORS, STAFF);
     expect(r.vendor).toBe(CONTRACTOR_INACTIVE_STAFF);
-    expect(r.staffId).toBeNull();
+    expect(r.staffId).toBe("staff-gone");
     expect(r.staffPending).toBe(false);
   });
 

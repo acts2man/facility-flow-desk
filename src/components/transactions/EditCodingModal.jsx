@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
+import StaffPayeePicker from "@/components/finance/StaffPayeePicker";
+import { byResidentName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
 import VendorCombobox from "@/components/finance/VendorCombobox";
 import ReceiptLink from "@/components/billing/ReceiptLink";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
@@ -54,7 +55,6 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
   const workerMissing = giftCardRowMissingWorker(categories, alloc);
   const sortedFacilities = [...facilities].sort(byFacilityOrder);
   const sortedResidents = [...residents].sort(byResidentName);
-  const sortedStaff = [...staff].filter(s => s.status === "active").sort(byStaffName);
   // expense_category is GLOBAL (column is `active`, not `status`); the fetch
   // already returns active rows ordered by code. Dedupe + keep numeric order.
   const dedupedCategories = useMemo(() => {
@@ -114,18 +114,13 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
             <Label className={`text-xs mb-2 block font-semibold ${needsWorker ? (workerMissing ? "text-red-600" : "text-foreground") : ""}`}>
               Staff / Contractor {needsWorker ? "(Required for 1099)" : "(Optional)"}
             </Label>
-            <Select
-              value={alloc.staff_id || "none"}
-              onValueChange={v => onChange({ ...alloc, staff_id: v === "none" ? null : v, resident_id: v !== "none" ? null : alloc.resident_id })}
-            >
-              <SelectTrigger className={`h-9 text-sm ${workerMissing ? "border-red-400 ring-1 ring-red-300" : ""}`}><SelectValue placeholder="None" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">None</SelectItem>
-                {sortedStaff.map(s => (
-                  <SelectItem key={s.id} value={s.id}>{s.full_name || `${s.first_name} ${s.last_name}`}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <StaffPayeePicker
+              value={alloc.staff_id || null}
+              staff={staff}
+              facilities={facilities}
+              invalid={workerMissing}
+              onChange={id => onChange({ ...alloc, staff_id: id || null, resident_id: id ? null : alloc.resident_id })}
+            />
             {workerMissing && (
               <p className="text-[11px] text-red-600 mt-1">
                 Gift card/cash is 1099-reportable — select the worker it was for.
