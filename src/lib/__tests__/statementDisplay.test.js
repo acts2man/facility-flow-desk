@@ -201,7 +201,7 @@ describe("buildPayerLabels", () => {
   });
 });
 
-// ── Edward Harrison — single umbrella home (room_and_board) ────────────────────
+// ── Gale Rookwood — single umbrella home (room_and_board) ────────────────────
 function harrisonFixture() {
   const invoices = [
     { id: "jan", facility_id: "eh", number: "1179-EH", period_start: "2026-01-01", date: "2026-07-03", total: 4500, amount_paid: 0, status: "open" },
@@ -245,7 +245,7 @@ describe("buildAccountStatement — single umbrella home", () => {
   });
 });
 
-// ── Patricia Yates — multi-home (#13, #17), same LLC, June disambiguation ──────
+// ── Blake Hollins — multi-home (#13, #17), same LLC, June disambiguation ──────
 function multiHomeFixture() {
   const invoices = [
     { id: "i17jun", facility_id: "f17", number: "LLC0003-INV-2026-0004", period_start: "2026-06-01", date: "2026-06-01", total: 341.90, amount_paid: 0, status: "open", payer_alias_id: "mcLT" },

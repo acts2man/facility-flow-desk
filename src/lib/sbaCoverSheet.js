@@ -129,7 +129,7 @@ function isCharityRate(rate) {
 
 // Message shown (and returned as `model.error`) when a rate is missing
 // mc_portion or pp_portion. That combination is the marker for a
-// management-approved NEGOTIATED rate (e.g. Laura Scott: $7,000 SSC + $500
+// management-approved NEGOTIATED rate (e.g. L.S.: $7,000 SSC + $500
 // resident on a $7,500/mo rate to Gian) — never a hint to fall back to the
 // standard 60/40 or 70/30 wrap formula. The formula would invent a resident
 // obligation that was never agreed to. The only way to generate a sheet for a

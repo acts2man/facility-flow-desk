@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { buildPniLedgerPdf, computePniTotals } from "@/lib/pniStatement";
 
-// Walter Tweedie's live rows (read 2026-11-13). The $250.16 deposit (ref 1430940)
+// Yael Larkspur's live rows (read 2026-11-13). The $250.16 deposit (ref 1430940)
 // was soft-deleted 2026-09-11 and must not reach the ledger PDF.
 const row = (o) => ({ voided_at: null, deleted_at: null, reimbursable: true, ...o });
 const WALTER = [
@@ -17,7 +17,7 @@ const WALTER = [
 ];
 
 describe("PNI ledger PDF", () => {
-  it("totals exclude soft-deleted rows (Walter Tweedie)", () => {
+  it("totals exclude soft-deleted rows (Yael Larkspur)", () => {
     const t = computePniTotals(WALTER);
     expect(t.totalDeposited.toFixed(2)).toBe("224.38");
     expect(t.totalSpent.toFixed(2)).toBe("37.12");
@@ -26,7 +26,7 @@ describe("PNI ledger PDF", () => {
 
   const build = (extra = {}) =>
     buildPniLedgerPdf({
-      resident: { first_name: "Walter", last_name: "Tweedie" },
+      resident: { first_name: "Walter", last_name: "Res234" },
       facility: { name: "#12 Test Home", address: "1 Main St", email: "home@example.com" },
       transactions: WALTER,
       ...extra,

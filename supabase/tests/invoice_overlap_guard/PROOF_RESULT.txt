@@ -33,8 +33,8 @@ generate_transfer_final_invoice         REMOVED LINES: the two delivery lines  c
           LLC0001-INV-2026-0262 | 2026-12-01..2026-12-31 | $4323.50 | open | queued | email=yes | send_at=set | type=standard
   alerts raised (every row):
           key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-30 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
-          title=Invoice not created for Gary Marcyes: 2026-12-01 to 2026-12-30 overlaps an existing invoice
-          text=The billing guard did NOT create a transfer final invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-30 ($4184.03) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+          title=Invoice not created for G.M.: 2026-12-01 to 2026-12-30 overlaps an existing invoice
+          text=The billing guard did NOT create a transfer final invoice for G.M. (MasterCare Long-Term) covering 2026-12-01 to 2026-12-30 ($4184.03) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
   invoice count delta=1 (expected +1: only the monthly run)  alert delta=1 (expected +1)  existing-invoice state unchanged (no void/credit): t
   PASS (i)
   PASS  repeat call: still ONE open alert (count=1, same id=t), invoices after repeat=1
@@ -47,8 +47,8 @@ generate_transfer_final_invoice         REMOVED LINES: the two delivery lines  c
           LLC0001-INV-2026-0262 | 2026-12-01..2026-12-31 | $4323.50 | open | queued | email=yes | send_at=set | type=standard
   alerts raised (every row):
           key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-15 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
-          title=Invoice not created for Gary Marcyes: 2026-12-01 to 2026-12-15 overlaps an existing invoice
-          text=The billing guard did NOT create a transfer final invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-15 ($2092.02) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+          title=Invoice not created for G.M.: 2026-12-01 to 2026-12-15 overlaps an existing invoice
+          text=The billing guard did NOT create a transfer final invoice for G.M. (MasterCare Long-Term) covering 2026-12-01 to 2026-12-15 ($2092.02) because that period overlaps: LLC0001-INV-2026-0262 (2026-12-01 to 2026-12-31, $4323.50, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
   invoice count delta=1 (expected +1)  alert delta=1 (expected +1)  existing-invoice state unchanged: t
   PASS (ii)
 
@@ -84,7 +84,7 @@ generate_transfer_final_invoice         REMOVED LINES: the two delivery lines  c
   run 2 (repeat): created=false overlap_skipped=1 next_invoice_date=2026-12-31
   alerts raised (every row):
           key=invoice_overlap:0010ecb2-0d32-4dc5-a575-e6aeade4e181:2026-12-01:2026-12-31 | domain=billing | sev=warning | notify={accounting_manager} | promotable=f
-          text=The billing guard did NOT create a monthly invoice for Gary Marcyes (MasterCare Long-Term) covering 2026-12-01 to 2026-12-31 ($4323.50) because that period overlaps: T-PARTIAL (2026-12-10 to 2026-12-20, $100.00, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
+          text=The billing guard did NOT create a monthly invoice for G.M. (MasterCare Long-Term) covering 2026-12-01 to 2026-12-31 ($4323.50) because that period overlaps: T-PARTIAL (2026-12-10 to 2026-12-20, $100.00, open). Nothing was created, voided or credited. Accounting: decide by hand which invoice stands.
   new invoices from the two runs=0 (expected 0); open overlap alerts=1 (expected 1); next_invoice_date still 2026-12-31
   PASS (vii)
 

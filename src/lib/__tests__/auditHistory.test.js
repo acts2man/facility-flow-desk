@@ -4,7 +4,7 @@ import {
   buildNameByEmail, fetchAuditPage, SYSTEM_TOOLTIP,
 } from '@/lib/auditHistory';
 
-// Shapes copied from the live list_audit_log output for Margaret Chase's
+// Shapes copied from the live list_audit_log output for Reese Thornbury's
 // billing profile 72a8c35f-… (Sept 2026).
 const payerEdit = {
   action: 'update', source: 'user', entity_type: 'billing_profile',
@@ -18,7 +18,7 @@ const payerEdit = {
     payer_alias_id: { new: 'e615…', old: '8b9b…' },
   },
   details: [
-    { label: 'Resident', value: 'Margaret Chase' },
+    { label: 'Resident', value: 'Reese Thornbury' },
     { label: 'Rate', value: '$0.00' },
     { label: 'Status', value: 'Active' },
     { label: 'Pay terms', value: 'net_15 → net_30' },
@@ -72,7 +72,7 @@ describe('describeAuditChanges', () => {
     const row = {
       action: 'insert', entity_type: 'billing_profile', field_changes: { id: 'x' },
       details: [
-        { label: 'Resident', value: 'Margaret Chase' },
+        { label: 'Resident', value: 'Reese Thornbury' },
         { label: 'Payer', value: "Private Pay (Resident's Portion)" },
         { label: 'Rate', value: '$500.00' },
       ],

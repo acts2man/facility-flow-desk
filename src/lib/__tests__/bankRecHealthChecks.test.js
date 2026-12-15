@@ -128,7 +128,7 @@ describe("check 8 — crossed references, split by resident count", () => {
   const descRef = "026MVBRZZ1TS8H9";
   it("cosmetic when the crossed reference stays within ONE resident", () => {
     const res = runHealthChecks(build({
-      bankTransactions: [{ id: "b1", llc_id: "LLC-1", amount: 100, direction: "credit", status: "reconciled", description: `Mastercare Bill.com ${descRef} R Peltier` }],
+      bankTransactions: [{ id: "b1", llc_id: "LLC-1", amount: 100, direction: "credit", status: "reconciled", description: `Mastercare Bill.com ${descRef} R Res176` }],
       payments: [{ id: "p1", llc_id: "LLC-1", amount: 100, bank_transaction_id: "b1", reference_number: linkedRef, resident_id: "r1" }],
     }));
     expect(count(res, "8_cosmetic")).toBe(1);

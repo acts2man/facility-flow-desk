@@ -43,12 +43,12 @@ const PAYOUTS = [
   { payout_id: "p-timoci", pay_date: "2026-11-18", status: "recorded", payee_name: "Timoci Nakalevu", paying_llc_id: "LLC-0004", paying_llc_name: "Diana Garcia (Sole Proprietor)",
     method: "ach", reference: "ACH-77", net_amount: 455, ride_list_recorded: true, ride_count: 7, rides: [
       { ride_id: "r1", appointment_date: "2026-10-19", resident_name: "Rita Williams", cost_llc_id: "LLC-0012", cost_llc_name: "Vita Bella Elderly Care LLC", amount: 65 },
-      { ride_id: "r2", appointment_date: "2026-10-19", resident_name: "Diane Orr", cost_llc_id: "LLC-0003", cost_llc_name: "Golden Heritage Senior Care LLC", amount: 65 },
+      { ride_id: "r2", appointment_date: "2026-10-19", resident_name: "Parker Fairholt", cost_llc_id: "LLC-0003", cost_llc_name: "Golden Heritage Senior Care LLC", amount: 65 },
       { ride_id: "r3", appointment_date: "2026-10-27", resident_name: "Mae Chase", cost_llc_id: "LLC-0007", cost_llc_name: "Legacy Senior Care LLC", amount: 65 },
     ] },
   { payout_id: "p-lux-void", pay_date: "2026-11-11", status: "voided", payee_name: "Lux Mobility Inc", paying_llc_id: "LLC-0003", paying_llc_name: "Golden Heritage Senior Care LLC",
     method: "ach", reference: "NOREF-8d0cde7a", net_amount: 200, ride_list_recorded: true, ride_count: 2, rides: [
-      { ride_id: "r4", appointment_date: "2026-11-11", resident_name: "Alfred Nealy", cost_llc_id: "LLC-0003", cost_llc_name: "Golden Heritage Senior Care LLC", amount: 140 },
+      { ride_id: "r4", appointment_date: "2026-11-11", resident_name: "Casey Oakhurst", cost_llc_id: "LLC-0003", cost_llc_name: "Golden Heritage Senior Care LLC", amount: 140 },
       { ride_id: "r5", appointment_date: "2026-11-11", resident_name: "Bea Ford", cost_llc_id: "LLC-0003", cost_llc_name: "Golden Heritage Senior Care LLC", amount: 60 },
     ] },
   { payout_id: "p-old", pay_date: "2026-08-31", status: "recorded", payee_name: "Gina Walker", paying_llc_id: "LLC-0007", paying_llc_name: "Legacy Senior Care LLC",
@@ -108,7 +108,7 @@ describe("Paid tab", () => {
     expect(t).toContain("Oct 19, 2026");
     expect(t).toContain("Rita Williams");
     expect(t).toContain("booked to Vita Bella Elderly Care LLC");
-    expect(t).toContain("Diane Orr");
+    expect(t).toContain("Parker Fairholt");
     expect(t).toContain("booked to Golden Heritage Senior Care LLC");
     expect(t).toContain("booked to Legacy Senior Care LLC");
     expect(t).toContain("$65.00");
@@ -118,7 +118,7 @@ describe("Paid tab", () => {
   it("a voided payout, opened, still shows the rides it covered, with a plain note", () => {
     const t = text(renderWith(seeded({ live: true, payouts: PAYOUTS }), { defaultExpanded: ["p-lux-void"] }));
     expect(t).toContain("This payout was voided");
-    expect(t).toContain("Alfred Nealy");
+    expect(t).toContain("Casey Oakhurst");
     expect(t).toContain("Bea Ford");
     expect(t).toContain("$140.00");
     expect(t).toContain("$60.00");
