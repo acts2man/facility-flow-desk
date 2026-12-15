@@ -4,8 +4,8 @@ import path from "node:path";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const mig = read("supabase/migrations/20261212194750_care_home_task_photo_add_helper.sql");
-const rb = read("supabase/rollbacks/20261212194750_rollback_care_home_task_photo_add_helper.sql");
+const mig = read("supabase/migrations/20261215065200_care_home_task_photo_add_helper.sql");
+const rb = read("supabase/rollbacks/20261215065200_rollback_care_home_task_photo_add_helper.sql");
 
 describe("care-home-files checklist / to-do photo: the one add helper", () => {
   it("the screens write the exact path the helper accepts", () => {
@@ -73,9 +73,11 @@ describe("care-home-files checklist / to-do photo: the one add helper", () => {
     expect(rb).not.toContain("care_home_task_photo_can_add(name)");
   });
 
-  it("the stamp sits between the live ledger max (20261212194700) and the first private-bucket flip (20261212194800)", () => {
-    expect("20261212194750" > "20261212194700" && "20261212194750" < "20261212194800").toBe(true);
-    const dupes = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.startsWith("20261212194750"));
+  it("the stamp is above the live ledger max read 2026-12-15 (20261215064000) and keeps the support-attachments branch of 20261214223000", () => {
+    expect("20261215065200" > "20261215064000").toBe(true);
+    expect(mig).toContain("when p_bucket = 'support-attachments' then exists (");
+    expect(rb).toContain("when p_bucket = 'support-attachments' then exists (");
+    const dupes = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.startsWith("20261215065200"));
     expect(dupes).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
--- Rolled-back live proof for 20261212194750_care_home_task_photo_add_helper.sql (see assemble.sh). Everything is rolled back by the final RAISE.
+-- Rolled-back live proof for 20261215065200_care_home_task_photo_add_helper.sql (see assemble.sh). Everything is rolled back by the final RAISE.
 -- Method: one real active login (a placement agent) is the fixture; inside the transaction its functional role is set to each seat in turn, and
 -- every attempt is a real INSERT into storage.objects as the Postgres role `authenticated` (or `anon`) with that login in the JWT claims, so RLS and
 -- the storage policies decide exactly as for a real upload. The REAL overseer logins (active and inactive) are probed with their own claims.

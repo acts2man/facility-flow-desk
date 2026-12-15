@@ -23,7 +23,7 @@
 --   Reads, replaces and deletes are not touched. The staff-files lock (care_home_files_staff_folder_lock) is untouched and still applies:
 --   a care-home/<uuid>/... path is not a staff folder, and the helper also refuses any object that storage_is_staff_document() says is one.
 -- WHO CAN WRITE: home_admin (any home), an overseer in her own / covered homes, and every seat that can add today. WHO CAN READ: unchanged.
--- ROLLBACK: supabase/rollbacks/20261212194750_rollback_care_home_task_photo_add_helper.sql
+-- ROLLBACK: supabase/rollbacks/20261215065200_rollback_care_home_task_photo_add_helper.sql
 -- PROOF: supabase/tests/care_home_task_photo_add/ (rolled-back batch).
 
 create or replace function public.care_home_task_photo_can_add(p_name text)
@@ -71,6 +71,10 @@ language sql stable security definer set search_path = public, pg_temp as $$
     when p_bucket = 'walkthrough-photos' then true
     when p_bucket = 'task-attachments' then true   -- the permissive task_attachments_insert policy decides (a task she can see, exact path shape)
     when p_bucket = 'care-home-files' then public.care_home_task_photo_can_add(p_name)  -- checklist / to-do photo in her own or covered home
+    when p_bucket = 'support-attachments' then exists (
+      select 1 from public.support_ticket t
+      where t.id::text = split_part(p_name, '/', 1)
+        and t.reporter_id = auth.uid())             -- only her own ticket's folder (TKT-01081, 20261214223000)
     else false end
 $$;
 
