@@ -35,10 +35,16 @@
  * verify_sensitive_doc_pin() re-checks it from the document row on every view,
  * upload (with a file already on the tab) and delete.
  *
+ * Cheema packets and Social Security Card scans (SSN_DOC_TYPES) are VIEW only here: their file
+ * stays in `resident-documents` where it was uploaded, locked to every browser by migration
+ * 20261216003000, and this function signs it after the same PIN check. Upload and delete of those
+ * two types keep their usual screens (the file can never be read or removed from a browser).
+ *
  * Deploy with JWT verification ON.
  */
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { SSN_DOC_BUCKET, SSN_DOC_TYPES, ssnDocObjectName } from "../_shared/ssnDocs.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -307,6 +313,25 @@ Deno.serve(async (req) => {
   const action = body.action;
   if (action !== "view" && action !== "delete") return fail("invalid_action");
   if (body.target === "staff") return await staffViewOrDelete(action, body);
+
+  // ── Cheema packet / Social Security Card: view only ──────────────────────────
+  if (typeof body.document_id === "string" && UUID_RE.test(body.document_id)) {
+    const { data: ssnDoc } = await admin.from("resident_document")
+      .select("id, resident_id, document_type, file_url").eq("id", body.document_id).maybeSingle();
+    if (ssnDoc && SSN_DOC_TYPES.has(ssnDoc.document_type)) {
+      if (action !== "view") return fail("not_supported");
+      // verify_sensitive_doc_pin reads the type from this row: can_open_pin_locked_doc decides.
+      const pin = await checkPin(body.pin, "view", ssnDoc.resident_id, ssnDoc.id);
+      if (!pin.ok) return pin.res!;
+      const objectName = ssnDocObjectName(ssnDoc.file_url, URL_);
+      if (!objectName) return fail("file_missing");
+      const { data: signed, error } = await admin.storage.from(SSN_DOC_BUCKET)
+        .createSignedUrl(objectName, SIGNED_URL_SECONDS);
+      if (error || !signed?.signedUrl) return fail(`sign_failed: ${error?.message ?? "no url"}`);
+      await audit("view", ssnDoc.resident_id, ssnDoc.id);
+      return json({ success: true, signed_url: signed.signedUrl, expires_in: SIGNED_URL_SECONDS });
+    }
+  }
 
   const loaded = await loadLockedDoc(body.document_id);
   if ("error" in loaded) return fail(loaded.error!);

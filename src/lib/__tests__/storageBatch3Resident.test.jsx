@@ -37,6 +37,13 @@ const h = vi.hoisted(() => ({
   rows: {},
   buckets: [],
   invoke: vi.fn(),
+  view: vi.fn(),
+}));
+// Cheema / SS Card open through the sensitive-doc-access edge function (migration 20261216003000 locks the
+// stored file in storage), so the sensitive branch never signs the stored link itself.
+vi.mock("@/lib/pinLockedDocsApi", async (importOriginal) => ({
+  ...(await importOriginal()),
+  viewPinLockedDoc: (...a) => h.view(...a),
 }));
 
 vi.mock("@/lib/AuthContext", () => ({
@@ -145,6 +152,7 @@ beforeEach(() => {
   h.buckets.length = 0;
   h.rows = {};
   h.invoke.mockReset();
+  h.view.mockReset();
   tab = { location: { href: "" }, close: vi.fn() };
   openSpy = vi.spyOn(window, "open").mockImplementation(() => tab);
   h.auth.current = null;
@@ -164,7 +172,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 // file -> what it must use. `link` = StorageLink, `open` = openStorageFile, `img` = SignedImage, `fetch` = fetchStoredFile.
 const SCREENS = [
-  ["src/components/security/SensitiveDocLink.jsx", ["link", "open"]],
+  ["src/components/security/SensitiveDocLink.jsx", ["link"]],
   ["src/components/residents/ResidentDocumentsSection.jsx", ["link"]],
   ["src/components/residents/TransportationTab.jsx", ["link"]],
   ["src/components/residents/CustomRateBanner.jsx", ["link"]],
@@ -228,7 +236,9 @@ describe("source guard: every converted screen uses the shared helpers", () => {
     const src = read("src/components/security/SensitiveDocLink.jsx");
     expect(src).not.toMatch(/window\.open\(fileUrl/);
     expect(src).toMatch(/getSSNPinStatus/);
-    expect(src).toMatch(/verifySSNPin/);
+    // Cheema / SS Card: the server checks the PIN and signs (sensitive-doc-access); the stored link is never opened.
+    expect(src).toMatch(/viewPinLockedDoc\(documentId, pin\)/);
+    expect(src).not.toMatch(/verifySSNPin|openStorageFile/);
   });
 
   // The files other PRs own (billing-documents, care-home-files, communications, resident photos) and the places where
@@ -475,13 +485,13 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
   }
 
   for (const [name, seat] of Object.entries(SEATS)) {
-    it(`${name}: after a correct PIN the file opens through createSignedUrl; no signing before the PIN`, async () => {
+    it(`${name}: after a correct PIN the server's signed link opens; the stored link is never signed in the browser`, async () => {
       loginAs(seat);
       h.invoke.mockImplementation(async (fn) => {
         if (fn === "getSSNPinStatus") return { data: { can_access: true, has_pin: true, locked: false } };
-        if (fn === "verifySSNPin") return { data: {} };
         return { data: {} };
       });
+      h.view.mockResolvedValue({ success: true, signed_url: SIGNED, expires_in: 60 });
       const host = await mount(
         <SensitiveDocLink documentType="cheema_packet" documentId="d9" residentId="r1" fileUrl={RD_URL}>
           Open cheema
@@ -495,8 +505,8 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
       await typePin(host);
       const submit = [...document.body.querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit");
       await click(submit);
-      expect(h.invoke).toHaveBeenCalledWith("verifySSNPin", { pin: "123456", resident_id: "r1", document_id: "d9" });
-      expect(createSignedUrl).toHaveBeenCalledWith(RD_PATH, 3600);
+      expect(h.view).toHaveBeenCalledWith("d9", "123456");
+      expect(createSignedUrl).not.toHaveBeenCalled();
       expect(tab.location.href).toBe(SIGNED);
     });
   }
@@ -505,8 +515,9 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
     loginAs(SEATS.executive_director);
     h.invoke.mockImplementation(async (fn) => {
       if (fn === "getSSNPinStatus") return { data: { can_access: true, has_pin: true, locked: false } };
-      return { data: { error: "invalid_pin" } };
+      return { data: {} };
     });
+    h.view.mockResolvedValue({ success: false, error: "INVALID_PIN", attempts_remaining: 4 });
     const host = await mount(
       <SensitiveDocLink documentType="social_security_card" documentId="d9" residentId="r1" fileUrl={RD_URL}>
         Open ssn
@@ -516,7 +527,10 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
     await typePin(host);
     await click([...document.body.querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit"));
     expect(createSignedUrl).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
+    // The blank tab opened inside the click is closed again; nothing is navigated.
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.href).toBe("");
+    expect(document.body.textContent).toMatch(/Incorrect PIN\. 4 attempts remaining/);
   });
 });
 

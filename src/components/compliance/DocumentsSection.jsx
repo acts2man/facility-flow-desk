@@ -375,6 +375,11 @@ export default function DocumentsSection({ residentId }) {
       if (isPinLockedDocType(editDoc.document_type) || isPinLockedDocType(editForm.document_type)) {
         throw new Error("PIN-locked documents can't be edited here.");
       }
+      // A Cheema packet / Social Security Card keeps its type (the database refuses the change too):
+      // retyping it would hide the PIN on screen while its file stays locked.
+      if (isSensitiveDocType(editDoc.document_type) && editForm.document_type !== editDoc.document_type) {
+        throw new Error("A Cheema packet or Social Security Card keeps its type. Upload a new document instead.");
+      }
       if (!editForm.document_type) throw new Error("Document type is required.");
       if (hasMonthYearColumn && !editMonthYear.ok) throw new Error(editMonthYear.error);
       return base44.entities.ResidentDocument.update(editDoc.id, {
