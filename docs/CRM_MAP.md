@@ -306,6 +306,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    A service-role-only `{ inspect: true }` call (optionally with `resident_id`) returns the current templates and a
    filled copy of each form as base64 without saving anything; signed-in users are refused. It is how template changes
    are checked from the database (`pg_net` with the vault `service_role_key`).
+   **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
+   the form's `word/document.xml` (resident and lead packets alike; no template or `document_template` row changes):
+   a "Resident Name: ____" line gets the name (underlined), a "Resident Signature" line with no printed name above it
+   (Rate Disclosure) gets a "Resident Name: <name>" line inserted, the LIC 604 signatures-table "RESIDENT:" cell gets
+   the name beside the label, and every checkbox character goes in its own run in "Segoe UI Symbol" (which boxes are
+   ticked is unchanged). No real name (blank or the "Resident" fallback) = only the checkbox step runs. Generated
+   files are now saved DEFLATE-compressed.
    The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
    Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
    the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
