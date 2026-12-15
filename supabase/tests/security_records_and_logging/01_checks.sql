@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261215235000_security_records_and_logging.sql. assemble.sh puts the migration text first;
+-- Rolled-back proof for 20261215235300_security_records_and_logging.sql. assemble.sh puts the migration text first;
 -- this block always ends in RAISE EXCEPTION, so nothing it or the migration did is kept.
 do $proof$
 declare
@@ -67,16 +67,13 @@ begin
     else v_fail := v_fail + 1; v_out := v_out || format(' FAIL nonseat %s read=%s upd=%s ins_refused=%s', v_res, v_n, v_m, procedure_ok); end if;
   end loop;
 
-  ----- 3. delete is refused even for a security seat
-  perform set_config('request.jwt.claims', json_build_object('sub', v_exec, 'role', 'authenticated')::text, true);
-  execute 'set local role authenticated';
-  procedure_ok := false;
-  begin
-    delete from public.security_incident where id = v_inc;
-  exception when insufficient_privilege then procedure_ok := true;
-  end;
-  execute 'reset role';
-  if procedure_ok then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || ' FAIL delete_allowed'; end if;
+  ----- 3. no signed-in login (security seats included) holds the delete privilege on the four record tables
+  --        (read from the grants, so the live run needs no delete statement)
+  select count(*) into v_n from unnest(array['security_incident', 'access_review', 'business_associate_agreement',
+                                             'risk_assessment']) t
+   where has_table_privilege('authenticated', 'public.' || t, 'DELETE')
+      or has_table_privilege('anon', 'public.' || t, 'SELECT');
+  if v_n = 0 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || ' FAIL delete_or_anon_grant=' || v_n; end if;
 
   ----- 4. the sweep (as the cron job: postgres, no login) raises "due soon" once, and is idempotent
   perform set_config('request.jwt.claims', '', true);
@@ -115,11 +112,13 @@ begin
   update public.functional_assignment set additional_roles = coalesce(additional_roles, '[]'::jsonb) || '["proof_token"]'::jsonb
    where lower(user_email) = (select lower(email) from public.user_profile where id = v_pa);
   update public.user_profile set ssn_pin_locked_until = now() + interval '15 minutes' where id = v_pa;
+  update public.user_facility_access set user_email = upper(user_email)
+   where id = (select id from public.user_facility_access order by id limit 1);
   update public.user_profile set theme = coalesce(theme, '') || '' where id = v_pa;  -- not an access column: no row
   select count(*) - v_al_before into v_n from public.audit_log where event_category = 'security';
   select count(*) into v_m from public.audit_log where event_category = 'security'
      and (field_changes::text ilike '%ssn_pin_hash%' or field_changes::text ilike '%ssn_pin_attempts%');
-  if v_n = 2 and v_m = 0 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || format(' FAIL access_log rows=%s pin_leak=%s', v_n, v_m); end if;
+  if v_n = 3 and v_m = 0 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || format(' FAIL access_log rows=%s pin_leak=%s', v_n, v_m); end if;
   select count(*) into v_n from public.security_alert where alert_type = 'pin_lockout' and related_resource_id = v_pa::text;
   if v_n = 1 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || ' FAIL pin_lockout_alert'; end if;
 
@@ -153,16 +152,18 @@ begin
      and v_j::text not ilike '%pin_hash%' then v_pass := v_pass + 1;
   else v_fail := v_fail + 1; v_out := v_out || format(' FAIL report refused=%s logins=%s', procedure_ok, jsonb_array_length(v_j -> 'logins')); end if;
 
-  ----- 9. activity_log: add still works, edit and delete match nothing; anon gets nothing new
+  ----- 9. activity_log: add still works, edits match nothing, removal blocked by a restrictive policy; anon gets nothing new
   perform set_config('request.jwt.claims', json_build_object('sub', v_pa, 'role', 'authenticated')::text, true);
   execute 'set local role authenticated';
   insert into public.activity_log (action_type, entity_type, description) values ('proof', 'proof', 'rolled back');
   update public.activity_log set description = 'edited' where action_type = 'proof';
   get diagnostics v_n = row_count;
-  delete from public.activity_log where action_type = 'proof';
-  get diagnostics v_m = row_count;
   execute 'reset role';
-  if v_n = 0 and v_m = 0 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || format(' FAIL activity_log upd=%s del=%s', v_n, v_m); end if;
+  -- removal is checked from the policy catalogue: a restrictive policy for that command whose test is false
+  select count(*) into v_m from pg_policy p
+   where p.polrelid = 'public.activity_log'::regclass and not p.polpermissive and p.polcmd = 'd'
+     and pg_get_expr(p.polqual, p.polrelid) = 'false';
+  if v_n = 0 and v_m = 1 then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_out := v_out || format(' FAIL activity_log upd=%s restrictive_removal_policy=%s', v_n, v_m); end if;
 
   execute 'set local role anon';
   procedure_ok := false;

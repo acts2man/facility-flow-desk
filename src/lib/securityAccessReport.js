@@ -1,6 +1,6 @@
 // Access report for access reviews: who can sign in, with what roles, whether they use two-step sign-in,
 // and which database roles bypass row security. Data comes from security_access_report() (security seats only;
-// migration 20261215235000_security_records_and_logging.sql). This file only shapes it for the screen and CSV.
+// migration 20261215235300_security_records_and_logging.sql). This file only shapes it for the screen and CSV.
 import { supabase } from "@/lib/supabaseClient";
 
 export async function fetchAccessReport() {

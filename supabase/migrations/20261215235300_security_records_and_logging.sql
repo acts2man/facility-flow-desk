@@ -32,7 +32,7 @@
 --   6. security_access_report(): every login with its roles, two-step status, ban and last sign-in, plus the database
 --      roles that bypass row security. Security seats only.
 --
--- Touches no billing, payroll or resident table. Rollback: supabase/rollbacks/20261215235000_rollback_security_records_and_logging.sql
+-- Touches no billing, payroll or resident table. Rollback: supabase/rollbacks/20261215235300_rollback_security_records_and_logging.sql
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 0. Who receives security alerts: the active logins that pass can_read_security_logs() today.
@@ -442,16 +442,18 @@ begin
         into v_changes
         from unnest(v_cols) c
        where (v_old -> c) is distinct from (v_new -> c);
+      -- Read the lock column from the jsonb copies: PL/pgSQL evaluates the whole IF condition, so naming
+      -- new.ssn_pin_locked_until directly fails on functional_assignment / user_facility_access rows.
       if tg_table_name = 'user_profile'
-         and (new.ssn_pin_locked_until is not null and new.ssn_pin_locked_until > now())
-         and (old.ssn_pin_locked_until is null or old.ssn_pin_locked_until <= now()) then
+         and coalesce((v_new ->> 'ssn_pin_locked_until')::timestamptz > now(), false)
+         and coalesce((v_old ->> 'ssn_pin_locked_until')::timestamptz <= now(), true) then
         v_changes := coalesce(v_changes, '{}'::jsonb)
-                     || jsonb_build_object('pin_locked_until', to_jsonb(new.ssn_pin_locked_until));
+                     || jsonb_build_object('pin_locked_until', v_new -> 'ssn_pin_locked_until');
         insert into public.security_alert (severity, status, alert_type, title, detail, triggered_by,
                                            related_user_email, related_resource_type, related_resource_id)
         values ('high', 'open', 'pin_lockout', 'Sensitive-data PIN locked after failed attempts',
                 'The login was locked out of SSNs and PIN-locked documents for repeated wrong PINs.',
-                'audit_account_security_event', new.email, 'user_profile', new.id::text);
+                'audit_account_security_event', v_new ->> 'email', 'user_profile', v_new ->> 'id');
       end if;
       if v_changes is null then
         return new;
