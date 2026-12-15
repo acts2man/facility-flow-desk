@@ -141,7 +141,7 @@ A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & 
 **Platform:** Netlify (build/deploy, auto on merge to `main`) + Supabase (Postgres data layer) — React + Tailwind CSS + shadcn/ui frontend. _(Retired: Base44 + Deno serverless backend functions.)_
 **Domain:** https://sacseniorcarecrm.com
 **GitHub Repo:** acts2man/facility-flow-desk _(historical name: sac-senior-care-crm-v2)_
-**External Services:** Supabase (Postgres database + file storage), Telnyx (IVR phone), Resend (inbound and outbound email). SMS is not connected. Pingram was used in the Base44 era and is retired; nothing in the CRM calls it (checked 2026-12-15)
+**External Services:** Supabase (Postgres database + file storage), Telnyx (IVR phone), Resend (inbound email), Pingram (SMS/email)
 **Data Model:** 100+ entities, 80+ pages, 90+ backend functions
 
 ---
@@ -281,7 +281,7 @@ Frontend:  React + Tailwind CSS + shadcn/ui + Framer Motion + TanStack React Que
 Backend:   Supabase (Postgres). Data access wrapped by src/api/supabaseEntities.js
 Database:  Supabase Postgres (accessed via base44.entities.* — LEGACY ALIAS; see below)
 Storage:   Supabase (photos, docs, PDFs, audio)
-Email:     Resend (send + inbound). SMS: not connected (Pingram retired)
+SMS/Email: Pingram
 Inbound Email: Resend (inbox.sacseniorcarecrm.com)
 IVR:       Telnyx
 Build/Deploy: Netlify (builds and publishes on every merge to main; deploy previews on every PR)
