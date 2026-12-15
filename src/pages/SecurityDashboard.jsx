@@ -526,7 +526,7 @@ export default function SecurityDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <div className="px-10 py-8 max-w-[1500px] mx-auto">
+      <div className="px-10 py-8 max-w-[1500px] mx-auto max-md:px-0 max-md:py-2">
 
         <div className="mb-6">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Security Operations</h1>

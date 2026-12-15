@@ -168,6 +168,8 @@
    (class "hidden") stays hidden. */
 @media (max-width: 767px) {
   .phone-stack { overflow: visible !important; border: 0 !important; box-shadow: none !important; background: transparent !important; }
+  /* A card body with no padding (CardContent p-0) would let the stacked cards touch the card's edges. */
+  [class~="p-0"] > .phone-stack, [class~="p-0"] > div > .phone-stack { padding: 0 .75rem .75rem !important; }
   :where(.phone-stack) > table,
   :where(.phone-stack) > table > tbody,
   :where(.phone-stack) > table > tfoot { display: block; width: 100%; }
@@ -216,6 +218,18 @@
   /* No label (checkbox or action column, or a message across all columns). */
   .phone-stack > table > tbody > tr > td:not([data-label]) { justify-content: flex-start; text-align: left !important; }
   .phone-stack > table > tbody > tr > td > * { min-width: 0; max-width: 100%; }
+  /* The row's first column is usually its name or title: show it as the card's heading,
+     left-aligned under its small label, instead of squeezed to the right of it. */
+  .phone-stack > table > tbody > tr > td[data-label]:first-child,
+  .phone-stack > table > tbody > tr > td:not([data-label]):first-child + td[data-label] {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left !important;
+    font-weight: 500;
+  }
+  .phone-stack > table > tbody > tr > td[data-label]:first-child::before,
+  .phone-stack > table > tbody > tr > td:not([data-label]):first-child + td[data-label]::before { flex: none; margin: 0; }
 }
 
 /* Phones: fixed-width controls (a 16-24rem search box or select) shrink to
@@ -228,4 +242,11 @@
     flex-shrink: 1;
   }
   :is(main, [role="dialog"]) :is(code, kbd, .font-mono) { overflow-wrap: anywhere; }
+}
+
+/* Phones: a grid item's default min-width is its content's width, so one wide
+   child (a table, a long email) stretches the whole column past the screen.
+   Let grid items shrink; wide content then scrolls or wraps inside its own box. */
+@media (max-width: 767px) {
+  :where(main, [role="dialog"]) :where(.grid) > * { min-width: 0; }
 }

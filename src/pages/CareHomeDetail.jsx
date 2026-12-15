@@ -325,7 +325,8 @@ export default function CareHomeDetail() {
       className="mb-4"
       value={currentTab}
       onChange={setActiveTab}
-      items={visibleTabs.map(t => ({ value: t.id, label: t.label }))}
+      // The Settings section is an empty "coming soon" page: not offered on phones.
+      items={visibleTabs.filter(t => t.id !== "settings" || currentTab === "settings").map(t => ({ value: t.id, label: t.label }))}
     />
   ) : (
     <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0">

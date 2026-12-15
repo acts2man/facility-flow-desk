@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Bed, Bell, UserCheck, Stethoscope, CalendarDays, Award } from "lucide-react";
+import { Bed, Bell, UserCheck, Stethoscope, CalendarDays } from "lucide-react";
 import { differenceInDays, parseISO, addDays, isBefore } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -237,15 +237,6 @@ export default function AdministratorHome({ portfolio = false }) {
         )}
       </HomeCard>
 
-      {/* 7. Staff: certs expiring — coming soon */}
-      <HomeCard title="Staff Certifications" subtitle="Expiring soon" icon={Award}>
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={Award}
-          title="Cert tracking coming soon"
-          subtitle="StaffCertification entity not in the system yet."
-        />
-      </HomeCard>
     </div>
   );
 }

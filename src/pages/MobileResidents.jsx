@@ -215,7 +215,7 @@ export default function MobileResidents() {
                     )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-foreground truncate flex-1">{name}</p>
+                        <p className="text-sm font-semibold text-foreground line-clamp-2 break-words flex-1">{name}</p>
                         <DoNotReadmitBadge resident={r} />
                         <span className={`text-[10px] uppercase tracking-wider border rounded px-1.5 py-0.5 ${status.chip}`}>
                           {status.label}
