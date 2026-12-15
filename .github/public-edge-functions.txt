@@ -14,3 +14,4 @@
 # One per line:   function-slug: why an unauthenticated caller must be able to call it, and what authenticates it instead
 #
 ai-dev-assess: called only by the pg_cron job 'ai-dev-assess-tickets', which sends no login; the function refuses (401) any request whose cron_token does not equal its CRON_TOKEN secret
+timesheet-portal: caregivers open it from an emailed per-shift link and have no CRM login; the random link token (timesheet_link.token) is checked against the database on every request, and revoked, expired or reassigned links are refused
