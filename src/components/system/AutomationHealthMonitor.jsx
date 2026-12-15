@@ -20,7 +20,7 @@ import { formatDistanceToNow, parseISO, format, differenceInMinutes, differenceI
 // ============================================================================
 
 // How many minutes past scheduled_send_at before we treat a queued invoice as stuck.
-// Lower = more aggressive alerts (risk: false positives from slow Pingram responses).
+// Lower = more aggressive alerts (risk: false positives from slow email provider responses).
 // Higher = more conservative (risk: slow to detect real scheduler outages).
 // 45 = balanced — catches real outages within ~1 work-hour without crying wolf.
 const SCHEDULER_STUCK_THRESHOLD_MINUTES = 45;
