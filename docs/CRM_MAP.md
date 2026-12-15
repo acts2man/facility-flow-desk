@@ -485,6 +485,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
   groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
   CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
+- Resident charge vs driver pay (2026-12-15): `ride_total` (= `coalesce(override_total, calculated_total)`) is what
+  the RESIDENT is charged and drives the PNI charge (`transport_ride_pni_sync`). `driver_pay_amount` is what WE pay
+  the driver; NULL means "same as `ride_total`" (every ride before this change). Generated `payout_amount` =
+  `coalesce(driver_pay_amount, override_total, calculated_total)` is what Transportation Payouts lists, totals and pays
+  (`record_transport_payout`, `transport_payout_allocations`, the void-restore guard, `transport_payout_history`).
+  A write-in driver's ride form asks "Who drove?": outside driver (pay = ride total), our overseer / staff (typed pay,
+  e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
+  still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
+  `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
 
 ---
 
