@@ -7,6 +7,8 @@
 
 > **⚠️ Base44 is RETIRED.** This app no longer runs on Base44. The live backend is **Supabase**, and the frontend is built and published by **Netlify** on every merge to `main`. All Base44-specific text below and in `docs/BASE44_PLATFORM_GUIDE.md` is **historical context only** — do NOT follow it as current instructions. It is kept for archaeology (old incidents, migration provenance), not operation.
 
+**Read [`docs/CRM_MAP.md`](docs/CRM_MAP.md) first.** It is the end-to-end map of how the CRM works (modules, data model, every main flow from screen to database to scheduled job, and the business rules to decide how to build something), checked against the code and live Supabase. This file holds the binding rules and the dated decision log; the map tells you where things are and how they connect. **Any PR that changes how the CRM behaves (a module, a flow, a table or RPC a flow depends on, a role rule, a scheduled job, a business rule) updates the affected section of `docs/CRM_MAP.md` in the same PR.**
+
 **Current stack in one line:** React + Tailwind + shadcn/ui frontend, data layer on **Supabase (Postgres)**, frontend deployed by **Netlify** (auto-publishes on merge to `main`).
 
 Rules that apply today:
@@ -349,6 +351,8 @@ SUM(invoice.total) // ignores payments already made
 
 ## 7. KNOWN BUGS & ISSUES TO FIX
 
+> **Status (checked 2026-12-14):** items 1, 2 and 4 are handled by the live `generate_invoices_for_profile` (holds clipped per segment, `next_invoice_date` advances only when every segment is created or covered, overlap/exact-period checks). Item 3 is per profile, not per run. See `docs/CRM_MAP.md` §6.2 and §9.
+
 ### CRITICAL — Billing Engine
 
 1. **Hold logic not clipped to segments** — Hold adjustments must be clipped to each assignment segment's date range. If hold is Apr 5–12 and a transfer happened Apr 10, Facility A gets hold Apr 5–10, Facility B gets hold Apr 11–12.
@@ -441,6 +445,8 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 ---
 
 ## 9. TELNYX / IVR RULES
+
+> **Stale (checked 2026-12-14):** no `telnyxVoiceWebhook` or `processCallRecording` exists in the repo or on live; these endpoints describe the retired Base44 setup. Only the IVR configuration screens remain, and SMS is not connected. See `docs/CRM_MAP.md` §6.7.
 
 **Webhook endpoint:** `https://sacseniorcarecrm.com/api/functions/telnyxVoiceWebhook`
 **Recording endpoint:** `https://sacseniorcarecrm.com/api/functions/processCallRecording`
@@ -671,6 +677,16 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **`page_open.visit_guide` stays `"false"`.** `visit_interrupt` / `visit_resume` refuse while it is false and the migration never writes `overseer_rule`. No screens in this PR.
 > - Owner only (the walkthrough's own overseer, real `auth.uid()`); table `walkthrough_visit_interruption` is RLS-on with no policy and no grant. Excused pause is capped at **60 minutes per visit** (the rest counts as active time); a stop is taken out in full; one stop per walkthrough. The reason rule (code + 20-500 trimmed characters + junk check) is ONE helper, also used by `visit_set_over_reason` and the check-out trigger: **when the switch is turned on, a reason text is required for every code, not only "other".**
 > - A stop creates a `walkthrough_makeup` task (own guard, closes by itself on submit and on admin cancel) and alerts exactly the people `task_extension_approvers()` (PR #1422) returns: Team Lead(s), Home Director, operations holder. No reason text in any alert. Touches no billing table.
+
+### Guided visit check-out: answers first, late entry, plain reasons (draft)
+
+> **Added 2026-12-15 (draft; pending owner approval; not live until merged and the migration is applied).** Migration `20261215054500_walkthrough_departure_needs_answers.sql`, rollback `supabase/rollbacks/20261215054500_rollback_walkthrough_departure_needs_answers.sql`, rolled-back live proof `supabase/tests/walkthrough_departure_needs_answers/` (`assemble.sh`, `PROOF_RESULT.txt`, 0 failed checks), tests `checkoutReasons.test.js`, `GuidedVisit.dom.test.jsx`, `mfaVerifyScreen.dom.test.jsx`.
+>
+> - **Server guard.** `walkthrough_stamp_departure` and `visit_skip_departure` refuse a FIRST departure while the walkthrough has no answer row (`{ok:false, code:'no_answers', error:'Answer at least one item first.'}`). A retry of a recorded departure is unchanged. Live bodies plus one guard; PUBLIC and anon revoked.
+> - **Late entry.** A departure freezes the visit row, not the answers: `walkthrough_save_answers` and `walkthrough_submit` already worked after departure, only the screen had no way back. "Add or change answers" now does, and arrival, departure and the visit row stay as they were (dry run on Diana's Home 21: visit row identical, only `status` and `submitted_at` change). The marker is DERIVED: `walkthrough_get` returns `entered_after_checkout {count, first_at, last_at}` for answers whose `created_at` is later than `departure_at`; nothing is stored, so it cannot be edited. Leadership sees it in the walkthrough detail.
+> - **Screen.** Back to items before departure; Record departure and Finish show one plain reason line whenever grey; the save before the stamp gives up waiting after 20 seconds with a Try again button. Rules in `src/lib/checkoutReasons.js`.
+> - **Going back a step.** "Previous step" (steps 2-5, before the departure) moves the screen back one step and saves no step time; a second Next tap within 1.5 seconds of a step change is ignored (Diana, Home 21, 2026-12-14: a double tap skipped the Walkthrough step and the screen had no way back).
+> - **Sign-out.** The sign-in code screen's "Back to login" and the forced-enrollment "Sign out" end THIS device only (`scope: "local"`). A finished password reset (`ResetPassword`) and the explicit Log out (`base44Client.logout`) stay full sign-outs on purpose.
 
 ### Walkthrough photos: three settings (`walkthrough_item.photo_requirement`)
 
@@ -1238,7 +1254,7 @@ There is **no deploy workflow in this repo**. `.github/workflows/` holds only pr
 | Migrations | Supabase GitHub integration, "Deploy to production" (§0A): applies pending `supabase/migrations/*` files. | Ledger rows with `created_by = null` match merges. The integration's settings are not visible from the repo. |
 | Edge functions | Supabase GitHub integration deploys **only the functions declared in `supabase/config.toml`** (`[functions.<slug>]`). Undeclared functions are **never** deployed by a merge. Changing their code on `main` does not change live; someone has to deploy them by hand (`supabase functions deploy <slug>`, the MCP, or the dashboard). | Supabase docs say this. Live data agrees: before #937, `config.toml` declared no functions, and no merge changed a live function. #937 added `[functions.hold-notification-check]`, and live version 66 (the 410 code) appeared at 16:03:04 UTC, 35 s after the merge. Not known: whether a declared function redeploys on every merge or only when its files change, and whether removing a declaration deletes the live function. |
 
-**Today only `hold-notification-check`, `set-user-lock`, `ai-dev-github` and `sensitive-doc-access` are declared** (`set-user-lock`, the leaver-lock, `verify_jwt = true`; added with migration `20261123232500_auth_lock_request.sql`, so merging that change deploys it). Every other function in `supabase/functions/` deploys by hand, so `main` and live can drift apart. Read live with `get_edge_function` before you assume they match.
+**Today only `hold-notification-check`, `set-user-lock`, `ai-dev-github`, `sensitive-doc-access`, `ai-dev-assess` (`verify_jwt = false`, cron token; declared 2026-12-14) and `render-payment-receipt` (declared 2026-12-14) are declared** (`set-user-lock`, the leaver-lock, `verify_jwt = true`; added with migration `20261123232500_auth_lock_request.sql`, so merging that change deploys it). Every other function in `supabase/functions/` deploys by hand, so `main` and live can drift apart. Read live with `get_edge_function` before you assume they match.
 
 **Failed deploys.** The integration runs **after** the merge, so it cannot block that merge. Whether a required "Supabase" status check exists for later PRs is **not known** (branch protection is not visible from the repo). §0A records two months of production migration failures nobody noticed. Treat a failed deploy as silent unless you check the ledger or live functions.
 
@@ -1534,6 +1550,8 @@ Migration `20261201012000_mc_lt_referral_send.sql`, edge function `supabase/func
 ---
 
 ## 13. BACKEND FUNCTIONS — KEY ONES
+
+> **Stale (checked 2026-12-14):** the names below are Base44-era names. They survive only as route keys in `FUNCTION_ROUTES` (`src/api/base44Client.js`) or not at all. The live equivalents (`run_recurring_billing()` / `generate_invoices_for_profile()` in Postgres, the `send-invoices`, `resend-inbound` and `crm-send-messages` edge functions, ...) are mapped in `docs/CRM_MAP.md` §6.
 
 ```javascript
 // Billing Engine

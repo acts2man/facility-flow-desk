@@ -279,6 +279,7 @@ export const ROLE_NAV_ACCESS = {
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/billing-entity-audit",
     "/billing-portal-queue",
@@ -374,6 +375,7 @@ export const ROLE_NAV_ACCESS = {
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/pcp-override-report",
     "/LLCList",
@@ -585,6 +587,7 @@ const TAB_ACCESS_PATHS = {
     "/agent-metrics",
     "/executive-overview",
     "/collector-performance",
+    "/collector-report",
     "/pcp-override-report",
     "/transfers-report",
     "/custom-reports",

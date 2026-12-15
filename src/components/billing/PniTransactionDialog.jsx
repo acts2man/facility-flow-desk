@@ -59,6 +59,11 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   // A row already reconciled to a bank deposit: editing its amount would desync
   // the bank match, so the amount field is locked (never written on save).
   const isReconciled = isEdit && !!(editEntry.bank_transaction_id || editEntry.check_group_id);
+  // TKT-01061: an existing, unflagged, unreconciled DEPOSIT may be marked
+  // "Cash - not deposited" from Edit (the same way Edit Payment allows it). A
+  // reconciled row is in the bank, so it cannot be cash that never reached it.
+  // Turning the flag OFF from here is not offered.
+  const canFlagCashOnEdit = isEdit && !editEntry.cash_not_deposited && !isReconciled;
 
   // In edit mode the type is user-toggleable; when adding it is fixed by `mode`.
   const [txnType, setTxnType] = useState(mode);
@@ -206,6 +211,29 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     </div>
   );
 
+  // Cash - not deposited: stamp the notes exactly like the payment flow
+  // (applyDepositAcrossInvoices). The home named in the stamp comes from the
+  // placement chain (Assignment -> Bed -> Room -> Facility); it is a label for
+  // the owner-draw / 1099 report, not the row's LLC. An unresolvable placement
+  // does NOT block the save.
+  const stampCashNotes = async (baseNotes) => {
+    if (/CASH NOT DEPOSITED/i.test(baseNotes)) return baseNotes;
+    const resolved = await resolveResidentLlc(residentId);
+    let facName = "—";
+    if (resolved.facilityId) {
+      try {
+        const facs = await base44.entities.Facility.filter({ id: resolved.facilityId });
+        const raw = facs?.[0]?.name || "";
+        facName = formatFacilityDisplayName(raw) || raw || resolved.facilityId;
+      } catch {
+        facName = resolved.facilityId;
+      }
+    }
+    const dispLabel = cashDisposition === "owner_draw" ? "owner draw" : "1099";
+    const stamp = `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} — ${dispLabel} — Home ${facName} — ${date}`;
+    return baseNotes ? `${stamp} — ${baseNotes}` : stamp;
+  };
+
   const saveMutation = useMutation({
     onMutate: () => setInlineError(null),
     mutationFn: async () => {
@@ -229,6 +257,17 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
           notes: notes || null,
           reimbursable,
         };
+        // TKT-01061: mark an existing deposit "Cash - not deposited". Same
+        // three columns and the same notes stamp as Add; the
+        // pni_transaction_cash_allocation_aiu trigger (AFTER INSERT OR UPDATE)
+        // writes the split, exactly as on insert.
+        if (canFlagCashOnEdit && !isPurchase && cashNotDeposited) {
+          if (!cashSelectionValid) throw new Error("Choose who took the cash");
+          payload.cash_not_deposited = true;
+          payload.cash_taken_by = cashTakenBy || null;
+          payload.cash_disposition = cashDisposition || null;
+          payload.notes = await stampCashNotes(notes || "");
+        }
         // Amount is locked (and never written) when reconciled to a bank deposit.
         if (!isReconciled) payload.amount = parsed;
         // Source / reference are deposit-only metadata; clear them on purchases.
@@ -294,25 +333,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       // from the placement chain (Assignment → Bed → Room → Facility) — it is a
       // label for the owner-draw / 1099 report, not the row's LLC. Unresolvable
       // placement does NOT block the deposit.
-      let finalNotes = notes || "";
-      if (flagCash) {
-        const resolved = await resolveResidentLlc(residentId);
-        let facName = "—";
-        if (resolved.facilityId) {
-          try {
-            const facs = await base44.entities.Facility.filter({ id: resolved.facilityId });
-            const raw = facs?.[0]?.name || "";
-            facName = formatFacilityDisplayName(raw) || raw || resolved.facilityId;
-          } catch {
-            facName = resolved.facilityId;
-          }
-        }
-        if (!/CASH NOT DEPOSITED/i.test(finalNotes)) {
-          const dispLabel = cashDisposition === "owner_draw" ? "owner draw" : "1099";
-          const stamp = `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} — ${dispLabel} — Home ${facName} — ${date}`;
-          finalNotes = finalNotes ? `${stamp} — ${finalNotes}` : stamp;
-        }
-      }
+      const finalNotes = flagCash ? await stampCashNotes(notes || "") : (notes || "");
 
       await base44.entities.PniTransaction.create({
         resident_id: residentId,
@@ -372,6 +393,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     // edit never writes the cash columns, so a legacy row with a blank custodian
     // must still be editable.
     (!isEdit && !cashSelectionValid) ||
+    (canFlagCashOnEdit && !isPurchase && !cashSelectionValid) ||
     // A hand-edited split that does not reconstruct the deposit can't be saved.
     (isEdit && !!editEntry?.cash_not_deposited && alloc.dirty && !alloc.valid);
 
@@ -551,7 +573,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
               CASHED_BY_OPTIONS dropdown, same "Other" name field, same
               disposition line. A purchase is money OUT and can never be
               cash-not-deposited, so the block is deposit-only. */}
-          {!isPurchase && !isEdit && (
+          {!isPurchase && (!isEdit || canFlagCashOnEdit) && (
             <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
               <label className="flex items-start gap-2.5 cursor-pointer">
                 <Checkbox
@@ -626,7 +648,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                       is editable afterwards from Edit Transaction. */}
                   <PaymentAllocationEditor amount={parsedAmount} paymentId={null} readOnly />
                   <p className="text-[11px] text-muted-foreground">
-                    Written to the deposit when you record it — same split, same owner-draw / 1099 report as a cash-not-deposited payment.
+                    Written to the deposit when you save — same split, same owner-draw / 1099 report as a cash-not-deposited payment.
                   </p>
                 </div>
               )}

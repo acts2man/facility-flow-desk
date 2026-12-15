@@ -21,7 +21,10 @@ import {
   revisedSbaResolveNotes,
   revisedSbaWaiverNotes,
   sortSbaDocuments,
+  sbaLinkPatch,
+  bedLeaseExitWaiverNotes,
   SBA_DOCUMENT_TYPE,
+  SBA_REQUIRED_BED_LEASE_EXIT_ALERT_TYPE,
 } from "@/lib/revisedSba";
 
 /**
@@ -66,6 +69,7 @@ export default function RevisedSbaResolveDialog({
   const [error, setError] = useState(null);
 
   const residentId = alert?.resident_id || null;
+  const isBedLeaseExit = alert?.alert_type === SBA_REQUIRED_BED_LEASE_EXIT_ALERT_TYPE;
 
   // The resident's transfer history — the alert function keys off
   // MAX(move_in_date), so the dialog stamps the same value.
@@ -183,15 +187,15 @@ export default function RevisedSbaResolveDialog({
       // sba_revised_for_move_in is a DATE column and move_in_date already
       // arrives as a plain 'YYYY-MM-DD' string — it is passed straight through
       // with no timezone math, which is the whole point of using a date here.
-      await base44.entities.Resident.update(residentId, {
-        // A resident with no move history cannot have a transfer to cover; the
-        // alert function already auto-resolves that case, so leave the column
-        // alone rather than inventing a date.
-        ...(lastMoveIn ? { sba_revised_for_move_in: lastMoveIn } : {}),
-        sba_revised_document_id: selectedDocId,
-        sba_revised_at: new Date().toISOString(),
-        sba_revised_by: userEmail || null,
-      });
+      // For a bed-lease exit only the document link is written: the transfer
+      // columns (sba_revised_for_move_in) belong to the separate transfer alert.
+      await base44.entities.Resident.update(residentId, sbaLinkPatch({
+        alertType: alert?.alert_type,
+        lastMoveIn,
+        documentId: selectedDocId,
+        userEmail,
+        now: new Date().toISOString(),
+      }));
       await resolveAlert(revisedSbaResolveNotes(selectedDoc?.document_name, notes));
       onResolved?.({ residentId, documentId: selectedDocId });
       onOpenChange(false);
@@ -213,12 +217,16 @@ export default function RevisedSbaResolveDialog({
     try {
       // Same sequencing rule as Save: the waiver on the resident is what keeps
       // the alert from re-raising, so it has to land before the alert stamp.
-      await base44.entities.Resident.update(residentId, {
-        sba_transfer_waived_at: new Date().toISOString(),
-        sba_transfer_waived_by: userEmail || null,
-        sba_transfer_waived_note: typed,
-      });
-      await resolveAlert(revisedSbaWaiverNotes(typed));
+      // A bed-lease-exit waiver lives on the alert only (resolved_by, time and
+      // note): the resident waiver columns would also silence transfer alerts.
+      if (!isBedLeaseExit) {
+        await base44.entities.Resident.update(residentId, {
+          sba_transfer_waived_at: new Date().toISOString(),
+          sba_transfer_waived_by: userEmail || null,
+          sba_transfer_waived_note: typed,
+        });
+      }
+      await resolveAlert(isBedLeaseExit ? bedLeaseExitWaiverNotes(typed) : revisedSbaWaiverNotes(typed));
       onResolved?.({ residentId, documentId: null, dismissed: true });
       onOpenChange(false);
     } catch (err) {
@@ -233,10 +241,17 @@ export default function RevisedSbaResolveDialog({
       <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>Upload revised SBA</DialogTitle></DialogHeader>
 
+        {isBedLeaseExit ? (
+          <p className="text-sm text-muted-foreground">
+            {residentName} moved from bed lease to an in-house placement. Upload the signed SBA for the
+            in-house placement, or record why none is needed, to close this alert.
+          </p>
+        ) : (
         <p className="text-sm text-muted-foreground">
           {residentName} transferred to {facilityName} on {formatSbaDate(lastMoveIn)}. Upload the
           signed revised SBA naming {facilityName} to close this alert.
         </p>
+        )}
 
         <div className="space-y-3">
           {!dismissMode && (
@@ -350,9 +365,9 @@ export default function RevisedSbaResolveDialog({
             </button>
           ) : (
             <div className="text-xs text-muted-foreground">
-              Dismissing records a waiver on the resident (who, when, and why) instead of a revised
-              SBA, so the nightly check stops raising this alert for the current transfer. The next
-              transfer raises it again.{" "}
+              {isBedLeaseExit
+                ? "Dismissing records who, when and why on this alert instead of an SBA. Nothing on the resident changes."
+                : "Dismissing records a waiver on the resident (who, when, and why) instead of a revised SBA, so the nightly check stops raising this alert for the current transfer. The next transfer raises it again."}{" "}
               <button
                 type="button"
                 className="underline underline-offset-2 hover:text-foreground"

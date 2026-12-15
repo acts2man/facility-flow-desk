@@ -226,6 +226,13 @@ export const PAYERS = [
   { value: "llc",         label: "LLC",         needsDriver: true },
   { value: "resident_rp", label: "Resident/RP", needsDriver: false },
   { value: "motivecare",  label: "MotiveCare",  needsDriver: false },
+  // TKT-01086: the resident has no PNI account and staff drove them, so the
+  // home absorbs the cost and wants it back later (e.g. from the MasterCare
+  // wrap). No driver payout, no PNI charge (transport_ride_pni_sync only acts
+  // on resident_rp + backbill); the amount is covered_charge, kept apart from
+  // ride_total, and stays "to recover" until covered_recovered_on is set.
+  { value: "home_covered", label: "Home covers (no PNI)", needsDriver: false,
+    hint: "Staff drove them and the home pays for now. Enter the charge; it stays on the to-recover total until marked recovered." },
 ];
 export const RESIDENT_PAY_METHODS = [
   { value: "backbill", label: "Backbill this resident", needsDriver: true,
@@ -236,8 +243,15 @@ export const RESIDENT_PAY_METHODS = [
 const PAYER_LABEL = Object.fromEntries(PAYERS.map(p => [p.value, p.label]));
 
 /** Why the payer choice can't be saved yet, or null. Mirrors the DB CHECKs. */
-export function payerChoiceError({ payer, method, hasDriver }) {
+export function payerChoiceError({ payer, method, hasDriver, coveredCharge }) {
   if (!payer) return "Choose who is paying.";
+  if (payer === "home_covered") {
+    const n = Number(coveredCharge);
+    if (coveredCharge === "" || coveredCharge == null || !Number.isFinite(n) || n <= 0) {
+      return "Enter the charge the home is covering (more than $0).";
+    }
+    return null;
+  }
   if (payer === "resident_rp" && !method) return "Choose backbill or pays the company directly.";
   if (!hasDriver && (payer === "llc" || (payer === "resident_rp" && method === "backbill"))) {
     return "Choose a driver on the ride first — the LLC can only pay one of our drivers.";
@@ -255,4 +269,22 @@ export function payerLabel(ride) {
 /** Rides still waiting for a payer (drives the tab warning). Cancelled rides don't count. */
 export function ridesNeedingPayer(rides = []) {
   return rides.filter(r => r?.payout_status === "payer_not_set");
+}
+
+// ── Home-covered rides (TKT-01086) ──────────────────────────────────────────
+
+/** True for a ride the home is covering for a resident with no PNI account. */
+export function isHomeCovered(ride) {
+  return ride?.who_pays === "home_covered";
+}
+
+/** Home-covered rides not yet recovered. Cancelled rides don't count. */
+export function ridesToRecover(rides = []) {
+  return rides.filter(r => isHomeCovered(r) && !r.covered_recovered_on && r.status !== "cancelled");
+}
+
+/** Sum still to recover, rounded to cents. */
+export function amountToRecover(rides = []) {
+  const cents = ridesToRecover(rides).reduce((t, r) => t + Math.round(Number(r.covered_charge || 0) * 100), 0);
+  return cents / 100;
 }
