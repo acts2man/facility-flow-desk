@@ -219,7 +219,11 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           </div>
           <div>
             <Label>Method *</Label>
-            <Select value={method} onValueChange={setMethod}>
+            <Select value={method} onValueChange={(m) => {
+              // Card last 4 and a check / ACH reference are different things: never carry one into the other.
+              if ((m === "card") !== (method === "card")) setReference("");
+              setMethod(m);
+            }}>
               <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {PAYOUT_METHODS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
