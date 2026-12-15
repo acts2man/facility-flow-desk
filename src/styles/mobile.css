@@ -59,3 +59,21 @@
 .safe-pr {
   padding-right: env(safe-area-inset-right);
 }
+
+/* Sideways-scrolling rows (tab lists, chip filters) without a visible bar. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* Wide tables keep their columns and swipe sideways inside their own box
+     (ui/table.jsx wraps every table in an overflow-auto div), so the page
+     itself never scrolls sideways. Column headings stay on one line so they
+     do not break into a tall stack of half-words. */
+  table th {
+    white-space: nowrap;
+  }
+}
