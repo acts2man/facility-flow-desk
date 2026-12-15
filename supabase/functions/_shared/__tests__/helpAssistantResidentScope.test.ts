@@ -123,32 +123,32 @@ const names = (r: any) => (r.matches ?? []).map((m: any) => m.name).sort();
 
 describe("find_resident", () => {
   it("a home-limited login at home A sees A's active resident only: not B's, not Eve (now at B), not Di (no home), not the discharged one", async () => {
-    const [r] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Webb" } }]);
-    expect(names(r)).toEqual(["Ann Webb"]);
+    const [r] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Testwood" } }]);
+    expect(names(r)).toEqual(["Avery Testwood"]);
     expect(JSON.stringify(r)).not.toContain(R.BOB);
   });
   it("searching a resident of another home by full name returns nothing", async () => {
-    const [r] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Bob Webb" } }]);
+    const [r] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Bob Testwood" } }]);
     expect(r).toEqual({ matches: [] });
-    const [r2] = await ask(USER("cg-b"), [{ name: "find_resident", input: { name: "Bob Webb" } }]);
-    expect(names(r2)).toEqual(["Bob Webb"]);
+    const [r2] = await ask(USER("cg-b"), [{ name: "find_resident", input: { name: "Bob Testwood" } }]);
+    expect(names(r2)).toEqual(["Bob Testwood"]);
   });
-  it("home B's login sees Bob and Eve (her active home is B), not Ann", async () => {
-    const [r] = await ask(USER("cg-b"), [{ name: "find_resident", input: { name: "Webb" } }]);
-    expect(names(r)).toEqual(["Bob Webb", "Eve Webb"]);
+  it("home B's login sees Bob and Eve (her active home is B), not Avery", async () => {
+    const [r] = await ask(USER("cg-b"), [{ name: "find_resident", input: { name: "Testwood" } }]);
+    expect(names(r)).toEqual(["Bob Testwood", "Eve Testwood"]);
   });
   it("legacy care_home_staff behaves as a caregiver; a home admin (even the legacy name) also sees the discharged resident of the home", async () => {
-    expect(names((await ask(USER("cg-staff-a"), [{ name: "find_resident", input: { name: "Webb" } }]))[0])).toEqual(["Ann Webb"]);
-    expect(names((await ask(USER("ha-a"), [{ name: "find_resident", input: { name: "Webb" } }]))[0])).toEqual(["Ann Webb", "Cy Webb"]);
+    expect(names((await ask(USER("cg-staff-a"), [{ name: "find_resident", input: { name: "Testwood" } }]))[0])).toEqual(["Avery Testwood"]);
+    expect(names((await ask(USER("ha-a"), [{ name: "find_resident", input: { name: "Testwood" } }]))[0])).toEqual(["Avery Testwood", "Cy Testwood"]);
   });
   it("a home admin with no assigned homes sees nobody", async () => {
-    expect((await ask(USER("ha-nohome"), [{ name: "find_resident", input: { name: "Webb" } }]))[0]).toEqual({ matches: [] });
+    expect((await ask(USER("ha-nohome"), [{ name: "find_resident", input: { name: "Testwood" } }]))[0]).toEqual({ matches: [] });
   });
   it("all-home seats still see every resident, with the same 10-row page as before", async () => {
     for (const t of [USER("ed"), USER("hd"), USER("plat")]) {
       state.log.reads.length = 0;
-      const [r] = await ask(t, [{ name: "find_resident", input: { name: "Webb" } }]);
-      expect(names(r), t).toEqual(["Ann Webb", "Bob Webb", "Cy Webb", "Di Webb", "Eve Webb"]);
+      const [r] = await ask(t, [{ name: "find_resident", input: { name: "Testwood" } }]);
+      expect(names(r), t).toEqual(["Avery Testwood", "Bob Testwood", "Cy Testwood", "Di Testwood", "Eve Testwood"]);
       expect(state.log.reads.find((x) => x.table === "resident")?.limit).toBe(10);
     }
   });
@@ -162,8 +162,8 @@ describe("get_resident_overview and the billing tools", () => {
     expect(JSON.stringify(r)).not.toMatch(/Bob|Home B|LLC-0001/);
   });
   it("own home's resident is returned in full", async () => {
-    const [r] = await ask(USER("cg-a"), [{ name: "get_resident_overview", input: { resident_id: R.ANN } }]);
-    expect(r).toMatchObject({ resident_id: R.ANN, name: "Ann Webb", facility: "Home A", status: "active" });
+    const [r] = await ask(USER("cg-a"), [{ name: "get_resident_overview", input: { resident_id: R.AVERY } }]);
+    expect(r).toMatchObject({ resident_id: R.AVERY, name: "Avery Testwood", facility: "Home A", status: "active" });
   });
   it("refusals: left the home (caregiver), no placement, current home is elsewhere, unknown id", async () => {
     expect((await ask(USER("cg-a"), [{ name: "get_resident_overview", input: { resident_id: R.CY } }]))[0].message).toContain(DENIED_TEXT.former_resident);
@@ -173,12 +173,12 @@ describe("get_resident_overview and the billing tools", () => {
   });
   it("all-home seats still open any resident", async () => {
     for (const t of [USER("ed"), USER("hd"), USER("plat")]) {
-      expect((await ask(t, [{ name: "get_resident_overview", input: { resident_id: R.BOB } }]))[0], t).toMatchObject({ name: "Bob Webb", facility: "Home B" });
+      expect((await ask(t, [{ name: "get_resident_overview", input: { resident_id: R.BOB } }]))[0], t).toMatchObject({ name: "Bob Testwood", facility: "Home B" });
     }
   });
   it("a home-limited login that also has billing access gets billing only for its own home's residents", async () => {
     const out = await ask(USER("cg-a-billing"), [
-      { name: "get_billing_profiles", input: { resident_id: R.ANN } }, { name: "get_billing_profiles", input: { resident_id: R.BOB } },
+      { name: "get_billing_profiles", input: { resident_id: R.AVERY } }, { name: "get_billing_profiles", input: { resident_id: R.BOB } },
       { name: "get_invoices", input: { resident_id: R.BOB } }, { name: "get_account_summary", input: { resident_id: R.BOB } }, { name: "diagnose_missing_invoice", input: { resident_id: R.BOB } },
     ]);
     expect(out[0].profiles[0].rate_amount).toBe(7777.77);
@@ -194,22 +194,22 @@ describe("get_resident_overview and the billing tools", () => {
 describe("fails closed", () => {
   it("two role rows, no role row, or a failed role lookup: no resident data at all", async () => {
     for (const t of [USER("two-rows"), USER("no-row")]) {
-      const out = await ask(t, [{ name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.ANN } }]);
+      const out = await ask(t, [{ name: "find_resident", input: { name: "Testwood" } }, { name: "get_resident_overview", input: { resident_id: R.AVERY } }]);
       expect(out.map((r) => r.error), t).toEqual(["not_permitted", "not_permitted"]);
-      expect(JSON.stringify(out)).not.toContain("Webb");
+      expect(JSON.stringify(out)).not.toContain("Testwood");
     }
     state.failTables.add("functional_assignment");
-    const out = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.ANN } }]);
+    const out = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Testwood" } }, { name: "get_resident_overview", input: { resident_id: R.AVERY } }]);
     expect(out.map((r) => r.error)).toEqual(["not_permitted", "not_permitted"]);
   });
   it("a failed read of the caller's homes, or of assignments, shows nothing", async () => {
     state.failTables.add("user_facility_access");
-    expect((await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Webb" } }]))[0].error).toBe("not_permitted");
+    expect((await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Testwood" } }]))[0].error).toBe("not_permitted");
     state.failTables.clear(); state.failTables.add("assignment");
-    const [a, b] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.ANN } }]);
-    expect(JSON.stringify(a)).not.toContain("Webb");
+    const [a, b] = await ask(USER("cg-a"), [{ name: "find_resident", input: { name: "Testwood" } }, { name: "get_resident_overview", input: { resident_id: R.AVERY } }]);
+    expect(JSON.stringify(a)).not.toContain("Testwood");
     expect(b.error).toBeTruthy();
-    expect(JSON.stringify(b)).not.toContain("Ann");
+    expect(JSON.stringify(b)).not.toContain("Avery");
   });
   it("navigation is still available when the scope cannot be confirmed", async () => {
     const res = await handler(new Request("https://x/f", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${USER("no-row")}` }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) }));
@@ -219,9 +219,9 @@ describe("fails closed", () => {
 
 describe("the IT seat", () => {
   const ALL_RESIDENT_TOOLS = [
-    { name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.ANN } },
-    { name: "get_billing_profiles", input: { resident_id: R.ANN } }, { name: "get_invoices", input: { resident_id: R.ANN } },
-    { name: "get_account_summary", input: { resident_id: R.ANN } }, { name: "diagnose_missing_invoice", input: { resident_id: R.ANN } },
+    { name: "find_resident", input: { name: "Testwood" } }, { name: "get_resident_overview", input: { resident_id: R.AVERY } },
+    { name: "get_billing_profiles", input: { resident_id: R.AVERY } }, { name: "get_invoices", input: { resident_id: R.AVERY } },
+    { name: "get_account_summary", input: { resident_id: R.AVERY } }, { name: "diagnose_missing_invoice", input: { resident_id: R.AVERY } },
   ];
   const READ_TABLES = ["resident", "assignment", "bed", "room", "facility", "billing_profile", "payer_alias", "accounting_invoice", "v_active_resident_holds"];
   it("is refused with a plain 'not permitted' message by find_resident, get_resident_overview and all four billing tools", async () => {
@@ -236,7 +236,7 @@ describe("the IT seat", () => {
       // no resident, placement or billing data was read for them, by anyone, and the billing question was never even asked
       expect(state.log.reads.filter((x) => READ_TABLES.includes(x.table)), t).toEqual([]);
       expect(state.log.rpcs, t).toEqual([]);
-      expect(JSON.stringify(out)).not.toMatch(/Webb|Home A|7777|INV-ANN|LLC-0001/);
+      expect(JSON.stringify(out)).not.toMatch(/Testwood|Home A|7777|INV-AVERY|LLC-0001/);
     }
   });
   it("keeps everything else in the assistant: signs in, navigation and how-to help still work", async () => {
@@ -252,15 +252,15 @@ describe("the IT seat", () => {
   });
   it("Home Director and finance seats are unchanged: they still find, open and (finance) see billing for any resident", async () => {
     for (const t of [USER("hd"), USER("ed"), USER("plat")]) {
-      const out = await ask(t, [{ name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.BOB } }]);
-      expect(names(out[0]), t).toEqual(["Ann Webb", "Bob Webb", "Cy Webb", "Di Webb", "Eve Webb"]);
-      expect(out[1], t).toMatchObject({ name: "Bob Webb", facility: "Home B" });
+      const out = await ask(t, [{ name: "find_resident", input: { name: "Testwood" } }, { name: "get_resident_overview", input: { resident_id: R.BOB } }]);
+      expect(names(out[0]), t).toEqual(["Avery Testwood", "Bob Testwood", "Cy Testwood", "Di Testwood", "Eve Testwood"]);
+      expect(out[1], t).toMatchObject({ name: "Bob Testwood", facility: "Home B" });
     }
     const fin = await ask(USER("ed"), [{ name: "get_billing_profiles", input: { resident_id: R.BOB } }, { name: "get_invoices", input: { resident_id: R.BOB } }]);
     expect(fin[0].profiles[0].rate_amount).toBe(9999.99);
     expect(fin[1].invoices[0].number).toBe("INV-BOB");
     // Home Director still has no billing role: the billing tools still say so, in the billing words
-    const hdBilling = await ask(USER("hd"), [{ name: "get_billing_profiles", input: { resident_id: R.ANN } }]);
+    const hdBilling = await ask(USER("hd"), [{ name: "get_billing_profiles", input: { resident_id: R.AVERY } }]);
     expect(hdBilling[0].error).toBe("not_permitted");
     expect(hdBilling[0].message).not.toContain(DENIED_TEXT.role_blocked);
   });
