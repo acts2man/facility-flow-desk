@@ -97,6 +97,7 @@ export default function FinanceCollections() {
     groupDuplicatesDropped,
     groupsError,
     markDone,
+    closeWithReason,
     markOpen,
     markDoneForCases,
     completionError,
@@ -299,6 +300,7 @@ export default function FinanceCollections() {
             cadenceConfigured={cadenceConfigured}
             isMastercareDay={isMastercareDay}
             markDone={markDone}
+            closeWithReason={closeWithReason}
             markOpen={markOpen}
             markDoneForCases={markDoneForCases}
             completionError={completionError}

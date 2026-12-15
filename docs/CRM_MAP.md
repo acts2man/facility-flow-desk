@@ -245,6 +245,19 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
+  (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
+  (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no
+  queue item. A worklist item closes only through `collections_worklist_close(ids, reason, note)`: worked (attempt logged
+  on that account since the item's day), batch, or a skip reason (`collections_skip_reasons()`: paid / plan / hold /
+  someone else / other + note). Trigger `collections_worklist_close_guard` refuses a signed-in direct Done with no attempt
+  and records `closed_reason` / `closed_note`. Each resident of a shared contact (CEPS, Kaiser) is still logged one by one.
+- Collector Report: `get_collector_report(start, end)` (queue seats, up to 186 days): attempts, calls, queue due vs worked,
+  items closed without an attempt, collected (non-MasterCare, and the part paid within 30 days after an attempt), past due
+  start/end (approximate: credits and write-offs carry no date), every effort with notes. MasterCare is a separate block
+  and never credited. The collector's end-of-day note: `collections_daily_review` via `collections_daily_review_save`.
+  `get_collections_performance` counts attempts only (resends shown separately). Friday 23:30 UTC cron
+  `collections-weekly-owner-summary` writes one in-app alert per week to executive_director / app_manager.
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
