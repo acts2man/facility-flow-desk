@@ -53,9 +53,10 @@ import {
   allWrapDocsPresentInDraft,
   wrapDocsFromDraft,
   resolveWrapPacketRecipient,
-  WRAP_PACKET_TYPES,
+  WRAP_PACKET_REQUIRED_TYPES,
 } from "@/lib/wrapPacket";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
+import FirstMonthRentCard from "@/components/activation/FirstMonthRentCard";
 import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE } from "@/lib/pcpStatus";
 
 // ─── Step 1: Placement Details ────────────────────────────────────────────────
@@ -1474,7 +1475,7 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
         <div className="space-y-3">
           <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Required Documents — Private Pay</p>
           {draft?.activation_mode !== 'existing_resident_import' && (
-            <Card><CardContent className="p-4"><div className="flex items-start gap-3"><Checkbox id="deposit_collected" checked={draft?.deposit_collected || false} onCheckedChange={v => onDraftChange({ deposit_collected: v })} /><Label htmlFor="deposit_collected" className="text-sm cursor-pointer">$500 Deposit Collected</Label></div></CardContent></Card>
+            <FirstMonthRentCard draft={draft} onDraftChange={onDraftChange} showErrors={showErrors} />
           )}
           <UploadRow itemId="admissions_agreement" label="Admissions Agreement + Addendum + House Rules" draft={draft} onDraftChange={onDraftChange} residentId={residentId} />
         </div>
@@ -1617,11 +1618,11 @@ export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
         ) : (
           <>
             <p className="text-muted-foreground">
-              Email the {WRAP_PACKET_TYPES.length} required documents (plus any extras) to MasterCare. You can also do this later from the resident's Billing tab.
+              Email the {WRAP_PACKET_REQUIRED_TYPES.length} required documents (plus any extras) to MasterCare. You can also do this later from the resident's Billing tab.
             </p>
             {!allUploaded && (
               <p className="text-xs text-amber-700">
-                All {WRAP_PACKET_TYPES.length} required documents must be uploaded first. Otherwise, send it later from the resident's Billing tab.
+                All {WRAP_PACKET_REQUIRED_TYPES.length} required documents must be uploaded first. Otherwise, send it later from the resident's Billing tab.
               </p>
             )}
             <Button size="sm" onClick={openDialog} disabled={!allUploaded || sending}>
@@ -1636,7 +1637,7 @@ export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
           <DialogHeader><DialogTitle>Send Wrap Packet to MasterCare</DialogTitle></DialogHeader>
           <div className="space-y-3 text-sm">
             <p className="text-muted-foreground">
-              Confirm the recipient. The {WRAP_PACKET_TYPES.length} required documents (plus any extras) will be attached and emailed.
+              Confirm the recipient. The {WRAP_PACKET_REQUIRED_TYPES.length} required documents (plus any extras) will be attached and emailed.
             </p>
             <div>
               <Label>Recipient email</Label>

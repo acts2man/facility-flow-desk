@@ -32,11 +32,22 @@ export function readTrackPayload(payload) {
  * Approved needs the payer's approval already recorded.
  * Returns null at the end of the list (nothing left to move to).
  */
-export function advanceOption(track) {
+export const PRE_ASSESSMENT_FIRST =
+  "Finish the pre-assessment first, then check Anthem eligibility.";
+
+/**
+ * `opts.preAssessmentDone` (the lead's pre_assessment_completed_at is set): the
+ * Anthem step cannot be left before the pre-assessment (owner, 2026-12-15). Left
+ * out (undefined), the old behaviour holds; the database refuses either way.
+ */
+export function advanceOption(track, opts = {}) {
   if (!track?.stage) return null;
   const to = nextStage(track.stage);
   if (!to) return null;
   const option = { toStage: to, toLabel: stageLabel(to), label: `Move to ${stageLabel(to)}` };
+  if (track.stage === "verify_eligibility" && opts.preAssessmentDone === false) {
+    return { ...option, allowed: false, reason: PRE_ASSESSMENT_FIRST };
+  }
   if (to === "approved" && !track.wrap_approved_at) {
     return {
       ...option,
@@ -193,7 +204,7 @@ export function whoWhen(userId, ts, names) {
  * One entry per stage for the stepper: whether it is done / current / ahead,
  * and the who/when stamp that belongs to completing it.
  *
- * The stamps follow the migration: leaving Verify Eligibility records
+ * The stamps follow the migration: leaving Verify Anthem Eligibility records
  * `eligibility_checked_*`, leaving Submit Referral Packet records
  * `referral_sent_*`, and the Submit Wrap Packet step is completed by the
  * `wrap_submitted_*` decision rather than by the stage move.

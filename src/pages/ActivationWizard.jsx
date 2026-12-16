@@ -44,6 +44,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { catchUpFailureNotice } from "@/lib/catchUpFailureNotice";
+import { firstMonthAckMissing, firstMonthNoteBody } from "@/lib/firstMonthRent";
 import PageHeader from "@/components/PageHeader";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import {
@@ -881,6 +882,27 @@ function ActivationWizardBody() {
         console.warn("[ActivationWizard] BillingAuditLog write failed (non-fatal):", auditErr?.message);
       }
 
+      // ─── First month's rent: keep how it was paid as a Billing note ───────
+      // Optional answer from the Documents step (src/lib/firstMonthRent.js). Never
+      // blocks activation and records no payment.
+      if (aliasIsPrivatePay(selectedAlias) && activationMode !== 'existing_resident_import') {
+        const firstMonthBody = firstMonthNoteBody(draft);
+        if (firstMonthBody) {
+          try {
+            await base44.entities.ResidentNote.create({
+              resident_id: effectiveResidentId,
+              note_type: "billing_general",
+              body: firstMonthBody,
+              pinned: false,
+              attachments: [],
+              thread: [],
+            });
+          } catch (noteErr) {
+            console.warn("[ActivationWizard] first-month note failed (non-fatal):", noteErr?.message);
+          }
+        }
+      }
+
       // ─── Fire verify-new-resident alerts (accounting + RSC) ──────────────
       // Inline trigger: BillingProfile has been created/updated for this
       // resident via the wizard. Fires for BOTH activation_mode values
@@ -1080,10 +1102,13 @@ function ActivationWizardBody() {
                   }
                   // Step documents validation
                   if ((isMCRecup && currentStep === 5) || (!isMCRecup && currentStep === 4)) {
-                    // Deposit acknowledgment is only required for NEW move-ins.
+                    // First-month acknowledgment is only required for NEW move-ins.
                     // existing_resident_import skips it — the resident already
                     // lives with us and no new deposit is collected.
-                    if (aliasIsPrivatePay(selectedAlias) && draft?.activation_mode !== 'existing_resident_import' && !draft?.deposit_collected) { setShowDepositDialog(true); return; }
+                    // Owner decision 2026-12-15: the first month's rent replaces the
+                    // old deposit box. Only the acknowledgement blocks; how it was paid
+                    // is optional (src/lib/firstMonthRent.js).
+                    if (firstMonthAckMissing(aliasIsPrivatePay(selectedAlias), draft)) { setShowStep5Errors(true); setShowDepositDialog(true); return; }
                     if ((aliasIsKaiser(selectedAlias) || aliasIsSutter(selectedAlias)) && !draft?.transition_plan_approved) { setShowStep5Errors(true); return; }
                     const payeeOk = !!draft?.payee_method;
                     const pcpOk = !!draft?.pcp_choice;
@@ -1129,12 +1154,12 @@ function ActivationWizardBody() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertTriangle className="w-5 h-5" />Deposit Required
+              <AlertTriangle className="w-5 h-5" />First month's rent
             </DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-foreground">Collecting the $500 deposit is not optional. Please collect this deposit before the resident moves in.</p>
+          <p className="text-sm text-foreground">The first month's rent (equal to the full monthly rate) must be collected before the resident moves in. Tick "I understand" on the Documents step to go on. Saying how it was paid is optional.</p>
           <DialogFooter>
-            <Button onClick={() => setShowDepositDialog(false)}>Go Back &amp; Collect Deposit</Button>
+            <Button onClick={() => setShowDepositDialog(false)}>Go back</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -270,7 +270,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
-   track (`mc_lt_track`, CLAUDE.md §12).
+   track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
+   the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
+   greyed with the reason on the card; migration `20261216065000`).
    **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
    sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
    role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
@@ -320,7 +322,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    primary role `accounting_manager` / `home_director`, migration `20261216071500`, which also lets those seats read the
    five packet `lead_document` types only; asked of the database with the caller's token). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
-   birth, admission/effective date = `expected_move_in_date`, Private Pay vs Program-Funded from the lead's Primary +
+   birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
    `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
@@ -350,7 +352,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
-   `submit-wrap-packet`. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
+   `submit-wrap-packet`. Only the LIC 602A, Rate Justification and POI are required to send (wizard, resident Billing
+   and Compliance cards; `WRAP_PACKET_REQUIRED_TYPES` in `src/lib/wrapPacket.js`, same rule as the lead card); the MC
+   Scorecard and discharge paperwork are optional slots, and a medications list goes under Other. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
    `calendar_based` is refused by `billing_profile_billing_type_check`; #1075). If the catch-up call fails, activation
    still stands, and the wizard shows a red "Catch-up billing did not run" notice (primary, or a billable secondary) so
    the first invoice is checked by hand (`src/lib/catchUpFailureNotice.js`); before that it went only to the console.
@@ -369,6 +373,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    assignment on the same bed. The resident update re-runs the placement payout
    trigger, so `placement_payout.move_in_date` and its ready date follow the new date. After activation it is an
    accounting correction, not done here.
+   **Private-pay first month (owner decision 2026-12-15):** the old "$500 Deposit Collected" box is gone. A new
+   private-pay move-in shows "Collect the first month's rent" (the full monthly rate) with a required "I understand"
+   box (the only thing that blocks Next); how it was paid (card, check + number, ACH, Zelle, cash, other, note) is
+   optional and, when filled, is saved at activation as one Billing note on the resident. It records no payment.
+   Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
 

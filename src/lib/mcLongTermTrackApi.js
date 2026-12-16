@@ -76,7 +76,7 @@ export function normalizeLeadIds(leadIds) {
 
 // ── write ────────────────────────────────────────────────────────────────────
 
-/** Start the track at Verify Eligibility. Idempotent in the database. */
+/** Start the track at Verify Anthem Eligibility. Idempotent in the database. */
 export async function startTrack(leadId) {
   return dryThenReal("mc_lt_track_start", { p_lead_id: leadId });
 }

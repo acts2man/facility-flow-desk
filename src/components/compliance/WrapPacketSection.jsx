@@ -34,8 +34,9 @@ export default function WrapPacketSection({ residentId }) {
   if (!isMCWrapPacketResident(primaryAlias)) return null;
 
   const presentTypes = new Set(documents.map(d => d.document_type));
-  const completed = WRAP_PACKET_DOCS.filter(d => presentTypes.has(d.type)).length;
-  const total = WRAP_PACKET_DOCS.length;
+  // Only the required documents count toward "Complete" (owner decision 2026-12-15).
+  const completed = WRAP_PACKET_DOCS.filter(d => d.required && presentTypes.has(d.type)).length;
+  const total = WRAP_PACKET_DOCS.filter(d => d.required).length;
   const isComplete = completed === total;
 
   return (
@@ -60,13 +61,13 @@ export default function WrapPacketSection({ residentId }) {
                   : <Circle className="w-4 h-4 text-muted-foreground/40 shrink-0" />
                 }
                 <span className={`text-sm ${present ? "text-foreground font-medium" : "text-muted-foreground"}`}>
-                  {doc.label}
+                  {doc.label}{!doc.required && <span className="ml-1 text-xs text-muted-foreground">(optional)</span>}
                 </span>
                 {present && file && (
                   <span className="ml-auto text-xs text-muted-foreground truncate max-w-[140px]">{file.document_name}</span>
                 )}
                 {!present && (
-                  <span className="ml-auto text-xs text-muted-foreground/60">Missing</span>
+                  <span className="ml-auto text-xs text-muted-foreground/60">{doc.required ? "Missing" : "Not uploaded"}</span>
                 )}
               </div>
             );
