@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
+import MoveInDateCorrection from "@/components/activation/MoveInDateCorrection";
+import { draftDatesAfterMoveInCorrection } from "@/lib/moveInCorrection";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -99,7 +101,7 @@ export function Step1PlacementDetails({ resident, assignment, room, facility, be
 // "Existing resident" exposes a separate Billing Start Date for residents being imported
 // from outside the system, so no backdated catch-up invoices are generated for service
 // that was already billed elsewhere.
-function BillingActivationSection({ moveInDate, draft, onDraftChange }) {
+function BillingActivationSection({ residentId, residentMoveInDate, moveInDate, draft, onDraftChange }) {
   const activationMode = draft?.activation_mode || "new_move_in";
   const today = todayPT();
   const billingStartDate = activationMode === "existing_resident_import"
@@ -176,13 +178,15 @@ function BillingActivationSection({ moveInDate, draft, onDraftChange }) {
       </div>
 
       <div className="grid grid-cols-2 gap-3 pt-1 border-t border-blue-200">
-        <div>
-          <Label className="text-xs">Move-In Date</Label>
-          <div className="mt-1 p-2 bg-muted rounded text-sm font-mono">
-            {safeFormat(moveInDate)}
-          </div>
-          <p className="text-xs text-muted-foreground mt-0.5">From assignment record. Used for length-of-stay, 602 expiration, recoup timing.</p>
-        </div>
+        <MoveInDateCorrection
+          residentId={residentId}
+          moveInDate={moveInDate}
+          residentMoveInDate={residentMoveInDate}
+          onCorrected={(oldDate, newDate) => {
+            const updates = draftDatesAfterMoveInCorrection(draft, oldDate, newDate);
+            if (Object.keys(updates).length) onDraftChange(updates);
+          }}
+        />
         <div>
           <Label className="text-xs">Billing Start Date</Label>
           {activationMode === "existing_resident_import" ? (
@@ -370,7 +374,7 @@ function AuthorizationFields({ alias, draft, onDraftChange, showErrors }) {
   );
 }
 
-export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident, showErrors }) {
+export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident, showErrors }) {
   const [selectedPayer, setSelectedPayer] = useState(draft?.payer_alias_id || "");
   const selectedAlias = payerAliases.find(a => a.id === selectedPayer);
   const [showRateWarning, setShowRateWarning] = useState(false);
@@ -698,6 +702,8 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
 
           {/* ─── Billing Activation: separate move-in date from billing start date ─── */}
           <BillingActivationSection
+            residentId={effectiveResidentId || resident?.id}
+            residentMoveInDate={resident ? (resident.move_in_date ? String(resident.move_in_date).slice(0, 10) : null) : undefined}
             moveInDate={moveInDate}
             draft={draft}
             onDraftChange={onDraftChange}

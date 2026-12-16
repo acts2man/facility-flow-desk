@@ -338,6 +338,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `generate_admission_catchup_for_profile` once the move-in date arrives (calendar-based, automatic payers, profile
    created before its start date, start within the last 45 days, no invoice yet, placed, not on hold). Each invoice it
    makes gets a `billing_audit_log` row and an info alert (`admission_catchup_retried`).
+   **Move-in date:** the wizard reads it only from the active assignment's `start_date` (billing start for a new
+   move-in, recoup start, the MC notice). The resident profile Edit writes `resident.move_in_date` only and never the
+   assignment, and shows a note saying so. To correct it before activation, Billing Setup has "Wrong date? Correct it"
+   (`MoveInDateCorrection`), which calls `correct_move_in_before_activation(resident, date, reason, dry_run)`: gate
+   `can_write_billing_data()`, moves `assignment.start_date` and `resident.move_in_date` together, one `audit_log`
+   row; refused once the resident has any billing profile or invoice, more than one assignment (transfer/readmission,
+   where the two dates are meant to differ), a date outside a year back / 90 days ahead, or an earlier still-open
+   assignment on the same bed. The resident update re-runs the placement payout
+   trigger, so `placement_payout.move_in_date` and its ready date follow the new date. After activation it is an
+   accounting correction, not done here.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
 
