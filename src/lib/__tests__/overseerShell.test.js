@@ -36,7 +36,7 @@ describe("role registration", () => {
     expect(BILLING_TAB_HIDDEN_ROLES).toEqual(["placement_agent"]);
     expect(canSeeResidentBillingTab("home_overseer")).toBe(false);
     expect(canSeeResidentBillingTab("home_admin")).toBe(true);
-    expect(ROLE_NAV_ACCESS.home_overseer).toEqual(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling"]);
+    expect(ROLE_NAV_ACCESS.home_overseer).toEqual(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling", "/documents"]);
     expect(canUseOverseerPortal("home_overseer")).toBe(true);
     expect(canUseOverseerPortal("home_admin")).toBe(false);
   });
