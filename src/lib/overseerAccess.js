@@ -13,7 +13,9 @@ export const OVERSEER_ROLE = "home_overseer";
  */
 // "/scheduling" (Troy 2026-12-03): the existing scheduling board, view only for her (Scheduling.jsx readOnly; it reads the narrow
 // view schedule_assignment_overseer, migration 20261204011000).
-export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling"]);
+// "/documents" (owner 2026-12-15): Document Generators, narrowed on that page to a lead's admission packet
+// (src/lib/overseerDocuments.js); the database decides generate + open (migration 20261216082000).
+export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling", "/documents"]);
 
 /**
  * Pages canAccess() opens to EVERY signed-in role before any role list is read (permissions.js: /team-hub, /support, /tasks,

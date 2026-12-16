@@ -323,9 +323,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
    unchanged). The same card also opens from Document Generators > Admission Packet > "For a lead" (`LeadPacketPicker`,
    open unconverted leads by name). The caller must pass `can_generate_lead_packet()` (= `can_access_pipeline()` plus
-   primary role `accounting_manager` / `home_director`, migration `20261216073000`, which also lets those seats read the
-   five packet `lead_document` types only; asked of the database with the caller's token; the Home Director's sidebar
-   and route list include `/documents` since 2026-12-16, so she can reach the page by role). It fills
+   primary role `accounting_manager` / `home_director`, and `home_overseer` since migration `20261216082000`; migration `20261216073000`, which also lets those seats read the
+   five packet `lead_document` types only; asked of the database with the caller's token. The Home Director's sidebar
+   and route list include `/documents` since 2026-12-16. An Administrator Overseer reaches
+   `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees ONLY the lead packet picker there (`src/lib/overseerDocuments.js`);
+   `overseer_can_read_object` lets her open those five packet files under the lead's folder and nothing else of the lead's). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
    birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a

@@ -1,0 +1,5 @@
+Run on live 2026-12-16 (the two functions of the migration, then 01_rollback_test.sql), one call, ended in RAISE
+EXCEPTION, nothing kept:
+ROLLED BACK: 0 failed. PASS overseer may generate; PASS overseer opens packet file; PASS overseer cannot open referral
+file; PASS random lead folder refused; PASS overseer sees only the packet row;
+(No active caregiver login with a functional_assignment row exists, so the caregiver check was skipped.)
