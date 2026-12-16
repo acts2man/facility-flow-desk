@@ -47,7 +47,7 @@ Main payers (`payer_alias.canonical`): `private_pay` (resident's portion), `priv
 | Frontend | React + Vite + Tailwind + shadcn/ui + TanStack Query + React Router (`src/`) | Netlify builds and publishes `main` on every merge (site `sacramentocrm`, https://sacseniorcarecrm.com). Every PR gets a deploy preview. |
 | Database | Supabase Postgres: 316 public tables, about 1,180 functions, 51 pg_cron jobs (40 active) | Only by a migration file in `supabase/migrations/` merged to `main`; the Supabase GitHub integration applies it. Never `apply_migration` or DDL over MCP. New version must be later than the live ledger max. See CLAUDE.md §0A. |
 | Edge functions | Deno, `supabase/functions/<slug>` (42 in repo, 46 on live) | Only the slugs declared in `supabase/config.toml` deploy on merge (today: `hold-notification-check`, `set-user-lock`, `ai-dev-github`, `sensitive-doc-access`). Every other function is deployed by hand, so `main` and live can differ. Read live with `get_edge_function` before assuming. |
-| Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). Still public (2026-12-16): `communication-attachments` only; every other bucket is private and the screens sign links on read (`SIGN_ON_READ_BUCKETS` in `src/lib/storageUrls.js`). |
+| Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). Every bucket is private since 2026-12-16 (`communication-attachments` last, migration `20261216013000`; the email composers sign attachment links for Resend) and the screens sign links on read (`SIGN_ON_READ_BUCKETS` in `src/lib/storageUrls.js`). |
 | Pull requests | GitHub `acts2man/facility-flow-desk` (public since 2026-06-05) | Every PR from this Claude project (a `claude/` branch whose body carries the project's thread link) is merged by `.github/workflows/pr-automation.yml` once every check is green, unless it is a draft or labelled `hold` (rules in `scripts/agent/lib/autoMergePolicy.mjs`; CLAUDE.md §1 "Auto-merge"). Workflow changes and AI Developer assignments (release gate) are excluded. The same workflow publishes the protected-code review check, because `pull_request_target` no longer runs in a public repository. |
 
 **Base44 is retired.** The names `base44`, `base44.entities.*` and `base44.functions.invoke(...)` survive only as a
@@ -419,6 +419,21 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Logging "Payment received" (migration `20261216012000`): closes the case only when nothing OVERDUE is left for the
+  case's payer (`collections_case_overdue_balance(case)`, same overdue test as `log_collection_effort`); a partial
+  payment keeps it open and sets the next follow-up like "Spoke to them" (3 days). `log_collection_effort` never writes a
+  stale status back over a case the follow-up trigger just closed (that bug left open cases with `closed_at` set).
+  `ensure_collection_case` (resident Collections tab, no open case yet) creates the case with the payer when the
+  resident's open invoices have exactly one payer, its ON CONFLICT matching `uq_open_case_per_resident_payer`.
+  Posting a payment (`trg_payment_clears_collections`) is unchanged: it still closes on zero open balance.
+- Queue "Payment received" -> Post Payment (2026-12-15): the Log Contact dialog's "Payment received" disposition has a
+  "Post the payment" button that opens the normal `PostPaymentSplitDialog` (via `PostPaymentFromCaseDialog`) with the
+  case's resident and the case payer's open invoices pre-allocated, oldest first (`caseInvoicesToPrefill` in
+  `src/lib/collectionsPostPayment.js`; every open invoice when the case has no payer). Posting is unchanged. After it
+  posts, the dialog logs ONE `payment_received` effort for applied + held (PNI excluded) with the posted method and
+  reference, credited to the signed-in collector; `payment_clears_collections_queue` writes no effort, so it is one effort
+  per payment. Typing the amount by hand still works for payments posted elsewhere. Crediting payments posted from the
+  billing side to the last collector is NOT built (waiting on the owner's time window).
 - Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
   (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
   (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no

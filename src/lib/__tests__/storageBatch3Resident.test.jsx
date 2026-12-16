@@ -308,10 +308,8 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   it("care-home-files IS signed on read (private-buckets PR B3)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(true);
   });
-  it("communication-attachments is not (other stage)", () => {
-    for (const b of ["communication-attachments"]) {
-      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
-    }
+  it("communication-attachments IS signed on read (private-buckets PR B2)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("communication-attachments")).toBe(true);
   });
   it("the stored shapes are recognised as needing a signature", () => {
     expect(needsSigning(RD_URL)).toBe(true);

@@ -100,9 +100,13 @@ afterEach(async () => {
 
 describe("buckets still public after the code PRs (later stages pin their own line away)", () => {
   // One line per bucket so each later stage deletes exactly its own line.
-  const NOT_FLIPPED_YET = [
-    "communication-attachments",
-  ];
+  // Every bucket of the private-buckets plan is flipped now (B2 was the last); the list stays as the place a future stage would use.
+  const NOT_FLIPPED_YET = [];
+  it("no bucket of the private-buckets plan is left public", () => {
+    for (const b of ["communication-attachments", "care-home-files", "resident-photos", "discharge-paperwork"]) {
+      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
+    }
+  });
   for (const b of NOT_FLIPPED_YET) {
     it(`${b} is not signed on read yet`, () => {
       expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
