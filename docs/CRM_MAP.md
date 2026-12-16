@@ -284,10 +284,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    from here; the usual task reminders apply. MasterCare Long-Term follow-ups stay on their own engine (below).
    **Follow-up tasks (migration `20261215193500`):** `mc_lt_followup_sync()` (weekday cron `mc-lt-followup-daily`
    15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
-   referral sent but not accepted, or Wrap submitted with no Navigator, is due 2 work days after the step or the newest
-   logged attempt; Navigator known but Wrap not approved is due 5 work days after. When due, every active
+   referral sent but not accepted is due 2 work days after the step or the newest logged attempt; Wrap submitted with
+   no Navigator is due 10 work days after (migration `20261216080000`, Troy 2026-12-15); Navigator known but Wrap not
+   approved is due 5 work days after. When due, every active
    `placement_agent` gets a `mc_lt_followup` task and every active `resident_services_coordinator` a "Chase placement"
    copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
+   Marking a placement agent's copy done (not the chase copy) while its follow-up is still current logs a
+   `followup_attempt` with the review note (`trg_mc_lt_followup_task_done`), so the next follow-up is scheduled from
+   that day. The Wrap approval (`mc_lt_record_decision 'wrap_approved'`) is refused until the Navigator is entered.
    2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
    `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
    **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**

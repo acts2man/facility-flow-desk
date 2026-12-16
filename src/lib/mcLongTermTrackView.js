@@ -82,7 +82,7 @@ const DECISION_STAMPS = Object.freeze({
  * Mirrors `mc_lt_record_decision` exactly:
  *   referral_accepted  needs referral_sent_at (set by leaving Submit Referral Packet)
  *   wrap_submitted     only at the Submit Wrap Packet stage
- *   wrap_approved      needs wrap_submitted_at
+ *   wrap_approved      needs wrap_submitted_at and the Navigator entered (navigator_known_at)
  */
 export function decisionStates(track) {
   if (!track) return [];
@@ -108,6 +108,9 @@ export function decisionStates(track) {
     }
     if (kind === "wrap_approved" && !track.wrap_submitted_at) {
       return { ...base, allowed: false, reason: "Record the Wrap packet as submitted first." };
+    }
+    if (kind === "wrap_approved" && !track.navigator_known_at) {
+      return { ...base, allowed: false, reason: "Enter the MasterCare Navigator before recording the Wrap approval." };
     }
     return { ...base, allowed: true, reason: null };
   });
