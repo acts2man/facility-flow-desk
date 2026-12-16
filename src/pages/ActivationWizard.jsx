@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { catchUpFailureNotice } from "@/lib/catchUpFailureNotice";
 import PageHeader from "@/components/PageHeader";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import {
@@ -770,6 +771,10 @@ function ActivationWizardBody() {
         });
       } catch (catchUpErr) {
         console.warn("[ActivationWizard] triggerCatchUpOnProfileCreate invoke failed (non-fatal):", catchUpErr?.message);
+        toast(catchUpFailureNotice({
+          payerLabel: selectedAlias?.alias,
+          errorMessage: catchUpErr?.message,
+        }));
       }
 
       // ─── Secondary profile: SAME full treatment as the primary ───────────
@@ -830,6 +835,15 @@ function ActivationWizardBody() {
               });
             } catch (secCatchUpErr) {
               console.warn("[ActivationWizard] secondary triggerCatchUpOnProfileCreate invoke failed (non-fatal):", secCatchUpErr?.message);
+              // A non-billable secondary (Charity / Subsidy) has nothing to
+              // catch up, so only a billable one is worth a warning.
+              if (isBillableAlias(secondaryAlias, verifiedSecondary)) {
+                toast(catchUpFailureNotice({
+                  payerLabel: secondaryAuditPayload?.secondary_payer_alias,
+                  isSecondary: true,
+                  errorMessage: secCatchUpErr?.message,
+                }));
+              }
             }
           }
         } catch (secErr) {
