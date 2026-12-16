@@ -103,6 +103,13 @@ verify_jwt = true
 [functions.generate-admission-document]
 verify_jwt = true
 
+# crm-send-messages: every outbound CRM email (thread replies, Compose, task alerts, time-off notices). Declared
+# 2026-12-15 so a merge deploys it (it records sent attachments in communication_attachment). JWT verification stays
+# OFF on purpose: the time-off notices call it from the database with the scheduler token and no login. The caller
+# check lives in the code (_shared/crmSendAuth.ts). SMS stays off until the SMS_SEND_ENABLED secret is "true".
+[functions.crm-send-messages]
+verify_jwt = false
+
 # timesheet-portal: the caregiver time-report page (no CRM login; the per-shift
 # link token is the authentication). Declared 2026-12-15 so main reaches
 # production: live v72 (deployed 2026-09-30) lacked the stale-token refusal that
