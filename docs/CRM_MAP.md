@@ -561,7 +561,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   work day also covers the pre-due dates up to the next work day. Follow-up repeats count **business days** where
   `collections_cadence.repeat_in_work_days` is true (private_pay, program_fast, program_slow: every 3 business days
   from the end of grace, or from the contact floor); MasterCare keeps 14 calendar days on its Friday batch. A payer
-  with a record of paying late (`collections_payer_pays_late`: 3+ invoices due in the last 180 days paid after grace,
+  with a record of paying late (`collections_late_payers`: 3+ invoices due in the last 180 days paid after grace,
   or still unpaid past grace) also gets a "Pays late" call (`pre_due_late_payer`) the day before and the day of the
   due date; the day after is the existing due-now item. Contact-floor-0 tracks only.
 - Collections Review layout: one card per resident (`groupAccountsByResident`), one row per payer with its own past-due

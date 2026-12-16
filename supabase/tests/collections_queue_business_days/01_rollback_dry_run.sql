@@ -31,7 +31,7 @@ end $b$;
 --   * collections_cadence.repeat_in_work_days (new, default false). private_pay,
 --     program_fast and program_slow -> true with repeat_interval_days = 3.
 --     MasterCare and "excluded" are not touched.
---   * collections_payer_pays_late(resident, payer, as_of): 3 or more of the
+--   * collections_late_payers(as_of): resident + payer pairs where 3 or more of the
 --     invoices due in the last 180 days were paid after grace, or are still
 --     unpaid past grace. Internal (no client grant).
 --   * build_collections_worklist: the live body (md5 40205828302f96721b8c3bb75445afcd,
@@ -54,33 +54,39 @@ update public.collections_cadence
    set repeat_in_work_days = true, repeat_interval_days = 3, updated_at = now()
  where track in ('private_pay', 'program_fast', 'program_slow');
 
-create or replace function public.collections_payer_pays_late(
-  p_resident_id uuid, p_payer_alias_id uuid, p_as_of date default null
-) returns boolean
+create or replace function public.collections_late_payers(p_as_of date default null)
+returns table (resident_id uuid, payer_alias_id uuid, late_count int)
 language sql stable security definer set search_path = public, pg_temp as $fn$
-  with inv as (
-    select ai.status, ai.balance, ai.due_date, coalesce(pa.grace_period_days, 5) as g,
-           (select max(x.payment_date) from public.accounting_payment x
-             where x.invoice_id = ai.id and coalesce(x.is_soft_deleted, false) = false) as paid_on
+  -- Set-based on purpose: accounting_payment has no index on invoice_id, so a
+  -- per-invoice lookup is far too slow; this reads each table once.
+  with asof as (select coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date) as d),
+  inv as (
+    select ai.id, ai.resident_id, ai.payer_alias_id, ai.status, ai.balance, ai.due_date,
+           coalesce(pa.grace_period_days, 5) as g
       from public.accounting_invoice ai
-      join public.payer_alias pa on pa.id = ai.payer_alias_id
-     where ai.resident_id = p_resident_id
-       and ai.payer_alias_id = p_payer_alias_id
-       and coalesce(ai.is_soft_deleted, false) = false and ai.voided_at is null
+      join public.payer_alias pa on pa.id = ai.payer_alias_id, asof
+     where coalesce(ai.is_soft_deleted, false) = false and ai.voided_at is null
        and ai.status <> 'void'
-       and ai.due_date >= coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date) - 180
-       and ai.due_date <  coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date)
+       and ai.due_date >= asof.d - 180 and ai.due_date < asof.d
+  ),
+  paid as (
+    select x.invoice_id, max(x.payment_date) as paid_on
+      from public.accounting_payment x
+     where coalesce(x.is_soft_deleted, false) = false
+       and x.invoice_id in (select id from inv)
+     group by x.invoice_id
   )
-  select count(*) filter (
-           where (status = 'paid' and paid_on > due_date + g)
-              or (status <> 'paid' and balance > 0
-                  and coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date) > due_date + g)
-         ) >= 3
-    from inv;
+  select inv.resident_id, inv.payer_alias_id,
+         (count(*) filter (where (inv.status = 'paid' and p.paid_on > inv.due_date + inv.g)
+                              or (inv.status <> 'paid' and inv.balance > 0 and asof.d > inv.due_date + inv.g)))::int
+    from inv left join paid p on p.invoice_id = inv.id, asof
+   group by inv.resident_id, inv.payer_alias_id
+  having count(*) filter (where (inv.status = 'paid' and p.paid_on > inv.due_date + inv.g)
+                              or (inv.status <> 'paid' and inv.balance > 0 and asof.d > inv.due_date + inv.g)) >= 3;
 $fn$;
 
-revoke all on function public.collections_payer_pays_late(uuid, uuid, date) from public, anon, authenticated;
-grant execute on function public.collections_payer_pays_late(uuid, uuid, date) to service_role;
+revoke all on function public.collections_late_payers(date) from public, anon, authenticated;
+grant execute on function public.collections_late_payers(date) to service_role;
 
 create or replace function public.build_collections_worklist(
   p_work_date date default null, p_dry_run boolean default true
@@ -180,7 +186,7 @@ begin
   group by pa.collections_track, cad.pre_due_auto_send, cad.pre_due_auto_send_from, (ai.due_date - v_date);
 
   -- PAYS LATE: THE DAY BEFORE AND THE DAY OF (2026-12-16). A payer with a
-  -- record of paying late (collections_payer_pays_late) gets a call the day
+  -- record of paying late (collections_late_payers) gets a call the day
   -- before the due date and on the due date itself, on top of everything else.
   -- The day after is already the first due_now item. Only tracks chased from
   -- day one (contact floor 0, i.e. private pay); program payers and MasterCare
@@ -195,14 +201,15 @@ begin
   join payer_alias pa on pa.id = ai.payer_alias_id
   join collections_cadence cad on cad.track = pa.collections_track and cad.enabled
   cross join lateral unnest(array[1,0]) as d(n)
+  join public.collections_late_payers(v_date) lp
+    on lp.resident_id = ai.resident_id and lp.payer_alias_id = ai.payer_alias_id
   left join collection_case cc on cc.resident_id = ai.resident_id
         and cc.payer_alias_id = ai.payer_alias_id and cc.status <> 'closed'
   where coalesce(ai.is_soft_deleted,false)=false and ai.voided_at is null
     and ai.status not in ('paid','void') and ai.balance > 0
     and cad.contact_floor_days = 0
     and v_pre_to is not null and ai.due_date - d.n between v_date and v_pre_to
-    and coalesce(ai.collections_hold_until, v_date) <= v_date
-    and public.collections_payer_pays_late(ai.resident_id, ai.payer_alias_id, v_date);
+    and coalesce(ai.collections_hold_until, v_date) <= v_date;
 
   insert into _wl
   select cc.id, ai.id, pa.collections_track, 'due_now',
@@ -365,13 +372,12 @@ begin
     'sat_rows_dated_sat', v_ins, 'monday_before', v_cnt_before, 'monday_after_sat_build', v_cnt_after,
     'carry_forward_sat', v_cf,
     'cadence', (select jsonb_agg(jsonb_build_object('t',track,'r',repeat_interval_days,'wd',repeat_in_work_days) order by sort_order) from collections_cadence),
-    'pays_late_payers', (select count(*) from (select distinct ai.resident_id, ai.payer_alias_id from accounting_invoice ai
-         join resident r on r.id = ai.resident_id and r.status='active'
-         join payer_alias pa on pa.id = ai.payer_alias_id where pa.collections_track='private_pay'
-         and public.collections_payer_pays_late(ai.resident_id, ai.payer_alias_id, '2026-12-16')) s),
+    'pays_late_payers', (select count(*) from public.collections_late_payers('2026-12-16') l
+         join resident r on r.id = l.resident_id and r.status='active'
+         join payer_alias pa on pa.id = l.payer_alias_id and pa.collections_track='private_pay'),
     'search_path', (select proconfig::text from pg_proc where proname='build_collections_worklist'),
     'acl_any_day', (select proacl::text from pg_proc where proname='carry_forward_collections_worklist_any_day'),
-    'results', (select jsonb_agg(jsonb_build_object('p',phase,'d',d,'s',section,'t',track,'r',reason,'n',items) order by d, phase, section, reason) from _res))
+    'results', (select jsonb_agg(jsonb_build_object('p',r.phase,'d',r.d,'s',r.section,'t',r.track,'r',r.reason,'n',r.items) order by r.d, r.phase, r.section, r.reason) from _res r))
   into v_out;
   raise exception 'ROLLBACK %', v_out;
 end $c$;
