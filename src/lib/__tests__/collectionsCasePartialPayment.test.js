@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const sql = readFileSync(
-  resolve(__dirname, "../../../supabase/migrations/20261216005000_collections_case_create_and_partial_payment.sql"),
+  resolve(__dirname, "../../../supabase/migrations/20261216012000_collections_case_create_and_partial_payment.sql"),
   "utf8",
 );
 
-describe("collections: case create and partial payment (20261216005000)", () => {
+describe("collections: case create and partial payment (20261216012000)", () => {
   it("ensure_collection_case targets the live open-case index exactly", () => {
     expect(sql).toMatch(
       /on conflict \(resident_id, coalesce\(llc_id,''\), coalesce\(payer_alias_id,'00000000-0000-0000-0000-000000000000'::uuid\)\)\s+where status <> 'closed'/,

@@ -1,4 +1,4 @@
--- Rolled-back proof for 20261216005000. Run assemble.sh and paste the output into one
+-- Rolled-back proof for 20261216012000. Run assemble.sh and paste the output into one
 -- execute_sql call: the migration runs first, then these checks, then RAISE EXCEPTION
 -- so nothing is kept. Every result is in the final exception message.
 do $$

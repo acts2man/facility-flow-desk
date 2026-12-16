@@ -419,7 +419,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
-- Logging "Payment received" (migration `20261216005000`): closes the case only when nothing OVERDUE is left for the
+- Logging "Payment received" (migration `20261216012000`): closes the case only when nothing OVERDUE is left for the
   case's payer (`collections_case_overdue_balance(case)`, same overdue test as `log_collection_effort`); a partial
   payment keeps it open and sets the next follow-up like "Spoke to them" (3 days). `log_collection_effort` never writes a
   stale status back over a case the follow-up trigger just closed (that bug left open cases with `closed_at` set).
