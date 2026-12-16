@@ -44,6 +44,7 @@ begin
   update public.placement_payout set move_in_date = '2027-01-06', status = 'needs_review', amount_rule = 'needs_review',
          total_amount = null, assigned_agent_snapshot = null where id = v_p2;
   update public.lead set source = 'Self', using_agent = false, assigned_agent = null where id = v_lead2;
+  update public.resident set move_in_date = '2027-01-06' where id = v_res2;  -- payout's move-in must match the resident's
   perform set_config('request.jwt.claims', json_build_object('sub', v_exec, 'role', 'authenticated', 'aal', 'aal2')::text, true);
   set local role authenticated;
   r := public.placement_payout_recheck(v_p2);
