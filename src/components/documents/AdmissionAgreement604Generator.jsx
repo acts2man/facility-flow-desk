@@ -32,6 +32,7 @@ import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
 import RateFormDialog from "@/components/documents/RateFormDialog";
+import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 
 const EDGE_FUNCTION = "generate-admission-document";
 
@@ -60,6 +61,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const { toast } = useToast();
   const { user } = useActor();
 
+  // "resident" (this generator, unchanged) or "lead" (an open lead's packet, owner 2026-12-15).
+  const [subject, setSubject] = useState("resident");
   const [pickerQuery, setPickerQuery] = useState("");
   const [selected, setSelected] = useState(null);
 
@@ -208,9 +211,26 @@ export default function AdmissionAgreement604Generator({ onBack }) {
           <div className="p-2 rounded-lg bg-purple-100 text-purple-800"><FileText className="w-5 h-5" /></div>
           <div>
             <h1 className="text-xl font-bold text-gray-900">Admission Packet (LIC 604 + forms)</h1>
-            <p className="text-sm text-gray-600">Generate filled admission documents from the current templates and save them to the resident's documents.</p>
+            <p className="text-sm text-gray-600">Generate filled admission documents from the current templates and save them to the resident's or lead's documents.</p>
           </div>
         </div>
+
+        <div className="mb-4 inline-flex rounded-lg border bg-white p-1" role="tablist" aria-label="Packet for">
+          {[["resident", "For a resident"], ["lead", "For a lead"]].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={subject === key}
+              onClick={() => setSubject(key)}
+              className={`px-3 py-1.5 text-sm rounded-md ${subject === key ? "bg-purple-100 text-purple-800 font-medium" : "text-gray-600"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {subject === "lead" ? <LeadPacketPicker /> : (<>
 
         {/* Resident picker */}
         <Card className="mb-4">
@@ -350,6 +370,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
             </CardContent>
           </Card>
         )}
+        </>)}
       </div>
 
       {/* Packet-aware replace-confirmation modal */}
