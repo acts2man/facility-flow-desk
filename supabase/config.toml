@@ -102,3 +102,28 @@ verify_jwt = true
 # can_access_pipeline() with the caller's token.
 [functions.generate-admission-document]
 verify_jwt = true
+
+# crm-send-messages: every outbound CRM email (thread replies, Compose, task alerts, time-off notices). Declared
+# 2026-12-15 so a merge deploys it (it records sent attachments in communication_attachment). JWT verification stays
+# OFF on purpose: the time-off notices call it from the database with the scheduler token and no login. The caller
+# check lives in the code (_shared/crmSendAuth.ts). SMS stays off until the SMS_SEND_ENABLED secret is "true".
+[functions.crm-send-messages]
+verify_jwt = false
+
+# timesheet-portal: the caregiver time-report page (no CRM login; the per-shift
+# link token is the authentication). Declared 2026-12-15 so main reaches
+# production: live v72 (deployed 2026-09-30) lacked the stale-token refusal that
+# main already had, so a revoked link, or a link for a caregiver no longer on the
+# shift, could still file a time report (incident 2026-11-14). Live v72 and main
+# were otherwise identical (index.ts and both _shared files compared line by
+# line). verify_jwt = false matches live.
+[functions.timesheet-portal]
+verify_jwt = false
+
+# stripe-ping: read-only "is the Stripe key live or test" check. Live v72 was
+# hand-deployed with verify_jwt OFF and no check of its own, so anyone could call
+# it. Nothing in the CRM calls it. Declared 2026-12-16 so a merge deploys the
+# gated copy: JWT on, and the function answers only an active platform admin or
+# the service role (the gateway alone also accepts the public anon key).
+[functions.stripe-ping]
+verify_jwt = true

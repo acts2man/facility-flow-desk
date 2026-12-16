@@ -307,6 +307,13 @@ const KNOWN_TABLES = new Set([
   "insurance_alert",
   "insurance_policy",
   "security_alert",
+  // Security records behind /security-incidents, /access-reviews and /hipaa (migration
+  // 20261216004000_security_records_and_logging.sql). Row security limits all four to the security seats
+  // (can_read_security_logs()); there is no delete. snakeCase() yields these names.
+  "security_incident",
+  "access_review",
+  "business_associate_agreement",
+  "risk_assessment",
   "lic602_record",
   "lic603_record",
   "lic625_record",
@@ -598,6 +605,10 @@ const ENTITY_FIELD_MAP = {
   // FIELD_ALIASES / mapWrite needed.
   insurance_policy: exposeCreatedDate,
   security_alert: exposeCreatedDate,
+  security_incident: exposeCreatedDate,
+  access_review: exposeCreatedDate,
+  business_associate_agreement: exposeCreatedDate,
+  risk_assessment: exposeCreatedDate,
   // Compliance LIC records: LIC602/603/625Section pick the latest record by
   // sorting on a `created_date` PROPERTY of each row; the column is created_at,
   // so expose it on read. (The global FIELD_ALIASES only rewrites inbound

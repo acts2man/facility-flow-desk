@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { base44 } from "@/api/base44Client";
 import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -67,6 +68,7 @@ const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
 
 function FullResidentDetail() {
   const { id } = useParams();
+  useResidentRecordViewAudit(id, "resident_detail");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();

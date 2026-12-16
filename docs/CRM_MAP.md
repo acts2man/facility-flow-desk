@@ -47,7 +47,7 @@ Main payers (`payer_alias.canonical`): `private_pay` (resident's portion), `priv
 | Frontend | React + Vite + Tailwind + shadcn/ui + TanStack Query + React Router (`src/`) | Netlify builds and publishes `main` on every merge (site `sacramentocrm`, https://sacseniorcarecrm.com). Every PR gets a deploy preview. |
 | Database | Supabase Postgres: 316 public tables, about 1,180 functions, 51 pg_cron jobs (40 active) | Only by a migration file in `supabase/migrations/` merged to `main`; the Supabase GitHub integration applies it. Never `apply_migration` or DDL over MCP. New version must be later than the live ledger max. See CLAUDE.md §0A. |
 | Edge functions | Deno, `supabase/functions/<slug>` (42 in repo, 46 on live) | Only the slugs declared in `supabase/config.toml` deploy on merge (today: `hold-notification-check`, `set-user-lock`, `ai-dev-github`, `sensitive-doc-access`). Every other function is deployed by hand, so `main` and live can differ. Read live with `get_edge_function` before assuming. |
-| Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). |
+| Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). Still public (2026-12-16): `communication-attachments` only; every other bucket is private and the screens sign links on read (`SIGN_ON_READ_BUCKETS` in `src/lib/storageUrls.js`). |
 | Pull requests | GitHub `acts2man/facility-flow-desk` (public since 2026-06-05) | Every PR from this Claude project (a `claude/` branch whose body carries the project's thread link) is merged by `.github/workflows/pr-automation.yml` once every check is green, unless it is a draft or labelled `hold` (rules in `scripts/agent/lib/autoMergePolicy.mjs`; CLAUDE.md §1 "Auto-merge"). Workflow changes and AI Developer assignments (release gate) are excluded. The same workflow publishes the protected-code review check, because `pull_request_target` no longer runs in a public repository. |
 
 **Base44 is retired.** The names `base44`, `base44.entities.*` and `base44.functions.invoke(...)` survive only as a
@@ -419,6 +419,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Logging "Payment received" (migration `20261216012000`): closes the case only when nothing OVERDUE is left for the
+  case's payer (`collections_case_overdue_balance(case)`, same overdue test as `log_collection_effort`); a partial
+  payment keeps it open and sets the next follow-up like "Spoke to them" (3 days). `log_collection_effort` never writes a
+  stale status back over a case the follow-up trigger just closed (that bug left open cases with `closed_at` set).
+  `ensure_collection_case` (resident Collections tab, no open case yet) creates the case with the payer when the
+  resident's open invoices have exactly one payer, its ON CONFLICT matching `uq_open_case_per_resident_payer`.
+  Posting a payment (`trg_payment_clears_collections`) is unchanged: it still closes on zero open balance.
 - Queue "Payment received" -> Post Payment (2026-12-15): the Log Contact dialog's "Payment received" disposition has a
   "Post the payment" button that opens the normal `PostPaymentSplitDialog` (via `PostPaymentFromCaseDialog`) with the
   case's resident and the case payer's open invoices pre-allocated, oldest first (`caseInvoicesToPrefill` in
@@ -475,11 +482,25 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   the original row keeps its deposit link), writes one `check_register` refund (category 970, no vendor, payee in memo
   and allocation) and a `billing_audit_log` row; links in `resident_cash_refund(_part)`. Voiding that check puts the
   money back on account (`trg_check_register_void_cash_refund`). The billing engine is unchanged.
+- PNI (personal needs) account, resident Billing -> PNI tab (`PniTab.jsx`, rules in `src/lib/pniStatement.js`):
+  balance = deposits - reimbursable purchases, voided and soft-deleted rows never count (`computePniTotals`, the same
+  rule as `get_pni_outstanding()`). Two PDFs: the **PNI Account Ledger** (every row, running balance, informational)
+  and the **PNI Reimbursement Statement** (owed cycle, creates a `pni_statement` row). Both print one contact line,
+  "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
+  (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
+  zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
+  Balance.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
 2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them;
-   caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`.
+   caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`. The portal refuses
+   a link that was revoked, or whose caregiver / home no longer match the shift on the board ("reassigned"); it is
+   declared in `supabase/config.toml` (`verify_jwt = false`, the link token is the authentication), so a merge deploys it.
+   Board edits after a time report is filed: a staff / home change revokes unused links and raises
+   `timesheet_link_submitted_by_other` if one was used; a DATE change raises `timecard_shift_date_moved` when a filed
+   time report for that shift carries another date (warn only, nothing is moved; it closes itself when the dates agree).
+   `check_mismatched_timesheet_links` runs hourly at :32.
 3. Timecards are approved (`/timecard-approval`; a trigger requires the shift to be on the board). Pay periods are
    created weekly (`ensure_pay_periods`) and locked by `close_lapsed_pay_periods` (held open while shifts are past due).
 4. Payout preview and runs price each day with `payout_rate_at_home()` (home rate, else the staff default rate).
@@ -500,8 +521,20 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 ### 6.7 Communications
 - Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
   routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
-- Outbound: `crm-send-messages` (Resend email). **SMS is not connected**: `_shared/smsProvider.ts` is a Telnyx-shaped
-  adapter with no credential, so a text is refused with `sms_provider_not_configured`.
+- Outbound: `crm-send-messages` (Resend email; declared in `supabase/config.toml` with `verify_jwt = false`, so a merge
+  deploys it). When the send names a thread it writes the `communication_message` row and then one
+  `communication_attachment` row per attached file (`_shared/outboundAttachments.ts`: bucket-relative `storage_path`,
+  the filename the recipient saw), so sent files show on the thread like received ones. A failure writing those rows is
+  logged and never fails the send. **SMS is not connected**: a text is answered `sms_not_enabled` until the
+  `SMS_SEND_ENABLED` function secret is `true`; past that, `_shared/smsProvider.ts` is a Telnyx-shaped adapter that
+  refuses with `sms_provider_not_configured` when it has no credential.
+- **Signatures follow the From mailbox** (`src/lib/mailboxSignatures.js`, pinned by `mailboxSignatures.test.js`):
+  Resident Services (and Alyssa Kerswell's mailbox) sign "Thank you, / Resident Services / (916) 538-6066 Office";
+  Billing, Accounting and Desiree Morales's mailbox sign "Thank you, / Accounting Department / (916) 538-6066 Office";
+  other departments sign "Thank you," + their display name; LLC mailboxes use `buildLlcSignatureHtml()` (LLC name);
+  any other address uses the sender's saved signature. No signature says "Sacramento Senior Care" and none carries
+  the old Resident Services cell number (owner rule 2026-10-20; checked live 2026-12-15: no saved signature or draft
+  holds it). The MasterCare Outstanding Report email (sent from billing@) signs with the Accounting block too.
 - Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by
   `email_recipient_access()`; the thread tables themselves are open to any signed-in login. CLAUDE.md §8.
 - IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording
@@ -597,9 +630,18 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `task-reminder-sweep` reminds like any assigned task. Proof: `supabase/tests/fire_extinguisher/verify_local.sh`.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
-- Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
+- Resident care records: notes (`resident_note`, written only through `note_*` RPCs; a follow-up snoozed 4 times needs a
+  manager's approval for each further snooze, `note_request_snooze_approval` / `note_decide_snooze_approval`, see
+  `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
+  `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
+  such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
+  refuses those objects to every signed-in login (read, sign, overwrite, delete). `SensitiveDocLink` opens them through
+  `sensitive-doc-access` (view only), which checks the one PIN and `can_open_pin_locked_doc(type)` on the server and
+  returns a 60-second signed link. A direct retype / repoint of such a row is refused (`_guard_ssn_resident_document`).
+  Deleting the row leaves the file locked. No file was moved or copied. Proof: `supabase/tests/ssn_documents_storage_lock/`.
 - Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
   on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
   `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
@@ -630,6 +672,31 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   instead), and for a ride not on the payout. The paid-ride guards allow exactly those fields only while the
   transaction-local flag `app.transport_payout_correct` is on. Migration `20261215190000`.
 
+### 6.10 Security records, incident report clock and security logging
+
+Added 2026-12-15 (migration `20261216004000_security_records_and_logging.sql`, rollback in `supabase/rollbacks/`,
+rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `securityRecordsAndLogging.test.js`).
+
+- **Records.** `/security-incidents`, `/access-reviews` and `/hipaa` (BAA and risk assessment tabs) now have their
+  tables: `security_incident`, `access_review`, `business_associate_agreement`, `risk_assessment`. Read, add and edit:
+  `can_read_security_logs()` only (it_department, app_manager, executive_director, or a platform admin with no
+  functional role). No delete for anyone signed in. `created_by` / `created_at` are stamped by the database.
+- **Incident report clock.** An incident marked "Must be reported to a partner" gets `external_report_due_at` =
+  detected time + the window (default 24 hours, editable). `security_incident_clock_sweep()` (cron
+  `security-incident-clock`, every 15 minutes) raises a `security_alert` and a personal `system_alert` to every security
+  seat at "logged", "due within 6 hours" and "overdue"; recording `external_reported_at` (who is stamped by the
+  database) or closing the incident resolves them. **The CRM never sends the report.** A person sends it and records
+  the time. Alerts carry no incident detail, only a link.
+- **Resident record views.** `/residents/:id` and the phone resident page call `record_resident_record_view()`: one
+  `audit_log` row (`event_category 'access'`, action `record_viewed`) per person + resident + screen every 15 minutes.
+- **Access changes.** Changes to the access columns of `user_profile`, `functional_assignment` and
+  `user_facility_access` write one `audit_log` row (`event_category 'security'`, `access_granted / access_changed /
+  access_removed`). PIN hashes and attempt counts are never copied. A PIN lockout also raises a `security_alert`.
+- **Security Ops feed.** `activity_log` is append-only for signed-in logins (two restrictive policies).
+- **Access report.** The Access Reviews page shows "Who has access right now" from `security_access_report()`: every
+  login with roles, two-step enrolment, ban and last sign-in, plus database roles that bypass row security; CSV export.
+  It cannot see who holds the Supabase dashboard or a service key.
+
 ---
 
 ## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
@@ -642,12 +709,12 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
 `fire-extinguisher-reminders-daily` 15:35,
-timesheet-link checks 15:32-15:40, `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
+timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
 `escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
 `send-timesheet-reminders-5min`, `drain-timesheet-link-dispatch` (5 min), `drain-period-recaps` (2 min),
 `deactivate-paid-payment-links-10min`, AI developer: `ai-dev-assess-tickets` (10 min), `ai-dev-supervisor` (5 min),
-`ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min).
+`ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min), `security-incident-clock` (:03/:18/:33/:48).
 
 Registered but **inactive** (each waits on an owner decision): `invoice-resend-sweep`, `send-collections-reminders-daily`,
 `accounting-exceptions-digest-daily`, `payout-check-list-daily`, `insurance-verification-daily` (replaced by the weekly

@@ -33,6 +33,11 @@ describe("merges a green Claude session pull request unless it is held", () => {
     expect(decide({ checks, files: ["CLAUDE.md", "supabase/migrations/20990101000000_x.sql"] }).action).toBe("merge");
   });
 
+  it("this project's upgraded thread link counts too (both ids are this project)", () => {
+    const body = "_Requested by **Troy** · [project thread](https://claude.ai/code/project/chan_013QVNQ1ZG2xk6YWQLZHTA2h?thread=y)_\nsummary";
+    expect(decide({ pr: { body } })).toEqual({ action: "merge", reasons: [] });
+  });
+
   it.each([
     ["a hold label", { pr: { labels: ["hold"] } }],
     ["another Claude project's PR (no project link)", { pr: { body: "summary from another project" } }],
