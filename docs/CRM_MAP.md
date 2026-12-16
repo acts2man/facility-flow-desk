@@ -462,6 +462,26 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `accounting_payment` rows (one per invoice) and recomputes the invoice with `src/lib/invoiceBalance.js`:
   `balance = total - amount_paid - credits_applied - write_offs_applied`, always from scratch, never by delta.
   Spreading one deposit across invoices: `applyDepositAcrossInvoices.js` / `paymentCascade.js` (oldest first).
+- **Overpayment cascade (fixed 2026-12-16, migration `20261216104500_cascade_no_double_count.sql`).** When a payment
+  is larger than what its invoice still owes, the AFTER INSERT trigger `trg_payment_clears_collections` runs
+  `cascade_payment_to_oldest()`, which moves the excess to the payer's older open invoices (oldest first): it inserts a
+  child row per target (`cascaded_from_payment_id` = the parent), credits that invoice's `amount_paid` / `balance` /
+  `status`, and **reduces the parent row's amount by what it moved**. Before this, the parent kept the full amount and
+  nothing credited the targets, so the excess was counted twice (a negative "credit" on the source invoice that was
+  not real money, e.g. one resident showed -$7,502). Rules for callers: after inserting a payment, **add the RE-READ
+  payment row's amount** to the invoice, never the typed amount (INSERT ... RETURNING does not show the trigger's
+  reduction). Screens do this through `creditInvoiceForPostedPayment()` (`src/lib/postedPaymentBump.js`:
+  MobilePostPayment, `applyDepositAcrossInvoices`); `stripe-webhook` re-reads the row the same way (hand-deployed,
+  not in `config.toml`). Reports that need the whole deposit use `payment_cascade_total(id)` (parent + its live
+  children, only for parents the cascade marked `cascade_reduced = true`; older parents already carry the full
+  amount). The cascade only reaches invoices of the SAME company (`llc_id`) as the paid invoice, runs once per payment,
+  and only from the insert trigger; the pay page's account list and the invoice past-due block
+  (`_shared/accountPayment.ts`, `_shared/invoiceArrears.ts`, `sameCompany()`) follow the same company rule. Voiding a
+  reduced parent asks for its moved rows to be voided first (`PaymentHistory.jsx`). `check_deposit_expected_amount`, `_collector_work`, `_collector_report` and
+  `record_returned_payment` use it. The migration changes no existing row. The four historical double counts were corrected separately the
+  same day, after a rolled-back dry run and a second review (`billing_audit_log` action `payment_cascade_correction`).
+  Known follow-up: `edit_payment_amount` on a reduced parent writes a new row without `cascade_reduced`, so its
+  children are no longer added to that payment's total. Proof: `scripts/verify-cascade-no-double-count-sql.sh`.
 - Online payments: `pay-portal` and `stripe-webhook` -> `record_portal_payment`.
 - Receipts: Email Receipt dialog -> edge function `render-payment-receipt` (PDF; callers must pass
   `can_use_billing_money_tables()`). Since 2026-12-14 (TKT-01080) it emails the address typed in the dialog with a

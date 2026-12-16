@@ -183,7 +183,7 @@ const OVERSIGHT_CONTROL_LOWER = OVERSIGHT_CONTROL_GLOBS.map((g) => g.toLowerCase
 export const BILLING_CORE_GLOBS = [
   // the engine and its arithmetic
   "src/lib/computeNextInvoiceDate.js", "src/lib/recurringBilling*.js",
-  "src/lib/billingProfileDefaults.js", "src/lib/applyDepositAcrossInvoices.js",
+  "src/lib/billingProfileDefaults.js", "src/lib/applyDepositAcrossInvoices.js", "src/lib/postedPaymentBump.js",
   "src/lib/autoApplyFunds.js", "src/lib/intercompanyTransfer.js", "src/lib/reactivation.js",
   // The screens, dialogs and pages that WRITE invoices, payments, billing
   // profiles or payer rules. This list is DERIVED, not hand-picked: it is every
