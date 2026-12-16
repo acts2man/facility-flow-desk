@@ -21,6 +21,7 @@ import FollowUpCompletionModal from "./FollowUpCompletionModal";
 import FollowUpSnoozeModal from "./FollowUpSnoozeModal";
 import ReassignModal from "./ReassignModal";
 import { unwrapNoteRpc, noteRpcErrorText } from "@/lib/noteRpcResult";
+import { snoozeApprovalsICanDecide } from "@/lib/snoozeApprovalApi";
 
 const PIN_CAP = 5;
 
@@ -253,9 +254,33 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
 
   const requestApprovalMutation = useMutation({
     mutationFn: ({ follow_up_id }) => base44.functions.invoke("requestSnoozeApproval", { follow_up_id }).then(unwrapNoteRpc),
-    onSuccess: () => {
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
       setSnoozeState(null);
-      toast({ title: "Approval requested", description: "A manager has been notified." });
+      const n = Number(r?.data?.notified) || 0;
+      toast(n > 0
+        ? { title: "Approval requested", description: n === 1 ? "1 manager has been notified." : `${n} managers have been notified.` }
+        : { title: "Approval requested", description: "No manager could be notified automatically. Tell your manager it is waiting.", variant: "destructive" });
+    },
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
+  });
+
+  // Snooze requests this login may approve or decline (the database decides who).
+  const hasWaitingRequest = allFollowUps.some((f) => f.status === "open" && f.approval_requested);
+  const { data: decidableIds = [] } = useQuery({
+    queryKey: ["snooze-approvals-i-can-decide", residentId],
+    queryFn: () => snoozeApprovalsICanDecide(residentId),
+    enabled: !!residentId && hasWaitingRequest,
+  });
+  const decidableSet = useMemo(() => new Set(decidableIds), [decidableIds]);
+
+  const decideApprovalMutation = useMutation({
+    mutationFn: ({ follow_up_id, approve }) =>
+      base44.functions.invoke("decideSnoozeApproval", { follow_up_id, approve }).then(unwrapNoteRpc),
+    onSuccess: (_r, vars) => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      qc.invalidateQueries({ queryKey: ["snooze-approvals-i-can-decide", residentId] });
+      toast({ title: vars.approve ? "One more snooze approved" : "Snooze request declined" });
     },
     onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
   });
@@ -411,6 +436,9 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
           addingFollowUp={addFollowUpMutation.isPending}
           onTogglePin={(note) => pinMutation.mutate({ note })}
+          canDecideSnooze={(fu) => !!fu && decidableSet.has(fu.id)}
+          onDecideSnooze={(fu, approve) => decideApprovalMutation.mutate({ follow_up_id: fu.id, approve })}
+          decidingSnoozeId={decideApprovalMutation.isPending ? decideApprovalMutation.variables?.follow_up_id : null}
           togglingPinId={pinMutation.isPending ? pinMutation.variables?.note?.id : null}
         />
       )}

@@ -999,6 +999,15 @@ const FUNCTION_ROUTES = {
       p_follow_up_id: p.follow_up_id,
     }),
   },
+  // A manager approves or declines one more snooze. Returns { success:true, approved } | { error }.
+  decideSnoozeApproval: {
+    rpc: 'note_decide_snooze_approval',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+      p_approve: p.approve === true,
+      p_note: p.note ?? null,
+    }),
+  },
   // Reassign to a user OR a role (exactly one; the other column is NULLed by the function, which also writes the
   // 'reassigned' snooze_history entry). Returns { success:true } | { error:'...' } (not_authorized / assignee_not_found / ...).
   reassignFollowUp: {
