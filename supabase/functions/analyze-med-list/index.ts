@@ -219,6 +219,16 @@ Deno.serve(async (req) => {
       const objectPath = normalizeObjectPath(rawPath);
       if (!objectPath) return await failBatch("analysis_failed", 200, `unreadable path: ${rawPath}`);
 
+      // A Cheema packet or Social Security Card scan carries an SSN and opens only behind the PIN
+      // (migration 20261216003000). This function reads with the service role, so it asks the lock
+      // list itself and never sends such a file to analysis.
+      const { data: locked, error: lockErr } = await supabase.rpc("is_locked_resident_object", {
+        p_bucket: DOC_BUCKET, p_name: objectPath,
+      });
+      if (lockErr || locked === true) {
+        return await failBatch("analysis_failed", 200, `file not allowed: ${objectPath}`);
+      }
+
       const { data: blob, error: dErr } = await supabase.storage.from(DOC_BUCKET).download(objectPath);
       if (dErr || !blob) return await failBatch("analysis_failed", 200, `download failed: ${objectPath}`);
 

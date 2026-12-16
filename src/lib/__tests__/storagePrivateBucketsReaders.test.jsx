@@ -37,6 +37,9 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public";
 const RETIRED = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public";
 const BUCKETS = ["communication-attachments", "care-home-files", "resident-photos", "discharge-paperwork"];
+// Buckets whose migration PR has landed on this branch: they are in the REAL SIGN_ON_READ_BUCKETS and these tests must not remove them.
+const FLIPPED = new Set(["discharge-paperwork", "resident-photos", "care-home-files"]);
+const NOT_FLIPPED = BUCKETS.filter((b) => !FLIPPED.has(b));
 
 // Real stored shapes read from live on 2026-12-12.
 const PHOTO = `${BASE}/resident-photos/1502ff5c-8d8e-4af0-bbc6-f8819d701941/1795640816031-image__25_.jpeg`;
@@ -59,23 +62,30 @@ beforeEach(() => {
   createSignedUrl.mockImplementation(async (bucket, p) => ({ data: { signedUrl: `https://signed.test/${bucket}/${p}?token=T` }, error: null }));
 });
 afterEach(async () => {
-  for (const b of BUCKETS) SIGN_ON_READ_BUCKETS.delete(b);
+  for (const b of NOT_FLIPPED) SIGN_ON_READ_BUCKETS.delete(b);
   for (const m of mounted) await act(async () => m.root.unmount());
   mounted = [];
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
 
-describe("sequencing: PR A changes no bucket's behaviour", () => {
-  for (const b of BUCKETS) {
+describe("sequencing: a bucket joins the set only in its own migration PR", () => {
+  for (const b of NOT_FLIPPED) {
     it(`${b} is not signed on read yet (its own migration PR adds it)`, () => {
       expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
     });
   }
-  it("a stored link of each bucket passes through untouched, with no Storage call", async () => {
-    for (const u of [PHOTO, STAFF_DOC, DISCHARGE, COMM]) expect(needsSigning(u)).toBe(false);
-    const out = await signLinksForServerFetch([COMM, null, DISCHARGE]);
-    expect(out).toEqual([COMM, "", DISCHARGE]);
+  for (const b of FLIPPED) {
+    it(`${b} IS signed on read (its migration is in this branch)`, () => {
+      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
+    });
+  }
+  it("a stored link of a bucket that is not flipped passes through untouched, with no Storage call", async () => {
+    const urls = { "resident-photos": PHOTO, "care-home-files": STAFF_DOC, "discharge-paperwork": DISCHARGE, "communication-attachments": COMM };
+    const open = NOT_FLIPPED.map((b) => urls[b]);
+    for (const u of open) expect(needsSigning(u)).toBe(false);
+    const out = await signLinksForServerFetch([...open, null]);
+    expect(out).toEqual([...open, ""]);
     expect(createSignedUrl).not.toHaveBeenCalled();
   });
 });
@@ -127,7 +137,6 @@ describe("once a bucket joins the set, each reader signs", () => {
   });
 
   it("StorageLink on discharge paperwork (path misc/…) signs the same way", async () => {
-    SIGN_ON_READ_BUCKETS.add("discharge-paperwork");
     const tab = { location: { href: "" }, close: vi.fn(), document: { body: {}, title: "" } };
     vi.spyOn(window, "open").mockImplementation(() => tab);
     const { root, host } = mount();

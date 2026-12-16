@@ -153,8 +153,8 @@ describe("the function file", () => {
     expect(src).not.toMatch(/auth\.admin\./);
     expect(src).toContain("banned_until");
   });
-  it("is NOT declared in config.toml (a merge must not deploy it)", () => {
+  it("is declared in config.toml with verify_jwt OFF (database callers send no login; this check is the lock)", () => {
     const cfg = readFileSync(new URL("../../../config.toml", import.meta.url), "utf8");
-    expect(cfg).not.toContain("crm-send-messages");
+    expect(cfg).toMatch(/\[functions\.crm-send-messages\]\s*\nverify_jwt = false/);
   });
 });

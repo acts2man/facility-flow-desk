@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, AlertTriangle, Pill, FileText, User as UserIcon } from "lucide-react";
@@ -38,6 +39,7 @@ const TABS = [
 
 export default function MobileResidentDetail() {
   const { id } = useParams();
+  useResidentRecordViewAudit(id, "mobile_resident_detail");
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("overview");
   const [noteOpen, setNoteOpen] = useState(false);

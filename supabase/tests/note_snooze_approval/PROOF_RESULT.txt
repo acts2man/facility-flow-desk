@@ -1,0 +1,20 @@
+Rolled-back live proof, 2026-12-16 (migration text + 02_checks.sql in one batch, ends in RAISE EXCEPTION; nothing kept).
+Logins picked by role at run time: requester = an active resident_services_coordinator, approver = an active
+executive_director, outsider = an active placement_agent.
+
+PROOF (rolled back) failures=0
+1 snooze at 4 without approval -> {"error": "manager_approval_required"}
+2 request -> {"success": true, "notified": 4, "requested": true}
+3 second request -> {"error": "approval_already_requested"}
+4 requester approves own -> {"error": "not_authorized"}
+4b requester sees it as decidable: 0
+5 placement agent approves -> {"error": "not_authorized"}
+6a exec sees it as decidable: 1
+6 exec approves -> {"success": true, "approved": true}
+6b open approver alerts after decision: 0
+6c requester told: 1
+7 snooze with approval -> {"success": true, "notified_author": false}
+8 next snooze -> {"error": "manager_approval_required"}
+9 direct grant refused (42501)
+10 final snooze_count: 5
+11 anon decide=f anon request=f auth helper can_decide=f auth decide=t
