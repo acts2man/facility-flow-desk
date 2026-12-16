@@ -175,7 +175,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays", "/documents"],
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
@@ -205,7 +205,9 @@ export const ROLE_NAV_ACCESS = {
   // /reports/birthdays: Weekly Birthday Report (owner decision 2026-10-16); the
   // route itself is decided by canViewBirthdayReport in canAccess — this entry
   // only lets the sidebar show it.
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
+  // /documents: Document Generators, so a Home Director can make a lead's admission packet (owner 2026-12-15;
+  // can_generate_lead_packet() already lets her generate it).
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays", "/documents"],
 
   // Full access — null means unrestricted
   executive_director: null,
