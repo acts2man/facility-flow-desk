@@ -123,8 +123,16 @@ describe("who is offered 'Ask for more time'", () => {
     expect(pendingRequestOf([{ id: "r3", status: "pending" }, ...requests]).id).toBe("r3");
   });
   it("not on the task types that have their own fixed due dates", () => {
-    expect(EXTENSION_EXCLUDED_TASK_TYPES).toEqual(["walkthrough_item", "mar_check_item", "recurring_task", "past_due_timesheets"]);
-    for (const t of EXTENSION_EXCLUDED_TASK_TYPES) expect(canAskForExtension({ ...base, task: { ...task, task_type: t } })).toBe(false);
+    expect(EXTENSION_EXCLUDED_TASK_TYPES).toEqual(["recurring_task", "past_due_timesheets"]);
+    for (const t of [...EXTENSION_EXCLUDED_TASK_TYPES, "walkthrough_makeup", "approval_request"]) expect(canAskForExtension({ ...base, task: { ...task, task_type: t } })).toBe(false);
+  });
+  it("walkthrough and MAR-check tasks can be extended like an ordinary task (owner decision 2026-12-16), in the screen and in the newest migration", () => {
+    for (const t of ["task", "walkthrough_item", "mar_check_item"]) expect(canAskForExtension({ ...base, task: { ...task, task_type: t } })).toBe(true);
+    const newer = fs.readFileSync(path.join(MIGS, fs.readdirSync(MIGS).find((f) => f.endsWith("_extension_walkthrough_mar_tasks.sql"))), "utf8")
+      .split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    const gate = /coalesce\(v_task\.task_type, 'task'\) not in \('task', 'walkthrough_item', 'mar_check_item'\)/g;
+    expect((newer.match(gate) || []).length).toBe(2);
+    expect(newer).not.toMatch(/recurring_task|past_due_timesheets/);
   });
   it("the database restricts to ordinary tasks the same way", () => {
     expect(CODE).toMatch(/coalesce\(v_task\.task_type, 'task'\) <> 'task'/);
