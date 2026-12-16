@@ -17,7 +17,7 @@ describe("invoiceDisplayBalance", () => {
 
 describe("discharge billing review survives the discharge", () => {
   it("resolve_alert_tasks skips discharge_billing_review", () => {
-    const sql = fs.readFileSync("supabase/migrations/20261216224500_discharge_review_survives_discharge.sql", "utf8");
+    const sql = fs.readFileSync("supabase/migrations/20261216234700_discharge_review_survives_discharge.sql", "utf8");
     expect(sql).toMatch(/t\.task_type is distinct from 'discharge_billing_review'/);
     expect(sql).toMatch(/t\.task_type is distinct from 'recurring_task'/);
     expect(sql).toMatch(/t\.task_type is distinct from 'walkthrough_item'/);
