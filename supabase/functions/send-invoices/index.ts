@@ -548,7 +548,7 @@ Deno.serve(async (req) => {
               console.error(`[send-invoices] ${msg}`);
               return msg;
             }
-            const deliveredSince = Boolean(nowRow?.delivered_at && nowRow?.resend_id)
+            const deliveredSince = nowRow !== null && Boolean(nowRow.delivered_at && nowRow.resend_id)
               && (nowRow.delivered_at !== prior.delivered_at || nowRow.resend_id !== prior.resend_id);
             if (deliveredSince) target = "sent";
           }

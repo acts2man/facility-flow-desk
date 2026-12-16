@@ -467,7 +467,7 @@ Deno.serve(async (req) => {
           title: `Reminder outcome unknown — invoice ${inv.number}`,
           description: `A payment reminder for invoice ${inv.number} was sent but the outcome could not be read (${unknownOutcome}), so it is not known whether the payer received it. It is not retried automatically today. Check invoice_delivery_log before sending another reminder for it.`,
           triggeredByAction: "send-collections-reminders",
-          invoice: { id: inv.id, billing_profile_id: inv.billing_profile_id },
+          invoice: { id: inv.id },
         });
       }
       console.error(`[send-collections-reminders] OUTCOME UNKNOWN for ${toSend.length} reminder(s): ${unknownOutcome}`);

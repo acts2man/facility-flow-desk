@@ -45,7 +45,7 @@ const queued = {
 function installSeats(seats: Seat[]) {
   h.db.tables.user_profile = seats.map((s) => ({ id: s.id, email: s.email, is_active: s.active !== false }));
   h.db.tables.functional_assignment = seats.flatMap((s) => s.roles.map((r) => ({ user_email: s.email, assigned_role: r })));
-  h.db.auth.getUser = async (t: string) => {
+  h.db.auth.getUser = async (t?: string) => {
     const s = seats.find((x) => x.token === t);
     return s ? { data: { user: { id: s.id, email: s.email, banned_until: s.bannedUntil ?? null } }, error: null }
              : { data: { user: null }, error: { message: "bad jwt" } } as any;

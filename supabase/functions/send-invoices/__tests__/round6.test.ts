@@ -21,7 +21,7 @@ const cleanQueued = {
   stripe_payment_url: "https://pay.example/x", stripe_link_amount: 600, pending_past_due_notice: false,
 };
 
-const rawSend = async (body) => {
+const rawSend = async (body: unknown) => {
   const resp = await h.sendInvoices(new Request("http://edge/send-invoices", {
     method: "POST", headers: { Authorization: `Bearer ${SVC}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
