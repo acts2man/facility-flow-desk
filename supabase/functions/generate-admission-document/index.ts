@@ -433,7 +433,7 @@ async function fillTemplate(
 }
 
 // The caller must pass public.can_generate_lead_packet() (the pipeline gate plus the Accounting Manager and Home Director; migration
-// 20261216071500). Asked of the DATABASE with the caller's own token, so the browser cannot claim it. If that
+// 20261216073000). Asked of the DATABASE with the caller's own token, so the browser cannot claim it. If that
 // function is not there yet (the function deployed before the migration applied), fall back to the narrower
 // pipeline gate, so the order of the two deploys can only ever refuse, never widen.
 async function callerCanUsePipeline(req: Request, supabaseUrl: string): Promise<boolean> {
