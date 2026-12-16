@@ -44,7 +44,7 @@ Main payers (`payer_alias.canonical`): `private_pay` (resident's portion), `priv
 
 | Layer | What it is | How it changes in production |
 |---|---|---|
-| Frontend | React + Vite + Tailwind + shadcn/ui + TanStack Query + React Router (`src/`) | Netlify builds and publishes `main` on every merge (site `sacramentocrm`, https://sacseniorcarecrm.com). Every PR gets a deploy preview. |
+| Frontend | React + Vite + Tailwind + shadcn/ui + TanStack Query + React Router (`src/`) | Netlify builds and publishes `main` on every merge (site `sacramentocrm`, https://sacseniorcarecrm.com). Every PR gets a deploy preview. The build's Node.js version is set in `netlify.toml` (24 since 2026-12-16); a production build writes it to `/release-commit.json` (`node`). |
 | Database | Supabase Postgres: 316 public tables, about 1,180 functions, 51 pg_cron jobs (40 active) | Only by a migration file in `supabase/migrations/` merged to `main`; the Supabase GitHub integration applies it. Never `apply_migration` or DDL over MCP. New version must be later than the live ledger max. See CLAUDE.md §0A. |
 | Edge functions | Deno, `supabase/functions/<slug>` (42 in repo, 46 on live) | Only the slugs declared in `supabase/config.toml` deploy on merge (today: `hold-notification-check`, `set-user-lock`, `ai-dev-github`, `sensitive-doc-access`). Every other function is deployed by hand, so `main` and live can differ. Read live with `get_edge_function` before assuming. |
 | Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). Every bucket is private since 2026-12-16 (`communication-attachments` last, migration `20261216013000`; the email composers sign attachment links for Resend) and the screens sign links on read (`SIGN_ON_READ_BUCKETS` in `src/lib/storageUrls.js`). |
@@ -87,6 +87,18 @@ docs/                  topic documents; docs/agent/ = AI developer docs and the 
   (`crmSendMessage`, `claimInvoiceNumber`, `resendInvoice`, ...) are route keys, not functions that exist anywhere.
 - Newer code calls `supabase.rpc(...)` directly through a small `src/lib/<feature>Api.js` wrapper, with the rules in a
   sibling pure file `src/lib/<feature>.js` so tests can import them.
+
+**Sign-in and the second step (MFA).** `PreAuthBoot.jsx` asks Supabase for the session's assurance level before the app
+loads: aal2 = in; a verified factor but aal1 = code screen (`MfaVerify`); no factor = forced enrollment
+(`ForceMfaEnroll`, for every login; `user_profile.mfa_required` no longer decides it); the check itself failing = a
+"try again / sign out" screen, never the app. **The database enforces the same rule** (migration
+`20261216061000_mfa_enforced_in_database.sql`): `public.mfa_request_gate()` is PostgREST's pre-request function
+(`pgrst.db_pre_request` on role `authenticator`) and refuses every Data API request running as `authenticated` whose
+token is not aal2 (42501), tables and RPCs alike; restrictive `mfa_aal2_required` policies do the same on
+`storage.objects` and on the two realtime tables (`communication_message`, `ticket_message`). anon (sign-in page, AI
+developer worker scripts) and service_role (edge functions, cron) are not gated. So a new table, view or function is
+covered automatically; a NEW table added to the realtime publication needs its own `mfa_aal2_required` policy.
+Removing the last authenticator on Account Security signs the device out.
 
 **Where authorization lives.** Mostly in the database, in SECURITY DEFINER functions and RPC gates, not in row security:
 about 112 tables still carry an open `authenticated_all` policy (any signed-in login can read and write). Never justify a
