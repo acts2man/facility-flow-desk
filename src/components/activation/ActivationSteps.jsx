@@ -56,6 +56,7 @@ import {
   WRAP_PACKET_TYPES,
 } from "@/lib/wrapPacket";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
+import FirstMonthRentCard from "@/components/activation/FirstMonthRentCard";
 import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE } from "@/lib/pcpStatus";
 
 // ─── Step 1: Placement Details ────────────────────────────────────────────────
@@ -1474,7 +1475,7 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
         <div className="space-y-3">
           <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Required Documents — Private Pay</p>
           {draft?.activation_mode !== 'existing_resident_import' && (
-            <Card><CardContent className="p-4"><div className="flex items-start gap-3"><Checkbox id="deposit_collected" checked={draft?.deposit_collected || false} onCheckedChange={v => onDraftChange({ deposit_collected: v })} /><Label htmlFor="deposit_collected" className="text-sm cursor-pointer">$500 Deposit Collected</Label></div></CardContent></Card>
+            <FirstMonthRentCard draft={draft} onDraftChange={onDraftChange} showErrors={showErrors} />
           )}
           <UploadRow itemId="admissions_agreement" label="Admissions Agreement + Addendum + House Rules" draft={draft} onDraftChange={onDraftChange} residentId={residentId} />
         </div>

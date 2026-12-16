@@ -360,6 +360,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    assignment on the same bed. The resident update re-runs the placement payout
    trigger, so `placement_payout.move_in_date` and its ready date follow the new date. After activation it is an
    accounting correction, not done here.
+   **Private-pay first month (owner decision 2026-12-15):** the old "$500 Deposit Collected" box is gone. A new
+   private-pay move-in shows "Collect the first month's rent" (the full monthly rate) with a required "I understand"
+   box (the only thing that blocks Next); how it was paid (card, check + number, ACH, Zelle, cash, other, note) is
+   optional and, when filled, is saved at activation as one Billing note on the resident. It records no payment.
+   Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
 
