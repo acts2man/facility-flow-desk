@@ -467,6 +467,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   the original row keeps its deposit link), writes one `check_register` refund (category 970, no vendor, payee in memo
   and allocation) and a `billing_audit_log` row; links in `resident_cash_refund(_part)`. Voiding that check puts the
   money back on account (`trg_check_register_void_cash_refund`). The billing engine is unchanged.
+- PNI (personal needs) account, resident Billing -> PNI tab (`PniTab.jsx`, rules in `src/lib/pniStatement.js`):
+  balance = deposits - reimbursable purchases, voided and soft-deleted rows never count (`computePniTotals`, the same
+  rule as `get_pni_outstanding()`). Two PDFs: the **PNI Account Ledger** (every row, running balance, informational)
+  and the **PNI Reimbursement Statement** (owed cycle, creates a `pni_statement` row). Both print one contact line,
+  "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
+  (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
+  zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
+  Balance.
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
