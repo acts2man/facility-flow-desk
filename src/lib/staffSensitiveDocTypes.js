@@ -1,4 +1,4 @@
-// The two PIN-locked tabs on the staff profile's Documents card. Files live in
+// The PIN-locked tabs on the staff profile's Documents card. Files live in
 // the PRIVATE staff-sensitive-documents bucket and open only through the
 // sensitive-doc-access edge function after a server-side PIN check.
 //
@@ -8,15 +8,18 @@
 //
 // Keep doc types in sync with:
 //   - supabase/functions/sensitive-doc-access/index.ts (STAFF_DOC_TYPES)
-//   - the doc_type CHECK in supabase/migrations/20261111143000_staff_sensitive_documents.sql
+//   - the doc_type CHECK, newest in supabase/migrations/20261216084500_staff_id_documents_locked.sql
 //
 // Who may unlock is decided on the server only (_can_access_sensitive_docs()).
-export const STAFF_SENSITIVE_DOC_TYPES = ["w9", "ach"];
+export const STAFF_SENSITIVE_DOC_TYPES = ["w9", "ach", "social_security_card", "passport", "photo_id"];
 
 // Tab label shown on the profile -> stored doc_type.
 export const STAFF_LOCKED_TABS = {
   "W-9": "w9",
   "ACH Info": "ach",
+  "Social Security Card": "social_security_card",
+  "Passport": "passport",
+  "Photo ID": "photo_id",
 };
 
 export function staffLockedDocType(tabLabel) {

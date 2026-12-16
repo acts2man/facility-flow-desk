@@ -46,8 +46,9 @@ describe("migration text", () => {
     expect(rule).not.toMatch(/'ach/);
   });
 
-  it("the JS list is the SQL list", () => {
-    const m = code.match(/p_doc_type = any \(array\[([^\]]+)\]\)/);
+  it("the JS list is the SQL list (newest migration that redefines the rule)", () => {
+    const newest = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261216084500_staff_id_documents_locked.sql"), "utf8");
+    const m = newest.match(/p_doc_type = any \(array\[([^\]]+)\]\)/);
     const sqlTypes = [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((x) => x[1]);
     expect(sqlTypes.sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
   });
@@ -80,7 +81,7 @@ describe("migration text", () => {
 
 describe("canOpenLockedDocType", () => {
   it("Team Lead: SS Card, Cheema, W-9 yes; ACH forms no", () => {
-    for (const t of ["social_security_card", "cheema_packet", "w9"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(true);
+    for (const t of ["social_security_card", "cheema_packet", "w9", "passport", "photo_id"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(true);
     for (const t of ["ach", "ach_cc_form", undefined, "other"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(false);
   });
   it("document seats open every type", () => {

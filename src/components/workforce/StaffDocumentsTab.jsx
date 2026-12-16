@@ -33,13 +33,18 @@ const DOC_CATEGORIES = [
   "Corrective Action",
   "W-9",
   "ACH Info",
+  "Social Security Card",
+  "Passport",
+  "Photo ID",
   "Other",
 ];
 
 // Display names where the tab label differs from the stored value. Files are
 // tagged with the stored name (card_title_or_source_group), so LIC508D must
 // stay as-is or existing files would vanish from the tab.
-const TAB_LABELS = { LIC508D: "LIC508 / 508D" };
+// "ID / Passport" holds older, unlocked files; new ID scans go on the locked
+// Passport / Photo ID tabs.
+const TAB_LABELS = { LIC508D: "LIC508 / 508D", "ID / Passport": "ID / Passport (old, unlocked)" };
 
 // Tabs that show the "Renewal Date" box (care_home_file.expiration_date). Only
 // CPR/First Aid today; the column is generic, so another tab can be added here.

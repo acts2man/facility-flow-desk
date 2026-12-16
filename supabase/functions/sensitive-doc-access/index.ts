@@ -18,7 +18,7 @@
  *
  * Staff documents (W-9 / ACH Info tabs on the staff profile) use the same PIN,
  * role check and lockout, a separate private bucket and table, and these shapes:
- *   upload multipart form: action=upload, staff_id, doc_type (w9|ach), file, pin?
+ *   upload multipart form: action=upload, staff_id, doc_type (w9|ach|social_security_card|passport|photo_id), file, pin?
  *          The FIRST file on a tab needs no PIN; once one exists, a PIN is required.
  *   view / delete  JSON { action, target: "staff", document_id, pin }
  *
@@ -67,9 +67,9 @@ const UPLOAD_TYPE = "ach_cc_form";
 const UPLOAD_LABEL = "ACH / Credit Card Form";
 
 // Staff documents. SYNCED with src/lib/staffSensitiveDocTypes.js and the
-// doc_type CHECK in supabase/migrations/20261111143000_staff_sensitive_documents.sql.
+// doc_type CHECK (newest: supabase/migrations/20261216084500_staff_id_documents_locked.sql).
 const STAFF_BUCKET = "staff-sensitive-documents";
-const STAFF_DOC_TYPES = new Set(["w9", "ach"]);
+const STAFF_DOC_TYPES = new Set(["w9", "ach", "social_security_card", "passport", "photo_id"]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

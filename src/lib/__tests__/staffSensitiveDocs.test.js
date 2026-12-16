@@ -7,10 +7,12 @@ import {
   staffLockedDocType,
 } from "@/lib/staffSensitiveDocTypes";
 import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
+import { TEAM_LEAD_DOC_TYPES } from "@/lib/pinPolicy";
 
 const root = join(__dirname, "..", "..", "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
 const MIGRATION = "supabase/migrations/20261111143000_staff_sensitive_documents.sql";
+const ID_MIGRATION = "supabase/migrations/20261216084500_staff_id_documents_locked.sql";
 const quoted = (s, q) => (s.match(new RegExp(`${q}([^${q}]+)${q}`, "g")) || []).map((x) => x.slice(1, -1));
 
 // The staff doc types live in three places that can't import each other
@@ -25,10 +27,35 @@ describe("staff PIN-locked document types", () => {
     expect(quoted(m[1], '"').sort()).toEqual(ui);
   });
 
-  it("SQL doc_type CHECK matches", () => {
-    const m = read(MIGRATION).match(/doc_type\s+text not null check \(doc_type in \(([^)]*)\)\)/);
+  it("SQL doc_type CHECK matches (newest migration that sets it)", () => {
+    const m = read(ID_MIGRATION).match(/add constraint staff_sensitive_document_doc_type_check\s+check \(doc_type = any \(array\[([^\]]*)\]\)\)/);
     expect(m).toBeTruthy();
     expect(quoted(m[1], "'").sort()).toEqual(ui);
+  });
+
+  it("the newest SQL rule lists exactly TEAM_LEAD_DOC_TYPES and no bank type", () => {
+    const sql = read(ID_MIGRATION);
+    const m = sql.match(/_can_access_ssn\(\)\s*and p_doc_type = any \(array\[([^\]]+)\]\)/);
+    expect(m).toBeTruthy();
+    expect(quoted(m[1], "'").sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
+    expect(m[1]).not.toMatch(/'ach/);
+  });
+
+  it("the list function offers every staff tab type", () => {
+    const sql = read(ID_MIGRATION);
+    const m = sql.match(/unnest\(array\[([^\]]*)\]\) t/);
+    expect(m).toBeTruthy();
+    expect(quoted(m[1], "'").sort()).toEqual(ui);
+  });
+
+  it("passport, photo ID and SS card are locked tabs Team Leads and Home Directors may open (owner 2026-12-16)", () => {
+    expect(STAFF_LOCKED_TABS["Passport"]).toBe("passport");
+    expect(STAFF_LOCKED_TABS["Photo ID"]).toBe("photo_id");
+    expect(STAFF_LOCKED_TABS["Social Security Card"]).toBe("social_security_card");
+    expect(TEAM_LEAD_DOC_TYPES).toContain("social_security_card");
+    expect(TEAM_LEAD_DOC_TYPES).toContain("passport");
+    expect(TEAM_LEAD_DOC_TYPES).toContain("photo_id");
+    expect(TEAM_LEAD_DOC_TYPES).not.toContain("ach");
   });
 
   it("every locked tab maps to a known type and exists on the Documents card", () => {
