@@ -261,7 +261,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 ### 6.1 Lead to resident
 1. A lead is created on `/pipeline` or `/leads/:id` (`LeadFormDialog`). BEFORE INSERT trigger `guard_duplicate_person`
    refuses a strong duplicate of a resident or open lead unless a reason is given; `trg_lead_intake_required` enforces
-   intake fields.
+   intake fields: a Source from the offered list (`LEAD_SOURCE_OPTIONS` in `src/lib/leadCardFields.js`) and a Primary
+   Payer or "Not known yet". The Source decides the placement payout rule (`placement_payout_rule()`): MasterCare,
+   Self-generated and Call / Walk-in pay the internal agents $500; an outside company (Pearl's Placements, All About
+   Seniors, My Heart for Seniors, A Senior Connection (ASC), A Voice for Seniors, APFM, Caring.com, Care First, Other)
+   pays them $300 plus a line for that company's fee. The two lists live in the newest migration that redefines
+   `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216044500`) and in
+   `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12).

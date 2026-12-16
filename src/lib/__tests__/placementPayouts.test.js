@@ -44,8 +44,23 @@ const sqlBody = (name) => {
   return SQL.slice(i, end > 0 ? end : i + 4000);
 };
 
+// The rule's source lists live in the NEWEST migration that redefines it.
+const newestRuleBody = () => {
+  const dir = join(root, "supabase", "migrations");
+  const names = readdirSync(dir).filter((n) => n.endsWith(".sql")).sort();
+  for (let i = names.length - 1; i >= 0; i--) {
+    const sql = read(`supabase/migrations/${names[i]}`).replace(/--[^\n]*/g, "");
+    const at = sql.indexOf("function public.placement_payout_rule(");
+    if (at < 0) continue;
+    const m = /\$fn\$|\$\$/.exec(sql.slice(at));
+    const open = at + m.index + m[0].length;
+    return sql.slice(at, sql.indexOf(m[0], open));
+  }
+  throw new Error("no migration defines placement_payout_rule");
+};
+
 describe("the SQL rule matches the lead card's source lists", () => {
-  const rule = sqlBody("placement_payout_rule");
+  const rule = newestRuleBody();
   const lists = [...rule.matchAll(/array\[([^\]]*)\]/g)].map((m) =>
     [...m[1].matchAll(/'((?:[^']|'')*)'/g)].map((x) => x[1].replace(/''/g, "'")));
 
@@ -56,6 +71,8 @@ describe("the SQL rule matches the lead card's source lists", () => {
   it("outside-company list = every outside source incl. Care First and Other", () => {
     expect(new Set(lists[1])).toEqual(new Set(OUTSIDE_COMPANY_SOURCES));
     expect(lists[1]).toContain("Care First");
+    expect(lists[1]).toContain("A Senior Connection (ASC)");
+    expect(lists[1]).toContain("A Voice for Seniors");
     expect(lists[1]).toContain("other");
   });
   it("every source the lead form offers is decided one way or the other", () => {
