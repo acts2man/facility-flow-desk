@@ -1,5 +1,5 @@
 -- Private buckets, PR B3: make care-home-files private.
--- MERGE ORDER: re-stamped 20261216000846 on 2026-12-16 UTC (live ledger max then: 20261215235547). Split out of the stack: B1 and B4 are live; B2 (email attachments) is not needed first. The photo helper #1500 is live as 20261215065200 and the care-home Checklist / To-Do task list (CareHomeTaskList) shows photos through StorageLink. Re-read the ledger max right before merging.
+-- MERGE ORDER: re-stamped 20261216003500 on 2026-12-16 UTC (live ledger max then: 20261216003000). Split out of the stack: B1 and B4 are live; B2 (email attachments) is not needed first. The photo helper #1500 is live as 20261215065200 and the care-home Checklist / To-Do task list (CareHomeTaskList) shows photos through StorageLink. Re-read the ledger max right before merging.
 --
 -- WHAT. care-home-files is a public bucket: anyone holding a file's link opens it with no login. This makes it private. Every screen that opens one of
 -- its files now asks for a signed link (src/lib/storageUrls.js SIGN_ON_READ_BUCKETS gains this bucket in the SAME pull request; PR A converted
@@ -24,7 +24,7 @@
 -- ORDER OF DEPLOY. Merge ONLY after PR A (#1475) is live (it carries the policies, the overseer rule and the converted screens) and has been checked with real
 -- logins (both done). A browser tab opened before PR A would show these links as dead until reloaded.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261216000846_rollback_private_bucket_care_home_files.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261216003500_rollback_private_bucket_care_home_files.sql
 update storage.buckets
    set public = false
  where id = 'care-home-files'

@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261216000846_private_bucket_care_home_files.sql (re-run 2026-12-16 UTC, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
+Rolled-back live dry run of 20261216003500_private_bucket_care_home_files.sql (re-run 2026-12-16 UTC, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
 Result: storage.buckets rows updated = 1 (care-home-files true -> false, the only flag that changed); still public afterwards: communication-attachments. Nothing persisted.
 Live 2026-12-16: 276 files (174 staff-file objects, 102 other). Edge logs, last 24 h: 3 public-path reads of this bucket.
 Who can list/sign after, measured as each ACTIVE login (role authenticated, own JWT claims), counting objects visible under the live policies (staff/other):
