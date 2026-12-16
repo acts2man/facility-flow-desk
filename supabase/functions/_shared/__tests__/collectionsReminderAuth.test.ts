@@ -1,7 +1,8 @@
 // Who may call send-collections-reminders: every accept and every refuse, pure, no network.
 // Accepted: the function's own service key; a signed-in login (active, not banned, exactly one role row) in one of five
 // roles. NOT accepted: the anon key, any JWT that merely claims service_role, the apikey header, compliance_manager, an
-// inactive/banned/ambiguous/role-less login. There is deliberately NO sweep-token path here (that is send-invoices).
+// inactive/banned/ambiguous/role-less login. Since 2026-12-16 the scheduled run (cron job 33) also gets in with body.cron_token
+// equal to the CRON_TOKEN secret; the send-invoices sweep fields still give no way in.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -40,6 +41,29 @@ describe("accepted", () => {
   });
   it("a ban date in the past is not a ban", async () => {
     expect((await decideCollectionsReminderCaller(base({ bearer: USER_JWT, lookupUser: async () => ok(["app_manager"], { bannedUntil: "2020-01-01T00:00:00Z" }) }))).ok).toBe(true);
+  });
+});
+
+describe("the scheduled run (cron_token)", () => {
+  const CT = "configured-cron-token";
+  it("accepted when equal to the configured CRON_TOKEN, whatever the bearer (the vault JWT included)", async () => {
+    expect(await decideCollectionsReminderCaller(base({ bearer: VAULT_JWT, cronToken: CT, configuredCronToken: CT }))).toEqual({ ok: true, via: "cron_token" });
+    expect(await decideCollectionsReminderCaller(base({ cronToken: CT, configuredCronToken: CT }))).toEqual({ ok: true, via: "cron_token" });
+  });
+  it("a wrong token falls through to the normal rules (vault JWT still refused)", async () => {
+    expect(await decideCollectionsReminderCaller(base({ bearer: VAULT_JWT, cronToken: "wrong", configuredCronToken: CT, lookupUser: lookupAny })))
+      .toEqual({ ok: false, reason: "invalid_token" });
+  });
+  it("an unset or empty secret accepts nothing, even an empty token", async () => {
+    for (const configured of ["", null, undefined]) {
+      expect((await decideCollectionsReminderCaller(base({ cronToken: "", configuredCronToken: configured }))).ok).toBe(false);
+      expect((await decideCollectionsReminderCaller(base({ cronToken: "x", configuredCronToken: configured }))).ok).toBe(false);
+    }
+  });
+  it("a non-string token is refused", async () => {
+    for (const t of [123, null, {}, [CT], true]) {
+      expect((await decideCollectionsReminderCaller(base({ cronToken: t, configuredCronToken: CT }))).ok).toBe(false);
+    }
   });
 });
 

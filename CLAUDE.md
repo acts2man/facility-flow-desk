@@ -1101,7 +1101,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 ### `send-collections-reminders`: who may call it
 
 > **Added 2026-12-16.** The function now refuses every caller except (1) a Bearer byte-equal to its own `SUPABASE_SERVICE_ROLE_KEY` and (2) an active, not-banned login with exactly one role row in `executive_director`, `app_manager`, `office_manager`, `accounting_manager`, `resident_services_coordinator` (rules: `supabase/functions/_shared/collectionsReminderAuth.ts`). Before it, the public anon key was enough (the gateway's `verify_jwt` accepts it). It is declared in `config.toml`, so the merge deploys it.
-> - **Before turning cron job 33 (`send-collections-reminders-daily`, inactive) on, give it an accepted credential.** It sends the vault `service_role_key` (a JWT with role `service_role`), which `send-invoices` already treats as "claims service_role but is not the service key"; this gate refuses it the same way, so job 33 would get 401 and send nothing. Fix by the same route `send-invoices` uses for job 16 (a sweep token), in its own PR.
+> - **Cron job 33 (`send-collections-reminders-daily`, inactive) now has a credential the gate accepts** (migration `20261216020000`): it sends `body.cron_token` from Vault `timesheet_cron_token`, which the function compares in constant time with its `CRON_TOKEN` secret (`via: "cron_token"`, logged `system_cron`). The vault service_role JWT it still sends in the header only gets it past the gateway; the gate never accepts that JWT. **The job is still off: turning it on is Troy's call.**
 > - The Collections worklist batch row now shows "not allowed" for `compliance_manager` and for tab-grant seats outside the five roles.
 
 ### Check Deposits (`/check-deposits`)

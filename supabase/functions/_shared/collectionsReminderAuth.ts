@@ -9,7 +9,8 @@
 // so anyone holding it could post { dry_run: false, force_real: true } and make the function email up to 10 real payer
 // reminders per run.
 //
-// WHAT IS ACCEPTED, in this order, every step failing closed. These are the ONLY two:
+// WHAT IS ACCEPTED, in this order, every step failing closed. These are the ONLY three:
+//   (0) body.cron_token equal (constant time) to the CRON_TOKEN function secret: the scheduled run (cron job 33).
 //   (1) a Bearer token byte-equal to this function's own service key (SUPABASE_SERVICE_ROLE_KEY).
 //   (2) a signed-in login: Auth accepts the token, the profile is active, the login is not banned, and the PRIMARY
 //       functional role is one of COLLECTIONS_REMINDER_ROLES (exactly one role row).
@@ -22,9 +23,9 @@
 // code logged a service_role-claiming token as "system_cron"; that was safe only while the gateway's verify_jwt stayed
 // on. verify_jwt should still stay true (defence in depth), but nothing here depends on it.
 //
-// CRON JOB 33 (collections, INACTIVE). It must send a credential this gate accepts before anyone switches it on: the
-// function's own service key as the Bearer, or a signed-in login. If it sends the vault service_role JWT that other
-// cron jobs use, this gate refuses it with 401 on every run. See the PR description.
+// CRON JOB 33 (collections, INACTIVE). Since migration 20261216020000 it sends body.cron_token from Vault
+// (timesheet_cron_token), which (0) accepts. Its Authorization header still carries the vault service_role JWT, only so
+// the gateway's verify_jwt lets the request in; the gate itself never accepts that JWT.
 //
 // COLLECTIONS_REMINDER_ROLES is the same five roles as INVOICE_SEND_ROLES (this function ends in an invoice email), not
 // the app's six-role billing-write list: compliance_manager is deliberately NOT allowed (Leadership, 2026-11-30).
@@ -43,7 +44,7 @@ export const COLLECTIONS_REMINDER_ROLES = [
   "resident_services_coordinator",
 ] as const;
 
-export type CallerVia = "service_key" | "signed_in_user";
+export type CallerVia = "cron_token" | "service_key" | "signed_in_user";
 export type RefuseReason =
   | "no_credentials"
   | "anon_key"
@@ -53,6 +54,7 @@ export type RefuseReason =
   | "user_banned"
   | "role_not_allowed";
 export type CallerDecision =
+  | { ok: true; via: "cron_token" }
   | { ok: true; via: "service_key" }
   | { ok: true; via: "signed_in_user"; email: string | null }
   | { ok: false; reason: RefuseReason };
@@ -76,6 +78,10 @@ export interface CallerInput {
   /** Returns null when Auth does not accept the token. May throw (that is a refusal). */
   lookupUser: (jwt: string) => Promise<CallerCheck | null>;
   nowMs?: number;
+  /** body.cron_token as sent by the caller (cron job 33). Optional. */
+  cronToken?: unknown;
+  /** The function's CRON_TOKEN secret. Unset or empty = no cron path. */
+  configuredCronToken?: string | null;
 }
 
 /** The primary role is the single assignment row. Zero rows or several rows are ambiguous, so they are not allowed. */
@@ -87,6 +93,14 @@ export function primaryRoleAllowed(roles: string[] | null | undefined): boolean 
 
 export async function decideCollectionsReminderCaller(i: CallerInput): Promise<CallerDecision> {
   const bearer = i.bearer ?? "";
+
+  // (0) The scheduled run (cron job 33): body.cron_token equal, in constant time, to the CRON_TOKEN function secret, which
+  // the job reads from Vault (timesheet_cron_token) at run time, like every other scheduler. Added 2026-12-16 because the
+  // vault service_role JWT the job used to send is refused below. An unset or empty secret accepts nothing.
+  if (i.configuredCronToken && typeof i.cronToken === "string" && i.cronToken.length > 0
+      && safeEqual(i.cronToken, i.configuredCronToken)) {
+    return { ok: true, via: "cron_token" };
+  }
 
   // (1) An unset service key accepts nothing (otherwise "" would match "").
   if (i.serviceKey && bearer && safeEqual(bearer, i.serviceKey)) {
