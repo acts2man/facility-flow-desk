@@ -655,6 +655,31 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   instead), and for a ride not on the payout. The paid-ride guards allow exactly those fields only while the
   transaction-local flag `app.transport_payout_correct` is on. Migration `20261215190000`.
 
+### 6.10 Security records, incident report clock and security logging
+
+Added 2026-12-15 (migration `20261216004000_security_records_and_logging.sql`, rollback in `supabase/rollbacks/`,
+rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `securityRecordsAndLogging.test.js`).
+
+- **Records.** `/security-incidents`, `/access-reviews` and `/hipaa` (BAA and risk assessment tabs) now have their
+  tables: `security_incident`, `access_review`, `business_associate_agreement`, `risk_assessment`. Read, add and edit:
+  `can_read_security_logs()` only (it_department, app_manager, executive_director, or a platform admin with no
+  functional role). No delete for anyone signed in. `created_by` / `created_at` are stamped by the database.
+- **Incident report clock.** An incident marked "Must be reported to a partner" gets `external_report_due_at` =
+  detected time + the window (default 24 hours, editable). `security_incident_clock_sweep()` (cron
+  `security-incident-clock`, every 15 minutes) raises a `security_alert` and a personal `system_alert` to every security
+  seat at "logged", "due within 6 hours" and "overdue"; recording `external_reported_at` (who is stamped by the
+  database) or closing the incident resolves them. **The CRM never sends the report.** A person sends it and records
+  the time. Alerts carry no incident detail, only a link.
+- **Resident record views.** `/residents/:id` and the phone resident page call `record_resident_record_view()`: one
+  `audit_log` row (`event_category 'access'`, action `record_viewed`) per person + resident + screen every 15 minutes.
+- **Access changes.** Changes to the access columns of `user_profile`, `functional_assignment` and
+  `user_facility_access` write one `audit_log` row (`event_category 'security'`, `access_granted / access_changed /
+  access_removed`). PIN hashes and attempt counts are never copied. A PIN lockout also raises a `security_alert`.
+- **Security Ops feed.** `activity_log` is append-only for signed-in logins (two restrictive policies).
+- **Access report.** The Access Reviews page shows "Who has access right now" from `security_access_report()`: every
+  login with roles, two-step enrolment, ban and last sign-in, plus database roles that bypass row security; CSV export.
+  It cannot see who holds the Supabase dashboard or a service key.
+
 ---
 
 ## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
@@ -672,7 +697,7 @@ timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promot
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
 `send-timesheet-reminders-5min`, `drain-timesheet-link-dispatch` (5 min), `drain-period-recaps` (2 min),
 `deactivate-paid-payment-links-10min`, AI developer: `ai-dev-assess-tickets` (10 min), `ai-dev-supervisor` (5 min),
-`ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min).
+`ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min), `security-incident-clock` (:03/:18/:33/:48).
 
 Registered but **inactive** (each waits on an owner decision): `invoice-resend-sweep`, `send-collections-reminders-daily`,
 `accounting-exceptions-digest-daily`, `payout-check-list-daily`, `insurance-verification-daily` (replaced by the weekly
