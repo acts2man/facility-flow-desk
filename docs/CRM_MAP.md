@@ -610,6 +610,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
+  `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
+  such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
+  refuses those objects to every signed-in login (read, sign, overwrite, delete). `SensitiveDocLink` opens them through
+  `sensitive-doc-access` (view only), which checks the one PIN and `can_open_pin_locked_doc(type)` on the server and
+  returns a 60-second signed link. A direct retype / repoint of such a row is refused (`_guard_ssn_resident_document`).
+  Deleting the row leaves the file locked. No file was moved or copied. Proof: `supabase/tests/ssn_documents_storage_lock/`.
 - Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
   on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
   `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
