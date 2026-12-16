@@ -315,7 +315,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    **Admission packet from the lead** (added 2026-12-15): the lead page's "Admission packet (LIC 604 + forms)" card
    (`LeadAdmissionPacketCard`, shown while the lead is open and not converted) calls edge function
    `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
-   unchanged). The caller must pass `can_access_pipeline()` (asked of the database with the caller's token). It fills
+   unchanged). The same card also opens from Document Generators > Admission Packet > "For a lead" (`LeadPacketPicker`,
+   open unconverted leads by name). The caller must pass `can_generate_lead_packet()` (= `can_access_pipeline()` plus
+   primary role `accounting_manager` / `home_director`, migration `20261216071500`, which also lets those seats read the
+   five packet `lead_document` types only; asked of the database with the caller's token). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
    birth, admission/effective date = `expected_move_in_date`, Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
