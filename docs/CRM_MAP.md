@@ -440,6 +440,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - One-off invoices: `generate_transfer_final_invoice` (transfer), `generate_discharge_final_invoice` (discharge),
   `generate_loa_invoice`. `transfer_resident` and `discharge_resident` are SECURITY INVOKER RPCs that also end or move
   assignments and profiles; `reactivate_resident` restarts a discharged resident.
+- **Discharge billing review survives the discharge (2026-12-16, migration `20261216224500`).** `discharge_resident`
+  resolves every open alert for the resident, and the daily `resolve_alert_tasks()` cancels tasks whose alert was
+  resolved. That cancelled the `discharge_billing_review` task the morning after the discharge it was raised for
+  ("Auto-resolved: resident discharged"). `resolve_alert_tasks()` now skips that task type, like `recurring_task` and
+  `walkthrough_item`; accounting closes it. Tasks cancelled before this were not reopened.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
 ### 6.3 Invoice delivery
