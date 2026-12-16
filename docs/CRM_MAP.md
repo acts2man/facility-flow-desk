@@ -398,6 +398,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+  On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
+  box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
+  first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
