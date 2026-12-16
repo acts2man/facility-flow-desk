@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback } from "react";
+import { invoiceDisplayBalance } from "@/lib/invoiceDisplayBalance";
 import { base44 } from "@/api/base44Client";
 import { filterAll } from "@/lib/paginatedFetch";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -668,7 +669,8 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
         <InvoiceDeliveryActions invoice={inv} onActionComplete={() => qc.invalidateQueries({ queryKey: ["accounting-invoices"] })} />
         <div className="text-right">
           <p className={`text-sm font-semibold ${isVoid ? "line-through text-muted-foreground" : ""}`}>${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
-          {inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
+          {isCreditMemoItself && <p className="text-xs text-purple-700">{invoiceDisplayBalance(inv).label}</p>}
+          {!isCreditMemoItself && inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.credits_applied || 0) > 0 && <p className="text-xs text-purple-600">Credits: -${(inv.credits_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.write_offs_applied || 0) > 0 && <p className="text-xs text-red-600">Write-Off: -${(inv.write_offs_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
         </div>
