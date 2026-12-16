@@ -101,7 +101,7 @@ const bankAccountLabel = (ba) => {
  * can exact-sum match each per-account deposit. A lone single-invoice, no-PNI
  * payment needs no group (check_group_id stays null).
  */
-export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null, prefillInvoices = null }) {
+export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null, prefillInvoices = null, onPosted = null }) {
   const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -1287,6 +1287,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       if (res.pickupWarning) {
         toast({ title: "Envelope pickup task not created", description: res.pickupWarning, variant: "destructive" });
       }
+      // Optional: the collections queue logs its one payment_received effort
+      // from these totals. Posting itself is unchanged.
+      try { onPosted?.({ ...res, method, referenceNumber, paymentDate }); } catch { /* caller's problem, payment is posted */ }
       onOpenChange(false);
     },
     onError: (err) => {

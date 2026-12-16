@@ -426,6 +426,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `ensure_collection_case` (resident Collections tab, no open case yet) creates the case with the payer when the
   resident's open invoices have exactly one payer, its ON CONFLICT matching `uq_open_case_per_resident_payer`.
   Posting a payment (`trg_payment_clears_collections`) is unchanged: it still closes on zero open balance.
+- Queue "Payment received" -> Post Payment (2026-12-15): the Log Contact dialog's "Payment received" disposition has a
+  "Post the payment" button that opens the normal `PostPaymentSplitDialog` (via `PostPaymentFromCaseDialog`) with the
+  case's resident and the case payer's open invoices pre-allocated, oldest first (`caseInvoicesToPrefill` in
+  `src/lib/collectionsPostPayment.js`; every open invoice when the case has no payer). Posting is unchanged. After it
+  posts, the dialog logs ONE `payment_received` effort for applied + held (PNI excluded) with the posted method and
+  reference, credited to the signed-in collector; `payment_clears_collections_queue` writes no effort, so it is one effort
+  per payment. Typing the amount by hand still works for payments posted elsewhere. Crediting payments posted from the
+  billing side to the last collector is NOT built (waiting on the owner's time window).
 - Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
   (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
   (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no
