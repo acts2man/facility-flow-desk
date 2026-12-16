@@ -686,6 +686,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - **7-day grace (2026-12-15, `20261215070000`).** Taking a home off an overseer in Admin Users is logged in
   `user_facility_access_removal`; for 7 days `overseer__my_homes()` still returns it, so she can finish open work there.
   Duty, appointment, past-due time-report, birthday and ranking functions use `overseer__current_homes()` (no grace).
+- **Duties are issued before their due day (2026-12-16, migration `20261216091000`, owner rule).** `rhythm.<duty>.issue_work_days_before`
+  (work days, 0-5; missing = 0) says when a duty is issued: walkthrough = 1 (due Monday, issued the Friday before), scorecard = 1
+  (due Friday, issued Thursday); MAR check has none (shown on its due day). `overseer_upcoming_duties(p_today)` (read-only, overseers
+  only) lists every issued, not-yet-submitted duty for her work homes from its issue date through its due date, with `usable_from`
+  (a walkthrough counts for the week of the day it is done, so next Monday's can only be started Monday; scorecards any day of their
+  week; MAR from its window day). Her Today tab (desktop all-homes view and phone) draws it as "Coming up" above the home list
+  (`UpcomingDutiesSection`, wording in `src/lib/overseerUpcomingDuties.js`); a failed call draws nothing. The duty engine is
+  unchanged: its due-day reminder and the Team Lead / Home Director late alerts still count from the DUE date. Note: the engine's
+  alerts are `system_alert` rows, and the overseer's route list has no Alert Center, so she does not see those alerts herself.
 - **Switches turned on 2026-12-15 (owner):** `page_open.my_reports`, `duty_alerts_enabled` + cron `overseer-duty-engine-daily`,
   `walkthrough_escalation_enabled` + cron `walkthrough-task-escalation-daily` (in-app alerts only). Still off:
   `document_requirements_enabled` (every requirement row is an unreviewed proposal) and `page_open.verify` (not built).
