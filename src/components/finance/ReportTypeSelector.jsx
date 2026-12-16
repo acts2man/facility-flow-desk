@@ -14,6 +14,7 @@ export const REPORT_TYPES = [
   { id: "residents_by_payer_type", label: "Residents by Payer Type", group: "AR / Billing" },
   { id: "revenue_at_risk",      label: "Lost Income / Revenue at Risk", group: "AR / Billing" },
   // Collections
+  { id: "collections_review",            label: "Collections Review (Meeting)",   group: "Collections" },
   { id: "collections_activity",          label: "Collections Activity",           group: "Collections" },
   { id: "followup_required",             label: "Follow-Up Required",             group: "Collections" },
   { id: "promise_to_pay",                label: "Promise to Pay Tracking",        group: "Collections" },
@@ -22,6 +23,7 @@ export const REPORT_TYPES = [
   // Financial
   { id: "pl",                   label: "P&L (Income Summary)",     group: "Financial" },
   // Resident Data
+  { id: "residents_by_llc",     label: "Residents by LLC",         group: "Resident Data" },
   { id: "insurance_policies",   label: "Insurance Policies",       group: "Resident Data" },
   { id: "transportation",       label: "Transportation",           group: "Resident Data" },
   { id: "lic_602_compliance",   label: "602s Compliance",          group: "Resident Data" },
@@ -66,7 +68,7 @@ export default function ReportTypeSelector({ value, onChange, functionalRole, pl
   const selected      = visibleTypes.find(r => r.id === value);
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 max-md:w-full max-md:min-w-0">
       <span className="text-sm font-medium text-muted-foreground whitespace-nowrap">Report Type</span>
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger className={`w-64 h-9 font-medium border-2 transition-all border-amber-400 bg-amber-50 text-amber-900`}>

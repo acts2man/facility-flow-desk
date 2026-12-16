@@ -1,7 +1,8 @@
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { base44 } from "@/api/base44Client";
-import { ArrowRight, FileText, Download, Image } from "lucide-react";
+import { loadHomeTasks } from "@/lib/careHomeTasksApi";
+import { attachmentList, taskLabel } from "@/lib/careHomeTasks";
+import { ArrowRight, FileText, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { todayLA } from "@/lib/dateLA";
@@ -10,6 +11,7 @@ import {
 } from "@/lib/facilityDocumentsData";
 import { ExpiryBadge } from "@/components/carehome/operations/FacilityDocuments";
 import { fmtDate, fmtDateTime } from "@/components/carehome/operations/opsUi";
+import StorageLink from "@/components/ui/StorageLink";
 
 function DocumentRow({ url, fileName }) {
   return (
@@ -18,9 +20,9 @@ function DocumentRow({ url, fileName }) {
         <FileText className="w-4 h-4 text-orange-500 shrink-0" />
         <p className="text-sm font-medium truncate">{fileName}</p>
       </div>
-      <a href={url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:bg-accent rounded transition-colors shrink-0">
+      <StorageLink value={url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:bg-accent rounded transition-colors shrink-0">
         <Download className="w-4 h-4 text-muted-foreground" />
-      </a>
+      </StorageLink>
     </div>
   );
 }
@@ -134,67 +136,31 @@ function FacilityDocumentsSummary({ facilityId, onOpenDocuments }) {
 export default function FacilityInformationTab({ careHome, facilityId, onOpenDocuments }) {
   const resolvedFacilityId = facilityId || careHome?.facility_id;
 
-  const slug = careHome?.name
-    ? careHome.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
-    : null;
-
+  // Files attached to this home's live tasks (task.attachments, e.g. proof photos added on Checklist / To-Do).
+  // This used to read the retired ComplianceTask table and old care_home_file photos, both of which return nothing.
   const { data: tasks = [], isLoading: tasksLoading } = useQuery({
-    queryKey: ["facility-info-tasks", careHome?.id],
-    queryFn: () =>
-      base44.entities.ComplianceTask.filter({ care_home_id: careHome.id }, "-created_date", 500)
-        .then(all => all.filter(t => !t.task_type?.includes(":") || t.task_type?.startsWith("facility"))),
-    enabled: !!careHome?.id,
+    queryKey: ["care-home-tasks", resolvedFacilityId],
+    queryFn: () => loadHomeTasks(resolvedFacilityId),
+    enabled: !!resolvedFacilityId,
   });
 
-  const { data: careHomeFiles = [], isLoading: filesLoading } = useQuery({
-    queryKey: ["facility-info-files", slug],
-    queryFn: () => base44.entities.CareHomeFile.filter({ care_home_slug: slug, section_slug: "facility-information" }),
-    enabled: !!slug,
-  });
+  const taskDocs = tasks.flatMap(t => attachmentList(t).map(url => ({
+    url, fileName: `${taskLabel(t)} - ${url.split('/').pop().split('?')[0] || "file"}`,
+  })));
 
-  const taskDocs = tasks.flatMap(t => (t.attachments || []).map(url => ({ url, fileName: url.split('/').pop().split('?')[0] || "Document" })));
-  const images = careHomeFiles.filter(f => f.file_type?.startsWith("image/"));
-
-  if (tasksLoading || filesLoading) return <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  if (tasksLoading) return <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
 
   return (
     <div className="space-y-5">
-      {/* Images */}
-      {images.length > 0 && (
-        <Card>
-          <CardHeader className="pb-2 pt-4 px-4">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <Image className="w-4 h-4 text-primary" />
-              Facility Photos ({images.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="px-4 pb-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-              {images.map(photo => (
-                <a key={photo.id} href={photo.file_url} target="_blank" rel="noopener noreferrer"
-                  className="group relative overflow-hidden rounded-lg bg-muted aspect-square">
-                  <img src={photo.file_url} alt={photo.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                    <span className="text-white text-xs font-medium">View</span>
-                  </div>
-                </a>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
       {/* Documents — read-only summary; all uploading happens elsewhere. */}
       <FacilityDocumentsSummary facilityId={resolvedFacilityId} onOpenDocuments={onOpenDocuments} />
 
-      {/* Files attached to compliance tasks are a different store entirely
-          (ComplianceTask.attachments), so they stay listed here rather than
-          quietly vanishing when the panel above moved to facility_document. */}
+      {/* Files attached to this home's tasks are a different store (task.attachments), so they are listed here too. */}
       {taskDocs.length > 0 && (
         <Card>
           <CardHeader className="pb-2 pt-4 px-4">
             <CardTitle className="text-sm">
-              Attached to compliance tasks
+              Attached to this home's tasks
               <span className="text-xs font-normal text-muted-foreground ml-1">({taskDocs.length})</span>
             </CardTitle>
           </CardHeader>

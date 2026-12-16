@@ -26,6 +26,7 @@ import {
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { useToast } from "@/components/ui/use-toast";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import { useCanGetPaymentReceipts } from "@/hooks/useCanGetPaymentReceipts";
 import EmailReceiptDialog from "@/components/billing/EmailReceiptDialog";
 import GetPayLinkButton from "@/components/billing/GetPayLinkButton";
 import { displayReference } from "@/lib/paymentDisplay";
@@ -59,6 +60,9 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
   const [receiptLoading, setReceiptLoading] = useState(null);
   // "Email Receipt" dialog target — the payment to email, or null.
   const [emailTarget, setEmailTarget] = useState(null);
+  // Receipts are for finance seats only (the function refuses everyone else), so the
+  // control is not offered to anyone else.
+  const canGetReceipts = useCanGetPaymentReceipts();
 
   // Resident (email pre-fill only). The drawer receives residentId but not the
   // resident row, so fetch just enough for the recipient default.
@@ -328,6 +332,7 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                               already excluded from this list, so it shows for live
                               rows only. The applied-invoice chip is intentionally
                               omitted here: every row belongs to this one invoice. */}
+                          {canGetReceipts && (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button
@@ -353,6 +358,7 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
+                          )}
                         </div>
                       </div>
                     );

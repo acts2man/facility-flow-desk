@@ -9,6 +9,7 @@
 // database). Screenshots go to the
 // private bucket and are shown through short-lived signed URLs only.
 import { supabase } from "@/lib/supabaseClient";
+import { base44 } from "@/api/base44Client";
 import { PROOF_BUCKET, SIGNED_URL_SECONDS, VISIBILITY_CONFIG_KEY, REQUIRED_BOXES } from "@/lib/weeklyInsuranceCheck";
 
 function unwrap({ data, error }) {
@@ -35,7 +36,7 @@ export async function fetchWeekChecks(weekStart) {
   return unwrap(
     await supabase
       .from("weekly_insurance_check")
-      .select("id, resident_id, checked_at, checked_by, outcome, screenshot_path, note, review_status, reviewed_by, reviewed_at, review_note, checklist_version, pcp_answer, pcp_note")
+      .select("id, resident_id, checked_at, checked_by, outcome, lapse_event_id, screenshot_path, note, review_status, reviewed_by, reviewed_at, review_note, checklist_version, pcp_answer, pcp_note")
       .eq("week_start", weekStart)
       .order("checked_at", { ascending: false }),
   ) || [];
@@ -80,7 +81,7 @@ export async function signedProofUrl(path) {
  * the database refuses an incomplete one and raises any PCP task itself. For
  * "unable_to_verify" no checklist is sent (the database refuses one).
  */
-export async function recordCheck({ residentId, outcome, screenshotPath, note, boxes, pcpAnswer, pcpNote }) {
+export async function recordCheck({ residentId, outcome, screenshotPath, note, boxes, pcpAnswer, pcpNote, lapseEventId }) {
   const checklist = outcome === "active"
     ? {
         ...Object.fromEntries(REQUIRED_BOXES.map((b) => [`p_${b.key}`, boxes?.[b.key] === true])),
@@ -94,6 +95,7 @@ export async function recordCheck({ residentId, outcome, screenshotPath, note, b
       p_outcome: outcome,
       p_screenshot_path: screenshotPath,
       p_note: note || null,
+      ...(lapseEventId ? { p_lapse_event_id: lapseEventId } : {}),
       ...checklist,
     }),
   );
@@ -122,4 +124,44 @@ export async function pickSpotChecks(weekStart) {
 /** Mark one check 'ok' or 'wrong' (a note is required for 'wrong'). */
 export async function markSpotCheck({ checkId, result, note }) {
   unwrap(await supabase.rpc("mark_spot_check", { p_check_id: checkId, p_result: result, p_note: note || null }));
+}
+
+/**
+ * The resident's open coverage lapse, reused if one exists, otherwise created
+ * with the entered start date. Same columns the Insurance tab's lapse dialog
+ * writes, but paused_billing is false and no billing record is touched here.
+ * Returns the event id.
+ */
+export async function ensureOpenLapseEvent({ residentId, lapseStartDate, note, userEmail }) {
+  const open = (await base44.entities.CoverageLapseEvent.filter({ resident_id: residentId, status: "open" })) || [];
+  if (open.length) return open[0].id;
+  const now = new Date().toISOString();
+  const created = await base44.entities.CoverageLapseEvent.create({
+    resident_id: residentId,
+    payer_alias_id: null,
+    payer_alias_canonical: null,
+    payer_name: "Anthem Blue Cross (Medi-Cal)",
+    status: "open",
+    lapse_start_date: lapseStartDate,
+    reason: "eligibility_lapsed",
+    notes: note || null,
+    reason_history: [{ reason: "eligibility_lapsed", notes: note || null, changed_at: now }],
+    paused_billing: false,
+    created_by: userEmail || "weekly-insurance-check",
+  });
+  return created.id;
+}
+
+/** Lapsed check: find or create the lapse event, then record the check linked to it. */
+export async function recordLapsedCheck({ residentId, screenshotPath, note, lapseStartDate, userEmail }) {
+  const lapseEventId = await ensureOpenLapseEvent({ residentId, lapseStartDate, note, userEmail });
+  return recordCheck({ residentId, outcome: "lapsed", screenshotPath, note, lapseEventId });
+}
+
+/** Lapse start dates for the given event ids, as { eventId: "YYYY-MM-DD" }. */
+export async function fetchLapseDates(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (!unique.length) return {};
+  const rows = unwrap(await supabase.from("coverage_lapse_event").select("id, lapse_start_date").in("id", unique)) || [];
+  return Object.fromEntries(rows.map((r) => [r.id, r.lapse_start_date]));
 }

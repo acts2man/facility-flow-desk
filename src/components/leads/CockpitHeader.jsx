@@ -45,9 +45,10 @@ export default function CockpitHeader({ lead, rpPhone, rpEmail, mcLtEnabled = fa
 
   return (
     <div className="mb-5 rounded-xl border border-border bg-card p-4">
-      {/* Top row: stepper (scrolls on narrow widths) + SLA chip */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mb-1">
+      {/* Top row: stepper + SLA chip. Phones: the stages wrap onto more
+          lines (all visible, no sideways swipe) and the SLA chip goes below. */}
+      <div className="flex items-start justify-between gap-3 max-md:flex-col max-md:gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mb-1 max-md:flex-wrap max-md:overflow-visible max-md:gap-y-2">
           {MAIN_STAGES.map((stage, i) => {
             const isCurrent = i === currentIndex;
             const isComplete = currentIndex > -1 && i < currentIndex;

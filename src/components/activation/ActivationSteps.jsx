@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { Info } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
 import { CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import {
   isMCRecup,
@@ -551,7 +552,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
                 <div>
                   <Label className="text-xs text-yellow-800">Authorized By * <span className="font-normal">(name of manager/director who approved)</span></Label>
                   <Input
-                    placeholder="e.g. Troy Johnson"
+                    placeholder="Name of the manager or director who approved"
                     value={draft?.rate_exception_authorized_by || ""}
                     onChange={e => onDraftChange({ rate_exception_authorized_by: e.target.value })}
                     className="mt-1 h-8 text-xs bg-white"
@@ -560,7 +561,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
                 <div>
                   <Label className="text-xs text-yellow-800">Notes <span className="font-normal">(optional — context for why rate was reduced)</span></Label>
                   <Textarea
-                    placeholder="e.g. Case manager requested reduced rate due to limited funds. Approved verbally by Troy on 4/28."
+                    placeholder="e.g. Case manager requested reduced rate due to limited funds. Approved verbally by the director on 4/28."
                     value={draft?.rate_exception_notes || ""}
                     onChange={e => onDraftChange({ rate_exception_notes: e.target.value })}
                     className="mt-1 text-xs bg-white min-h-[60px]"
@@ -1369,6 +1370,15 @@ export function PCPStep({ draft, onDraftChange, showErrors }) {
               className="mt-1"
             />
           </div>
+          <div>
+            <Label>Notes (optional)</Label>
+            <Textarea
+              placeholder="Prior PCP information or other notes"
+              value={draft?.pcp_notes || ""}
+              onChange={e => onDraftChange({ pcp_notes: e.target.value })}
+              className="mt-1 min-h-[72px]"
+            />
+          </div>
         </div>
       )}
 
@@ -1505,8 +1515,11 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
 // staff send it later from the resident's Billing tab (WrapPacketSection).
 // NOT auto-send — a button + recipient-confirm dialog, mirroring the
 // resident-detail flow and reusing the same recipient resolution + submit fn.
-function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
+export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
   const { toast } = useToast();
+  // The submit-wrap-packet function refuses every seat outside its role list; do not offer the send to those seats
+  // (the rest of the wizard is unchanged for them).
+  const canSend = useCanSendWrapPacket();
   const [open, setOpen] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [loadingRecipient, setLoadingRecipient] = useState(false);
@@ -1591,6 +1604,10 @@ function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
             <CheckCircle2 className="w-4 h-4" />
             <span>Wrap packet already submitted{resident?.wrap_packet_submitted_at ? ` on ${safeFormat(resident.wrap_packet_submitted_at)}` : ""}.</span>
           </div>
+        ) : !canSend ? (
+          <p className="text-muted-foreground">
+            Sending the wrap packet from the CRM is not available for your role. Ask an administrator to send it.
+          </p>
         ) : (
           <>
             <p className="text-muted-foreground">

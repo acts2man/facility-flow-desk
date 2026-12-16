@@ -51,6 +51,8 @@ import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
 import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
+import { readAutoSendPause, deliveryKind, SWEEP_CALLER_SOURCE } from "../_shared/invoiceAutoSendPause.ts";
+import { bearerToken, decideInvoiceSendCaller, isBlanketSweepRequest, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
 
 // A Resend call that takes longer than this is aborted and treated as
 // "outcome unknown" (never retried automatically).
@@ -168,6 +170,43 @@ Deno.serve(async (req) => {
 
     const supa = createClient(SUPA_URL, SVC);
 
+    // ── CALLER GATE ────────────────────────────────────────────────────────────────────────────────────
+    // Enforced, no log-only mode (Leadership decision 2026-11-29). Nothing below this block runs for a refused caller: no
+    // read of an invoice, no claim, no email. Rules and the reason this exists: ../_shared/invoiceSendAuth.ts.
+    // The actor labelling further down (actorSource) is deliberately left exactly as it was.
+    // Three credentials only: the sweep token (blanket sweeps), a Bearer equal to SVC, an allowed signed-in login.
+    // No unverified JWT claim is ever accepted; verify_jwt should stay true as defence in depth.
+    const gate = await decideInvoiceSendCaller({
+      bearer: bearerToken(req.headers.get("Authorization")),
+      bodyToken: (body as any)?.cron_token,
+      blanketSweep: isBlanketSweepRequest(body),
+      anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+      serviceKey: SVC,
+      sweepToken: Deno.env.get("INVOICE_SWEEP_CRON_TOKEN") ?? "",
+      lookupUser: async (jwt: string): Promise<CallerCheck | null> => {
+        const { data: u, error: uErr } = await supa.auth.getUser(jwt);
+        if (uErr || !u?.user) return null;
+        const { data: prof, error: pErr } = await supa.from("user_profile").select("is_active,email").eq("id", u.user.id).maybeSingle();
+        if (pErr) throw new Error("profile lookup failed");
+        const email = String(prof?.email ?? u.user.email ?? "").trim();
+        let roles: string[] = [];
+        if (email) {
+          // functional_assignment is keyed by email and is not guaranteed unique: read every row (the gate refuses more than one).
+          const { data: rows, error: rErr } = await supa.from("functional_assignment").select("assigned_role")
+            .in("user_email", [...new Set([email, email.toLowerCase()])]);
+          if (rErr) throw new Error("role lookup failed");
+          roles = (rows ?? []).map((r: any) => String(r?.assigned_role ?? "")).filter(Boolean);
+        }
+        // The ban date comes from the login lookup itself; no Auth admin call (only set-user-lock may use that API).
+        return { active: prof?.is_active === true, bannedUntil: (u.user as { banned_until?: string | null }).banned_until ?? null, roles };
+      },
+    });
+    if (!gate.ok) {
+      // The reason only: never a token, an address or an invoice id.
+      console.warn(`[send-invoices] REFUSED caller: ${gate.reason}`);
+      return json(NOT_ALLOWED_BODY, 401);
+    }
+
     const isReminder = (body as any).reminder === true;
     const daysUntilDue = Number.isFinite(Number((body as any).days_until_due))
       ? Number((body as any).days_until_due) : null;
@@ -220,7 +259,25 @@ Deno.serve(async (req) => {
       if (!cronToken || supplied !== cronToken) {
         return json({ ok: false, error: "blanket sweep requires a valid cron_token" }, 401);
       }
+      // KILL SWITCH (app_config invoice_auto_send_paused), read FIRST: before the sandbox answer and before any invoice is read.
+      // Fails closed (unreadable / missing / not 'false' = paused). Explicit sends by a person are not affected.
+      const pause = await readAutoSendPause(supa);
+      if (pause.paused) {
+        console.warn(`[send-invoices] blanket sweep NOT run: auto-send paused (${pause.reason}: ${pause.detail})`);
+        return json({ ok: true, skipped: "auto_send_paused", reason: pause.reason, sandbox, sent: 0, failed: 0 });
+      }
       if (sandbox) return json({ ok: true, skipped: "sandbox_on", sandbox: true, sent: 0, failed: 0 });
+    }
+
+    // The reminder ladder calls this function as the service role (system_cron). That is an automatic send too, so the same
+    // kill switch applies here as a second lock behind send-collections-reminders. A reminder asked for by a signed-in person
+    // ('user') is not automatic and is not blocked.
+    if (isReminder && !isBlanketSweep && actorSource !== "user") {
+      const pause = await readAutoSendPause(supa);
+      if (pause.paused) {
+        console.warn(`[send-invoices] automatic reminder NOT sent: auto-send paused (${pause.reason}: ${pause.detail})`);
+        return json({ ok: true, skipped: "auto_send_paused", reason: pause.reason, sandbox, reminder: true, sent: 0, failed: 0 });
+      }
     }
 
     const STALE_MS = 15 * 60 * 1000;
@@ -387,6 +444,12 @@ Deno.serve(async (req) => {
     // once, and say loudly if it still failed. Returns true when written.
     const writeDeliveryLog = async (row: Record<string, unknown>, number: string): Promise<boolean> => {
       let { error } = await supa.from("invoice_delivery_log").insert(row);
+      // `kind` is a new column (migration 20261215175000). If this function is ever running before that migration, the log row
+      // must still be written: retry once without `kind` rather than lose the record of an email that went out.
+      if (error && /\bkind\b/i.test(String(error.message ?? ""))) {
+        const { kind: _omit, ...withoutKind } = row;
+        ({ error } = await supa.from("invoice_delivery_log").insert(withoutKind));
+      }
       if (error) ({ error } = await supa.from("invoice_delivery_log").insert(row));
       if (error) {
         console.error(`[send-invoices] invoice_delivery_log insert FAILED twice for ${number} (resend ${row.resend_id ?? "none"}): ${error.message}`);
@@ -737,7 +800,10 @@ Deno.serve(async (req) => {
         const logged = await writeDeliveryLog({
           invoice_id: inv.id, invoice_number: inv.number, resend_id: resendId,
           recipients: to, sandbox: effectiveSandbox, forced_real: forceReal,
-          sent_by_email: actorEmail, sent_by_id: actorId, caller_source: actorSource,
+          sent_by_email: actorEmail, sent_by_id: actorId,
+          // A blanket sweep is labelled 'sweep' (it used to be 'unresolved': its bearer is the public anon key, which resolves to no user).
+          caller_source: isBlanketSweep ? SWEEP_CALLER_SOURCE : actorSource,
+          kind: deliveryKind(isReminder, isPastDue),
           error: outcome.kind === "accepted" ? null
             : outcome.kind === "unknown" ? `outcome unknown: ${outcome.reason}`.slice(0, 500)
             : outcome.reason,

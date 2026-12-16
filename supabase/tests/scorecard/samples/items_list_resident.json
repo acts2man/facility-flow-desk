@@ -1,0 +1,82 @@
+{
+    "ok": true,
+    "items": [
+        {
+            "code": "ZT-R1",
+            "kind": "rated",
+            "sort": 1,
+            "label": "Test resident item 1",
+            "sources": [
+                "ZW1"
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        },
+        {
+            "code": "ZT-R2",
+            "kind": "rated",
+            "sort": 2,
+            "label": "Test resident item 2 (two sources)",
+            "sources": [
+                "ZW1",
+                "ZW2"
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        },
+        {
+            "code": "ZT-R3",
+            "kind": "rated",
+            "sort": 3,
+            "label": "Test resident item 3 (shared source)",
+            "sources": [
+                "ZW3"
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        },
+        {
+            "code": "ZT-R4",
+            "kind": "rated",
+            "sort": 4,
+            "label": "Test resident item 4 (shared source)",
+            "sources": [
+                "ZW3"
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        },
+        {
+            "code": "ZT-R5",
+            "kind": "rated",
+            "sort": 5,
+            "label": "Test resident item 5 (source never answered)",
+            "sources": [
+                "ZW4"
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        },
+        {
+            "code": "ZT-R6",
+            "kind": "rated",
+            "sort": 6,
+            "label": "Test resident item 6 (starts N/A)",
+            "sources": [
+                "ZW5"
+            ],
+            "scorecard": "resident",
+            "starts_na": true
+        },
+        {
+            "code": "ZT-R7",
+            "kind": "rating_only",
+            "sort": 7,
+            "label": "Test resident item 7 (rating only)",
+            "sources": [
+            ],
+            "scorecard": "resident",
+            "starts_na": false
+        }
+    ]
+}

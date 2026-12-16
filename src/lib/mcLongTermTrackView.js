@@ -14,6 +14,7 @@
  * which is one of the list's only two homes (the other is SQL).
  */
 import { laDateOf } from "@/lib/dateLA";
+import { MAIN_STAGES, normalizeStatus } from "@/lib/assessmentPipeline";
 import { STAGES, stageLabel, stageIndex, nextStage } from "@/lib/mcLongTermStages";
 
 /** `mc_lt_track_get`'s payload, in the shape the card renders. */
@@ -227,9 +228,12 @@ export function eventHeading(event) {
     case "stage_change": return "Stage moved";
     case "navigator_captured": return "Navigator recorded";
     case "followup_attempt": return "Follow-up attempt";
+    case "referral_sent": return "Referral emailed";
     case "referral_accepted": return "Referral accepted";
     case "wrap_submitted": return "Wrap packet submitted";
     case "wrap_approved": return "Wrap approved";
+    case "wrap_sent": return "Wrap packet emailed";
+    case "mc_score_completed": return "MasterCare Score completed";
     case "note": return "Note";
     default: return "Update";
   }
@@ -272,4 +276,100 @@ export function explainTrackError(err) {
   if (code === "42501" || code === "403") return "You do not have access to the MasterCare Long-Term track.";
   if (code === "PGRST202") return "This CRM is not up to date yet — reload the page and try again.";
   return "Something went wrong. Try again.";
+}
+
+// ── the pipeline chip (PR 3) ─────────────────────────────────────────────────
+
+/**
+ * Lead statuses on which "MC-LT: not started" is NOT worth saying: the lead is
+ * finished either way, so prompting someone to start a track on it is noise.
+ *
+ * Built from assessmentPipeline's OWN definitions rather than a second
+ * hardcoded list — the terminal main stage (Placed) plus Closed – Lost. The two
+ * side lanes carry the same `sideLane: true` flag and nothing distinguishes
+ * Closed – Lost from On Hold – Recheck there, so that one key is named
+ * explicitly. **On Hold – Recheck is deliberately NOT here**: a lead on hold is
+ * still live work and still needs its track started.
+ * `mcLongTermTrackPipeline.test.js` pins the resulting set exactly.
+ */
+export const CHIP_SUPPRESSED_LEAD_STATUSES = Object.freeze(
+  new Set([...MAIN_STAGES.filter((s) => s.terminal).map((s) => s.key), "closed_lost"]),
+);
+
+/**
+ * What the pipeline board / Work list should show for ONE lead. PURE, so the
+ * card, the row and their tests all read the same rule.
+ *
+ *   isMcLt false  -> { kind: "none" }        nothing is rendered at all
+ *   no entry      -> { kind: "not_started" } the lead is on MasterCare
+ *                                            Long-Term but nobody has started
+ *                                            its track — the quiet chip, so
+ *                                            staff can see what still needs
+ *                                            starting
+ *               ... EXCEPT on a finished lead (Placed / Closed – Lost), which
+ *                   shows NOTHING: there is nothing left to start.
+ *   entry        -> { kind: "stage" }        the teal chip, naming the stage —
+ *                   ALWAYS, whatever the lead's status. A placed or closed lead
+ *                   that ran the track keeps its history on screen.
+ *
+ * `leadStatus` is `lead.status`, read ONLY to decide whether to render the
+ * "not started" prompt. It is never written, and it never changes which stage
+ * the chip names — the track is parallel to the pipeline, not derived from it.
+ * Legacy status codes are normalised the same way the board normalises them.
+ *
+ * `entry` is one row of `mc_lt_track_list`. Its `stage_label` comes from the
+ * database (public.mc_lt_stage_label), and stageLabel() from
+ * mcLongTermStages.js is the fallback — the stage list is NOT redefined here.
+ */
+export function pipelineChip({ isMcLt, entry, leadStatus } = {}) {
+  if (!isMcLt) return { kind: "none", text: null, title: null };
+  if (!entry || !entry.stage) {
+    if (CHIP_SUPPRESSED_LEAD_STATUSES.has(normalizeStatus(leadStatus))) {
+      return { kind: "none", text: null, title: null };
+    }
+    return {
+      kind: "not_started",
+      text: "MC-LT: not started",
+      title: "MasterCare Long-Term: the track has not been started for this lead yet. Open the lead to start it.",
+    };
+  }
+  const label = entry.stage_label || stageLabel(entry.stage);
+  return {
+    kind: "stage",
+    text: `MasterCare Long-Term: ${label}`,
+    title: pipelineChipTitle(entry, label),
+  };
+}
+
+/**
+ * The chip's hover text: the stage, plus the two facts that say whether the
+ * track is moving — when MasterCare was last chased, and whether the Wrap
+ * packet is still with them. No navigator contact and no notes: those are not
+ * in `mc_lt_track_list` at all.
+ */
+function pipelineChipTitle(entry, label) {
+  const parts = [`MasterCare Long-Term: ${label}`];
+  const waiting = !!entry.wrap_submitted_at && !entry.wrap_approved_at;
+  if (waiting) {
+    const turnaround = wrapTurnaround({
+      wrap_submitted_at: entry.wrap_submitted_at,
+      wrap_approved_at: entry.wrap_approved_at,
+    });
+    parts.push(
+      turnaround
+        ? `Wrap packet with MasterCare for ${turnaround.days} day${turnaround.days === 1 ? "" : "s"}`
+        : "Wrap packet with MasterCare",
+    );
+  }
+  const lastAttempt = formatPacificStamp(entry.last_attempt_at);
+  parts.push(lastAttempt ? `Last follow-up ${lastAttempt}` : "No follow-up attempt logged yet");
+  return parts.join(" · ");
+}
+
+/** Index a `mc_lt_track_list` result by lead id. */
+export function indexTrackList(rows) {
+  const map = new Map();
+  if (!Array.isArray(rows)) return map;
+  for (const r of rows) if (r?.lead_id) map.set(r.lead_id, r);
+  return map;
 }

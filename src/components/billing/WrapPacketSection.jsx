@@ -15,6 +15,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
 import { WRAP_PACKET_DOCS, resolveWrapPacketRecipient } from "@/lib/wrapPacket";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import StorageLink from "@/components/ui/StorageLink";
@@ -190,6 +191,9 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
   const qc = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [showChecklist, setShowChecklist] = useState(false);
+  // The submit-wrap-packet function refuses every seat outside its role list; do not offer the send to those seats
+  // (the rest of this card, uploads included, is unchanged for them).
+  const canSend = useCanSendWrapPacket();
 
   const residentId = resident?.id;
 
@@ -674,17 +678,25 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
         {/* Submit button — hidden once submitted / resolved / already-wrapped */}
         {!suppressSubmit && (
           <div className="pt-2 space-y-2">
-            <Button
-              className="w-full gap-2 bg-blue-600 hover:bg-blue-700 text-white"
-              disabled={!allUploaded || submitting || externalAckSubmitting || noRecordSubmitting}
-              onClick={openConfirm}
-            >
-              <Send className="w-4 h-4" />
-              {submitting ? "Submitting…" : "Submit Wrap Packet to MasterCare"}
-            </Button>
-            {!allUploaded && (
-              <p className="text-xs text-muted-foreground text-center mt-1.5">
-                All 5 documents must be uploaded before submitting
+            {canSend ? (
+              <>
+                <Button
+                  className="w-full gap-2 bg-blue-600 hover:bg-blue-700 text-white"
+                  disabled={!allUploaded || submitting || externalAckSubmitting || noRecordSubmitting}
+                  onClick={openConfirm}
+                >
+                  <Send className="w-4 h-4" />
+                  {submitting ? "Submitting…" : "Submit Wrap Packet to MasterCare"}
+                </Button>
+                {!allUploaded && (
+                  <p className="text-xs text-muted-foreground text-center mt-1.5">
+                    All 5 documents must be uploaded before submitting
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground text-center">
+                Sending the wrap packet from the CRM is not available for your role. Ask an administrator to send it.
               </p>
             )}
             {/* Secondary: acknowledge submission that happened OUTSIDE the CRM

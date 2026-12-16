@@ -5,6 +5,7 @@ import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
+import { NewEmailNotificationsProvider } from "@/components/communications/NewEmailNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search, LinkIcon,
 } from "lucide-react";
@@ -31,6 +32,8 @@ import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
 import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
+import PhoneTableStacker from "@/components/mobile/PhoneTableStacker";
+import PhoneFitText from "@/components/mobile/PhoneFitText";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
@@ -47,7 +50,8 @@ import {
 } from "@/lib/navConfig";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { useFacility } from "@/lib/FacilityContext";
-import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes, filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
+import { insertMyHomesGroup, activeCareHomeFacilityId, shouldShowMyHomes, showPracticeHome, isPracticeHomeActive, PRACTICE_HOME_LABEL, PRACTICE_HOME_PATH, filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery } from "@tanstack/react-query";
@@ -375,7 +379,7 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
 // the desktop "My Homes" group whose render path reads MY_HOMES_SEARCH_THRESHOLD
 // + filterFacilitiesByName — the identifiers that shipped unimported and crashed
 // home_director login.
-export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId, onSelect, onNavigate }) {
+export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId, onSelect, onNavigate, practice = false, practiceActive = false, onSelectPractice }) {
   const [open, setOpen] = useState(true);
   const [query, setQuery] = useState("");
   const showSearch = myFacilities.length > MY_HOMES_SEARCH_THRESHOLD;
@@ -397,7 +401,7 @@ export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId,
           <span style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
             <Home style={{ width: "0.8rem", height: "0.8rem" }} />
             My Homes
-            <span style={{ opacity: 0.6, fontWeight: 600 }}>({myFacilities.length})</span>
+            <span style={{ opacity: 0.6, fontWeight: 600 }}>({myFacilities.length + (practice ? 1 : 0)})</span>
           </span>
           <ChevronRight style={{
             width: "0.75rem", height: "0.75rem", color: "rgba(255,255,255,0.4)",
@@ -425,7 +429,23 @@ export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId,
               />
             </div>
           )}
-          {visible.length === 0 ? (
+          {practice && (
+            <button
+              onClick={() => { onSelectPractice?.(); onNavigate?.(); }}
+              aria-current={practiceActive ? "true" : undefined}
+              style={{
+                width: "100%", display: "flex", alignItems: "center", gap: "0.5rem", textAlign: "left",
+                padding: "0.4rem 0.5rem", borderRadius: "0.4rem", fontSize: "0.8rem", border: "none", cursor: "pointer",
+                background: practiceActive ? "rgba(212,162,59,0.18)" : "transparent",
+                color: practiceActive ? "#f0d9a8" : "rgba(255,255,255,0.8)",
+                fontWeight: practiceActive ? 600 : 400,
+              }}
+            >
+              <Building2Dot active={practiceActive} />
+              <span style={{ flex: 1 }}>{PRACTICE_HOME_LABEL}</span>
+            </button>
+          )}
+          {visible.length === 0 && !(practice && myFacilities.length === 0) ? (
             <p style={{ fontSize: "0.72rem", color: "rgba(255,255,255,0.4)", padding: "0.4rem 0.5rem", fontStyle: "italic" }}>
               No homes match.
             </p>
@@ -583,7 +603,10 @@ function LayoutShell() {
   // don't get an all-homes group; inside that gate it is driven purely by
   // user_facility_access scope (myFacilities) — NOT by tab_access /
   // ROLE_NAV_ACCESS — so a newly provisioned home_admin sees their homes at once.
-  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
+  // The Administrator Overseer's request for access runs only for that role (no extra request for any other seat).
+  const { access: overseerAccess } = useOverseerAccess({ enabled: functionalRole === "home_overseer" });
+  const practiceHome = showPracticeHome(functionalRole, overseerAccess);
+  const showMyHomes = shouldShowMyHomes(functionalRole, myFacilities.length, practiceHome);
   const urlFacilityId = activeCareHomeFacilityId(location);
   const navGroups = showMyHomes
     ? insertMyHomesGroup(baseNavGroups, { label: "My Homes", __myHomes: true, items: [] })
@@ -627,12 +650,14 @@ function LayoutShell() {
     const accessGranted = canAccess(functionalRole, authUser?.role, location.pathname, additionalRoles, tabAccess);
     return (
       <>
-        <div className="flex flex-col h-screen overflow-hidden bg-background">
+        {/* 100dvh, not 100vh: on iOS / Android 100vh includes the area behind
+            the browser's address bar, which pushed the tab bar off-screen. */}
+        <div className="flex flex-col h-[100dvh] overflow-hidden bg-background">
           <MobileTopBar />
 
           <main
             className="flex-1 overflow-y-auto mobile-scroll p-4"
-            style={{ paddingBottom: "calc(64px + env(safe-area-inset-bottom))" }}
+            style={{ paddingBottom: "calc(64px + 24px + env(safe-area-inset-bottom))" }}
           >
             {user && !accessGranted ? (
               <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
@@ -653,6 +678,8 @@ function LayoutShell() {
 
         <MobileDrawer />
         <MobilePWAInstallPrompt />
+        <PhoneTableStacker />
+        <PhoneFitText />
 
         <UserProfileModal
           open={profileOpen}
@@ -781,6 +808,9 @@ function LayoutShell() {
                       urlFacilityId={urlFacilityId}
                       onSelect={(id) => { setActiveFacility(id); navigate(`/care-home?facility_id=${id}`); }}
                       onNavigate={closeMobile}
+                      practice={practiceHome}
+                      practiceActive={isPracticeHomeActive(location)}
+                      onSelectPractice={() => navigate(PRACTICE_HOME_PATH)}
                     />
                   ) : (
                     <NavGroup
@@ -998,10 +1028,16 @@ export default function Layout() {
   return (
     <SupportNotificationsProvider>
       <SupportAdminNotificationsProvider>
-        <AssistantProvider>
-          <LayoutShell />
-          <DockedAssistant />
-        </AssistantProvider>
+        {/* New inbound email: ONE app-wide Realtime subscription for the whole
+            session, so the alert reaches the user on any page (not just the
+            Emails page). Mounted here for the same reason the support
+            providers are. */}
+        <NewEmailNotificationsProvider>
+          <AssistantProvider>
+            <LayoutShell />
+            <DockedAssistant />
+          </AssistantProvider>
+        </NewEmailNotificationsProvider>
       </SupportAdminNotificationsProvider>
     </SupportNotificationsProvider>
   );

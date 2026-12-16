@@ -14,10 +14,10 @@ export const VISIBILITY_EXECUTIVES = "executives";
 export const VISIBILITY_TECHNICAL = "technical";
 export const VISIBILITY_LEVELS = [VISIBILITY_EXECUTIVES, VISIBILITY_TECHNICAL];
 export const VISIBILITY_LABELS = {
-  [VISIBILITY_EXECUTIVES]: "All executives (Troy, Nina, Mark, Javier)",
-  [VISIBILITY_TECHNICAL]: "Troy and Nina only (technical)",
+  [VISIBILITY_EXECUTIVES]: "All executives",
+  [VISIBILITY_TECHNICAL]: "Restricted (technical access only)",
 };
-export const VISIBILITY_SHORT = { [VISIBILITY_EXECUTIVES]: "All executives", [VISIBILITY_TECHNICAL]: "Troy and Nina only" };
+export const VISIBILITY_SHORT = { [VISIBILITY_EXECUTIVES]: "All executives", [VISIBILITY_TECHNICAL]: "Restricted" };
 
 /** "2026-11-01" -> "Nov 1, 2026". No Date object, so no timezone shift. Blank -> "Not set". */
 export function formatPolicyDate(iso) {

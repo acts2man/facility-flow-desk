@@ -20,6 +20,8 @@ import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
 import FollowUpSnoozeModal from "./FollowUpSnoozeModal";
 import ReassignModal from "./ReassignModal";
+import { unwrapNoteRpc, noteRpcErrorText } from "@/lib/noteRpcResult";
+import { snoozeApprovalsICanDecide } from "@/lib/snoozeApprovalApi";
 
 const PIN_CAP = 5;
 
@@ -219,14 +221,14 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   // ── Follow-up actions ────────────────────────────────────────────────────────
   const completeMutation = useMutation({
     mutationFn: ({ follow_up_id, completion_reply }) =>
-      base44.functions.invoke("completeFollowUp", { follow_up_id, completion_reply }),
+      base44.functions.invoke("completeFollowUp", { follow_up_id, completion_reply }).then(unwrapNoteRpc),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
       qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
       setCompletionState(null);
       toast({ title: "Follow-up completed" });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
   });
 
   const snoozeMutation = useMutation({
@@ -251,42 +253,54 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   });
 
   const requestApprovalMutation = useMutation({
-    mutationFn: ({ follow_up_id }) => base44.functions.invoke("requestSnoozeApproval", { follow_up_id }),
-    onSuccess: () => {
+    mutationFn: ({ follow_up_id }) => base44.functions.invoke("requestSnoozeApproval", { follow_up_id }).then(unwrapNoteRpc),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
       setSnoozeState(null);
-      toast({ title: "Approval requested", description: "A manager has been notified." });
+      const n = Number(r?.data?.notified) || 0;
+      toast(n > 0
+        ? { title: "Approval requested", description: n === 1 ? "1 manager has been notified." : `${n} managers have been notified.` }
+        : { title: "Approval requested", description: "No manager could be notified automatically. Tell your manager it is waiting.", variant: "destructive" });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
   });
 
-  // Reassign to a user OR a role. Written directly (not via the reassignFollowUp
-  // RPC) because the assignee is now either/or: we must set one assignee column
-  // and NULL the other to satisfy the note_follow_up_single_assignee constraint,
-  // and record new_assignee_role in the snooze_history "reassigned" event. The
-  // "reassigned" event shape mirrors what note_reassign_follow_up wrote.
+  // Snooze requests this login may approve or decline (the database decides who).
+  const hasWaitingRequest = allFollowUps.some((f) => f.status === "open" && f.approval_requested);
+  const { data: decidableIds = [] } = useQuery({
+    queryKey: ["snooze-approvals-i-can-decide", residentId],
+    queryFn: () => snoozeApprovalsICanDecide(residentId),
+    enabled: !!residentId && hasWaitingRequest,
+  });
+  const decidableSet = useMemo(() => new Set(decidableIds), [decidableIds]);
+
+  const decideApprovalMutation = useMutation({
+    mutationFn: ({ follow_up_id, approve }) =>
+      base44.functions.invoke("decideSnoozeApproval", { follow_up_id, approve }).then(unwrapNoteRpc),
+    onSuccess: (_r, vars) => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      qc.invalidateQueries({ queryKey: ["snooze-approvals-i-can-decide", residentId] });
+      toast({ title: vars.approve ? "One more snooze approved" : "Snooze request declined" });
+    },
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
+  });
+
+  // Reassign to a user OR a role through note_reassign_follow_up (exactly one; the database NULLs the other,
+  // checks the caller and writes the 'reassigned' snooze_history entry). The table can no longer be updated directly.
   const reassignMutation = useMutation({
-    mutationFn: ({ follow_up, assigned_to_user_id, assigned_to_role }) => {
-      const history = Array.isArray(follow_up.snooze_history) ? follow_up.snooze_history : [];
-      const entry = {
-        event_type: "reassigned",
+    mutationFn: ({ follow_up, assigned_to_user_id, assigned_to_role }) =>
+      base44.functions.invoke("reassignFollowUp", {
+        follow_up_id: follow_up.id,
         new_assignee_user_id: assigned_to_user_id ?? null,
         new_assignee_role: assigned_to_role ?? null,
-        snoozed_at: new Date().toISOString(),
-        by_user_id: currentUserId,
-      };
-      return base44.entities.NoteFollowUp.update(follow_up.id, {
-        assigned_to_user_id: assigned_to_user_id ?? null,
-        assigned_to_role: assigned_to_role ?? null,
-        snooze_history: [...history, entry],
-      });
-    },
+      }).then(unwrapNoteRpc),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
       setReassignState(null);
       setCompletionState(null);
       toast({ title: "Follow-up reassigned" });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
   });
 
   const deleteMutation = useMutation({
@@ -350,14 +364,16 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
 
   // ── Toggle pin on an existing note ────────────────────────────────────────────
   // Same RBAC gate as body edit (canEditNote): whoever can edit a note can pin
-  // or unpin it. Direct entity update — pinned isn't part of the note_edit RPC.
+  // or unpin it. Goes through note_set_pinned (the table can no longer be updated directly); the database re-checks
+  // the author window / role and the overseer rule, and answers { error } instead of failing silently.
   const pinMutation = useMutation({
-    mutationFn: ({ note }) => base44.entities.ResidentNote.update(note.id, { pinned: !note.pinned }),
+    mutationFn: ({ note }) =>
+      base44.functions.invoke("pinNote", { note_id: note.id, pinned: !note.pinned }).then(unwrapNoteRpc),
     onSuccess: (_, { note }) => {
       qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
       toast({ title: note.pinned ? "Note unpinned" : "Note pinned" });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => toast({ title: "Error", description: noteRpcErrorText(err), variant: "destructive" }),
   });
 
   const canDeleteNote = (note) => canSoftDeleteNote(role, note, currentUserId);
@@ -420,6 +436,9 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
           addingFollowUp={addFollowUpMutation.isPending}
           onTogglePin={(note) => pinMutation.mutate({ note })}
+          canDecideSnooze={(fu) => !!fu && decidableSet.has(fu.id)}
+          onDecideSnooze={(fu, approve) => decideApprovalMutation.mutate({ follow_up_id: fu.id, approve })}
+          decidingSnoozeId={decideApprovalMutation.isPending ? decideApprovalMutation.variables?.follow_up_id : null}
           togglingPinId={pinMutation.isPending ? pinMutation.variables?.note?.id : null}
         />
       )}

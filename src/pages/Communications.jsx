@@ -13,6 +13,7 @@ import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
 import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
 import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getAccessibleDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
+import { useNewEmailNotifications } from "@/components/communications/NewEmailNotificationsProvider";
 import FolderRail from "@/components/communications/workspace/FolderRail";
 import ReadingPaneActionBar from "@/components/communications/workspace/ReadingPaneActionBar";
 import ResizeHandle from "@/components/communications/workspace/ResizeHandle";
@@ -21,6 +22,7 @@ import PopoutCompose from "@/components/communications/workspace/PopoutCompose";
 import ThreadComposer from "@/components/communications/composer/ThreadComposer";
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 
@@ -48,6 +50,8 @@ function useViewportNarrow() {
 
 export default function Communications() {
   const { user, actualUser, functionalRole } = useAuth();
+  // Suppresses the app-wide new-email alert for the thread on screen.
+  const { setActiveThread } = useNewEmailNotifications();
   const qc = useQueryClient();
   const { isThreadUnread, markThreadRead } = useThreadReadState();
   const isSupervisor = isSupervisorAccess(functionalRole, user?.role);
@@ -626,6 +630,14 @@ export default function Communications() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedThreadId, selectedThread?.last_message_at]);
 
+  // Tell the app-wide new-email alert which thread is open, so a message
+  // arriving on the thread the user is already reading raises no toast or
+  // chime. Cleared when this page unmounts.
+  useEffect(() => {
+    setActiveThread(selectedThreadId || null);
+    return () => setActiveThread(null);
+  }, [selectedThreadId, setActiveThread]);
+
   // Determine label to show on each thread row for supervisor
   function getThreadInboxLabel(thread) {
     if (!isSupervisor) return null;
@@ -1058,6 +1070,9 @@ function NarrowLayout({
   llcSenders = [], activeLlcId, onSelectLlc, isLlcView, activeLlcSender,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // On a phone the shell sits between the top bar and the bottom tab bar
+  // (main has 16px padding there, not 24px, and the tab bar overlays it).
+  const isPhone = useIsMobile();
 
   return (
     <>
@@ -1084,7 +1099,9 @@ function NarrowLayout({
 
       <div className={commsThemeClass} style={{
         display: "flex", flexDirection: "column",
-        height: "calc(100vh - 4rem)", margin: "-1.5rem",
+        ...(isPhone
+          ? { height: "calc(100dvh - 57px - 65px - env(safe-area-inset-bottom))", margin: "-1rem -1rem -24px" }
+          : { height: "calc(100vh - 4rem)", margin: "-1.5rem" }),
         overflow: "hidden", background: "hsl(var(--background))",
         position: "relative",
       }}>
@@ -1213,7 +1230,6 @@ function NarrowLayout({
                 onReplyAll={onReplyAll}
                 onForward={onForward}
                 contactPanelOpen={contactPanelOpen}
-                onToggleContactPanel={() => setContactPanelOpen(v => !v)}
               />
             )}
             <GHLThreadPanel

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import ThemeToggle from "@/components/ThemeToggle";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search, LinkIcon } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -20,6 +21,7 @@ import {
 } from "@/lib/navConfig";
 import { WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
 import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { displayRoleFor } from "@/lib/permissions";
 import { useFacility } from "@/lib/FacilityContext";
@@ -27,7 +29,11 @@ import {
   insertMyHomesGroup,
   activeCareHomeFacilityId,
   filterFacilitiesByName,
-  canSeeMyHomes,
+  shouldShowMyHomes,
+  showPracticeHome,
+  isPracticeHomeActive,
+  PRACTICE_HOME_LABEL,
+  PRACTICE_HOME_PATH,
   MY_HOMES_LABEL,
   MY_HOMES_SEARCH_THRESHOLD,
 } from "@/lib/myHomesNav";
@@ -86,7 +92,9 @@ export default function MobileDrawer() {
   }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible, securityPoliciesVisible]);
   // Inject the data-driven "My Homes" group under Facilities — gated to
   // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
-  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
+  const { access: overseerAccess } = useOverseerAccess({ enabled: functionalRole === "home_overseer" });
+  const practiceHome = showPracticeHome(functionalRole, overseerAccess);
+  const showMyHomes = shouldShowMyHomes(functionalRole, myFacilities.length, practiceHome);
   const navGroups = useMemo(
     () => (showMyHomes
       ? insertMyHomesGroup(baseNavGroups, { label: MY_HOMES_LABEL, __myHomes: true, items: [] })
@@ -187,6 +195,7 @@ export default function MobileDrawer() {
               defaultOpenGroups={defaultOpenGroups}
               location={location}
               onNavigate={closeDrawer}
+              practiceHome={practiceHome}
             />
           )}
         </div>
@@ -210,7 +219,10 @@ export default function MobileDrawer() {
 
         {/* Footer */}
         <div className="px-4 py-3 border-t border-border flex items-center justify-between gap-3">
-          <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          <span className="flex items-center gap-1">
+            <ThemeToggle className="h-9 w-9" />
+            <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          </span>
           <button
             type="button"
             onClick={handleLogout}
@@ -309,7 +321,7 @@ function IOSInstallInstructions({ open, onClose }) {
   );
 }
 
-function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate }) {
+function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate, practiceHome = false }) {
   // Render the ungrouped (top-level Dashboard) items first, then accordions
   // for each labelled group. Mirrors the desktop sidebar grouping.
   const ungrouped = groups.find(g => !g.label);
@@ -337,7 +349,7 @@ function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate }) {
       >
         {labelled.map(group => (
           group.__myHomes ? (
-            <MobileMyHomesAccordion key="my-homes" location={location} onNavigate={onNavigate} />
+            <MobileMyHomesAccordion key="my-homes" location={location} onNavigate={onNavigate} practice={practiceHome} />
           ) : (
             <AccordionItem key={group.label} value={group.label} className="border-b-0">
               <AccordionTrigger className="px-2 py-2 hover:no-underline text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -366,7 +378,7 @@ function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate }) {
 
 // Mobile "My Homes" accordion — data-driven from FacilityContext. Tapping a
 // home sets it active and opens its full workspace at /care-home?facility_id=.
-function MobileMyHomesAccordion({ location, onNavigate }) {
+function MobileMyHomesAccordion({ location, onNavigate, practice = false }) {
   const navigate = useNavigate();
   const { myFacilities, activeFacilityId, setActiveFacility } = useFacility();
   const [query, setQuery] = useState("");
@@ -386,7 +398,7 @@ function MobileMyHomesAccordion({ location, onNavigate }) {
         <span className="flex-1 text-left flex items-center gap-1.5">
           <Home className="w-3.5 h-3.5" />
           My Homes
-          <span className="text-muted-foreground/60 font-semibold">({myFacilities.length})</span>
+          <span className="text-muted-foreground/60 font-semibold">({myFacilities.length + (practice ? 1 : 0)})</span>
         </span>
       </AccordionTrigger>
       <AccordionContent className="pb-1">
@@ -402,7 +414,21 @@ function MobileMyHomesAccordion({ location, onNavigate }) {
               />
             </div>
           ) : null}
-          {visible.length === 0 ? (
+          {practice && (
+            <button
+              type="button"
+              onClick={() => { navigate(PRACTICE_HOME_PATH); onNavigate?.(); }}
+              aria-current={isPracticeHomeActive(location) ? "true" : undefined}
+              className={`w-full flex items-center gap-3 px-2 py-3 rounded-md min-h-[44px] text-sm text-left transition-colors ${
+                isPracticeHomeActive(location) ? "bg-accent text-foreground font-semibold" : "text-foreground/80 hover:bg-accent/60"
+              }`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-muted-foreground/40" />
+              <span className="flex-1 truncate">{PRACTICE_HOME_LABEL}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+            </button>
+          )}
+          {visible.length === 0 && !(practice && myFacilities.length === 0) ? (
             <p className="text-sm text-muted-foreground italic px-2 py-2">No homes match.</p>
           ) : (
             visible.map((f) => {

@@ -1,0 +1,24 @@
+{
+    "ok": true,
+    "scorecards": [
+        {
+            "id": "b057346a-d422-4f19-b598-03b33adfa870",
+            "kind": "resident",
+            "scores": {
+                "gap": 0.20,
+                "basis": "monday",
+                "computed": 5.40,
+                "gap_flag": false,
+                "overseer": 5.60,
+                "counted_items": 5
+            },
+            "status": "submitted",
+            "due_date": "2027-09-10",
+            "week_start": "2027-09-06",
+            "facility_id": "680bcbeb-a037-46c5-b3b7-3697ede7a6b1",
+            "is_practice": false,
+            "submitted_at": "2026-12-02T21:26:35.766365+00:00",
+            "late_work_days": 0
+        }
+    ]
+}

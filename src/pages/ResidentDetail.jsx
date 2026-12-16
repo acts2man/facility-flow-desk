@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { base44 } from "@/api/base44Client";
 import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -33,6 +34,7 @@ import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
 import ComplianceTab from "@/components/compliance/ComplianceTab";
 import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
+import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import InsuranceTab from "@/components/residents/InsuranceTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
@@ -50,11 +52,14 @@ import ReactivateResidentDialog from "@/components/residents/ReactivateResidentD
 import { isInactiveResident } from "@/lib/residentStatus";
 import LimitedResidentView from "@/components/residents/LimitedResidentView";
 import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
+import OverseerResidentView from "@/components/residents/OverseerResidentView";
+import { isOverseerResidentViewer } from "@/lib/overseerResident";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import { useMobileTitle } from "@/contexts/MobileTitleContext";
 
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
@@ -63,6 +68,7 @@ const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
 
 function FullResidentDetail() {
   const { id } = useParams();
+  useResidentRecordViewAudit(id, "resident_detail");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -368,6 +374,13 @@ function FullResidentDetail() {
     }
   };
 
+  // Phone top bar shows the resident's name (no-op on desktop).
+  useMobileTitle(
+    resident
+      ? (resident.full_name || `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident")
+      : "Resident",
+  );
+
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
@@ -396,7 +409,7 @@ function FullResidentDetail() {
         canTransfer={canTransferDischarge && !!activeAssignment && !isInactiveResident(resident.status)}
       />
 
-      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
@@ -424,8 +437,9 @@ function FullResidentDetail() {
         }}
       />
 
-      {/* Quick Actions Bar */}
-      <div className="flex flex-wrap items-center gap-2 mb-5">
+      {/* Quick Actions Bar. On phones it is a grid of small tiles, four
+          across (phone-action-grid in mobile.css), so every action shows. */}
+      <div className="flex flex-wrap items-center gap-2 mb-5 phone-action-grid">
         <Button size="sm" variant="outline" onClick={() => document.getElementById("photo-input")?.click()} disabled={uploading}>
           <Upload className="w-3.5 h-3.5 mr-1.5" />{uploading ? "Uploading..." : "Change Photo"}
         </Button>
@@ -564,6 +578,7 @@ function FullResidentDetail() {
         </TabsContent>
 
         <TabsContent value="documents">
+          <MissingDocumentsList kind="resident" id={id} />
           <ResidentDocumentsTab residentId={id} />
         </TabsContent>
 
@@ -769,6 +784,8 @@ function FullResidentDetail() {
 // Hooks run in the same order on every render; only the component rendered below differs.
 export default function ResidentDetail() {
   const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
+  // Administrator Overseer: her own resident page (own homes only, no billing / income / communications).
+  if (isOverseerResidentViewer(functionalRole)) return <OverseerResidentView />;
   if (isLimitedResidentViewer(functionalRole, user?.role, additionalRoles, tabAccess)) return <LimitedResidentView />;
   return <FullResidentDetail />;
 }

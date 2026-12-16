@@ -1,0 +1,34 @@
+-- Rollback for 20261203155000_overseer_home_scope_facility_tables.sql (B3). Drops only what that file created. Apply by hand; it is not in supabase/migrations on purpose.
+-- Leaves PR A, PR B and B2 exactly as they were.
+drop policy if exists care_home_overseer_home_lock on public.care_home;
+drop policy if exists care_home_overseer_no_delete on public.care_home;
+drop policy if exists facility_overseer_home_lock on public.facility;
+drop policy if exists facility_overseer_no_delete on public.facility;
+drop policy if exists facility_document_overseer_home_lock on public.facility_document;
+drop policy if exists facility_document_overseer_no_delete on public.facility_document;
+drop policy if exists facility_license_overseer_lock on public.facility_license;
+drop policy if exists facility_licensing_visit_overseer_lock on public.facility_licensing_visit;
+drop policy if exists user_facility_access_overseer_no_insert on public.user_facility_access;
+drop policy if exists user_facility_access_overseer_no_update on public.user_facility_access;
+drop policy if exists user_facility_access_overseer_no_delete on public.user_facility_access;
+drop policy if exists functional_assignment_overseer_home_lock on public.functional_assignment;
+drop policy if exists functional_assignment_overseer_no_insert on public.functional_assignment;
+drop policy if exists functional_assignment_overseer_no_update on public.functional_assignment;
+drop policy if exists functional_assignment_overseer_no_delete on public.functional_assignment;
+drop policy if exists overseer_facility_documents_lock_select on storage.objects;
+drop policy if exists assignment_overseer_bed_insert on public.assignment;
+drop policy if exists assignment_overseer_bed_update on public.assignment;
+drop policy if exists assignment_overseer_no_delete on public.assignment;
+drop policy if exists resident_contact_overseer_home_lock on public.resident_contact;
+drop policy if exists resident_transportation_overseer_home_lock on public.resident_transportation;
+drop policy if exists resident_transportation_profile_overseer_home_lock on public.resident_transportation_profile;
+drop policy if exists lic602_record_overseer_home_lock on public.lic602_record;
+drop policy if exists lic603_record_overseer_home_lock on public.lic603_record;
+drop policy if exists lic625_record_overseer_home_lock on public.lic625_record;
+drop policy if exists resident_stay_overseer_home_lock on public.resident_stay;
+drop policy if exists move_history_overseer_home_lock on public.move_history;
+drop function if exists public.overseer_home_care_home_ok(text);
+drop function if exists public.overseer_own_email_ok(text);
+drop function if exists public.overseer_folder_home_ok(text);
+drop function if exists public.overseer_home_bed_ok(uuid);
+notify pgrst, 'reload schema';

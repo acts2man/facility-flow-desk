@@ -3,7 +3,7 @@ import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 
 describe("recomputeInvoiceBalance — canonical balance + status", () => {
   it("recomputes from scratch, never delta-patching (paid-in-full invoice edited down)", () => {
-    // Edward Harrison: $4,500 total / $4,500 paid, then total edited to $4,000.
+    // Gale Rookwood: $4,500 total / $4,500 paid, then total edited to $4,000.
     // Delta-patching gave a bogus ~$5. Canonical gives a -$500 credit, status paid.
     const r = recomputeInvoiceBalance({ total: 4000, amount_paid: 4500, balance: 0, status: "paid" });
     expect(r.balance).toBe(-500);

@@ -1,0 +1,9 @@
+Live rolled-back proof of 20261215193500_mc_lt_followup_tasks.sql, run 2026-12-15 ~19:25 UTC.
+Batch: begin; <migration>; 03_pr4_followup_rollback_test.sql  (ends in RAISE EXCEPTION, nothing kept)
+
+PROOF RESULT (rolled back): 0 failed
+A dry:  due_now 2 (two leads, kind referral_accepted, due 2026-12-08 and 2026-12-02), tasks_created 6, alerts_raised 6, placement_agents 2
+B real: same counts written; second run created 0 tasks and 0 alerts; every task reviewer = assignee; alerts addressed, not promotable, no task_id
+C a logged attempt on one lead closed its open tasks and resolved its alerts through the trigger; its next due date moved to 2026-12-17
+D authenticated / anon cannot execute mc_lt_followup_sync or mc_lt_followup_state
+E cron job mc-lt-followup-daily exists and is active

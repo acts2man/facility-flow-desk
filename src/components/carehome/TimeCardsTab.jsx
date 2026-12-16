@@ -93,10 +93,10 @@ export default function TimeCardsTab({ careHome }) {
       <CareHomeFilesSection careHome={careHome} sectionSlug="time-cards" />
       {/* Clock In/Out */}
       <Card>
-        <CardContent className="p-4 flex items-center gap-4">
+        <CardContent className="p-4 flex items-center gap-4 max-md:flex-wrap max-md:gap-3">
           <Clock className="w-5 h-5 text-muted-foreground" />
-          <div className="flex-1">
-            <p className="text-sm font-medium">{currentUser?.email || "Loading..."}</p>
+          <div className="flex-1 max-md:min-w-0 max-md:basis-[calc(100%-2rem)]">
+            <p className="text-sm font-medium max-md:break-all">{currentUser?.email || "Loading..."}</p>
             <p className="text-xs text-muted-foreground">{isDeviceWhitelisted ? "Device authorized" : "Device not whitelisted"}</p>
           </div>
           <Button size="sm" variant="outline" disabled={!isDeviceWhitelisted || cooling || clockMutation.isPending} onClick={() => clockMutation.mutate("clock_in")}>

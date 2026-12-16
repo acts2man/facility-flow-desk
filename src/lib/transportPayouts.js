@@ -98,7 +98,7 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
     // company or driver with nothing unpaid is never created.
     if (r.payout_status !== "unpaid") continue;
     if (!r.appointment_date) continue;
-    const amt = Number(r.ride_total || 0);
+    const amt = ridePayAmount(r);
 
     if (r.appointment_date > today) {
       upcoming.count += 1; upcoming.total = money(upcoming.total + amt);
@@ -139,14 +139,46 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
 export function payoutCategorySplit(rides = []) {
   let llc = 0, backbill = 0;
   for (const r of rides) {
-    if (r.who_pays === "llc") llc += Number(r.ride_total || 0);
-    else backbill += Number(r.ride_total || 0);
+    if (r.who_pays === "llc") llc += ridePayAmount(r);
+    else backbill += ridePayAmount(r);
   }
   return { llc: money(llc), backbill: money(backbill) };
+}
+
+/** What the DRIVER is paid for a ride: payout_amount (driver pay, else the ride total). Falls back to ride_total for rows read before the column existed. */
+export function ridePayAmount(r) {
+  return Number((r?.payout_amount ?? r?.ride_total) || 0);
 }
 
 export const PAYOUT_METHODS = [
   { value: "check", label: "Check" },
   { value: "ach",   label: "ACH" },
   { value: "zelle", label: "Zelle" },
+  // A company credit / debit card (Square, Stripe...): only the last 4 digits are
+  // kept, no bank account, and it is not 1099-NEC (the card processor reports it).
+  { value: "card",  label: "Credit / debit card" },
 ];
+
+/** Card payouts need exactly the card's last 4 digits. */
+export function isCardLast4(value) {
+  return /^[0-9]{4}$/.test(String(value ?? "").trim());
+}
+
+/**
+ * The rides whose driver pay a correction changes: { ride_id: number } for every ride
+ * whose typed amount is a valid number different from what it was paid. Blank boxes
+ * are left out (unchanged). Returns { changes, invalid } where invalid lists ride ids
+ * whose box holds something that is not a positive amount with at most 2 decimals.
+ */
+export function correctionChanges(rides, typed) {
+  const changes = {};
+  const invalid = [];
+  for (const r of rides || []) {
+    const raw = String(typed?.[r.ride_id] ?? "").trim();
+    if (raw === "") continue;
+    if (!/^(\d+(\.\d{1,2})?|\.\d{1,2})$/.test(raw) || Number(raw) <= 0) { invalid.push(r.ride_id); continue; }
+    const v = Math.round(Number(raw) * 100) / 100;
+    if (v !== Math.round(Number(r.amount || 0) * 100) / 100) changes[r.ride_id] = v;
+  }
+  return { changes, invalid };
+}

@@ -29,7 +29,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { canSkipToPlaced } from "@/lib/permissions";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
+import { useAuth } from "@/lib/AuthContext";
+import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 // The three pipeline views. Work list is the default; Board is the original
 // horizontal Kanban, preserved unchanged.
@@ -46,6 +50,9 @@ export default function Pipeline() {
     const saved = window.localStorage.getItem("pipeline_view");
     return VIEW_KEYS.has(saved) ? saved : "worklist";
   });
+  // Phones show the Board one stage at a time: tap a stage, scroll its cards up and down.
+  const isPhone = useIsMobile();
+  const [phoneStage, setPhoneStage] = useState("lead");
   const changeView = (v) => {
     setView(v);
     try { window.localStorage.setItem("pipeline_view", v); } catch { /* ignore */ }
@@ -96,6 +103,40 @@ export default function Pipeline() {
   const { data: beds = [] } = useQuery({ queryKey: ["beds"], queryFn: () => base44.entities.Bed.list() });
   const { data: rooms = [] } = useQuery({ queryKey: ["rooms"], queryFn: () => base44.entities.Room.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+
+  // ----- MasterCare Long-Term track (PR 3) -----------------------------------
+  //
+  // The SAME gate the lead page computes (src/pages/LeadDetail.jsx): the
+  // effective, impersonation-aware PRIMARY functional role from useAuth(), run
+  // through canUseMcLtTrack(), and isMCLongTermLead() per lead. Both halves must
+  // hold, exactly as on the card.
+  //
+  // A login outside the five roles makes NO request here — not the track read,
+  // and not even the payer-alias list, which is only needed to tell which leads
+  // are MasterCare Long-Term. For an allowed login the alias list is the query
+  // key the lead page already uses, so it is normally served from cache.
+  //
+  // The track itself is read ONCE for the whole page, over every lead, and the
+  // result is handed to the Board, the Work list and Focus. Filtering and
+  // sorting happen downstream of it, so they never cause a second request.
+  const { functionalRole: mcLtFunctionalRole } = useAuth();
+  const mcLtRoleOk = canUseMcLtTrack(mcLtFunctionalRole);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: mcLtRoleOk,
+  });
+
+  // Every MasterCare Long-Term lead on the page, whether or not it has a track.
+  // Sorted and joined so the memo (and therefore the query key) is stable.
+  const mcLtLeadIds = useMemo(() => {
+    if (!mcLtRoleOk || payerAliases.length === 0) return [];
+    return leads.filter((l) => isMCLongTermLead(l, payerAliases)).map((l) => l.id).sort();
+  }, [mcLtRoleOk, leads, payerAliases]);
+
+  const mcLtLeadIdSet = useMemo(() => new Set(mcLtLeadIds), [mcLtLeadIds]);
+  const { byLead: mcLtByLead } = useMcLtTrackList(mcLtLeadIds, mcLtRoleOk);
 
   // Latest working_update per lead, and latest hold/closed reason per lead.
   // leadEvents is sorted newest-first, so the first hit per lead is the latest.
@@ -297,9 +338,9 @@ export default function Pipeline() {
   const closedCount = leadsByStage["closed_lost"]?.length || 0;
 
   // Shared column shell with drop target wiring.
-  const Column = ({ stage, children, count, subtitle }) => (
+  const Column = ({ stage, children, count, subtitle }) => (isPhone && stage.key !== phoneStage) ? null : (
     <div
-      className={`flex flex-col gap-2 w-64 shrink-0 rounded-lg p-1 transition-colors ${
+      className={`flex flex-col gap-2 ${isPhone ? "w-full" : "w-64"} shrink-0 rounded-lg p-1 transition-colors ${
         dragOverKey === stage.key ? "bg-primary/5 ring-2 ring-primary/40" : ""
       }`}
       onDragOver={(e) => { e.preventDefault(); if (draggingLead) setDragOverKey(stage.key); }}
@@ -321,6 +362,8 @@ export default function Pipeline() {
       lead={lead}
       latestUpdate={latestUpdateByLead[lead.id]}
       laneReason={laneReasonByLead[lead.id]}
+      isMcLt={mcLtLeadIdSet.has(lead.id)}
+      mcLtEntry={mcLtByLead.get(lead.id)}
       onWorkingUpdate={setUpdateLead}
       onMoveStage={handleMoveStage}
       onMoveLane={handleMoveLane}
@@ -382,6 +425,8 @@ export default function Pipeline() {
         <PipelineWorkList
           leads={leads}
           laneReasonByLead={laneReasonByLead}
+          mcLtLeadIdSet={mcLtLeadIdSet}
+          mcLtByLead={mcLtByLead}
           onMoveStage={handleMoveStage}
           onMoveLane={handleMoveLane}
           pendingCount={pendingActivationResidents.length}
@@ -397,12 +442,44 @@ export default function Pipeline() {
         <PipelineFocus
           leads={leads}
           laneReasonByLead={laneReasonByLead}
+          mcLtLeadIdSet={mcLtLeadIdSet}
+          mcLtByLead={mcLtByLead}
           onMoveStage={handleMoveStage}
           onMoveLane={handleMoveLane}
         />
       ) : (
-        <div className="overflow-x-auto pb-4">
-          <div className="flex gap-3 min-w-max items-start">
+        <div className={isPhone ? "pb-4" : "overflow-x-auto pb-4"}>
+          {isPhone && (
+            <div className="mb-3 grid grid-cols-3 gap-1.5" role="tablist" aria-label="Pipeline stage">
+              {[
+                ...MAIN_STAGES.map((st) => ({
+                  stage: st,
+                  count: st.key === "placed"
+                    ? (leadsByStage[st.key] || []).filter((l) => !l.converted_resident_id).length
+                    : (leadsByStage[st.key] || []).length,
+                })),
+                { stage: { key: "__pending_activation__", label: "Pending Activation" }, count: pendingActivationResidents.length },
+                ...SIDE_LANES.map((st) => ({ stage: st, count: (leadsByStage[st.key] || []).length })),
+              ].map(({ stage: st, count }) => (
+                <button
+                  key={st.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={phoneStage === st.key}
+                  onClick={() => setPhoneStage(st.key)}
+                  className={`flex min-h-11 flex-col items-start justify-center rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                    phoneStage === st.key
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-card text-foreground active:bg-accent"
+                  }`}
+                >
+                  <span className="text-[11px] font-medium leading-tight">{st.label}</span>
+                  <span className="text-sm font-bold leading-tight">{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={isPhone ? "" : "flex gap-3 min-w-max items-start"}>
             {/* Main flow columns */}
             {MAIN_STAGES.map((stage) => {
               const stageLeads = leadsByStage[stage.key] || [];
@@ -465,7 +542,7 @@ export default function Pipeline() {
             </Column>
 
             {/* Visual divider separating side lanes from the main flow */}
-            <div className="self-stretch border-l border-dashed border-border mx-1" />
+            {!isPhone && <div className="self-stretch border-l border-dashed border-border mx-1" />}
 
             {/* Side lanes */}
             {SIDE_LANES.map((lane) => {

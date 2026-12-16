@@ -107,8 +107,33 @@ export function mayLeaveForLeadCard(dirty, confirmFn) {
 // IS sent (it is the resident's agreed monthly rate).
 export function buildInPersonPayload(data) {
   const payload = omitKeys(data, IN_PERSON_PARKED_KEYS);
-  payload.fall_history = data.fall_history === "Yes" ? true : data.fall_history === "No" ? false : null;
+  for (const key of IN_PERSON_BOOLEAN_KEYS) {
+    if (key in payload) payload[key] = toBooleanOrNull(payload[key]);
+  }
   return payload;
+}
+
+// in_person_assessment columns whose Postgres type is boolean (read from live,
+// 2026-11-30). The form keeps these as "" (unanswered), "Yes" / "No" or a real
+// boolean, and an unanswered "" sent to a boolean column is rejected with
+// `invalid input syntax for type boolean: ""`, so each is turned into
+// true / false / null before the save. Some are hidden until a parent answer
+// is Yes (vehicle documents, oxygen, insulin), so they stay "" and used to
+// block every save.
+export const IN_PERSON_BOOLEAN_KEYS = [
+  "active_vehicle_insurance", "can_leave_unassisted", "diabetes_self_managed", "dialysis",
+  "dnr_form_on_file", "fall_history", "feeding_assistance", "form_602a_marked_correctly",
+  "has_vehicle", "hospice_enrolled", "interpreter_needed", "mental_health_agency_linked",
+  "mental_health_history", "owns_cell_phone", "oxygen_self_managed", "smoking",
+  "valid_drivers_license", "valid_vehicle_registration", "weight_loss", "wounds_present",
+];
+
+// "Yes" / true -> true, "No" / false -> false, anything else (blank, "N/A",
+// undefined) -> null (not answered).
+export function toBooleanOrNull(v) {
+  if (v === true || v === "Yes") return true;
+  if (v === false || v === "No") return false;
+  return null;
 }
 
 // What the form shows when it opens: the defaults overlaid with the saved row

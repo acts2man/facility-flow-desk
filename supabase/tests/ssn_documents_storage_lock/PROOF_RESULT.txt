@@ -1,0 +1,27 @@
+Live rolled-back proof, 2026-12-15 (before merge). Migration text + 02_checks.sql in one transaction
+that ends in RAISE EXCEPTION; nothing persisted. One active login per role, picked by role.
+
+locked list rows=12 | locked rows that match a real object=11 | resident-documents objects=2392
+  (the 12th row is the old Cheema link to the retired project: a name no object here carries)
+accounting_manager            | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+app_manager                   | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+compliance_manager (Team Lead)| sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+executive_director            | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+home_director                 | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+home_overseer                 | sees locked=0 | sees resident-documents=24   | update locked=0 | delete locked=0 | retype matched no row (*)
+office_manager                | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+placement_agent               | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+resident_services_coordinator | sees locked=0 | sees resident-documents=2381 | update locked=0 | delete locked=0 | retype refused 42501
+new SS Card row by RSC: locked list 12 -> 13
+owner (service role / postgres) sees locked objects=11
+anon may call is_locked_resident_object: false | authenticated may read the list table: false
+
+2392 - 2381 = 11: every signed-in seat still sees every other resident-documents object; only the
+11 Cheema / SS Card files are hidden.
+
+(*) The first run printed "retype ALLOWED" for the overseer because the check did not read the row
+count. A separate rolled-back run as the same overseer login showed the UPDATE matched 0 rows (her
+row security hides the row). 02_checks.sql now reads the row count.
+
+No caregiver or it_department login exists on live, so those seats were not run.
+Not proven here: the edge function's signed link (it deploys on merge; checked after).

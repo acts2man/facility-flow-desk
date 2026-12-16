@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketProgress } from "../aiDeveloperTicketProgress";
+import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketNextStep, ticketProgress } from "../aiDeveloperTicketProgress";
 
 const base = {
   id: "thread-1", ticket_id: "ticket-1", ticket_number: "TKT-01062",
@@ -73,4 +73,48 @@ describe("ticket completion estimate", () => {
     expect(estimate(row)).toEqual({ percent: 100, moving: false });
     expect(activeTicketRows([row])).toEqual([row]);
   });
+});
+
+describe("help-ticket recovery actions", () => {
+  const next = (row, at) => ticketNextStep(row, ticketProgress(row), Date.parse(base.link.last_event_at) + at);
+
+  it("offers retry only after an unacknowledged assessment goes quiet", () => {
+    expect(next(base, 899_999).target).toBe("details");
+    expect(next(base, 900_000).target).toBe("retry");
+    expect(next({ ...base, link: { ...base.link, status: "accepted" } }, 900_000).target).toBe("details");
+  });
+
+  it("routes training, questions and proposed plans to distinct actions", () => {
+    const assessed = { ...base, link: { ...base.link, status: "assessed" },
+      assessment: { classification: "training_request", recommendation: "training_reply" } };
+    expect(next(assessed, 900_000).target).toBe("reporter");
+    expect(next({ ...assessed, assessment: { ...assessed.assessment, questions: ["Which screen?"] } }, 900_000))
+      .toMatchObject({ target: "questions", reason: "Which screen?", tab: "holds" });
+    expect(next({ ...assessed, link: { ...base.link, status: "plan_proposed" } }, 900_000))
+      .toMatchObject({ target: "plan", tab: "holds" });
+  });
+
+  it("keeps a retired assessment visible while waiting for the dispatcher", () => {
+    const retired = { ...base, link: { ...base.link, status: "closed" } };
+    expect(activeTicketRows([retired])).toEqual([retired]);
+    expect(next(retired, 900_000).label).toBe("Check assessment dispatch");
+  });
+});
+
+it("keeps a historical protection flag from blocking a training reply or disguising a question", () => {
+  const row = { ...base, protected_review: true, link: { ...base.link, status: "assessed" },
+    assessment: { classification: "training_request", recommendation: "training_reply", protected_area: true } };
+  expect(ticketNextStep(row, ticketProgress(row), Date.now()).target).toBe("reporter");
+  const question = { ...row, assessment: { ...row.assessment, questions: ["Which screen?"] } };
+  expect(ticketProgress(question).label).toBe("Waiting for clarification");
+  expect(ticketNextStep(question, ticketProgress(question), Date.now()).target).toBe("questions");
+});
+
+it("excludes held tickets from the active list, including questions recorded only in Engineering Queue", () => {
+  const held = { ...base, id: "held", protected_review: true, assessment: { classification: "missing_feature" },
+    link: { ...base.link, status: "assessed" } };
+  const question = { ...base, id: "question" };
+  const plan = { ...base, id: "plan", plan_awaiting_approval: true };
+  expect(activeTicketRows([held, question, plan, base], [{ id: question.id, open_question: "Which screen?" }])
+    .map(row => row.id)).toEqual([base.id]);
 });

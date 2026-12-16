@@ -245,15 +245,15 @@ export default function Documents() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-56px)] overflow-hidden bg-gray-50">
+    <div className="flex h-[calc(100vh-56px)] overflow-hidden bg-gray-50 max-md:-m-4 max-md:h-auto max-md:flex-col max-md:overflow-visible">
       {/* Left Sidebar */}
-      <div className="w-80 bg-white border-r border-gray-200 flex flex-col shrink-0">
-        <div className="p-6 border-b border-gray-200">
+      <div className="w-80 bg-white border-r border-gray-200 flex flex-col shrink-0 max-md:w-full max-md:border-r-0 max-md:border-b">
+        <div className="p-6 border-b border-gray-200 max-md:p-4">
            <h2 className="text-2xl font-bold text-gray-900">Documents</h2>
            <p className="text-sm text-gray-600 mt-1">Generators, storage, and organization</p>
          </div>
 
-        <ScrollArea className="flex-1 p-4">
+        <ScrollArea className="flex-1 p-4 max-md:p-2">
           <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3 px-3">Document Generators</h3>
           <div className="space-y-1">
             {documentGenerators.map(generator => {
@@ -269,7 +269,7 @@ export default function Documents() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-gray-900 text-sm">{generator.name}</div>
-                    <div className="text-xs text-gray-500 truncate">{generator.description}</div>
+                    <div className="text-xs text-gray-500 truncate max-md:whitespace-normal max-md:line-clamp-2">{generator.description}</div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-gray-600 shrink-0" />
                 </button>
@@ -319,10 +319,10 @@ export default function Documents() {
         </ScrollArea>
       </div>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      {/* Main Content. Phones: one page that scrolls; with a category picked (Medical Documents) the list comes first. */}
+      <div className={`flex-1 flex flex-col overflow-hidden max-md:overflow-visible ${selectedType !== "all" ? "max-md:order-first" : ""}`}>
         {/* Search + Filter Bar */}
-        <div className="bg-white border-b border-gray-200 p-6 shrink-0">
+        <div className="bg-white border-b border-gray-200 p-6 shrink-0 max-md:p-4">
           <div className="flex flex-col md:flex-row gap-4">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
@@ -350,9 +350,9 @@ export default function Documents() {
         </div>
 
         {/* Document Grid */}
-        <ScrollArea className="flex-1 p-6">
+        <ScrollArea className="flex-1 p-6 max-md:p-4">
           {filteredDocuments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-24 text-center">
+            <div className="flex flex-col items-center justify-center py-24 max-md:py-10 text-center">
               <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
                 <FileText className="w-8 h-8 text-gray-400" />
               </div>
@@ -434,12 +434,12 @@ export default function Documents() {
 
       {/* Document Viewer Dialog */}
       <Dialog open={!!viewingDocument} onOpenChange={() => setViewingDocument(null)}>
-        <DialogContent className="max-w-4xl h-[90vh] flex flex-col p-0">
-          <DialogHeader className="p-6 border-b shrink-0">
+        <DialogContent className="max-w-4xl h-[90vh] flex flex-col p-0 max-md:h-[92dvh] max-md:overflow-hidden">
+          <DialogHeader className="p-6 border-b shrink-0 max-md:p-4 max-md:pr-12">
             <DialogTitle>{viewingDocument?.name}</DialogTitle>
           </DialogHeader>
-          <div className="flex-grow overflow-y-auto bg-gray-100 p-8">
-            <div className="max-w-3xl mx-auto bg-white shadow-lg p-12">
+          <div className="flex-grow overflow-y-auto overscroll-contain bg-gray-100 p-8 max-md:p-3">
+            <div className="max-w-3xl mx-auto bg-white shadow-lg p-12 max-md:p-5">
               {viewingDocument?.type === "uploaded" && viewingDocument.content?.startsWith("http") ? (
                 <div className="text-center space-y-4">
                   <p className="text-gray-500">This document is stored as an uploaded file.</p>

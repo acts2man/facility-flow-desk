@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
   Bot, User as UserIcon, Headset, Archive,
@@ -20,7 +20,6 @@ import { formatTimestamp } from "@/lib/dates";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport, listTicketAttachments, uploadTicketAttachment } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
-import AiTriagePanel from "./AiTriagePanel";
 import EngineeringThreadPanel from "./EngineeringThreadPanel";
 import AssessmentCard from "./AssessmentCard";
 import { useTicketAssessment } from "@/hooks/useTicketAssessment";
@@ -121,6 +120,8 @@ function renderMessage(m, attachments) {
 export default function TicketDetail() {
   const { ticketId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const focusReply = searchParams.get("reply") === "1";
   const { toast } = useToast();
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
@@ -141,17 +142,6 @@ export default function TicketDetail() {
   const replyPickerRef = useRef(null);
   const [replyAttachCount, setReplyAttachCount] = useState(0);
 
-  // Populate the admin reply composer with the AI's drafted reply (admin edits
-  // before sending — never auto-sent). Focus + scroll so the edit is obvious.
-  const handleUseDraftedReply = useCallback((text) => {
-    setReply(text || "");
-    requestAnimationFrame(() => {
-      const el = replyRef.current;
-      if (!el) return;
-      el.focus();
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
-  }, []);
   // Admin internal note
   const [note, setNote] = useState("");
   const [postingNote, setPostingNote] = useState(false);
@@ -178,6 +168,10 @@ export default function TicketDetail() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (focusReply && !loading && ticket?.id === ticketId) replyRef.current?.focus();
+  }, [focusReply, loading, ticket?.id, ticketId]);
 
   // Quiet refetch of ticket + thread — used after status/priority/assignment
   // changes and message posts so the auto-generated status_change lines and the
@@ -388,7 +382,7 @@ export default function TicketDetail() {
 
   return (
     <div className="max-w-3xl mx-auto">
-      <Button variant="ghost" size="sm" className="mb-4" onClick={() => navigate("/support")}>
+      <Button variant="ghost" size="sm" className="mb-4 max-md:hidden" onClick={() => navigate("/support")}>
         <ArrowLeft className="w-4 h-4 mr-2" /> Back to Support
       </Button>
 
@@ -437,15 +431,7 @@ export default function TicketDetail() {
         </div>
       )}
 
-      {/* The AI Developer's assessment is the engineering evidence for this ticket when one exists; the triage below it is then
-          labelled as history (it was produced from the wording alone, before any code was read). Admin only. */}
       {isAdmin && <AssessmentCard assessment={assessment} />}
-
-      {/* AI triage review — admin only. Renders the diagnosis when present, or a
-          diagnosing placeholder / manual run fallback when not. */}
-      {isAdmin && (
-        <AiTriagePanel ticket={ticket} assessment={assessment} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
-      )}
 
       {/* Engineering thread — persistent chat with the AI Developer, linked 1:1 to this ticket. Admin only. */}
       {isAdmin && <EngineeringThreadPanel ticketId={ticketId} />}

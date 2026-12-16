@@ -93,3 +93,22 @@ describe("Activation wizard PCP step — Medicare", () => {
     });
   }
 });
+
+describe("PCPSection — Medicare notes", () => {
+  it("shows the note under the Medicare status", () => {
+    const html = renderToString(<PCPSection resident={{ ...base, pcp_notes: "Prior PCP Dr. Lee" }} />);
+    expect(html).toContain("Notes");
+    expect(html).toContain("Prior PCP Dr. Lee");
+  });
+
+  it("shows no Notes label when the note is blank", () => {
+    const html = renderToString(<PCPSection resident={{ ...base, pcp_notes: "  " }} />);
+    expect(html).not.toContain(">Notes<");
+  });
+
+  it("dialog form shows a Notes box for Medicare when the column exists, not otherwise", () => {
+    const f = { pcp_status: "medicare_no_pcp", pcp_notes: "hello", current_pcp_name: "", current_pcp_phone: "", pcp_address: "" };
+    expect(renderToString(<PCPEditForm pcpForm={f} setPcpForm={noop} />)).toContain("hello");
+    expect(renderToString(<PCPEditForm pcpForm={f} setPcpForm={noop} hasNotesColumn={false} />)).not.toContain("hello");
+  });
+});

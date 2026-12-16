@@ -35,7 +35,7 @@ const clean = (v) => {
  * is optional: blank inputs save as NULL, so a Medicare resident can be saved
  * with no doctor. Address is written only when the column exists.
  */
-export function medicarePcpUpdates(form, { hasAddressColumn = true } = {}) {
+export function medicarePcpUpdates(form, { hasAddressColumn = true, hasNotesColumn = false } = {}) {
   const updates = {
     pcp_status: PCP_STATUS_MEDICARE,
     cheema_pcp: false,
@@ -43,7 +43,14 @@ export function medicarePcpUpdates(form, { hasAddressColumn = true } = {}) {
     current_pcp_phone: clean(form?.current_pcp_phone),
   };
   if (hasAddressColumn) updates.pcp_address = clean(form?.pcp_address);
+  // Optional note; written only once the pcp_notes column exists.
+  if (hasNotesColumn) updates.pcp_notes = clean(form?.pcp_notes);
   return updates;
+}
+
+/** The trimmed Medicare PCP note, or null when blank. */
+export function medicarePcpNote(resident) {
+  return clean(resident?.pcp_notes);
 }
 
 /** The chosen doctor on a Medicare resident, or null when none was entered. */

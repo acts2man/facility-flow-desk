@@ -29,7 +29,7 @@
 -- vunimatanaratu; both have an empty care_home_id today), an active
 -- home_director (refused), Troy (app_manager, platform owner), Alyssa Kerswell
 -- (inactive; still the Resident Services default seat in app_config).
--- Residents A–G: in-scope residents with a home, Daryl Alston excluded (he
+-- Residents A–G: in-scope residents with a home, D.A. excluded (he
 -- already has this week's check), E at a different home from D. Inside the
 -- transaction C–I get "no PCP" (pcp_status 'unknown'), CM1 is given D's home
 -- and CM2 H's home as care_home_id, and Alyssa is given a primary RSC role.

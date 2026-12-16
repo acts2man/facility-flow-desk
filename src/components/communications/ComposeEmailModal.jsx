@@ -16,8 +16,10 @@ import RecipientAutocomplete from "./RecipientAutocomplete";
 import SaveAsContactOptions from "./SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
 import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emailRecipients";
+import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
+import { signLinksForServerFetch } from "@/lib/storageUrls";
 
 export default function ComposeEmailModal({
   open,
@@ -356,7 +358,8 @@ export default function ComposeEmailModal({
         throw new Error(llcIdentity?.reason || "This LLC inbox cannot send email yet.");
       }
 
-      const html = editorRef.current?.innerHTML || plainText;
+      // Only the copy that leaves the client is cleaned; the editor and drafts are untouched.
+      const html = sanitizeOutgoingEmailHtml(editorRef.current?.innerHTML || plainText);
       const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
 
       // Derive thread fields from the actual From address — NOT from the
@@ -443,7 +446,7 @@ export default function ComposeEmailModal({
         subject: subject.trim(),
         cc: ccList || undefined,
         bcc: bccList || undefined,
-        attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+        attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
       });
       assertCrmSendOk(sendResult);
 
@@ -710,6 +713,19 @@ export default function ComposeEmailModal({
         />
         <style>{`
           .compose-expand-btn { display: none; }
+          @media (max-width: 767px) {
+            /* Phones: the compose window fills the screen, the editor takes the
+               spare height, and Send stays at the bottom above the home bar. */
+            .compose-modal-card {
+              width: 100vw !important; max-width: 100vw !important;
+              height: 100dvh; max-height: 100dvh !important;
+              border-radius: 0 !important; border: 0 !important;
+              padding-top: env(safe-area-inset-top);
+              padding-bottom: env(safe-area-inset-bottom);
+            }
+            .compose-modal-card .composer-editor-light { max-height: none !important; font-size: 1rem !important; }
+            .compose-modal-card input, .compose-modal-card textarea { font-size: 16px !important; }
+          }
           @media (min-width: 768px) {
             .compose-expand-btn { display: flex; }
             .compose-modal-card.is-expanded { width: 1100px !important; height: 85vh; max-height: 85vh !important; }

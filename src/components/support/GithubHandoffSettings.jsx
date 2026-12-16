@@ -33,11 +33,11 @@ function AssessmentControls() {
           {c.assess_enabled ? "Automatic assessment is ON - switch off" : "Automatic assessment is OFF - switch on"}
         </Button>
         <label className="text-xs text-slate-700 flex items-center gap-1">
-          At most
+          New assessments
           <Input className="h-7 w-16" value={limit} inputMode="numeric" onChange={(e) => setLimit(e.target.value.replace(/[^0-9]/g, ""))} />
           per day
         </label>
-        <span className="text-xs text-slate-600">{c.used_today} used today, {c.waiting} ticket(s) with no assessment yet.</span>
+        <span className="text-xs text-slate-600">{c.used_today} new assessments used today. Retries do not count. {c.waiting} ticket(s) have no assessment yet.</span>
       </div>
       {!c.handoff_enabled && <p className="text-xs text-amber-700">Switch the GitHub handoff on first.</p>}
       {save.isError && <p className="text-xs text-rose-700">{save.error?.message || "Could not save."}</p>}

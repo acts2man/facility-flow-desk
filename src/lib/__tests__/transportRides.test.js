@@ -143,3 +143,83 @@ describe("who pays", () => {
     expect(ridesNeedingPayer([{ payout_status: "payer_not_set" }, { payout_status: "excluded" }])).toHaveLength(1);
   });
 });
+
+describe("Other rides through MotiveCare", () => {
+  const brokerRide = (patch = {}) => form({
+    appointment_category: "other", other_subtype: "dmv", transport_type: "motivecare",
+    ...patch,
+  });
+
+  it("requires an Other subtype and any written-in purpose without requiring a driver", () => {
+    expect(rideFormError(brokerRide(), null)).toBeNull();
+    expect(rideFormError(brokerRide({ other_subtype: "" }), null)).toMatch(/kind of appointment/);
+    expect(rideFormError(brokerRide({ other_subtype: "other" }), null)).toMatch(/Write in what/);
+  });
+
+  it("saves the subtype and clears stale private-driver data", () => {
+    const ride = brokerRide({
+      other_subtype: "other", other_subtype_text: "Document pickup", driver_id: "g",
+      total_hours: 4, extra_mileage: true, extra_mileage_amount: 15, wheelchair: true, override_on: true, override_total: 90,
+    });
+    expect(buildRidePayload(ride, gina)).toMatchObject({
+      appointment_category: "other", other_subtype: "other", other_subtype_text: "Document pickup",
+      driver_id: null, driver_other_name: null, driver_other_rate: null, total_hours: null,
+      extra_mileage: false, extra_mileage_amount: null, wheelchair: false, override_total: null,
+    });
+  });
+
+  it("reopens a saved Other MotiveCare ride with the same subtype", () => {
+    const original = brokerRide({ other_subtype: "dental" });
+    const saved = { transport_type: original.transport_type, ...buildRidePayload(original, null) };
+    const reopened = { ...saved, ...rideFormFromRecord(saved) };
+    expect(reopened).toMatchObject({ appointment_category: "other", other_subtype: "dental", transport_type: "motivecare" });
+    expect(rideFormError(reopened, null)).toBeNull();
+  });
+
+  it("still requires a driver for a private Other ride", () => {
+    const ride = brokerRide({ transport_type: "private" });
+    expect(rideFormError(ride, null)).toMatch(/driver/);
+    expect(rideFormError({ ...ride, driver_id: gina.id }, gina)).toBeNull();
+  });
+});
+
+describe("driver pay split (who drove)", () => {
+  const writeIn = { id: "w", is_write_in: true };
+  const base = { ...form({}), appointment_category: "medical", driver_id: "w", driver_other_name: "Sam", driver_other_rate: "150" };
+  it("outside driver: driver pay stays empty (paid the ride total)", () => {
+    expect(buildRidePayload({ ...base }, writeIn).driver_pay_amount ?? null).toBeNull();
+  });
+  it("overseer: driver pay is the typed amount, resident charge is the agreed amount", () => {
+    const p = buildRidePayload({ ...base, driver_pay_mode: "overseer", driver_pay_amount: "50" }, writeIn);
+    expect(p.driver_pay_amount).toBe(50);
+    expect(p.driver_other_rate).toBe(150);
+  });
+  it("family / in-house: driver pay 0 and the charge is kept", () => {
+    const p = buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, writeIn);
+    expect(p.driver_pay_amount).toBe(0);
+    expect(p.driver_other_rate).toBe(150);
+  });
+  it("overseer needs an amount", () => {
+    expect(rideFormError({ ...base, driver_pay_mode: "overseer" }, writeIn)).toMatch(/what we pay/);
+  });
+  it("round-trips a saved ride and a non write-in driver never carries driver pay", () => {
+    expect(rideFormFromRecord({ driver_pay_amount: 0 }).driver_pay_mode).toBe("inhouse");
+    expect(rideFormFromRecord({ driver_pay_amount: 50 }).driver_pay_mode).toBe("overseer");
+    expect(rideFormFromRecord({}).driver_pay_mode).toBe("outside");
+    expect(buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, { id: "x", is_write_in: false }).driver_pay_amount ?? null).toBeNull();
+  });
+});
+
+describe("driver pay is only sent when it says something", () => {
+  const writeIn = { id: "o", is_write_in: true };
+  const base = { appointment_category: "medical", appointment_date: "2026-12-01", driver_id: "o",
+    driver_other_name: "Bob", driver_other_rate: "80", driver_pay_mode: "outside" };
+  it("leaves the key out on an ordinary save", () => {
+    expect("driver_pay_amount" in buildRidePayload({ ...base }, writeIn)).toBe(false);
+  });
+  it("sends null to clear a pay that was set", () => {
+    const p = buildRidePayload({ ...base }, writeIn, { appointment_date: "2026-12-01", driver_pay_amount: 50 });
+    expect("driver_pay_amount" in p).toBe(true);
+    expect(p.driver_pay_amount).toBeNull();
+  });
+});

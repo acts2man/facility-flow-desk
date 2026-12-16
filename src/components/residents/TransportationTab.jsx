@@ -2,11 +2,13 @@ import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
+import { todayLA } from "@/lib/dateLA";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
 import RideDestinationFields from "@/components/residents/RideDestinationFields";
 import TransportPayerDialog from "@/components/residents/TransportPayerDialog";
+import DeleteRideDialog from "@/components/residents/DeleteRideDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,7 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { Plus, Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
+import { Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format, addDays } from "date-fns";
 import { hasPermission } from "@/lib/permissions";
@@ -26,14 +28,17 @@ import {
   TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE,
   transportType, isPrivateAppointment,
 } from "@/lib/transportationType";
+import { exportCSV } from "@/lib/reportExporters";
+import { buildTransportRidesCsv } from "@/lib/transportRidesCsvModel";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import TransportRideDriverFields from "@/components/residents/TransportRideDriverFields";
 import TransportDriverRatesDialog from "@/components/residents/TransportDriverRatesDialog";
 import StorageLink from "@/components/ui/StorageLink";
+import AddAppointmentButton from "@/components/transportation/AddAppointmentButton";
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
-  payerLabel, ridesNeedingPayer,
+  payerLabel, ridesNeedingPayer, isHomeCovered, ridesToRecover, amountToRecover,
 } from "@/lib/transportRides";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
@@ -171,6 +176,8 @@ export default function TransportationTab({ residentId, resident }) {
   const { toast } = useToast();
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  // The ride whose trash icon was tapped; nothing is deleted until "Delete ride" is pressed in DeleteRideDialog.
+  const [rideToDelete, setRideToDelete] = useState(null);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [zipDraft, setZipDraft] = useState("");
@@ -219,6 +226,18 @@ export default function TransportationTab({ residentId, resident }) {
     qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
     qc.invalidateQueries({ queryKey: ["pni-outstanding-row", residentId] });
   };
+  // TKT-01086: mark a home-covered ride's charge recovered (or undo it). The
+  // ride and its amount are left as they are.
+  const recoverRide = useMutation({
+    mutationFn: ({ id, recovered }) => base44.entities.ResidentTransportation.update(id, {
+      covered_recovered_on: recovered ? todayLA() : null,
+    }),
+    onSuccess: (_d, { recovered }) => {
+      refreshRidesAndPni();
+      toast({ title: recovered ? "Marked recovered" : "Back on the to-recover total" });
+    },
+    onError: (err) => toast({ title: "Could not save", description: err?.message, variant: "destructive" }),
+  });
   const handlePayerSaved = (saved) => {
     setPayerRide(null);
     setPayerRequired(false);
@@ -372,7 +391,7 @@ export default function TransportationTab({ residentId, resident }) {
         appointment_time: formData.appointment_time || undefined,
         destination: formData.destination || undefined,
         purpose: formData.purpose || undefined,
-        pcp_appointment_note: formData.pcp_appointment_note || undefined,
+        pcp_appointment_note: formData.appointment_category === CATEGORY_OTHER ? null : (formData.pcp_appointment_note || undefined),
         eligibility_checked: formData.eligibility_checked,
         ambulatory_status: formData.ambulatory_status,
         transport_mode: formData.transport_mode,
@@ -405,6 +424,7 @@ export default function TransportationTab({ residentId, resident }) {
       };
       // Category columns ship in 20261013171758; until that migration is live,
       // a MotiveCare save must not send them (PostgREST rejects unknown columns).
+      if (ridesLive) payload.transport_type = TRANSPORT_TYPE_MOTIVECARE;
       Object.assign(payload, ridePayload);
 
       const saved = editing
@@ -560,6 +580,13 @@ export default function TransportationTab({ residentId, resident }) {
 
   return (
     <div className="space-y-4">
+      <DeleteRideDialog
+        ride={rideToDelete}
+        resident={resident}
+        onConfirm={(ride) => deleteMutation.mutate(ride.id)}
+        onClose={() => setRideToDelete(null)}
+      />
+
       {/* ── PCP (moved here from ResidentOverviewCard — PCP & Transportation) ── */}
       <PCPSection
         resident={resident}
@@ -608,13 +635,18 @@ export default function TransportationTab({ residentId, resident }) {
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h3 className="text-base font-semibold text-foreground">Transportation Appointments</h3>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={appointments.length === 0}
+            onClick={() => exportCSV({
+              filename: `transportation-rides-${new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })}`,
+              ...buildTransportRidesCsv(appointments, driversById),
+            })}>
+            Export CSV
+          </Button>
           {canEditRates && drivers.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setRatesOpen(true)}>Driver rates</Button>
           )}
           {canManageTransportation && (
-            <Button size="sm" onClick={handleNew}>
-              <Plus className="w-4 h-4 mr-1.5" />Add Appointment
-            </Button>
+            <AddAppointmentButton onAdd={handleNew} />
           )}
         </div>
       </div>
@@ -646,8 +678,24 @@ export default function TransportationTab({ residentId, resident }) {
         </div>
       )}
 
+      {/* TKT-01086: rides the home is covering for a resident with no PNI
+          account, kept apart so the amount to recover is visible. */}
+      {ridesToRecover(appointments).length > 0 && (
+        <div className="rounded-lg border border-violet-300 bg-violet-50 px-4 py-2 text-xs text-violet-900">
+          <span className="font-semibold">Home is covering {USD.format(amountToRecover(appointments))}</span> on{" "}
+          {ridesToRecover(appointments).length} ride{ridesToRecover(appointments).length === 1 ? "" : "s"}, still to recover.
+          Mark each ride recovered once the money comes in.
+        </div>
+      )}
+
+      {[
+        { key: "home", title: "Home is covering (no PNI account)", rides: appointments.filter(isHomeCovered) },
+        { key: "rest", title: appointments.some(isHomeCovered) ? "Other rides" : null, rides: appointments.filter(a => !isHomeCovered(a)) },
+      ].filter(g => g.rides.length > 0).map(group => (
+      <div key={group.key} className="space-y-2">
+        {group.title && <h4 className="text-sm font-semibold text-muted-foreground">{group.title}</h4>}
       <div className="grid gap-4">
-        {appointments.map((appt) => {
+        {group.rides.map((appt) => {
           const isPrivate = isPrivateAppointment(appt);
           const pcsDone = PCS_STEPS.filter(([k]) => appt[k]).length;
           const { onFileValid, onFileExpired } = pcsOnFileState(appt);
@@ -690,6 +738,13 @@ export default function TransportationTab({ residentId, resident }) {
                   {appt.who_pays && (
                     <Badge className="bg-slate-50 text-slate-700 border text-xs">Paid by {payerLabel(appt)}</Badge>
                   )}
+                  {isHomeCovered(appt) && appt.covered_charge != null && (
+                    <Badge className={`text-xs ${appt.covered_recovered_on ? "bg-emerald-100 text-emerald-700" : "bg-violet-100 text-violet-800"}`}>
+                      {USD.format(Number(appt.covered_charge))} {appt.covered_recovered_on
+                        ? `recovered ${format(new Date(appt.covered_recovered_on + "T12:00:00"), "MMM d")}`
+                        : "to recover"}
+                    </Badge>
+                  )}
                   {appt.driver_id && PAYOUT_STATUS_BADGE[appt.payout_status] && (
                     <Badge className={`text-xs ${PAYOUT_STATUS_BADGE[appt.payout_status].className}`}>
                       {PAYOUT_STATUS_BADGE[appt.payout_status].label}
@@ -708,13 +763,17 @@ export default function TransportationTab({ residentId, resident }) {
                         {appt.who_pays ? "Change payer" : "Set payer"}
                       </Button>
                     )}
+                    {isHomeCovered(appt) && appt.status !== "cancelled" && (
+                      <Button variant="ghost" size="sm" className="h-7 text-xs" disabled={recoverRide.isPending}
+                        onClick={() => recoverRide.mutate({ id: appt.id, recovered: !appt.covered_recovered_on })}>
+                        {appt.covered_recovered_on ? "Undo recovered" : "Mark recovered"}
+                      </Button>
+                    )}
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
-                        if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
-                        deleteMutation.mutate(appt.id);
-                      }}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label="Delete this ride"
+                      onClick={() => setRideToDelete(appt)}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>
@@ -810,6 +869,8 @@ export default function TransportationTab({ residentId, resident }) {
           );
         })}
       </div>
+      </div>
+      ))}
 
       <TransportDriverRatesDialog open={ratesOpen} onOpenChange={setRatesOpen} drivers={drivers} />
 
@@ -871,8 +932,8 @@ export default function TransportationTab({ residentId, resident }) {
                         onClick={() => !editing && setForm(f => ({
                           ...f,
                           appointment_category: value,
-                          // Other appointments are always with one of our drivers.
-                          transport_type: value === CATEGORY_OTHER ? TRANSPORT_TYPE_PRIVATE : f.transport_type,
+                          // Other starts with our drivers, but staff can select MotiveCare.
+                          transport_type: value === CATEGORY_OTHER && value !== f.appointment_category ? TRANSPORT_TYPE_PRIVATE : f.transport_type,
                           other_subtype: value === CATEGORY_OTHER ? f.other_subtype : "",
                           other_subtype_text: value === CATEGORY_OTHER ? f.other_subtype_text : "",
                         }))}>
@@ -907,8 +968,8 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             )}
 
-            {/* ── Medical: through MotiveCare (existing PCP flow) or our driver ── */}
-            {(drivers.length === 0 || form.appointment_category === CATEGORY_MEDICAL) && (
+            {/* Both appointment categories can use MotiveCare or our drivers. */}
+            {(drivers.length === 0 || form.appointment_category) && (
             <div>
               <Label>Who is driving?</Label>
               <div className="mt-1 grid grid-cols-2 gap-2">
@@ -984,7 +1045,7 @@ export default function TransportationTab({ residentId, resident }) {
               </p>
             )}
 
-            {!isPrivateForm && (drivers.length === 0 || form.appointment_category === CATEGORY_MEDICAL) && (<>
+            {!isPrivateForm && (drivers.length === 0 || form.appointment_category) && (<>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Appointment Date *</Label>
@@ -1015,11 +1076,13 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             </div>
 
-            <div>
-              <Label>PCP appointment note (optional)</Label>
-              <Input className="mt-1" value={form.pcp_appointment_note} onChange={e => setForm({ ...form, pcp_appointment_note: e.target.value })}
-                placeholder="Which PCP appointment this is for" />
-            </div>
+            {form.appointment_category !== CATEGORY_OTHER && (
+              <div>
+                <Label>PCP appointment note (optional)</Label>
+                <Input className="mt-1" value={form.pcp_appointment_note} onChange={e => setForm({ ...form, pcp_appointment_note: e.target.value })}
+                  placeholder="Which PCP appointment this is for" />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>

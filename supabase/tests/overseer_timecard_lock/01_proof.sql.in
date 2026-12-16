@@ -1,0 +1,226 @@
+-- LIVE proof for 20261204016000_overseer_timecard_lock.sql. ONE batch that ALWAYS ends in RAISE EXCEPTION, so nothing is kept.
+-- Build it with assemble_proof.sh (it inlines two migration texts where the two declarations below say so). Read the answer in the error
+-- text that starts PROOF_REPORT. Do NOT run it without the owner watching: the Supabase connector asks for a confirmation (the batch
+-- contains DROP POLICY lines inside the two inlined migrations; they are NOT reworded to avoid that prompt).
+--
+-- Method, all inside the one rolled-back transaction:
+--   0. Choose fixed inputs (a pay period, a paying LLC, a caregiver, a home, a payout run) as the database owner.
+--   1. Apply PR #1395's migration text (the view-only scheduling board's door) so its board data exists for the overseers. It is the
+--      same in both passes, so it cannot explain any difference.
+--   2. PASS 1 (before): as each login (JWT claims + SET LOCAL ROLE authenticated; service_role for the edge-function key) record
+--        - every row of public.timecard as a row count and a checksum of every value, and the column list,
+--        - the ten functions that run AS THE CALLER, each called with fixed inputs inside a sub-transaction that is always undone,
+--        - an INSERT, an UPDATE and a DELETE of a time card, each in a sub-transaction that is always undone,
+--        - for the five overseers, the data the #1395 board reads.
+--      and, as the owner, the table's policies, its five triggers, its privileges and a fingerprint of every other policy / function / table.
+--   3. Apply the migration text under test.
+--   4. PASS 2 (after): the same measurements.
+--   5. Compare. Everyone who is not an overseer must be IDENTICAL; the five overseers must read 0 rows and write nothing; the board data
+--      must be IDENTICAL; the triggers, privileges and every other object must be IDENTICAL.
+--   Two seats have no active login on live (resident_services_coordinator, caregiver). They are EMULATED: the placement agent's
+--   functional_assignment role is changed inside the transaction, measured, and put back; the rollback discards it anyway.
+do $proof$
+declare
+  mig  text := $mig$@@MIGRATION@@$mig$;
+  bmig text := $bm$@@BOARD_MIGRATION@@$bm$;
+  seats jsonb := '[
+    {"seat":"app_manager","uid":"41e48971-5109-4b7f-b81c-02177f6cf06a"},
+    {"seat":"executive_director","uid":"7c46209b-2489-4f63-a2eb-8dacb8e0f1a0"},
+    {"seat":"office_manager","uid":"4e2c7f9b-da59-41a4-80e8-711fcaf3c0de"},
+    {"seat":"compliance_manager","uid":"00e331ef-95d2-4d7a-bed9-96900b569ccf"},
+    {"seat":"home_director","uid":"56e8c703-491b-4d22-98b5-cb982d92dd1a"},
+    {"seat":"home_admin","uid":"06e47972-6378-461c-8706-4d1204a95267"},
+    {"seat":"accounting_manager","uid":"115f6bc1-ba33-400d-9dc2-c4a0e1c842e0"},
+    {"seat":"resident_services_coordinator (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"resident_services_coordinator"},
+    {"seat":"placement_agent","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b"},
+    {"seat":"caregiver (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"caregiver"},
+    {"seat":"service_role (edge functions)","api":"service_role"},
+    {"seat":"overseer pilot 1","uid":"fb7c36ca-93b7-4be0-b627-b5499df59b7f","overseer":true},
+    {"seat":"overseer pilot 2","uid":"bfbe687a-fc4e-4089-a85c-ed788e33f0f2","overseer":true},
+    {"seat":"overseer pilot 3","uid":"ee98cddc-9d87-403a-8aca-85ce4a9064f1","overseer":true},
+    {"seat":"overseer pilot 4","uid":"afda7cd9-f4ac-4a54-9bdd-754637a61da6","overseer":true},
+    {"seat":"overseer test login","uid":"9951dc70-566d-4dca-af54-24f110540de3","overseer":true}
+  ]'::jsonb;
+  fn_labels text[] := array['overlaps','missing_rates','payout_runs','payout_preview','outstanding_shifts','mark_paid','unsettled_days','paper_timecards','staggered_breaks','disbursement_batch'];
+  board_labels text[] := array['board_assignments','board_staff','board_period','board_pay_periods','board_facilities','board_pay_cycle'];
+  probes jsonb; pr jsonb; seat jsonb; pass int; t0 timestamptz; t_start timestamptz := clock_timestamp();
+  v_today date; v_cur date; v_ps date; v_pe date; v_llc text; v_pp uuid; v_at timestamptz; v_pstaff uuid; v_pfac uuid; v_batch uuid; v_tc uuid; v_tomorrow date;
+  snap jsonb := '{}'::jsonb; r jsonb; n bigint; h text; v_ins text; v_upd text; v_del text; v_lock text; orig_role text; pemail text; cols text;
+  lines text[] := '{}'; ln text; npass int; nfail int; tc_total bigint; lock_logins int; lock_listed int;
+  ok boolean; sname text; fn_ok int; rowsline text; lbl text;
+begin
+  -- ---------- 0. fixed inputs (as the database owner) ----------
+  v_today := (now() at time zone 'America/Los_Angeles')::date;
+  select gp.period_start into v_cur from public.get_pay_period(v_today) gp;
+  v_ps := v_cur - 14; v_pe := v_ps + 13;
+  select f.llc_id into v_llc from public.timecard t join public.facility f on f.id = t.facility_id where t.work_date between v_ps and v_pe group by f.llc_id order by count(*) desc, f.llc_id limit 1;
+  select pp.id into v_pp from public.pay_period pp where pp.period_start = v_ps limit 1;
+  v_at := v_cur::timestamp at time zone 'America/Los_Angeles';
+  select t.staff_id, t.facility_id into v_pstaff, v_pfac from public.timecard t where t.work_date between v_ps and v_pe and t.facility_id is not null order by t.id limit 1;
+  select b.id into v_batch from public.disbursement_batch b order by b.created_at desc, b.id limit 1;
+  select t.id into v_tc from public.timecard t order by t.id limit 1;
+  v_tomorrow := v_today + 1;
+  select count(*) into tc_total from public.timecard;
+  probes := jsonb_build_array(
+    jsonb_build_object('k','tc','sql','select * from public.timecard'),
+    jsonb_build_object('k','overlaps','sql',format('select * from public.get_timecard_overlaps(%L::date,%L::date)', v_ps, v_pe)),
+    jsonb_build_object('k','missing_rates','sql',format('select * from public.get_missing_pay_rates(%L::date,%L::date)', v_ps, v_pe)),
+    jsonb_build_object('k','payout_runs','sql',format('select * from public.get_payout_runs(%L::date,%L::date)', v_ps, v_pe)),
+    jsonb_build_object('k','payout_preview','sql',format('select * from public.get_period_payout_preview(%L::date,%L::date)', v_ps, v_pe)),
+    jsonb_build_object('k','outstanding_shifts','sql',format('select * from public.pay_period_outstanding_shifts(%L::uuid,%L::timestamptz)', v_pp, v_at)),
+    jsonb_build_object('k','mark_paid','sql',format('select * from public.payout_run_mark_paid(%L::uuid, ''{}''::uuid[], ''check'', %L::date, ''proof'', ''paid'', null, null, null)', v_batch, v_today)),
+    jsonb_build_object('k','unsettled_days','sql',format('select * from public.payout_unsettled_days(%L::date,%L::date)', v_ps, v_pe)),
+    jsonb_build_object('k','paper_timecards','sql',format('select * from public.record_paper_timecards(%L::uuid,%L::uuid,array[date ''2099-01-05''],''proof'',true)', v_pstaff, v_pfac)),
+    jsonb_build_object('k','staggered_breaks','pre',format('select public.recompute_staggered_breaks(%L::uuid,%L::date)', v_pfac, v_tomorrow),
+                       'sql',format('select * from public.schedule_assignment where facility_id = %L::uuid and service_date = %L::date', v_pfac, v_tomorrow)),
+    jsonb_build_object('k','disbursement_batch','sql',format('select * from public.generate_disbursement_batch(%L::date,%L::date,%L,false,true)', v_ps, v_pe, v_llc))
+  );
+  -- ---------- 1. the #1395 board's door, so the overseers' board data exists (same in both passes) ----------
+  execute bmig;
+
+  -- ---------- 2 and 4. the two passes ----------
+  for pass in 1..2 loop
+    if pass = 2 then execute mig; end if;
+    for seat in select * from jsonb_array_elements(seats) loop
+      sname := seat->>'seat'; orig_role := null;
+      if seat ? 'as_role' then
+        select lower(email) into pemail from public.user_profile where id = (seat->>'uid')::uuid;
+        select assigned_role into orig_role from public.functional_assignment where lower(user_email) = pemail limit 1;
+        update public.functional_assignment set assigned_role = seat->>'as_role' where lower(user_email) = pemail;
+      end if;
+      if seat->>'api' = 'service_role' then
+        perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
+        set local role service_role;
+      else
+        perform set_config('request.jwt.claims', json_build_object('sub', seat->>'uid', 'role', 'authenticated')::text, true);
+        perform set_config('request.jwt.claim.sub', seat->>'uid', true);
+        set local role authenticated;
+      end if;
+      begin v_lock := public.overseer_lock_applies()::text; exception when others then v_lock := 'ERR ' || sqlstate; end;
+      snap := snap || jsonb_build_object(format('%s|%s|lock', pass, sname), to_jsonb(v_lock));
+      select md5(coalesce(string_agg(a.attname, ',' order by a.attnum), '')) into cols
+        from pg_attribute a where a.attrelid = 'public.timecard'::regclass and a.attnum > 0 and not a.attisdropped and has_column_privilege('public.timecard', a.attname, 'select');
+      snap := snap || jsonb_build_object(format('%s|%s|cols', pass, sname), to_jsonb(cols));
+      -- the table and the ten caller-run functions
+      for pr in select * from jsonb_array_elements(probes) loop
+        r := null; t0 := clock_timestamp();
+        begin
+          if pr->>'pre' is not null then execute pr->>'pre'; end if;
+          execute 'select count(*), md5(coalesce(string_agg(x::text, ''|'' order by x::text), '''')) from (' || (pr->>'sql') || ') x' into n, h;
+          r := jsonb_build_object('n', n, 'h', h);
+          raise exception 'undo' using errcode = 'P0990';
+        exception when sqlstate 'P0990' then null;
+                  when others then r := jsonb_build_object('err', sqlstate || ' ' || left(sqlerrm, 90));
+        end;
+        snap := snap || jsonb_build_object(format('%s|%s|%s', pass, sname, pr->>'k'), r);
+        if pr->>'k' = 'tc' then snap := snap || jsonb_build_object(format('%s|%s|tc_ms', pass, sname), to_jsonb(round((extract(epoch from clock_timestamp() - t0) * 1000)::numeric, 0))); end if;
+      end loop;
+      -- writes, each undone
+      v_ins := null; v_upd := null; v_del := null;
+      begin
+        insert into public.timecard (staff_id, facility_id, work_date, hours, status, entry_source) values (v_pstaff, v_pfac, date '2099-01-06', 1, 'pending', 'admin_manual');
+        get diagnostics n = row_count; v_ins := 'inserted ' || n;
+        raise exception 'undo' using errcode = 'P0990';
+      exception when sqlstate 'P0990' then null; when others then v_ins := 'refused ' || sqlstate; end;
+      begin
+        update public.timecard set hours = hours where id = v_tc;
+        get diagnostics n = row_count; v_upd := 'updated ' || n;
+        raise exception 'undo' using errcode = 'P0990';
+      exception when sqlstate 'P0990' then null; when others then v_upd := 'refused ' || sqlstate; end;
+      begin
+        delete from public.timecard where id = v_tc;
+        get diagnostics n = row_count; v_del := 'deleted ' || n;
+        raise exception 'undo' using errcode = 'P0990';
+      exception when sqlstate 'P0990' then null; when others then v_del := 'refused ' || sqlstate; end;
+      snap := snap || jsonb_build_object(format('%s|%s|insert', pass, sname), to_jsonb(v_ins), format('%s|%s|update', pass, sname), to_jsonb(v_upd), format('%s|%s|delete', pass, sname), to_jsonb(v_del));
+      -- the data the #1395 board reads, for the overseers
+      if seat ? 'overseer' then
+        for pr in select * from jsonb_array_elements(jsonb_build_array(
+            jsonb_build_object('k','board_assignments','sql','select * from public.schedule_assignment_overseer'),
+            jsonb_build_object('k','board_staff','sql','select id, first_name, last_name, aka_names, role, status from public.staff_directory'),
+            jsonb_build_object('k','board_period','sql','select * from public.get_pay_period((now() at time zone ''America/Los_Angeles'')::date)'),
+            jsonb_build_object('k','board_pay_periods','sql','select * from public.pay_period'),
+            jsonb_build_object('k','board_facilities','sql','select id, home_number, name, display_name, capacity, llc_id, status, facility_type, break_count from public.facility'),
+            jsonb_build_object('k','board_pay_cycle','sql','select * from public.pay_cycle_setting'))) loop
+          r := null;
+          begin
+            execute 'select count(*), md5(coalesce(string_agg(x::text, ''|'' order by x::text), '''')) from (' || (pr->>'sql') || ') x' into n, h;
+            r := jsonb_build_object('n', n, 'h', h);
+          exception when others then r := jsonb_build_object('err', sqlstate || ' ' || left(sqlerrm, 90)); end;
+          snap := snap || jsonb_build_object(format('%s|%s|%s', pass, sname, pr->>'k'), r);
+        end loop;
+      end if;
+      reset role;
+      if seat ? 'as_role' then update public.functional_assignment set assigned_role = orig_role where lower(user_email) = pemail; end if;
+    end loop;
+    -- the table's rules and everything around it (as the owner)
+    snap := snap || jsonb_build_object(
+      format('%s|schema|policies', pass), to_jsonb((select string_agg(policyname || ':' || permissive || ':' || cmd, ',' order by policyname) from pg_policies where schemaname = 'public' and tablename = 'timecard')),
+      format('%s|schema|triggers', pass), to_jsonb((select md5(string_agg(tgname || ' ' || pg_get_triggerdef(oid), '|' order by tgname)) from pg_trigger where tgrelid = 'public.timecard'::regclass and not tgisinternal)),
+      format('%s|schema|trigger_count', pass), to_jsonb((select count(*) from pg_trigger where tgrelid = 'public.timecard'::regclass and not tgisinternal)),
+      format('%s|schema|acl', pass), to_jsonb((select coalesce(relacl::text, '-') from pg_class where oid = 'public.timecard'::regclass)),
+      format('%s|schema|rls', pass), to_jsonb((select relrowsecurity::text || '/' || relforcerowsecurity::text from pg_class where oid = 'public.timecard'::regclass)),
+      format('%s|schema|other', pass), to_jsonb(md5(
+          coalesce((select string_agg(tablename || '.' || policyname || coalesce(qual, '') || coalesce(with_check, ''), '|' order by tablename, policyname) from pg_policies where schemaname = 'public' and tablename <> 'timecard'), '')
+       || coalesce((select string_agg(proname || '(' || pg_get_function_identity_arguments(oid) || ')' || md5(prosrc), '|' order by proname, oid::text) from pg_proc where pronamespace = 'public'::regnamespace), '')
+       || coalesce((select string_agg(relname || relkind::text, '|' order by relname) from pg_class where relnamespace = 'public'::regnamespace), ''))));
+  end loop;
+
+  -- ---------- 5. compare ----------
+  lines := lines || 'A. EVERY SEAT THAT IS NOT AN OVERSEER: timecard rows, column list and a checksum of every value, the ten caller-run functions, and an insert / update / delete, before vs after'::text;
+  for seat in select * from jsonb_array_elements(seats) where not (value ? 'overseer') loop
+    sname := seat->>'seat'; ok := true; fn_ok := 0; rowsline := '';
+    foreach lbl in array array['tc','cols','lock','insert','update','delete'] loop
+      ok := ok and (snap->format('1|%s|%s', sname, lbl)) = (snap->format('2|%s|%s', sname, lbl));
+    end loop;
+    foreach lbl in array fn_labels loop
+      if (snap->format('1|%s|%s', sname, lbl)) = (snap->format('2|%s|%s', sname, lbl)) then fn_ok := fn_ok + 1; end if;
+      rowsline := rowsline || coalesce(snap->format('2|%s|%s', sname, lbl)->>'n', 'E') || ',';
+    end loop;
+    ok := ok and fn_ok = 10 and (snap->>format('2|%s|lock', sname)) in ('false');
+    lines := lines || format('%s  %-40s rows %s->%s, values %s, columns %s | functions identical %s/10 (result rows %s) | insert/update/delete %s / %s / %s (%s) | lock=%s | read ms %s->%s',
+      case when ok then 'PASS' else 'FAIL' end, sname,
+      snap->format('1|%s|tc', sname)->>'n', snap->format('2|%s|tc', sname)->>'n',
+      case when (snap->format('1|%s|tc', sname)) = (snap->format('2|%s|tc', sname)) then 'identical' else 'DIFFER' end,
+      case when (snap->format('1|%s|cols', sname)) = (snap->format('2|%s|cols', sname)) then 'identical' else 'DIFFER' end,
+      fn_ok, rtrim(rowsline, ','), snap->>format('2|%s|insert', sname), snap->>format('2|%s|update', sname), snap->>format('2|%s|delete', sname),
+      case when (snap->format('1|%s|insert', sname)) = (snap->format('2|%s|insert', sname)) and (snap->format('1|%s|update', sname)) = (snap->format('2|%s|update', sname))
+            and (snap->format('1|%s|delete', sname)) = (snap->format('2|%s|delete', sname)) then 'same as before' else 'CHANGED' end,
+      snap->>format('2|%s|lock', sname), snap->>format('1|%s|tc_ms', sname), snap->>format('2|%s|tc_ms', sname));
+  end loop;
+  lines := lines || '   (function result rows, in order: overlaps, missing_rates, payout_runs, payout_preview, outstanding_shifts, mark_paid, unsettled_days, paper_timecards, staggered_breaks, disbursement_batch; E = the function refused or raised, the same way before and after)'::text;
+
+  lines := lines || 'B. THE FIVE OVERSEERS (four pilots and the test login): before = what she could do, after = nothing; and the #1395 board data'::text;
+  for seat in select * from jsonb_array_elements(seats) where value ? 'overseer' loop
+    sname := seat->>'seat'; ok := true; rowsline := '';
+    foreach lbl in array board_labels loop
+      ok := ok and (snap->format('1|%s|%s', sname, lbl)) = (snap->format('2|%s|%s', sname, lbl)) and ((snap->format('2|%s|%s', sname, lbl)) ? 'n');
+      rowsline := rowsline || coalesce(snap->format('2|%s|%s', sname, lbl)->>'n', 'E') || ',';
+    end loop;
+    ok := ok and (snap->>format('1|%s|lock', sname)) = 'true' and (snap->>format('2|%s|lock', sname)) = 'true'
+              and (snap->format('1|%s|tc', sname)->>'n')::bigint = tc_total and (snap->format('2|%s|tc', sname)->>'n')::bigint = 0
+              and (snap->>format('2|%s|insert', sname)) in ('refused 42501', 'inserted 0') and (snap->>format('2|%s|update', sname)) = 'updated 0' and (snap->>format('2|%s|delete', sname)) = 'deleted 0'
+              and coalesce(snap->format('2|%s|payout_preview', sname)->>'n', '0') = coalesce(snap->format('1|%s|payout_preview', sname)->>'n', '0');
+    lines := lines || format('%s  %-20s BEFORE: reads %s of %s rows, insert=%s update=%s delete=%s | AFTER: reads %s rows, insert=%s update=%s delete=%s | board data identical (rows %s)',
+      case when ok then 'PASS' else 'FAIL' end, sname,
+      snap->format('1|%s|tc', sname)->>'n', tc_total, snap->>format('1|%s|insert', sname), snap->>format('1|%s|update', sname), snap->>format('1|%s|delete', sname),
+      snap->format('2|%s|tc', sname)->>'n', snap->>format('2|%s|insert', sname), snap->>format('2|%s|update', sname), snap->>format('2|%s|delete', sname), rtrim(rowsline, ','));
+  end loop;
+  lines := lines || '   (board rows, in order: assignments, staff six-columns, pay period, pay periods, homes, pay cycle)'::text;
+
+  lines := lines || 'C. THE TABLE AND EVERYTHING AROUND IT'::text;
+  lines := lines || format('%s  policies BEFORE [%s]  AFTER [%s]', case when (snap->>'1|schema|policies') = 'authenticated_all:PERMISSIVE:ALL' and (snap->>'2|schema|policies') = 'authenticated_all:PERMISSIVE:ALL,timecard_overseer_lock:RESTRICTIVE:ALL' then 'PASS' else 'FAIL' end, snap->>'1|schema|policies', snap->>'2|schema|policies');
+  lines := lines || format('%s  the %s triggers on timecard are unchanged (definitions identical before and after)', case when (snap->'1|schema|triggers') = (snap->'2|schema|triggers') and (snap->>'2|schema|trigger_count') = '5' then 'PASS' else 'FAIL' end, snap->>'2|schema|trigger_count');
+  lines := lines || format('%s  table privileges and row-security flags unchanged (%s, %s)', case when (snap->'1|schema|acl') = (snap->'2|schema|acl') and (snap->'1|schema|rls') = (snap->'2|schema|rls') then 'PASS' else 'FAIL' end, snap->>'2|schema|acl', snap->>'2|schema|rls');
+  lines := lines || format('%s  every other policy, function and table has the same fingerprint before and after', case when (snap->'1|schema|other') = (snap->'2|schema|other') then 'PASS' else 'FAIL' end);
+  select count(*) into lock_logins from public.user_profile up where exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer');
+  select count(*) into lock_listed from public.user_profile up where up.id::text in (select e->>'uid' from jsonb_array_elements(seats) e where e ? 'overseer')
+     and exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer');
+  lines := lines || format('%s  exactly the five listed logins hold a home_overseer row (%s logins hold one; %s of them are the five listed)', case when lock_logins = 5 and lock_listed = 5 then 'PASS' else 'FAIL' end, lock_logins, lock_listed);
+  lines := lines || format('INFO  text that ran: migration md5 %s, #1395 board migration md5 %s | inputs: period %s..%s, llc %s, payout run %s | batch took %s s', md5(mig), md5(bmig), v_ps, v_pe, v_llc, v_batch, round(extract(epoch from clock_timestamp() - t_start)::numeric, 1));
+
+  select count(*) filter (where l like 'PASS%'), count(*) filter (where l like 'FAIL%') into npass, nfail from unnest(lines) l;
+  lines := lines || format('SUMMARY  PASS %s  FAIL %s', npass, nfail);
+  raise exception E'PROOF_REPORT\n%', array_to_string(lines, E'\n');
+end
+$proof$;

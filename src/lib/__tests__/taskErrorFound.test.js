@@ -36,16 +36,18 @@ import { statusLabelFor } from "@/lib/taskDisplay";
 // of `npm test`.
 
 describe("task type vocabulary", () => {
-  it("offers exactly three manual types, in the required order", () => {
+  it("offers exactly four manual types, in the required order (Maintenance last)", () => {
     expect(TASK_TYPE_OPTIONS.map((o) => o.value)).toEqual([
       TASK_TYPE_TASK,
       TASK_TYPE_APPROVAL,
       TASK_TYPE_ERROR_FOUND,
+      "maintenance_request",
     ]);
     expect(TASK_TYPE_OPTIONS.map((o) => o.label)).toEqual([
       "Task",
       "Approval request",
       "Possible correction",
+      "Maintenance",
     ]);
   });
 

@@ -38,10 +38,25 @@
 //     render  : { ok: true, pdf_base64, filename, receipt_no, payment_ids }   (no email_to)
 //     email   : { ok: true, sent: true, to: string[], sandboxed: boolean }    (email_to given)
 //     error   : { ok: false, error: string }
+//
+// WHO MAY CALL (owner decision 2026-11-29; rules in ../_shared/receiptAccess.ts):
+//   only a signed-in, active login for which public.can_use_billing_money_tables()
+//   is true when called AS THAT USER. Anyone else - no token, the public anon key,
+//   a forged token, no profile, an inactive login, or a seat the database refuses -
+//   gets { ok: false, error: "not allowed" } (HTTP 200, the same convention). That
+//   check runs on a client built from the caller's own token; the service-role
+//   client is created only after it passes. The email_to path sits behind the same
+//   check and also refuses while app_config.email_sandbox is off (see receiptAccess.ts).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
 import { isCarePayment } from "../_shared/paymentKind.ts";
+import {
+  authorizeReceiptCaller,
+  emailDeliveryDecision,
+  EMAIL_NOT_ENABLED_BODY,
+  NOT_ALLOWED_BODY,
+} from "../_shared/receiptAccess.ts";
 
 // Branding mirrors render-invoice-pdf verbatim so a receipt reads as the same
 // document family as the invoice.
@@ -101,6 +116,21 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
   try {
+    // ── Caller check. Runs BEFORE the body is read and BEFORE the service-role
+    //    client exists, on a client that carries only the caller's own token. ────
+    const access = await authorizeReceiptCaller({
+      authHeader: req.headers.get("Authorization"),
+      userClientFor: (token) => createClient(
+        Deno.env.get("SUPABASE_URL")!,
+        Deno.env.get("SUPABASE_ANON_KEY")!,
+        {
+          global: { headers: { Authorization: `Bearer ${token}` } },
+          auth: { persistSession: false, autoRefreshToken: false },
+        },
+      ) as any,
+    });
+    if (!access.ok) return json({ ...NOT_ALLOWED_BODY });
+
     const body = await req.json().catch(() => ({}));
     const payment_id = (body as any).payment_id;
     const group_by_reference = (body as any).group_by_reference === true;
@@ -118,6 +148,18 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_URL")!,
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
+
+    // ── Email preflight: refuse BEFORE reading any payment data when the sandbox is
+    //    off and live sending has not been approved in writing. The value read here
+    //    is the one the send block below uses. ──────────────────────────────────────
+    let emailSandboxOn = true;
+    if (wantsEmail) {
+      const { data: cfg } = await supa
+        .from("app_config").select("value").eq("key", "email_sandbox").maybeSingle();
+      const decision = emailDeliveryDecision(cfg?.value);
+      if (!decision.allowed) return json({ ...EMAIL_NOT_ENABLED_BODY });
+      emailSandboxOn = decision.sandbox;
+    }
 
     // ── Load the anchor payment. Exclude soft-deleted rows (is_soft_deleted is
     //    the only soft-delete flag on accounting_payment — confirmed against the
@@ -347,10 +389,9 @@ Deno.serve(async (req) => {
       const RESEND = Deno.env.get("RESEND_API_KEY") ?? Deno.env.get("RESEND");
       if (!RESEND) return json({ ok: false, error: "Resend key missing" });
 
-      // Sandbox flag — identical read to send-invoices (value !== "off" ⇒ on).
-      const { data: cfg } = await supa
-        .from("app_config").select("value").eq("key", "email_sandbox").maybeSingle();
-      const sandbox = (cfg?.value ?? "on") !== "off";
+      // Sandbox flag — the value read by the preflight above (value !== "off" ⇒ on,
+      // the same reading send-invoices uses).
+      const sandbox = emailSandboxOn;
 
       const requestedTo = String(emailToRaw).trim();
       const to = sandbox ? BOOKKEEPING : [requestedTo];

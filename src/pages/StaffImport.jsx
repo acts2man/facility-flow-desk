@@ -151,12 +151,12 @@ function StepperHeader({ currentStep }) {
               }`}>
                 {done ? <Check className="w-4 h-4" /> : step.id}
               </div>
-              <span className={`text-xs mt-1 whitespace-nowrap ${active ? "text-primary font-medium" : "text-muted-foreground"}`}>
+              <span className={`text-xs mt-1 whitespace-nowrap ${active ? "text-primary font-medium" : "text-muted-foreground max-md:hidden"}`}>
                 {step.label}
               </span>
             </div>
             {i < STEPS.length - 1 && (
-              <div className={`flex-1 h-0.5 mx-2 mb-5 ${done ? "bg-primary" : "bg-muted"}`} />
+              <div className={`flex-1 h-0.5 mx-2 mb-5 max-md:mx-1 ${done ? "bg-primary" : "bg-muted"}`} />
             )}
           </React.Fragment>
         );
@@ -530,7 +530,7 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
   return (
     <div className="space-y-4">
       {/* Summary tiles */}
-      <div className="grid grid-cols-5 gap-3">
+      <div className="grid grid-cols-5 gap-3 max-md:grid-cols-2">
         <SummaryTile count={summary.new}                label="New"              color="green" note="(will create)" />
         <SummaryTile count={summary.possible_matches}   label="Possible Matches" color="amber" note="(need review)" />
         <SummaryTile count={summary.duplicates}         label="Duplicates"       color="red"   note="(will skip)" />
@@ -871,7 +871,7 @@ function Step5Import({ validationData, onBack, onReset }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-4 gap-3 max-md:grid-cols-2">
         <SummaryTile count={r.created}           label="Created"        color="green" />
         <SummaryTile count={r.skipped_duplicate} label="Skipped (dup)"  color="red"   />
         <SummaryTile count={r.skipped_error}     label="Skipped (err)"  color="red"   />

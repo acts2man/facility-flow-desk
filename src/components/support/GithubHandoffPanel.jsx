@@ -10,14 +10,14 @@ import { Loader2, Github, RefreshCw, ShieldAlert, ExternalLink } from "lucide-re
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
-import { describeLink, availableKinds, KIND_TEXT } from "@/lib/aiDeveloperGithub";
+import { describeLink, availableKinds, KIND_TEXT, ABANDONABLE } from "@/lib/aiDeveloperGithub";
 import { formatTimestamp } from "@/lib/dates";
 
 const TONE = { rose: "bg-rose-100 text-rose-900 border-rose-300", emerald: "bg-emerald-50 text-emerald-800 border-emerald-200", amber: "bg-amber-50 text-amber-800 border-amber-200", slate: "bg-slate-100 text-slate-700 border-slate-200" };
 
 const call = callHandoff;
 
-export default function GithubHandoffPanel({ thread }) {
+export default function GithubHandoffPanel({ thread, compactFollowup = false }) {
   const qc = useQueryClient();
   const [dlg, setDlg] = useState(null);       // { kind, report, preview, error }
   const [msg, setMsg] = useState("");
@@ -28,7 +28,7 @@ export default function GithubHandoffPanel({ thread }) {
     queryFn: async () => { const { data, error } = await supabase.rpc("ai_developer_github_status", { p_thread_id: thread.id }); if (error) throw error; return data || []; },
   });
   const links = linksQ.data || [];
-  const kinds = availableKinds({ thread, links });
+  const kinds = availableKinds({ thread, links }).filter(kind => !compactFollowup || kind === "followup");
   const refresh = () => { qc.invalidateQueries({ queryKey: ["gh-handoff-links", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread"] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["ai-dev-threads"] }); };
 
   const preview = useMutation({
@@ -55,13 +55,13 @@ export default function GithubHandoffPanel({ thread }) {
   const enabled = !!cfgQ.data?.enabled;
 
   return (
-    <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
-      <div className="flex items-center gap-2 flex-wrap">
+    <div className={compactFollowup ? "space-y-2" : "rounded-md border border-slate-200 bg-white p-3 space-y-2"}>
+      {!compactFollowup && <div className="flex items-center gap-2 flex-wrap">
         <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-900"><Github className="w-4 h-4" />Claude Code via GitHub</span>
         {!enabled && <Badge variant="outline" className="text-xs bg-slate-100 text-slate-700 border-slate-200">Switched off - enable it in AI Developer settings</Badge>}
         {links.length > 0 && <Button size="sm" variant="ghost" className="ml-auto h-7 text-xs" onClick={() => sync.mutate()} disabled={sync.isPending}>{sync.isPending ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <RefreshCw className="w-3 h-3 mr-1" />}Refresh from GitHub</Button>}
-      </div>
-      {links.map((l) => {
+      </div>}
+      {!compactFollowup && links.map((l) => {
         const d = describeLink(l);
         return (
           <div key={l.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-sm space-y-1">
@@ -70,7 +70,7 @@ export default function GithubHandoffPanel({ thread }) {
               <Badge variant="outline" className="text-xs">{d.headline}</Badge>
               {l.issue_url && <a href={l.issue_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-700 hover:underline inline-flex items-center gap-0.5">Issue #{l.issue_number}<ExternalLink className="w-3 h-3" /></a>}
               {l.pr_url && <a href={l.pr_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-700 hover:underline inline-flex items-center gap-0.5">{l.pr_draft ? "Draft PR" : "PR"} #{l.pr_number}<ExternalLink className="w-3 h-3" /></a>}
-              {["reserved", "sent", "accepted", "investigating", "in_progress"].includes(l.status) && <button className="text-[11px] text-slate-500 underline ml-auto" onClick={() => { if (window.confirm("Mark this assignment as abandoned? It does not cancel anything on GitHub.")) abandon.mutate(l.id); }}>mark abandoned</button>}
+              {ABANDONABLE.includes(l.status) && <button className="text-[11px] text-slate-500 underline ml-auto" onClick={() => { if (window.confirm("Mark this assignment as abandoned? It does not cancel anything on GitHub.")) abandon.mutate(l.id); }}>mark abandoned</button>}
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               {d.chips.map((c, i) => <Badge key={i} variant="outline" className={`text-[11px] ${TONE[c.tone] || TONE.slate}`} title={c.source}>{c.text}</Badge>)}
@@ -81,11 +81,11 @@ export default function GithubHandoffPanel({ thread }) {
       })}
       {enabled && kinds.map((k) => (
         <div key={k} className="flex items-center gap-2 flex-wrap">
-          <Button size="sm" variant={k === "initial" ? "default" : "outline"} onClick={() => { setMsg(""); setDlg({ kind: k, report: null, preview: null, error: "" }); preview.mutate({ kind: k, report: null }); }}>{KIND_TEXT[k].label}</Button>
-          <span className="text-[11px] text-slate-500">{KIND_TEXT[k].help}</span>
+          <Button size="sm" variant={k === "initial" ? "default" : "outline"} onClick={() => { setMsg(""); setDlg({ kind: k, report: null, preview: null, error: "" }); preview.mutate({ kind: k, report: null }); }}>{compactFollowup ? "Review and send answer" : KIND_TEXT[k].label}</Button>
+          {!compactFollowup && <span className="text-[11px] text-slate-500">{KIND_TEXT[k].help}</span>}
         </div>
       ))}
-      {enabled && thread.protected_review && <p className="text-[11px] text-rose-800 flex items-center gap-1"><ShieldAlert className="w-3 h-3" />Protected module: Claude Code investigates and proposes a plan (and a patch as plain text). It does not change this code; a person applies it.</p>}
+      {!compactFollowup && enabled && thread.protected_review && <p className="text-[11px] text-rose-800 flex items-center gap-1"><ShieldAlert className="w-3 h-3" />Protected module: Claude Code investigates and proposes a plan (and a patch as plain text). It does not change this code; a person applies it.</p>}
       {msg && <p className="text-xs text-slate-700">{msg}</p>}
 
       <Dialog open={!!dlg} onOpenChange={(o) => { if (!o && !send.isPending) setDlg(null); }}>

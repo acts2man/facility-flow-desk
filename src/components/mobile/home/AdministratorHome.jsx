@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Bed, Bell, UserCheck, Stethoscope, CalendarDays, Award } from "lucide-react";
+import { Bed, Bell, UserCheck, Stethoscope, CalendarDays } from "lucide-react";
 import { differenceInDays, parseISO, addDays, isBefore } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -23,7 +23,9 @@ import MobileEmptyState from "../MobileEmptyState";
 // `portfolio` prop (used by ExecutiveHome) forces facility filter to null
 // so totals are portfolio-wide regardless of allowedFacilityIds.
 export default function AdministratorHome({ portfolio = false }) {
-  const { allowedFacilityIds = [], functionalRole, user, isAuthReady } = useAuth();
+  const { allowedFacilityIds: rawAllowedFacilityIds, functionalRole, user, isAuthReady } = useAuth();
+  // null means "not limited to some homes" (or not loaded yet); treat as no filter.
+  const allowedFacilityIds = rawAllowedFacilityIds || [];
   const scopeFacilityIds = portfolio ? undefined : (allowedFacilityIds.length > 0 ? allowedFacilityIds : undefined);
 
   const { totalBeds, occupiedBeds, vacantBeds, occupancyPct, perFacility, facilities, isLoading: occLoading } =
@@ -235,15 +237,6 @@ export default function AdministratorHome({ portfolio = false }) {
         )}
       </HomeCard>
 
-      {/* 7. Staff: certs expiring — coming soon */}
-      <HomeCard title="Staff Certifications" subtitle="Expiring soon" icon={Award}>
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={Award}
-          title="Cert tracking coming soon"
-          subtitle="StaffCertification entity not in the system yet."
-        />
-      </HomeCard>
     </div>
   );
 }

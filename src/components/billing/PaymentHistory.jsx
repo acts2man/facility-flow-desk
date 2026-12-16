@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
+import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail, Undo2 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import { useCanGetPaymentReceipts } from "@/hooks/useCanGetPaymentReceipts";
 import EmailReceiptDialog from "./EmailReceiptDialog";
 import {
   displayReference,
@@ -26,6 +27,7 @@ import PaymentAttachmentLinks from "./PaymentAttachmentLinks";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
+import ReturnedPaymentDialog from "./ReturnedPaymentDialog";
 import { isCarePayment } from "@/lib/paymentKind";
 import { usePaymentCascade } from "@/hooks/usePaymentCascade";
 import {
@@ -73,10 +75,15 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   // Slice 1: per-row edit (non-amount fields) and soft-void dialogs.
   const [editPayment, setEditPayment] = useState(null);
   const [voidPayment, setVoidPayment] = useState(null);
+  // TKT-01068: "Payment returned" (bounced check) - one server-side step.
+  const [returnedPayment, setReturnedPayment] = useState(null);
   // Per-row "Receipt" action — tracks which payment id is currently rendering.
   const [receiptLoading, setReceiptLoading] = useState(null);
   // "Email Receipt" dialog target — { payment, groupByReference } or null.
   const [emailTarget, setEmailTarget] = useState(null);
+  // Receipts are for finance seats only (the function refuses everyone else), so the
+  // control is not offered to anyone else.
+  const canGetReceipts = useCanGetPaymentReceipts();
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -350,11 +357,13 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                       })()}
                     </div>
                     <div className="shrink-0">
-                      <ReceiptButton
-                        loading={receiptLoading === item.payments[0].id}
-                        onView={() => handleReceipt(item.payments[0], true)}
-                        onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
-                      />
+                      {canGetReceipts && (
+                        <ReceiptButton
+                          loading={receiptLoading === item.payments[0].id}
+                          onView={() => handleReceipt(item.payments[0], true)}
+                          onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
+                        />
+                      )}
                     </div>
                   </div>
                   {/* Child rows — each still its own editable/voidable record. */}
@@ -375,7 +384,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                             </Badge>
                           )}
                         </div>
-                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} onReturned={setReturnedPayment} />
                       </div>
                     ))}
                   </div>
@@ -443,12 +452,14 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                       <div className="flex items-center gap-2 shrink-0">
                         {/* Labeled Receipt — soft-voided payments are already
                             filtered out of this list, so it shows for live rows only. */}
-                        <ReceiptButton
-                          loading={receiptLoading === p.id}
-                          onView={() => handleReceipt(p, false)}
-                          onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
-                        />
-                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                        {canGetReceipts && (
+                          <ReceiptButton
+                            loading={receiptLoading === p.id}
+                            onView={() => handleReceipt(p, false)}
+                            onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
+                          />
+                        )}
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} onReturned={setReturnedPayment} />
                       </div>
                     </div>
                   );
@@ -480,6 +491,10 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
           payment={editPayment}
           residentId={residentId}
         />
+      )}
+
+      {returnedPayment && (
+        <ReturnedPaymentDialog payment={returnedPayment} onOpenChange={(open) => { if (!open) setReturnedPayment(null); }} />
       )}
 
       {/* Slice 1, Part B — soft-void with optional reason. */}
@@ -554,7 +569,7 @@ function InvoiceChip({ invoiceNumber }) {
 
 // Edit + Void icon cluster, with a small divider so the destructive Void action
 // sits apart from the routine Edit action.
-function EditVoidActions({ payment, onEdit, onVoid }) {
+function EditVoidActions({ payment, onEdit, onVoid, onReturned }) {
   return (
     <div className="flex items-center shrink-0">
       <Button
@@ -566,6 +581,17 @@ function EditVoidActions({ payment, onEdit, onVoid }) {
       >
         <Pencil className="w-3.5 h-3.5" />
       </Button>
+      {onReturned && isCarePayment(payment) && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-muted-foreground hover:text-amber-700"
+          title="Payment returned (bounced check)"
+          onClick={() => onReturned(payment)}
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </Button>
+      )}
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
       <Button
         variant="ghost"

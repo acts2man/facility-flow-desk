@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import SlaChip from "@/components/pipeline/SlaChip";
 import MoveToMenu from "@/components/pipeline/MoveToMenu";
+import McLtStageChip from "@/components/pipeline/McLtStageChip";
 import { timeInStage, formatRelative, SIDE_LANE_KEYS, normalizeStatus } from "@/lib/assessmentPipeline";
 
 const CARE_COLORS = {
@@ -22,12 +23,26 @@ const CARE_COLORS = {
 //   - on a MAIN column: the latest Working Update (detail + relative time)
 //   - on a SIDE lane: the reason label instead
 //   - Working Update control + "Move to…" menu (phone) and HTML5 drag (desktop)
+//   - on a MasterCare Long-Term lead ONLY: that lead's track stage (PR 3)
+//
+// `isMcLt` / `mcLtEntry` default to off, so every other caller of this card —
+// and every lead on any other payer — renders exactly as it did before.
 export default function PipelineCard({
   lead, latestUpdate, laneReason, onWorkingUpdate, onMoveStage, onMoveLane, onDragStart, onDragEnd, canDelete, onDelete,
+  isMcLt = false, mcLtEntry = null,
 }) {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
   const isSideLane = SIDE_LANE_KEYS.has(normalizeStatus(lead.status));
+
+  // One definition, rendered either bare (every non-MC-LT lead, exactly as
+  // before this PR) or inside the chip wrapper. `&&` is kept rather than a
+  // ternary so a missing care level renders nothing, as it always did.
+  const careLevelBadge = lead.care_level && (
+    <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
+      {lead.care_level}
+    </Badge>
+  );
 
   return (
     <Card
@@ -66,11 +81,18 @@ export default function PipelineCard({
           <SlaChip lead={lead} />
         </div>
 
-        {/* Care level */}
-        {lead.care_level && (
-          <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
-            {lead.care_level}
-          </Badge>
+        {/* Care level, and on a MasterCare Long-Term lead the track stage beside
+            it. A lead that is NOT MC-LT renders the badge exactly as it did
+            before this PR — no wrapper element is introduced, so its markup is
+            byte-identical (pinned by mcLtPipelineCardMarkup.test.jsx). The
+            wrapper exists only to lay the chip out next to the badge. */}
+        {isMcLt ? (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {careLevelBadge}
+            <McLtStageChip isMcLt={isMcLt} entry={mcLtEntry} leadStatus={lead.status} />
+          </div>
+        ) : (
+          careLevelBadge
         )}
 
         {/* Side lane: reason label. Main column: latest working update. */}
