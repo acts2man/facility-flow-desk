@@ -1,5 +1,5 @@
 -- Private buckets, PR B2: make communication-attachments private (the last public bucket).
--- MERGE ORDER: stamped 20261216012000 on 2026-12-16 UTC (live ledger max then: 20261216010000). B1, B3 and B4 are live. Re-read the ledger max right before merging.
+-- MERGE ORDER: stamped 20261216013000 on 2026-12-16 UTC (live ledger max then: 20261216012000). B1, B3 and B4 are live. Re-read the ledger max right before merging.
 -- The old plan waited for #1476 + #1502 (server-side signing in crm-send-messages). Not needed: the three composers on main (ComposeEmailModal,
 -- ThreadView, ThreadComposer) already pass every attachment link through signLinksForServerFetch() before calling crm-send-messages, and this
 -- bucket joins SIGN_ON_READ_BUCKETS in the SAME pull request, so from this merge on they hand Resend a signed link (1 hour) it fetches at once.
@@ -23,7 +23,7 @@
 -- ORDER OF DEPLOY. A browser tab opened before this merge keeps the old bundle (bucket not in SIGN_ON_READ_BUCKETS, so it sends the plain link,
 -- and the send fails visibly). Reload fixes it.
 --
--- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261216012000_rollback_private_bucket_communication_attachments.sql
+-- Rollback (by hand, never in supabase/migrations): supabase/rollbacks/20261216013000_rollback_private_bucket_communication_attachments.sql
 update storage.buckets
    set public = false
  where id = 'communication-attachments'

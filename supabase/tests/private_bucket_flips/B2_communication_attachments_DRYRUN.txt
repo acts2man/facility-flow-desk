@@ -1,4 +1,4 @@
-Rolled-back live dry run of 20261216012000_private_bucket_communication_attachments.sql (2026-12-16, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
+Rolled-back live dry run of 20261216013000_private_bucket_communication_attachments.sql (2026-12-16, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
 Before: communication-attachments public, 1,592 files (1,470 inbound, 122 outbound uploads), 1,498 communication_attachment rows (bare paths), 0 stored messages / profiles / app_config rows holding a link to the bucket, 4 role-gated storage policies.
 Result: storage.buckets rows updated = 1 (communication-attachments true -> false, the only flag that changed); files 1,592 -> 1,592; still public afterwards: none. Nothing persisted.
 Composers: ComposeEmailModal, ThreadView and ThreadComposer pass attachment links through signLinksForServerFetch() (main); the bucket joins SIGN_ON_READ_BUCKETS in this PR, so Resend receives a 1-hour signed link. crm-send-messages parses signed links (crmOutboundAttachments.test.js).
