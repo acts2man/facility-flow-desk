@@ -179,7 +179,7 @@ describe("Save button rules", () => {
     expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "12/01/2026" })).toMatch(/date/i);
     expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "2026-12-01" })).toBeNull();
     expect(LAPSED_NOTE).toMatch(/does not pause billing/);
-    expect(LAPSED_NOTE).toMatch(/Mark Coverage Lapsed/);
+    expect(LAPSED_NOTE).toMatch(/30 days after the notice date/);
   });
   it("there is no member ID box", () => {
     expect(REQUIRED_BOXES.map((b) => b.key).join(" ")).not.toMatch(/member/i);

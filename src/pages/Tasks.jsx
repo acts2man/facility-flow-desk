@@ -95,6 +95,7 @@ import {
 } from "@/lib/taskSnooze";
 import SnoozeMenu, { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
 import AuthRenewalPanel from "@/components/tasks/AuthRenewalPanel";
+import LapsePausePanel, { isLapsePauseTask } from "@/components/tasks/LapsePausePanel";
 import {
   billingAuthorizationHref,
   isAuthRenewalTask,
@@ -7214,6 +7215,11 @@ function TaskDetailDialog({
           {isAuthRenewalTask(task) && (
             <div className="pt-2">
               <AuthRenewalPanel task={task} />
+            </div>
+          )}
+          {isLapsePauseTask(task) && (
+            <div className="pt-2">
+              <LapsePausePanel task={task} />
             </div>
           )}
         </div>

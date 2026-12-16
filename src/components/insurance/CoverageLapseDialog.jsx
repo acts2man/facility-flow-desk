@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { aliasForProfile, isMasterCare } from "@/lib/payerCanonical";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
+import { lapseDay30Date, formatLapseDate } from "@/lib/coverageLapse";
 
 const LAPSE_REASONS = [
   { value: "medi_cal_terminated", label: "Medi-Cal terminated" },
@@ -32,10 +33,16 @@ function isMasterCareProfile(profile, aliases) {
 
 /**
  * Coverage-lapse dialog — clones the HoldEventDialog open/close pattern.
- *  - mode="lapse":       open a CoverageLapseEvent + PAUSE the resident's active
- *                        MasterCare billing (recurring_enabled/billing_active=false).
- *  - mode="reestablish": close the open event, flag a re-wrap for MC residents,
- *                        and LEAVE billing paused.
+ *  - mode="lapse":       open a CoverageLapseEvent with the date the notice was
+ *                        received. Billing is NOT paused here (owner decision
+ *                        2026-10-28): the database raises a daily RSC follow-up
+ *                        task, and on day 30 after the notice a task for
+ *                        accounting, who pause billing with one click
+ *                        (coverage_lapse_pause_billing). See docs/CRM_MAP.md.
+ *  - mode="reestablish": close the open event (the database cancels the lapse
+ *                        tasks) and flag a re-wrap for MC residents. Billing
+ *                        that accounting paused stays paused until the wrap is
+ *                        redone; billing that was never paused keeps running.
  */
 export default function CoverageLapseDialog({ open, onOpenChange, mode, resident, billingProfiles = [], activeLapseEvent }) {
   const qc = useQueryClient();
@@ -46,6 +53,7 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
   const [notes, setNotes] = useState("");
   const [lapseStart, setLapseStart] = useState(todayStr());
   const [lapseEnd, setLapseEnd] = useState(todayStr());
+  const [noticeDate, setNoticeDate] = useState("");
   const [saving, setSaving] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
@@ -55,11 +63,12 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
 
   useEffect(() => {
     if (!open) return;
-    if (mode === "lapse") { setReason("medi_cal_terminated"); setNotes(""); setLapseStart(todayStr()); }
+    if (mode === "lapse") { setReason("medi_cal_terminated"); setNotes(""); setLapseStart(todayStr()); setNoticeDate(""); }
     else { setNotes(""); setLapseEnd(todayStr()); }
   }, [open, mode]);
 
-  // The resident's ACTIVE MasterCare profiles — the only ones we pause.
+  // The resident's ACTIVE MasterCare profiles (recorded on the lapse; the
+  // day-30 pause, when accounting clicks it, acts on these).
   const mcActiveProfiles = useMemo(
     () => billingProfiles.filter(p => p.status === "active" && isMasterCareProfile(p, payerAliases)),
     [billingProfiles, payerAliases],
@@ -85,6 +94,7 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
     qc.invalidateQueries({ queryKey: ["billing-profiles", resident?.id] });
     qc.invalidateQueries({ queryKey: ["billing-profiles"] });
     qc.invalidateQueries({ queryKey: ["residents"] });
+    qc.invalidateQueries({ queryKey: ["tasks"] });
   };
 
   const handleLapse = async () => {
@@ -103,20 +113,19 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
         reason,
         notes: notes || null,
         reason_history: [{ reason, notes: notes || null, changed_at: now }],
-        paused_billing: mcActiveProfiles.length > 0,
+        // Billing is never paused on save; accounting pauses it on day 30.
+        paused_billing: false,
+        ...(noticeDate ? { notice_received_date: noticeDate } : {}),
         created_by: user?.email || "unknown",
       });
 
-      // PAUSE billing on the active MasterCare profiles ONLY (ChangePayerDialog
-      // data-only pattern). Never touch private-pay or other payers.
-      await Promise.all(
-        mcActiveProfiles.map(p =>
-          base44.entities.BillingProfile.update(p.id, { recurring_enabled: false, billing_active: false }),
-        ),
-      );
-
       invalidate();
-      toast({ title: "Coverage marked lapsed", description: mcActiveProfiles.length ? "MasterCare billing paused." : "No active MasterCare profile to pause." });
+      toast({
+        title: "Coverage marked lapsed",
+        description: noticeDate
+          ? `Billing keeps running. Accounting gets the pause task on ${formatLapseDate(lapseDay30Date(noticeDate))}.`
+          : "Billing keeps running. Add the notice date on the Insurance tab to start the 30-day clock.",
+      });
       onOpenChange(false);
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -150,7 +159,12 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
       }
 
       invalidate();
-      toast({ title: "Coverage re-established", description: "Billing stays paused until the wrap is redone." });
+      toast({
+        title: "Coverage re-established",
+        description: activeLapseEvent.paused_billing
+          ? "Billing stays paused until the wrap is redone."
+          : "The lapse tasks are closed. Billing was never paused.",
+      });
       onOpenChange(false);
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -184,13 +198,23 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
               <Input type="date" value={lapseStart} onChange={e => setLapseStart(e.target.value)} className="mt-1" />
             </div>
             <div>
+              <Label>Notice received</Label>
+              <Input type="date" value={noticeDate} onChange={e => setNoticeDate(e.target.value)} className="mt-1" />
+              <p className="mt-1 text-xs text-muted-foreground">The date the lapse notice came in. The 30-day clock runs from this date. You can add it later on the Insurance tab.</p>
+            </div>
+            <div>
               <Label>Notes</Label>
               <Textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[70px]" />
             </div>
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              This pauses MasterCare billing for <strong>{residentName}</strong> until coverage is re-established.
+              Billing for <strong>{residentName}</strong> keeps running. Resident Services gets a follow-up task every day until coverage is re-established.
+              {noticeDate ? (
+                <p className="mt-1">If the lapse is still open on <strong>{formatLapseDate(lapseDay30Date(noticeDate))}</strong> (30 days after the notice), accounting gets a task to pause MasterCare billing.</p>
+              ) : (
+                <p className="mt-1">With no notice date, executives are alerted until one is added.</p>
+              )}
               {mcActiveProfiles.length === 0 && (
-                <p className="mt-1 text-xs text-amber-700">No active MasterCare profile found — the lapse will be recorded, but no billing will change.</p>
+                <p className="mt-1 text-xs text-amber-700">No active MasterCare profile found, so there is no MasterCare billing to pause later.</p>
               )}
             </div>
           </div>
@@ -205,7 +229,9 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
               <Textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[70px]" />
             </div>
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              Billing stays paused; this resident needs their wrap redone before MC billing resumes.
+              {activeLapseEvent?.paused_billing
+                ? "Billing stays paused; this resident needs their wrap redone before MC billing resumes."
+                : "Billing was never paused, so nothing changes in billing. The lapse follow-up tasks are closed."}
             </div>
           </div>
         )}
@@ -214,7 +240,7 @@ export default function CoverageLapseDialog({ open, onOpenChange, mode, resident
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           {isLapse ? (
             <Button onClick={handleLapse} disabled={saving || !lapseStart}>
-              {saving ? "Saving..." : "Mark Lapsed & Pause Billing"}
+              {saving ? "Saving..." : "Mark Lapsed"}
             </Button>
           ) : (
             <Button onClick={handleReestablish} disabled={saving || !lapseEnd}>

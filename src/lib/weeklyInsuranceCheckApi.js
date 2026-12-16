@@ -8,6 +8,7 @@
 // close_pcp_followup_home_gap() (all SECURITY DEFINER, role-checked in the
 // database). Screenshots go to the
 // private bucket and are shown through short-lived signed URLs only.
+import { setLapseNoticeDate } from "@/lib/coverageLapseApi";
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
 import { PROOF_BUCKET, SIGNED_URL_SECONDS, VISIBILITY_CONFIG_KEY, REQUIRED_BOXES } from "@/lib/weeklyInsuranceCheck";
@@ -132,9 +133,13 @@ export async function markSpotCheck({ checkId, result, note }) {
  * writes, but paused_billing is false and no billing record is touched here.
  * Returns the event id.
  */
-export async function ensureOpenLapseEvent({ residentId, lapseStartDate, note, userEmail }) {
+export async function ensureOpenLapseEvent({ residentId, lapseStartDate, noticeDate, note, userEmail }) {
   const open = (await base44.entities.CoverageLapseEvent.filter({ resident_id: residentId, status: "open" })) || [];
-  if (open.length) return open[0].id;
+  if (open.length) {
+    // Fill in the notice date on an open lapse that has none; never overwrite one.
+    await setLapseNoticeDate(open[0], noticeDate);
+    return open[0].id;
+  }
   const now = new Date().toISOString();
   const created = await base44.entities.CoverageLapseEvent.create({
     resident_id: residentId,
@@ -147,14 +152,15 @@ export async function ensureOpenLapseEvent({ residentId, lapseStartDate, note, u
     notes: note || null,
     reason_history: [{ reason: "eligibility_lapsed", notes: note || null, changed_at: now }],
     paused_billing: false,
+    ...(noticeDate ? { notice_received_date: noticeDate } : {}),
     created_by: userEmail || "weekly-insurance-check",
   });
   return created.id;
 }
 
 /** Lapsed check: find or create the lapse event, then record the check linked to it. */
-export async function recordLapsedCheck({ residentId, screenshotPath, note, lapseStartDate, userEmail }) {
-  const lapseEventId = await ensureOpenLapseEvent({ residentId, lapseStartDate, note, userEmail });
+export async function recordLapsedCheck({ residentId, screenshotPath, note, lapseStartDate, noticeDate, userEmail }) {
+  const lapseEventId = await ensureOpenLapseEvent({ residentId, lapseStartDate, noticeDate, note, userEmail });
   return recordCheck({ residentId, outcome: "lapsed", screenshotPath, note, lapseEventId });
 }
 

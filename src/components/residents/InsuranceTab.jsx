@@ -14,6 +14,8 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck, Info } from "lucide-react";
 import CoverageLapseDialog from "@/components/insurance/CoverageLapseDialog";
+import { lapseClockText } from "@/lib/coverageLapse";
+import { setLapseNoticeDate } from "@/lib/coverageLapseApi";
 import { aliasForProfile, isMasterCare } from "@/lib/payerCanonical";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -121,6 +123,24 @@ export default function InsuranceTab({ residentId, resident }) {
   }), [billingProfiles, payerAliases]);
   const [coverageDialogOpen, setCoverageDialogOpen] = useState(false);
   const [coverageMode, setCoverageMode] = useState("lapse"); // "lapse" | "reestablish"
+  const [noticeInput, setNoticeInput] = useState("");
+  const [savingNotice, setSavingNotice] = useState(false);
+  // Adding the notice date starts the 30-day clock; the database trigger
+  // then plans the day-30 accounting task and clears the "no notice" alert.
+  const saveNoticeDate = async () => {
+    if (!openLapse?.id || !noticeInput) return;
+    setSavingNotice(true);
+    try {
+      await setLapseNoticeDate(openLapse, noticeInput);
+      qc.invalidateQueries({ queryKey: ["coverage-lapse", residentId] });
+      setNoticeInput("");
+      toast({ title: "Notice date saved", description: "The 30-day clock now runs from this date." });
+    } catch (err) {
+      toast({ title: "Could not save the notice date", description: err.message, variant: "destructive" });
+    } finally {
+      setSavingNotice(false);
+    }
+  };
 
   // Map: policy_id → active (non-terminal) workflow for that policy
   const workflowByPolicy = {};
@@ -378,8 +398,18 @@ export default function InsuranceTab({ residentId, resident }) {
         <Card className="border-amber-300 bg-amber-50/50">
           <CardContent className="pt-4 flex items-center justify-between">
             <div>
-              <p className="font-medium text-sm text-amber-900">Coverage lapsed since {openLapse.lapse_start_date ? format(new Date(openLapse.lapse_start_date + "T12:00:00"), "MMM d, yyyy") : "—"} — MC billing paused.</p>
+              <p className="font-medium text-sm text-amber-900">Coverage lapsed since {openLapse.lapse_start_date ? format(new Date(openLapse.lapse_start_date + "T12:00:00"), "MMM d, yyyy") : "—"}.</p>
+              <p className="text-xs text-amber-900">{lapseClockText(openLapse)}</p>
               {openLapse.reason && <p className="text-xs text-muted-foreground">Reason: {openLapse.reason.replace(/_/g, " ")}</p>}
+              {canManageInsurance && !openLapse.notice_received_date && !openLapse.paused_billing && (
+                <div className="mt-2 flex items-center gap-2">
+                  <Label className="text-xs">Notice received</Label>
+                  <Input type="date" value={noticeInput} onChange={e => setNoticeInput(e.target.value)} className="h-8 w-40" />
+                  <Button size="sm" variant="outline" disabled={!noticeInput || savingNotice} onClick={saveNoticeDate}>
+                    {savingNotice ? "Saving..." : "Save notice date"}
+                  </Button>
+                </div>
+              )}
             </div>
             {canManageInsurance && (
               <Button size="sm" variant="outline" className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"

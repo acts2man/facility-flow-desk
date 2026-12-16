@@ -230,8 +230,9 @@ export function saveBlocker({ outcome, hasScreenshot, note, boxes, pcpAnswer, pc
 }
 
 export const LAPSED_NOTE =
-  "Saving Lapsed records the lapse date on the resident's Insurance tab. It does not pause billing; " +
-  "use Mark Coverage Lapsed on the Insurance tab for that.";
+  "Saving Lapsed records the lapse on the resident's Insurance tab and gives Resident Services a follow-up task every day. " +
+  "It does not pause billing: 30 days after the notice date, accounting gets a task to pause MasterCare billing. " +
+  "Add the notice date here or later on the Insurance tab.";
 
 // ── Plain-language errors ────────────────────────────────────────────────────
 const ERROR_RULES = [
