@@ -5,6 +5,7 @@ import {
   effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
   hasQualifyingRecoveryEffort, recoveredSummary, isResendEffort, noEffortLabel,
   groupAccountsByResident, payerWorkStatus, otherOpenPayers,
+  matchEffortPayment, promiseLabel, planStatus, accountTags,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -402,8 +403,8 @@ describe("effort ↔ payment check, arrangements, promise evidence, last effort"
     expect(ev.total).toBe(1950);
     expect(ev.payments.map(p => p.id)).toEqual(["a", "b", "c"]);
     expect(promiseLine({ ...pr, status: "broken", evidence: ev }))
-      .toContain("status as recorded: broken");
-    expect(promiseLine({ ...pr, status: "broken", evidence: { total: 0, payments: [] } })).toContain("none found");
+      .toContain("Broken (not paid)");
+    expect(promiseLine({ ...pr, status: "broken", evidence: { total: 0, payments: [] } })).toContain("nothing paid");
   });
 
   it("arrangement label keeps every field and the FULL terms note", () => {
@@ -413,7 +414,7 @@ describe("effort ↔ payment check, arrangements, promise evidence, last effort"
     expect(label).toContain("pay down $50.00 monthly");
     expect(label).toContain("day 20");
     expect(label).toContain("starts 2026-09-01");
-    expect(label).toContain("consecutive misses 0");
+    expect(label).toContain("missed in a row 0");
     expect(label).toContain("last met never");
     expect(label.endsWith(note)).toBe(true);
   });
@@ -450,7 +451,7 @@ describe("effort ↔ payment check, arrangements, promise evidence, last effort"
     expect(a.noMatchingPaymentCount).toBe(1);
     const csv = collectionsReviewCsvRows(m, () => ({ resident: "L", homes: "", llcs: "", payer: "" }));
     expect(csv[0].payment_arrangement).toContain("pay down $50.00");
-    expect(csv[0].promises).toContain("status as recorded: broken");
+    expect(csv[0].promises).toContain("Broken (not paid)");
     expect(csv.find(r => r.effort_date === "2026-07-28").effort_flag).toBe("No matching payment found");
   });
 });
@@ -515,5 +516,141 @@ describe("one card per resident, one row per payer", () => {
       { payer_alias_id: "ks", balance: 900, pastDue: 0, nextDue: "2026-11-01" },
       { payer_alias_id: "lt", balance: 300, pastDue: 300, nextDue: "2026-10-01" },
     ]);
+  });
+});
+
+describe("meeting fixes (2026-12-16)", () => {
+  const P = (o) => ({ status: "completed", is_soft_deleted: false, payment_kind: "care", ...o });
+
+  it("matches an effort to one day's payments plus that day's P&I deposit ($600 + $100 = $700)", () => {
+    const effort = { amount_collected: 700, contact_date: "2026-11-17" };
+    const pays = [P({ id: "a", amount: 600, payment_date: "2026-11-17" })];
+    expect(effortHasNoMatchingPayment(effort, pays)).toBe(true);
+    const pni = [{ txn_type: "deposit", amount: 100, transaction_date: "2026-11-17" }];
+    expect(matchEffortPayment(effort, pays, pni).kind).toBe("with_pni");
+    expect(effortHasNoMatchingPayment(effort, pays, pni)).toBe(false);
+    // a voided P&I deposit does not count
+    expect(effortHasNoMatchingPayment(effort, pays, [{ ...pni[0], voided_at: "2026-11-18" }])).toBe(true);
+  });
+
+  it("matches an effort to the same-day total across several invoices", () => {
+    const effort = { amount_collected: 650, contact_date: "2026-11-02" };
+    const pays = [P({ id: "a", amount: 50, payment_date: "2026-11-02" }), P({ id: "b", amount: 600, payment_date: "2026-11-02" })];
+    expect(matchEffortPayment(effort, pays).kind).toBe("same_day_total");
+  });
+
+  it("an effort logged under private pay that was paid on a MasterCare invoice says so", () => {
+    const m = buildCollectionsReview({
+      invoices: [
+        inv({ id: "pp1", resident_id: "rM", payer_alias_id: "pp", due_date: "2026-09-01", balance: 100 }),
+        inv({ id: "mc1", resident_id: "rM", payer_alias_id: "lt", due_date: "2026-09-01", balance: 0, status: "paid" }),
+      ],
+      payments: [P({ id: "x", resident_id: "rM", invoice_id: "mc1", amount: 6351.4, payment_date: "2026-10-10" })],
+      cases: [{ id: "cM", resident_id: "rM", payer_alias_id: "pp", status: "active" }],
+      efforts: [{ id: "e1", collection_case_id: "cM", payer_alias_id: "pp", contact_date: "2026-10-10", amount_collected: 6351.4 }],
+      aliasMap, today: TODAY,
+    });
+    const e = m.groups[0].accounts[0].efforts[0];
+    expect(e.noMatchingPayment).toBe(false);
+    expect(e.paidToOtherPayerId).toBe("lt");
+  });
+
+  it("a promise named for MasterCare on the private-pay case does not show on private pay, and copies show once", () => {
+    const base = {
+      invoices: [
+        inv({ id: "a", resident_id: "rL", payer_alias_id: "pp", due_date: "2026-09-01", balance: 100 }),
+        inv({ id: "b", resident_id: "rL", payer_alias_id: "lt", due_date: "2026-09-01", balance: 100 }),
+      ],
+      cases: [{ id: "cP", resident_id: "rL", payer_alias_id: "pp", status: "active" }],
+      promises: [
+        { id: "m1", collection_case_id: "cP", resident_id: "rL", payer_alias_id: "lt", amount: 5518.3, promise_date: "2026-10-06", status: "recorded" },
+        ...[1, 2, 3].map(n => ({ id: `d${n}`, collection_case_id: "cP", resident_id: "rL", payer_alias_id: "pp", amount: 1181.7, promise_date: "2026-08-04", status: n === 1 ? "broken" : "kept", created_at: `2026-08-0${n}` })),
+      ],
+      aliasMap, today: TODAY,
+    };
+    const m = buildCollectionsReview({ ...base, includeMasterCare: true });
+    const pp = m.groups.find(g => g.key === "non_mc").accounts[0];
+    const lt = m.groups.find(g => g.key === "mc_long_term").accounts[0];
+    expect(pp.promises.map(p => p.id)).toEqual(["d3"]);
+    expect(pp.promises[0].copies).toBe(3);
+    expect(promiseLine(pp.promises[0])).toContain("saved 3 times");
+    expect(promiseLine(pp.promises[0])).toContain("Kept / Broken (not paid)");
+    expect(lt.promises.map(p => p.id)).toEqual(["m1"]);
+    expect(lt.promises[0].onOtherPayerCaseId).toBe("pp");
+  });
+
+  it("an active arrangement shows its own status; promises before it move to older promises", () => {
+    const m = buildCollectionsReview({
+      invoices: [inv({ id: "g", resident_id: "rG", payer_alias_id: "pp", due_date: "2026-09-01", balance: 100 })],
+      cases: [{ id: "cG", resident_id: "rG", payer_alias_id: "pp", status: "active" }],
+      promises: [{ id: "old", collection_case_id: "cG", resident_id: "rG", payer_alias_id: "pp", amount: 25, promise_date: "2026-07-05", status: "broken" }],
+      plans: [{ id: "pl", resident_id: "rG", status: "active", kind: "pay_down", expected_amount: 25, frequency: "monthly", agreed_on: "2026-09-10", consecutive_misses: 0, last_met_period: "2026-10" }],
+      aliasMap, today: TODAY,
+    });
+    const a = m.groups[0].accounts[0];
+    expect(a.promise).toBe(null);
+    expect(a.olderPromises.map(p => p.id)).toEqual(["old"]);
+    expect(a.planStatus.kind).toBe("met");
+    expect(promiseLabel(a)).toContain("On track");
+    expect(promiseLabel(a)).not.toContain("Broken");
+    expect(planStatus({ consecutive_misses: 2 }, TODAY).label).toBe("Missed - 2 payments in a row");
+  });
+
+  it("payments received list: this payer only, last 60 days, marks payments on an old invoice", () => {
+    const m = buildCollectionsReview({
+      invoices: [
+        inv({ id: "o", resident_id: "rP", payer_alias_id: "pp", due_date: "2026-07-01", balance: 50, number: "OLD" }),
+        inv({ id: "q", resident_id: "rP", payer_alias_id: "lt", due_date: "2026-07-01", balance: 0, status: "paid" }),
+      ],
+      payments: [
+        P({ id: "1", resident_id: "rP", invoice_id: "o", amount: 200, payment_date: "2026-10-01" }),
+        P({ id: "2", resident_id: "rP", invoice_id: "q", amount: 999, payment_date: "2026-10-02" }),
+        P({ id: "3", resident_id: "rP", invoice_id: "o", amount: 10, payment_date: "2026-07-01" }),
+      ],
+      aliasMap, today: TODAY,
+    });
+    const a = m.groups[0].accounts[0];
+    expect(a.recentPayments.map(p => p.id)).toEqual(["1"]);
+    expect(a.recentPayments[0].onOldInvoice).toBe(true);
+  });
+
+  it("a new past-due invoice with only older attempts is Not worked, and the filter keeps it", () => {
+    const run = (notWorkedOnly) => buildCollectionsReview({
+      invoices: [
+        inv({ id: "s1", resident_id: "rS", payer_alias_id: "pp", due_date: "2026-08-01", balance: 100, number: "AUG" }),
+        inv({ id: "s2", resident_id: "rS", payer_alias_id: "pp", due_date: "2026-10-05", balance: 100, number: "OCT" }),
+        inv({ id: "t1", resident_id: "rT", payer_alias_id: "pp", due_date: "2026-10-05", balance: 100 }),
+      ],
+      cases: [{ id: "cS", resident_id: "rS", payer_alias_id: "pp", status: "active" }, { id: "cT", resident_id: "rT", payer_alias_id: "pp", status: "active" }],
+      efforts: [
+        { id: "es", collection_case_id: "cS", contact_date: "2026-08-10" },
+        { id: "et", collection_case_id: "cT", contact_date: "2026-10-10" },
+      ],
+      aliasMap, today: TODAY, filters: { notWorkedOnly },
+    });
+    const all = run(false).groups[0];
+    const s = all.accounts.find(a => a.resident_id === "rS");
+    expect(s.newInvoiceNotWorked).toEqual({ number: "OCT", due: "2026-10-05" });
+    expect(payerWorkStatus(s).kind).toBe("not_worked");
+    expect(payerWorkStatus(s).label).toContain("newest invoice OCT");
+    expect(groupAccountsByResident([s])[0].notWorked).toBe(1);
+    expect(run(true).groups[0].shownAccounts.map(a => a.resident_id)).toEqual(["rS"]);
+  });
+
+  it("tags CEPS, conservator and trustee; names who pays each account", () => {
+    expect(accountTags({ income_payee_service: "ceps" }, [])).toEqual(["ceps"]);
+    expect(accountTags({}, [{ billing_contact_name: "CEPS-4 (Last name Letters O-R Minors): POC Ethan" }])).toEqual(["ceps"]);
+    expect(accountTags({ responsible_party_relationship: "conservator" }, [])).toEqual(["conservator"]);
+    expect(accountTags({}, [{ billing_contact_name: "Conservator/ Public Guardian" }])).toEqual(["conservator"]);
+    expect(accountTags({ responsible_party_relationship: "other", responsible_party_relationship_other: "Trustee " }, [])).toEqual(["trustee"]);
+    expect(accountTags({ responsible_party_relationship: "daughter" }, [{ billing_contact_name: "Jane" }])).toEqual([]);
+    const m = buildCollectionsReview({
+      invoices: [inv({ id: "w", resident_id: "rW", payer_alias_id: "pp", due_date: "2026-09-01", balance: 10 })],
+      billingProfiles: [{ resident_id: "rW", payer_alias_id: "pp", status: "active", billing_contact_name: "CEPS-1" }],
+      residents: [{ id: "rW" }],
+      aliasMap, today: TODAY,
+    });
+    expect(m.groups[0].accounts[0].billingContact).toBe("CEPS-1");
+    expect(m.groups[0].accounts[0].tags).toEqual(["ceps"]);
   });
 });

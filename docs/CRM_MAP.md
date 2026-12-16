@@ -558,6 +558,28 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   amount, invoices and status (`payerWorkStatus`: red "Not worked", grey "first contact <date>", green "Worked - last
   attempt"), and an "Also billed" line for the resident's other open payers (`otherOpenPayers`). Screen and print match;
   the CSV stays one row per payer effort. Display only.
+- Collections Review, meeting fixes (2026-12-16):
+  - Arrangements load: `collection_payment_plan` was missing from `KNOWN_TABLES` in `src/api/supabaseEntities.js`, so the
+    report's `listAll("CollectionPaymentPlan")` returned [] and no arrangement ever showed. With an active arrangement the
+    card shows its own status (`planStatus`: on track / missed N in a row / starts on, from `consecutive_misses` and
+    `last_met_period`), and promises dated before the arrangement (`agreed_on`, else `starts_on`) move under "promises
+    from before the arrangement".
+  - Promises go by the payer they name (`promise_to_pay.payer_alias_id`); only a promise with no payer falls back to its
+    case. A promise saved on another payer's case says so. The same promise saved several times (same payer, amount,
+    date) shows once with "saved N times" (`dedupePromises`). Statuses are in plain words (`promiseStatusWords`).
+  - Effort ↔ payment check (`matchEffortPayment`): one payment of that amount, or one day's payments added together, or
+    that day's payments plus that day's P&I deposits (`pni_transaction` deposit). An effort whose money went to another
+    payer's invoice is labelled (`paidToOtherPayerId`). Efforts themselves are never changed.
+  - Each payer row lists payments received in the last 60 days for that payer, marking payments on a past-due invoice;
+    names who pays (`billing_profile.billing_contact_name`); and tags CEPS / payee service (orange), conservator (pink),
+    trustee (violet) from the resident and the billing profile (`accountTags`).
+  - "Not worked" also covers a NEW past-due invoice with only older attempts (`newInvoiceNotWorked`, after the payer's
+    contact floor). A "Not worked only" filter narrows the list.
+  - Meeting notes: a box on each resident card saves a `resident_note` (Billing - Collections) starting
+    "Collections review meeting: "; they show on the card, in print / CSV, and on the resident's Collections tab
+    (`CollectionsMeetingNotesCard`). This is the report's only write.
+  - Back from a resident page returns to the same report (`?report=` is kept in the address bar), the same filters and
+    MasterCare toggle (sessionStorage, this tab only: `src/lib/collectionsReviewState.js`) and that resident's card.
 - Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
   recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
   tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
