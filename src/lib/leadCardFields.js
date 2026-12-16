@@ -24,7 +24,7 @@
 //
 // Stored values are the existing ones where they exist ('Self', 'walk_in',
 // 'APFM', 'Caring.com', 'other'); 'Care First' was added in 20261115230000,
-// 'A Senior Connection (ASC)' and 'A Voice for Seniors' in 20261216044500
+// 'A Senior Connection (ASC)' and 'A Voice for Seniors' in 20261216064500
 // (the newest migration that redefines lead_source_check / lead_intake_required /
 // placement_payout_rule is the one the drift tests read).
 export const SOURCE_OTHER = "other";
