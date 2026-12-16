@@ -195,6 +195,18 @@ describe("accepted callers", () => {
     expect(sendInvoicesCalls()).toHaveLength(1);
   });
 
+  it("cron job 33's request (vault JWT + body cron_token) is accepted as system_cron when the token matches CRON_TOKEN", async () => {
+    const env = (globalThis as any).Deno.env; const orig = env.get;
+    env.get = (k: string) => (k === "CRON_TOKEN" ? "job33-token" : orig(k));
+    try {
+      const r = await call({ Authorization: `Bearer ${VAULT_JWT}` }, { work_date: WORK_DATE, cron_token: "job33-token" });
+      expect(r.status).toBe(200);
+      expect(h.db.tables.collections_reminder_log[0]).toMatchObject({ dry_run: true, fired_by: "system_cron" });
+      const bad = await call({ Authorization: `Bearer ${VAULT_JWT}` }, { work_date: WORK_DATE, cron_token: "nope" });
+      expect(bad.status).toBe(401);
+    } finally { env.get = orig; }
+  });
+
   it("OPTIONS preflight is unchanged (answered before the gate, no data touched)", async () => {
     const res = await h.collections(new Request("http://edge/x", { method: "OPTIONS" }));
     expect(res.status).toBe(200);

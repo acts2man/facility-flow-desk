@@ -79,10 +79,12 @@ Deno.serve(async (req) => {
     // ── CALLER GATE ────────────────────────────────────────────────────────────────────────────────────
     // Enforced, no log-only mode. Nothing below this block runs for a refused caller: no read of an invoice, no claim or
     // dry-run log row, no stuck-claim alert, no call to send-invoices. Rules and the reason this exists:
-    // ../_shared/collectionsReminderAuth.ts. Two credentials only: a Bearer equal to SVC, or an allowed signed-in login.
+    // ../_shared/collectionsReminderAuth.ts. Three credentials only: body.cron_token equal to CRON_TOKEN, a Bearer equal to SVC, or an allowed signed-in login.
     // No unverified JWT claim is ever accepted (the old "service_role claim => system_cron" label is gone with it).
     const gate = await decideCollectionsReminderCaller({
       bearer: bearerToken(req.headers.get("Authorization")),
+      cronToken: (body as any)?.cron_token,
+      configuredCronToken: Deno.env.get("CRON_TOKEN") ?? "",
       anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
       serviceKey: SVC,
       lookupUser: async (jwt: string): Promise<CallerCheck | null> => {
@@ -108,7 +110,7 @@ Deno.serve(async (req) => {
       console.warn(`[send-collections-reminders] REFUSED caller: ${gate.reason}`);
       return json(NOT_ALLOWED_BODY, 401);
     }
-    const firedBy = gate.via === "service_key" ? "system_cron" : (gate.email ?? "unresolved");
+    const firedBy = gate.via === "signed_in_user" ? (gate.email ?? "unresolved") : "system_cron";
 
     // KILL SWITCH (app_config invoice_auto_send_paused), read FIRST, before any claim, scan or send. It stops every REAL run,
     // whoever started it; a dry run sends nothing and still answers. Fails closed: an unreadable or missing switch counts as paused.
