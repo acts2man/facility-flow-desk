@@ -297,11 +297,9 @@ describe("which buckets are signed on read", () => {
   it("care-home-files is (private-buckets PR B3)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(true);
   });
-  for (const b of ["communication-attachments"]) {
-    it(`${b} is not (a later stage owns it)`, () => {
-      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
-    });
-  }
+  it("communication-attachments is (private-buckets PR B2)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("communication-attachments")).toBe(true);
+  });
 });
 
 describe("openableAttachmentUrls / isBillingDocumentLink", () => {
