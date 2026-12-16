@@ -446,12 +446,12 @@ describe("handler: attachment rules", () => {
 });
 
 describe("index.ts stays a thin wrapper", () => {
-  it("delegates to handleMcNotification, makes no decision of its own, and is not declared in config.toml", async () => {
+  it("delegates to handleMcNotification, makes no decision of its own, and is declared in config.toml with verify_jwt on (a merge deploys it)", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(new URL("../../send-mc-notification/index.ts", import.meta.url), "utf8");
     expect(src).toContain("handleMcNotification");
     expect(src).not.toMatch(/api\.resend\.com|BOOKKEEPING|\.to\b.*body|attachment_url/);
     const cfg = readFileSync(new URL("../../../config.toml", import.meta.url), "utf8");
-    expect(cfg).not.toContain("send-mc-notification");
+    expect(cfg).toMatch(/\[functions\.send-mc-notification\]\s*\nverify_jwt = true/);
   });
 });

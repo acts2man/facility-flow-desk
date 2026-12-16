@@ -119,3 +119,12 @@ verify_jwt = false
 # line). verify_jwt = false matches live.
 [functions.timesheet-portal]
 verify_jwt = false
+
+# send-mc-notification: the activation wizard's move-in email to MasterCare. Live
+# v74 (hand-deployed) checked nothing beyond verify_jwt, which the public anon key
+# passes, so anyone could send mail from billing@ to any address. Declared
+# 2026-12-16 so a merge deploys the gated copy: service key, cron_token, or a
+# login that can open /activation/:residentId; fixed recipients; attachment only
+# from this project's discharge-paperwork bucket.
+[functions.send-mc-notification]
+verify_jwt = true
