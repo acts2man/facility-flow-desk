@@ -7,10 +7,12 @@ import {
   staffLockedDocType,
 } from "@/lib/staffSensitiveDocTypes";
 import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
+import { TEAM_LEAD_DOC_TYPES } from "@/lib/pinPolicy";
 
 const root = join(__dirname, "..", "..", "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
 const MIGRATION = "supabase/migrations/20261111143000_staff_sensitive_documents.sql";
+const ID_MIGRATION = "supabase/migrations/20261216084500_staff_id_documents_locked.sql";
 const quoted = (s, q) => (s.match(new RegExp(`${q}([^${q}]+)${q}`, "g")) || []).map((x) => x.slice(1, -1));
 
 // The staff doc types live in three places that can't import each other
@@ -25,10 +27,26 @@ describe("staff PIN-locked document types", () => {
     expect(quoted(m[1], '"').sort()).toEqual(ui);
   });
 
-  it("SQL doc_type CHECK matches", () => {
-    const m = read(MIGRATION).match(/doc_type\s+text not null check \(doc_type in \(([^)]*)\)\)/);
+  it("SQL doc_type CHECK matches (newest migration that sets it)", () => {
+    const m = read(ID_MIGRATION).match(/add constraint staff_sensitive_document_doc_type_check\s+check \(doc_type = any \(array\[([^\]]*)\]\)\)/);
     expect(m).toBeTruthy();
     expect(quoted(m[1], "'").sort()).toEqual(ui);
+  });
+
+  it("the list function offers every staff tab type", () => {
+    const sql = read(ID_MIGRATION);
+    const m = sql.match(/unnest\(array\[([^\]]*)\]\) t/);
+    expect(m).toBeTruthy();
+    expect(quoted(m[1], "'").sort()).toEqual(ui);
+  });
+
+  it("passport and photo ID are locked, Team Leads open only the SS card of the three", () => {
+    expect(STAFF_LOCKED_TABS["Passport"]).toBe("passport");
+    expect(STAFF_LOCKED_TABS["Photo ID"]).toBe("photo_id");
+    expect(STAFF_LOCKED_TABS["Social Security Card"]).toBe("social_security_card");
+    expect(TEAM_LEAD_DOC_TYPES).toContain("social_security_card");
+    expect(TEAM_LEAD_DOC_TYPES).not.toContain("passport");
+    expect(TEAM_LEAD_DOC_TYPES).not.toContain("photo_id");
   });
 
   it("every locked tab maps to a known type and exists on the Documents card", () => {

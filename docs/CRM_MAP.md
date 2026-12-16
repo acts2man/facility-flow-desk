@@ -750,6 +750,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `sensitive-doc-access` (view only), which checks the one PIN and `can_open_pin_locked_doc(type)` on the server and
   returns a 60-second signed link. A direct retype / repoint of such a row is refused (`_guard_ssn_resident_document`).
   Deleting the row leaves the file locked. No file was moved or copied. Proof: `supabase/tests/ssn_documents_storage_lock/`.
+- **Staff PIN-locked documents** (staff profile > Documents card, lock icon). Types `w9`, `ach`, `social_security_card`,
+  `passport`, `photo_id` (passport / photo ID / SS card added 2026-12-16, migration `20261216084500`), in the private
+  `staff-sensitive-documents` bucket, opened only through `sensitive-doc-access` after the PIN. Who opens which type:
+  `can_open_pin_locked_doc(type)`: the document seats open all five; Team Leads and Home Directors open W-9 and the
+  Social Security Card only (never ACH, passport or photo ID). Type list in three synced places:
+  `src/lib/staffSensitiveDocTypes.js`, the edge function's `STAFF_DOC_TYPES`, the `doc_type` CHECK
+  (`staffSensitiveDocs.test.js`). The older "ID / Passport" tab (`care_home_file`, unlocked, 19 files) is kept, labelled
+  "old, unlocked"; its files were not moved.
 - Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
   on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
   `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
