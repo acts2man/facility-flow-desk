@@ -4,16 +4,18 @@ import { AUTO_PAY_FORMS, cleanFacilityName, letterBody, autoPayText } from "@/li
 
 describe("auto-pay authorization letters", () => {
   it("has two separate forms with the right fees", () => {
-    expect(AUTO_PAY_FORMS.card.feePercent).toBe("3%");
-    expect(AUTO_PAY_FORMS.bank.feePercent).toBe("1%");
+    expect(AUTO_PAY_FORMS.card.feePercent).toBe("up to 3% (credit cards only)");
+    expect(AUTO_PAY_FORMS.bank.feePercent).toBe("up to 1%");
     expect(AUTO_PAY_FORMS.card.docType).not.toBe(AUTO_PAY_FORMS.bank.docType);
   });
 
   it("card letter charges a card, bank letter charges a bank account", () => {
     expect(letterBody("card")).toContain("charge my credit/debit card on my behalf");
-    expect(letterBody("card")).toContain("a 3% processing fee");
+    expect(letterBody("card")).toContain("processing fee of up to 3%");
+    expect(letterBody("card")).toContain("my credit card is charged");
+    expect(letterBody("card")).toContain("Debit and prepaid cards are not charged a processing fee");
     expect(letterBody("bank")).toContain("charge my bank account on my behalf");
-    expect(letterBody("bank")).toContain("a 1% processing fee");
+    expect(letterBody("bank")).toContain("processing fee of up to 1%");
     expect(letterBody("bank")).not.toContain("card");
     for (const v of ["card", "bank"]) expect(letterBody(v).split("{authorized}")).toHaveLength(2);
   });
