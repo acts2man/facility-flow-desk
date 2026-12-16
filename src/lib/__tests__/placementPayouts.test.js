@@ -314,8 +314,11 @@ describe("the page and its API only ever call the gated functions", () => {
     expect(names).toEqual(["placement_company_item_set_state", "placement_company_terms_save", "placement_company_vendor_create",
       "placement_company_vendor_set", "placement_fee_mark_paid", "placement_fee_reprice", "placement_fee_unmark_paid",
       "placement_payout_confirm_cancelled", "placement_payout_overview", "placement_payout_pay_options", "placement_payout_recheck",
-      "placement_payout_restore", "placement_vendor_search", "record_placement_payout"].sort());
-    for (const n of names) expect(SQL + SQL_B).toContain(`function public.${n}(`);
+      "placement_payout_restore", "placement_vendor_search", "record_placement_payout",
+      // per-LLC payment info (20261216072500), reference only
+      "placement_company_payment_methods", "placement_company_payment_method_save", "placement_company_payment_method_remove"].sort());
+    const SQL_PM = read("supabase/migrations/20261216072500_placement_company_payment_methods.sql");
+    for (const n of names) expect(SQL + SQL_B + SQL_PM).toContain(`function public.${n}(`);
   });
   it("the page never imports the payment code or base44 entities", () => {
     expect(page).not.toMatch(/base44|supabase\b.*\.from\(|RecordTransportPayout|record_transport_payout|Record Payment/);

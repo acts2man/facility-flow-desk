@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle, CheckCircle2, HeartHandshake, Info } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import { PayDialog, VendorDialog } from "@/components/placement/PlacementPayDialogs";
+import { CompanyPaymentMethods } from "@/components/placement/CompanyPaymentMethods";
 import {
   fetchPlacementOverview, confirmPlacementCancelled, restorePlacementPayout, recheckPlacementPayout,
   setCompanyItemState, saveCompanyTerms, markFeePaid, unmarkFeePaid, repriceFee,
@@ -294,7 +295,7 @@ function PlacementPayoutsContent() {
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {pinfo && !pinfo.blocker && (
-                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null })}>Pay…</Button>
+                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, company: it.company_name, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null })}>Pay…</Button>
                     )}
                     {next && <Button size="sm" variant={pinfo && !pinfo.blocker ? "outline" : "default"} onClick={() => setCompanyDialog({ item: it, target: next })}>
                       {next === "paid" ? "Mark paid outside the CRM" : `Move to ${companyStateLabel(next)}`}
@@ -570,7 +571,7 @@ function TermsDialog({ state, existing, onClose, onDone, onError }) {
   const m = useMutation({ mutationFn: () => saveCompanyTerms({ company, ...form }), onSuccess: onDone, onError });
   return (
     <Dialog open={!!state} onOpenChange={(v) => { if (!v) onClose(); }}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>Saved terms · {company}</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1">
@@ -588,6 +589,7 @@ function TermsDialog({ state, existing, onClose, onDone, onError }) {
           <div className="space-y-1"><Label className="text-xs">Terms</Label><Input value={form.terms_note} onChange={set("terms_note")} /></div>
           <div className="space-y-1"><Label className="text-xs">When they are paid</Label><Input value={form.due_note} onChange={set("due_note")} /></div>
           <div className="space-y-1"><Label className="text-xs">Contact</Label><Input value={form.contact} onChange={set("contact")} /></div>
+          {company && <CompanyPaymentMethods company={company} editable />}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

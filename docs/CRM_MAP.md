@@ -380,6 +380,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
+   **How each outside company is paid, per paying LLC** (added 2026-12-16): `placement_company_payment_method` (Zelle,
+   ACH, check, invoice link or other, with details and a note; RLS on, no client grant; soft remove only), read and
+   written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).
+   Edited under "Edit saved terms"; shown read-only in the Pay dialog with the paying company first. Reference only:
+   it never records or changes a payment. Rules: `src/lib/placementPaymentMethods.js`.
 
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every
