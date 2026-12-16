@@ -13,6 +13,7 @@
  * seen twice, not extra money received.
  */
 import React, { useState } from "react";
+import { invoiceDisplayBalance } from "@/lib/invoiceDisplayBalance";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -252,8 +253,9 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                   </div>
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>Remaining</span>
-                    <span className={`font-mono font-semibold ${(invoice.balance || 0) > 0 ? "text-red-600" : "text-emerald-600"}`}>
-                      {formatCurrency(invoice.balance || 0)}
+                    <span className={`font-mono font-semibold ${invoiceDisplayBalance(invoice).balance > 0 ? "text-red-600" : "text-emerald-600"}`}>
+                      {formatCurrency(invoiceDisplayBalance(invoice).balance)}
+                      {invoiceDisplayBalance(invoice).label && <span className="ml-1 font-sans font-normal text-purple-700">({invoiceDisplayBalance(invoice).label})</span>}
                     </span>
                   </div>
                 </div>

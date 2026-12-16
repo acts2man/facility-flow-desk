@@ -445,6 +445,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   resolved. That cancelled the `discharge_billing_review` task the morning after the discharge it was raised for
   ("Auto-resolved: resident discharged"). `resolve_alert_tasks()` now skips that task type, like `recurring_task` and
   `walkthrough_item`; accounting closes it. Tasks cancelled before this were not reopened.
+- **Credit memo rows show $0 once applied (2026-12-16, screen only).** A credit memo is stored with
+  total = balance = -amount; once `applied_to_invoice_id` is set the credit already sits on that invoice's
+  `credits_applied`. The resident's invoice list and the invoice drawer now show such a memo as $0.00 "Fully applied"
+  (an unapplied one as "Unapplied credit $X") via `src/lib/invoiceDisplayBalance.js`. Stored values and A/R are unchanged.
+- **Bookkeeping inbox removed from billing profiles (2026-12-16, migration `20261216225500`).** The internal
+  bookkeeping Gmail was on three private-pay profiles as the payer's address; it was cleared (guarded by id and value),
+  so two of them now land in the manual delivery queue and the third keeps sending to its real billing contact.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
 ### 6.3 Invoice delivery
