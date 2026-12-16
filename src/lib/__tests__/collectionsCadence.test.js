@@ -306,11 +306,21 @@ describe("cadenceDraftFromRow / cadencePayloadFromDraft", () => {
       pre_due_auto_send_from: "2026-09-27",
       post_due_days: [1, 7, 14, 30],
       repeat_interval_days: 14,
+      repeat_in_work_days: false,
       contact_floor_days: 0,
       weekly_report_dow: null,
       age_by_due_date: true,
       enabled: true,
     });
+  });
+
+  it("carries repeat_in_work_days and says business days in the sentence", () => {
+    const row = { ...rowFor("private_pay"), repeat_interval_days: 3, repeat_in_work_days: true };
+    const payload = cadencePayloadFromDraft(cadenceDraftFromRow(row));
+    expect(payload.repeat_in_work_days).toBe(true);
+    expect(payload.repeat_interval_days).toBe(3);
+    expect(cadenceSentence(row)).toContain("then every 3 business days");
+    expect(cadenceSentence({ ...row, repeat_in_work_days: false })).toContain("then every 3 days");
   });
 
   it("keeps weekly_report_dow = 0 (Sunday) rather than nulling it", () => {
