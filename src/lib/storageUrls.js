@@ -57,6 +57,7 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'check-deposit-receipts', // Check Deposits: private from day one (migration 20261215163300)
   'discharge-paperwork', // private-buckets PR B1 (migration 20261215234700)
   'resident-photos', // private-buckets PR B4 (migration 20261215235547)
+  'care-home-files', // private-buckets PR B3 (migration 20261216000846): staff documents + the OLDER task files
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
