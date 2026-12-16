@@ -13,9 +13,18 @@
 // for Jose and companies; Mike is an owner draw with no contractor_payment).
 // "Paid" on a placement-fee row is still a manual marker ("paid outside the
 // CRM, no payment record").
-import { sourceLabel } from "@/lib/leadCardFields";
+import { sourceLabel, NO_FEE_SOURCES, OUTSIDE_COMPANY_SOURCES } from "@/lib/leadCardFields";
 
-export const PLACEMENT_PAYEES = ["Mike Her", "Jose Aranda"];
+// Everyone a placement line can be paid to. Through 2026-12-31 every placement is a
+// 50/50 pair for SPLIT_PAYEES; from 2027-01-01 (by move-in date) the whole amount
+// goes to the one internal agent named on the lead (lead.assigned_agent), and a
+// blank or other advisor is Needs review (Troy, 2026-12-15;
+// 20261216075000_placement_payout_individual_payee_2027.sql).
+export const PLACEMENT_PAYEES = ["Mike Her", "Jose Aranda", "Cortney Hunley"];
+export const SPLIT_PAYEES = ["Mike Her", "Jose Aranda"];
+export const PLACEMENT_INDIVIDUAL_START = "2027-01-01";
+/** True when a record's move-in falls in the individual-payee era. */
+export const isIndividualEra = (moveIn) => !!moveIn && String(moveIn).slice(0, 10) >= PLACEMENT_INDIVIDUAL_START;
 export const PLACEMENT_CUTOFF = "2026-11-01";
 export const PLACEMENT_HOLD_DAYS = 8;
 export const PLACEMENT_TOTAL_NO_OUTSIDE_FEE = 500;
@@ -105,6 +114,17 @@ export function snapshotSourceLabel(p) {
 
 // Why a Needs review record is waiting (shown with the "Recheck from lead card" button).
 export function needsReviewReason(p) {
+  // The source alone gives a valid amount rule (same as placement_payout_rule()), so a
+  // 2027 record in Needs review is waiting on its Senior Advisor.
+  const sourceOk = (NO_FEE_SOURCES.includes(p?.source) && !p?.using_agent) || OUTSIDE_COMPANY_SOURCES.includes(p?.source);
+  if (sourceOk && isIndividualEra(p?.move_in_date)) {
+    const agent = String(p?.assigned_agent || "").trim();
+    if (!PLACEMENT_PAYEES.some((n) => n.toLowerCase() === agent.toLowerCase())) {
+      return agent
+        ? `Senior Advisor "${agent}" is not Mike Her, Jose Aranda or Cortney Hunley (from 2027 the advisor is paid)`
+        : "Senior Advisor is blank (from 2027 the full amount goes to the advisor who ran the lead)";
+    }
+  }
   const src = p?.source;
   if (!src) return p?.using_agent ? "Source is blank (and an outside agent is marked)" : "Source is blank";
   const label = snapshotSourceLabel(p);
@@ -122,7 +142,7 @@ export const PAY_METHODS = [
   { value: "zelle", label: "Zelle" },
 ];
 export const payMethodLabel = (v) => PAY_METHODS.find((m) => m.value === v)?.label || v || "";
-// Jose Aranda (a 1099 contractor line) is paid by ACH only; Mike's draw and companies take any.
+// Jose Aranda and Cortney Hunley (1099 contractor lines) are paid by ACH only; Mike's draw and companies take any.
 export function payMethodsFor(target) {
   return target?.kind === "line" && target?.mechanism === "contractor"
     ? PAY_METHODS.filter((m) => m.value === "ach")
@@ -164,7 +184,7 @@ export function homeLine(home) {
   return `${home.label || home.name} · ${home.llc_name || home.llc_id} (${home.llc_id})`;
 }
 
-export const PAYEE_MECHANISMS = { "Jose Aranda": "contractor", "Mike Her": "owner_draw" };
+export const PAYEE_MECHANISMS = { "Jose Aranda": "contractor", "Mike Her": "owner_draw", "Cortney Hunley": "contractor" };
 export const mechanismLabel = (m) => (m === "owner_draw" ? "Owner draw (not a 1099 payment)" : "1099 contractor payment");
 export const CHECK_REGISTER_PATH = "/check-register";
 

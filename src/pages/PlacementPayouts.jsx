@@ -148,12 +148,13 @@ function PlacementPayoutsContent() {
         </div>
       )}
 
-      {/* ── 1. Mike Her and Jose Aranda ───────────────────────────────────── */}
+      {/* ── 1. Internal agents (Mike Her, Jose Aranda, Cortney Hunley) ───────── */}
       <section className="space-y-3" data-testid="section-mike-jose">
-        <h2 className="text-base font-semibold">Mike Her &amp; Jose Aranda</h2>
+        <h2 className="text-base font-semibold">Internal agents</h2>
         <p className="text-xs text-muted-foreground">
-          Every qualifying placement is a 50/50 pair of lines: $250 each when no outside company is paid, $150 each when one is.
-          Held until 8 days after move-in. Jose Aranda is a 1099 contractor payment by ACH; Mike Her is an owner draw (not a 1099 payment).
+          Move-in through Dec 31, 2026: every placement is a 50/50 pair for Mike Her and Jose Aranda ($250 each with no outside company, $150 each with one).
+          Move-in from Jan 1, 2027: the full $500 (or $300 with an outside company) goes to the Senior Advisor on the lead card (Mike Her, Jose Aranda or Cortney Hunley).
+          Held until 8 days after move-in. Jose Aranda and Cortney Hunley are 1099 contractor payments by ACH; Mike Her is an owner draw (not a 1099 payment).
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <SummaryTile label="Held" tone="amber" bucket={summary.held} testId="tile-held" />

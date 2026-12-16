@@ -12,7 +12,7 @@ import {
   LLC_PLACEMENT_PAYEE, COMPANY_STATES, companyStateLabel, nextCompanyState, previousCompanyState, needsTermsPrompt,
   summarizePayouts, groupPayouts, flagReasonLabel, feeStateLabel, ruleLabel, needsReviewReason, snapshotSourceLabel,
   daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText, noteRequired, noteBlocksSubmit,
-  PAYEE_MECHANISMS, payMethodsFor, methodNeedsReference, mechanismLabel, indexPayments, paymentKey, paidSummary, paymentSummaryText,
+  PAYEE_MECHANISMS, SPLIT_PAYEES, PLACEMENT_INDIVIDUAL_START, isIndividualEra, payMethodsFor, methodNeedsReference, mechanismLabel, indexPayments, paymentKey, paidSummary, paymentSummaryText,
   suggestedPayerLlc, payerMismatch, homeLine, defaultBankId,
 } from "@/lib/placementPayouts";
 import { PAYMENT_TYPES, paymentTypeLabel } from "@/lib/paymentsData";
@@ -97,7 +97,7 @@ describe("constants the page and the database share", () => {
     expect(SQL).toMatch(/when 'no_outside_fee' then 500::numeric when 'outside_fee' then 300::numeric/);
     expect([PLACEMENT_TOTAL_NO_OUTSIDE_FEE, PLACEMENT_TOTAL_OUTSIDE_FEE]).toEqual([500, 300]);
     expect(SQL).toMatch(/payee in \('Mike Her', 'Jose Aranda'\)/);
-    expect(PLACEMENT_PAYEES).toEqual(["Mike Her", "Jose Aranda"]);
+    expect(SPLIT_PAYEES).toEqual(["Mike Her", "Jose Aranda"]);
     expect(SQL).toContain("'LLC-0014'");
     expect(LLC_PLACEMENT_PAYEE).toBe("LLC-0014");
   });
@@ -384,6 +384,7 @@ describe("Phase B: record_placement_payout and the paid-lock (SQL)", () => {
     expect(SQL_B).toMatch(/when 'Jose Aranda' then 'contractor' when 'Mike Her' then 'owner_draw'/);
     expect(SQL_B).toMatch(/select 'LLC-0014'::text/);
     expect(Object.keys(PAYEE_MECHANISMS).sort()).toEqual([...PLACEMENT_PAYEES].sort());
+    expect(PAYEE_MECHANISMS["Cortney Hunley"]).toBe("contractor");
     expect(PAYEE_MECHANISMS["Jose Aranda"]).toBe("contractor");
     expect(PAYEE_MECHANISMS["Mike Her"]).toBe("owner_draw");
   });
