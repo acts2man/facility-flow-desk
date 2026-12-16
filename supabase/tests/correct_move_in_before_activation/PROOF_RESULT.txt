@@ -1,0 +1,14 @@
+Live rolled-back run, 2026-12-16 ~03:10 UTC (migration text + 01_checks.sql in one batch):
+  ERROR: P0001: PROOF (rolled back): 12 PASS, 0 FAIL.
+Re-read afterwards: the function does not exist on live, and the pending
+resident used by check 11 still has assignment.start_date = resident.move_in_date
+= 2026-12-01 (nothing kept).
+Checks: grants (anon/PUBLIC none, authenticated yes); no login, placement agent
+and home director refused 42501; RSC dry run writes nothing; billed resident,
+multi-assignment resident and out-of-range date refused; earlier still-open
+assignment on the same bed refused, same-day hand-off allowed; real run as an
+executive moves both dates, adds exactly one assignment audit row, leaves every
+billing_profile row byte-identical and creates no invoice; repeating the same
+date is refused.
+Not tested: two people correcting the same resident at the same instant (both
+rows are locked FOR UPDATE, so the second waits and then sees "already").

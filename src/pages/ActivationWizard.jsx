@@ -1000,7 +1000,7 @@ function ActivationWizardBody() {
               <Step1PlacementDetails resident={resident} assignment={assignment} room={room} facility={facility} bed={bed} inPersonAssessment={inPersonAssessment} onNeedConvert={() => setConvertDialogOpen(true)} />
             )}
             {currentStep === 2 && (
-              <Step2BillingSetup residentId={residentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
+              <Step2BillingSetup residentId={residentId} effectiveResidentId={effectiveResidentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
             )}
             {currentStep === 3 && (
               <Step3BillingContact draft={draft} onDraftChange={handleDraftChange} inPersonAssessment={inPersonAssessment} selectedAlias={selectedAlias} />
