@@ -236,6 +236,7 @@ export function MasterCareLongTermTrackView({
   wrapSlot = null,
   onStart, onRequestAdvance, onCancelAdvance, onConfirmAdvance,
   onSaveNavigator, onLogAttempt, onDecision,
+  preAssessmentDone,
 }) {
   const shell = (body) => (
     <Card className="mt-4 border-teal-200 bg-teal-50/30">
@@ -285,7 +286,7 @@ export function MasterCareLongTermTrackView({
   }
 
   // ── (b) the track exists ──────────────────────────────────────────────────
-  const advance = advanceOption(track);
+  const advance = advanceOption(track, { preAssessmentDone });
   const decisions = decisionStates(track);
   const turnaround = wrapTurnaround(track);
 
@@ -416,7 +417,7 @@ export function MasterCareLongTermTrackView({
  * role) and is computed by the caller; false renders nothing and fetches
  * nothing.
  */
-export default function MasterCareLongTermCard({ leadId, enabled }) {
+export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentDone }) {
   const qc = useQueryClient();
   // `enabled` is passed to BOTH reads. useUserNamesById reads user_profile, so
   // without the gate this card would fire that select on every lead page —
@@ -442,7 +443,7 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
 
   if (!enabled) return null;
 
-  const advance = advanceOption(track);
+  const advance = advanceOption(track, { preAssessmentDone });
 
   const pending =
     (startM.isPending && "start") ||
@@ -485,6 +486,7 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
       onSaveNavigator={(v) => navigatorM.mutate(v)}
       onLogAttempt={(note) => attemptM.mutate(note)}
       onDecision={(kind) => decisionM.mutate(kind)}
+      preAssessmentDone={preAssessmentDone}
     />
   );
 }

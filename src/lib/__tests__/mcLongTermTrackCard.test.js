@@ -143,7 +143,7 @@ describe("the gate: both halves, and the same flag everywhere", () => {
     expect(LEAD_DETAIL).toMatch(
       /const mcLtEnabled\s*=\s*\n?\s*isMCLongTermLead\(lead, payerAliases\) && canUseMcLtTrack\(authFunctionalRole\);/,
     );
-    expect(LEAD_DETAIL).toMatch(/<MasterCareLongTermCard leadId=\{id\} enabled=\{mcLtEnabled\} \/>/);
+    expect(LEAD_DETAIL).toMatch(/<MasterCareLongTermCard leadId=\{id\} enabled=\{mcLtEnabled\} preAssessmentDone=\{!!lead\.pre_assessment_completed_at\} \/>/);
     expect(LEAD_DETAIL).toMatch(/mcLtEnabled=\{mcLtEnabled\}/);                 // CockpitHeader
     expect(LEAD_DETAIL).toMatch(/<NextBestActionBanner lead=\{lead\} mcLtEnabled=\{mcLtEnabled\} \/>/);
   });
@@ -239,7 +239,7 @@ describe("decisions: either seat may record, order enforced", () => {
     const at = (stage) => decisionStates(trackAt(stage, { referral_sent_at: "x" })).find((d) => d.kind === "wrap_submitted");
     expect(at("wrap_packet").allowed).toBe(true);
     expect(at("verify_eligibility").allowed).toBe(false);
-    expect(at("verify_eligibility").reason).toMatch(/Verify Eligibility/);
+    expect(at("verify_eligibility").reason).toMatch(/Verify Anthem Eligibility/);
     expect(at("referral_packet").reason).toMatch(/Submit Referral Packet/);
   });
 
@@ -564,5 +564,23 @@ describe("what PR 2 and PR 3 do NOT touch", () => {
     for (const f of ["src/pages/MobileLeadDetail.jsx", "src/pages/MobilePipeline.jsx"]) {
       expect(stripComments(read(f)), f).not.toMatch(/mcLt|mc_lt|MasterCareLongTerm/);
     }
+  });
+});
+
+describe("Anthem eligibility comes after the pre-assessment (owner 2026-12-15)", () => {
+  it("the card will not leave the Anthem step before the pre-assessment is finished", () => {
+    const blocked = advanceOption(trackAt("verify_eligibility"), { preAssessmentDone: false });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("Finish the pre-assessment first, then check Anthem eligibility.");
+    expect(advanceOption(trackAt("verify_eligibility"), { preAssessmentDone: true }).allowed).toBe(true);
+    // later stages are not affected
+    expect(advanceOption(trackAt("referral_packet"), { preAssessmentDone: false }).allowed).toBe(true);
+  });
+  it("the database refuses the same move, with the same sentence", () => {
+    const mig = read("supabase/migrations/20261216065000_mc_lt_anthem_eligibility_after_pre_assessment.sql");
+    expect(mig).toMatch(/v_t\.stage = 'verify_eligibility'\s+and not exists \(select 1 from public\.lead l where l\.id = p_lead_id and l\.pre_assessment_completed_at is not null\)/);
+    expect(mig).toMatch(/raise exception 'Finish the pre-assessment first, then check Anthem eligibility\.'/);
+    expect(mig).toMatch(/when 'verify_eligibility' then 'Verify Anthem Eligibility'/);
+    expect(mig).toMatch(/revoke all on function public\.mc_lt_track_advance\(uuid, text, boolean\) from public, anon;/);
   });
 });
