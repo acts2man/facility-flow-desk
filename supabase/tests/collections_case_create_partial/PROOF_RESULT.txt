@@ -1,0 +1,17 @@
+Live, 2026-12-15 ~23:10 UTC, one execute_sql call (migration text + 01_checks.sql), ended in RAISE EXCEPTION, nothing kept.
+
+Baseline before the migration (rolled back): ensure_collection_case on a resident with no open case
+  -> 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification
+
+With the migration:
+PROOF (rolled back) fail=0 open_before=186 open_after=186 ::
+  PASS A no open case has closed_at (the 15 stale rows repaired)
+  PASS B created a case with the resident's single payer, second call reused it
+  PASS C partial payment: case stays active, next follow-up today + 3
+  PASS D full payment (nothing overdue): case closes and stays closed
+  PASS E no "closed but open" cases after logging
+  PASS F no_answer still schedules +3 days
+  PASS G anon revoked, authenticated kept
+
+After: stuck cases still 15, helper function absent, 0 proof effort rows (nothing persisted).
+Not tested: concurrent saves; the posting trigger (unchanged).

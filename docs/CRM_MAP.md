@@ -419,6 +419,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
   paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Logging "Payment received" (migration `20261216012000`): closes the case only when nothing OVERDUE is left for the
+  case's payer (`collections_case_overdue_balance(case)`, same overdue test as `log_collection_effort`); a partial
+  payment keeps it open and sets the next follow-up like "Spoke to them" (3 days). `log_collection_effort` never writes a
+  stale status back over a case the follow-up trigger just closed (that bug left open cases with `closed_at` set).
+  `ensure_collection_case` (resident Collections tab, no open case yet) creates the case with the payer when the
+  resident's open invoices have exactly one payer, its ON CONFLICT matching `uq_open_case_per_resident_payer`.
+  Posting a payment (`trg_payment_clears_collections`) is unchanged: it still closes on zero open balance.
 - Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
   (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
   (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no
