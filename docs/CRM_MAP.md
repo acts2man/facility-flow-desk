@@ -506,6 +506,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 4. Payout preview and runs price each day with `payout_rate_at_home()` (home rate, else the staff default rate).
    Recording a payout writes `contractor_payment` + `check_register`; triggers stamp the settled timecards, release
    them on void, and flag 1099 status. Read `docs/PAYMENT_1099_ARCHITECTURE.md` before touching this.
+5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
+   by `can_manage_ach_enrollment()`). A worker has one bank account, so the account last 4 and the bank name are set
+   for ALL of the worker's companies at once, only through `save_ach_account_last4` / `save_ach_bank_name`
+   (migration `20261216041000`; dry run by default, one `audit_log` row per changed record, actor via
+   `effective_actor_uuid`). The staff profile's ACH Payees card and `/ach-setup` "Mark submitted" both use them; the
+   upsert on submit never writes those two columns.
 
 ### 6.6 Tasks and alerts
 - `task` holds every kind of task (manual, approval requests, walkthrough items, recurring, legal / permit / licensing,
