@@ -628,6 +628,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 > **Added 2026-12-16 (owner rule).** Migration `20261216091000_overseer_upcoming_duties.sql`, rollback `supabase/rollbacks/20261216091000_rollback_overseer_upcoming_duties.sql`, tests `overseerUpcomingDuties.test.js` / `.dom.test.jsx`. `rhythm.walkthrough` and `rhythm.scorecard` gain `issue_work_days_before: 1` (walkthrough issued the Friday before its Monday, scorecards the Thursday before their Friday; holidays skipped). `overseer_upcoming_duties()` (read-only, overseer only, anon revoked) feeds "Coming up" on her Today tab. The duty engine and its late alerts (counted from the due date) are not changed. Change the day by editing the rule row, not code.
 
+### Administrator Overseer: monthly filter task, birthday heads-up on
+
+> **Added 2026-12-16 (owner rule).** Migration `20261216093000_overseer_filter_tasks_and_birthday_on.sql`, rollback `supabase/rollbacks/20261216093000_rollback_overseer_filter_tasks_and_birthday_on.sql`. On the first business day of each month every active, non-excluded overseer gets one `overseer_filter_change` task per home in `overseer__duty_homes()` (active main homes, not home 5), due 2 work days later; cron `overseer-filter-tasks-daily` is ACTIVE. The same file turns `birthday-heads-up-daily` ON (the generator is unchanged). Writes task rows only; `task-reminder-sweep` reminds on them like any task.
+
 ### Administrator Overseer: "My Reports" in the care-home Reports tab (stage 1, draft)
 
 > **Added 2026-12-12 (draft; pending owner approval; not live until merged. The switch stays OFF).** Migration `20261212190800_overseer_my_reports.sql`, rollback `supabase/rollbacks/20261212190800_rollback_overseer_my_reports.sql`, live rolled-back proof `supabase/tests/overseer_my_reports/` (`assemble.sh`, `PROOF_RESULT.txt`), tests `src/lib/__tests__/myReports.test.js`, `myReports.dom.test.jsx`, `myReportsCareHome.dom.test.jsx`.
