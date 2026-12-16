@@ -543,6 +543,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   profile for the case payer (active first; billing contact, else payer name / email), else the responsible party
   (`src/lib/collectionsContact.js`). `log_collection_effort` stores only the name, so the relationship, phone and email
   used are appended to the effort notes as "Contact: ...".
+- Bill for the record only (2026-12-16, migration `20261216223000`): for an account that will not pay where Leadership
+  knows why. Billing and invoice delivery are unchanged (the unpaid ledger is the record). `collection_case`
+  `record_only_since / _review_on / _reason / _set_by`, written only by `collection_case_record_only(case, start|renew|end,
+  reason, review_on, dry_run)` (seat = `can_use_billing_money_tables()`; reason required; review defaults to 3 months,
+  within a year; each action writes one `note` history row; start/renew defer the case's open queue items).
+  `collections_case_stood_down()` is true until the review date, so the queue builder, the performance page and the
+  payment trigger leave it alone; on the review date it is back on the normal ladder until someone renews or ends it.
+  Case screen: `RecordOnlyCard`; Collections Review report tags it "Billed for the record only". Proof:
+  `bash scripts/verify-collections-record-only-sql.sh`.
 - Promise history (2026-12-16): only a PENDING promise can be edited (`editablePromise` in `src/lib/ptpStatus.js`, the
   resident Collections tab's Edit button). A kept, partial or broken promise stays as history and a new promise is a new
   row.

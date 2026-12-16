@@ -216,7 +216,7 @@ export function accountTags(resident, profiles = []) {
   if (/trust/.test(contacts) || /trust/.test(relOther) || rel === "trustee") tags.push("trustee");
   return tags;
 }
-export const TAG_LABELS = { ceps: "CEPS / payee service", conservator: "Conservator", trustee: "Trustee" };
+export const TAG_LABELS = { ceps: "CEPS / payee service", conservator: "Conservator", trustee: "Trustee", record_only: "Billed for the record only" };
 
 /**
  * The note text the collections resend dialogs write (SendReminderDialog:
@@ -483,6 +483,8 @@ export function buildCollectionsReview({
     acc.billingContact = [...new Set((activeProfiles.length ? activeProfiles : profiles)
       .map(bp => String(bp.billing_contact_name || "").trim()).filter(Boolean))].join(" / ") || null;
     acc.tags = accountTags(residentById[acc.resident_id], activeProfiles.length ? activeProfiles : profiles);
+    // Bill for the record only (2026-12-16): off the daily queue, reviewed quarterly.
+    if (accCases.some(c => c.status !== "closed" && c.record_only_since)) acc.tags = [...(acc.tags || []), "record_only"];
     acc.meetingNotes = notesByResident[acc.resident_id] || [];
     const open = accCases.filter(c => c.status !== "closed");
     acc.caseStatus = (open[0] || accCases[0])?.status || null;

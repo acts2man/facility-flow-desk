@@ -44,6 +44,7 @@ const TAG_STYLE = {
   ceps: "bg-orange-500 text-white border-orange-600",
   conservator: "bg-pink-500 text-white border-pink-600",
   trustee: "bg-violet-600 text-white border-violet-700",
+  record_only: "bg-slate-600 text-white border-slate-700",
 };
 const PLAN_STYLE = {
   met: "bg-emerald-50 text-emerald-800 border-emerald-300",
