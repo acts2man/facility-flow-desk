@@ -234,6 +234,13 @@ is several rows sharing `reference_number`), `payment_allocation`, `collection_c
 **Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
 `check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
 `docs/PAYMENT_1099_ARCHITECTURE.md`), `intercompany_transfer`, `staff_loan`.
+- **In-transit transfer task (2026-12-16, migration `20261216231500`).** When an `intercompany_transfer` becomes
+  `in_transit`, trigger `trg_intercompany_transfer_transit_task` opens one task (`intercompany_in_transit`, department
+  accounting) for the oldest active primary `accounting_manager`, due the transfer's `expected_by` (today when blank). A new
+  expected date moves it; `confirmed` closes it as approved; `canceled` or back to `pending` cancels it. One open task per
+  transfer; a fault only warns and never blocks the save. Transfers already in transit then were not backfilled.
+- **Card Checkout labels (2026-12-16).** Each card reads "nickname ••last4 · company name" (`cardDisplayLabel` in
+  `src/lib/cardCheckout.js`, company from `card_holder.llc_id` -> `llc.name`).
 
 **Staff time:** `pay_period`, `schedule_assignment` (shifts), `timesheet_link` / `timesheet_link_dispatch` (texted or
 emailed links), `timecard`, `time_off`, `payout_run`.

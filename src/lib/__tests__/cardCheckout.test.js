@@ -67,3 +67,26 @@ describe("card checkout page wiring", () => {
     expect(api).toMatch(/rpc\("card_checkout_return"/);
   });
 });
+
+import { cardDisplayLabel } from "@/lib/cardCheckout";
+import fs from "node:fs";
+describe("card label shows the company (collections meeting 2026-12-16)", () => {
+  it("nickname, last four and LLC name", () => {
+    expect(cardDisplayLabel({ card_nickname: "Una", card_last_four: "1234", llc_id: "LLC-0007" }, { "LLC-0007": "Legacy Senior Care LLC" }))
+      .toBe("Una ••1234 · Legacy Senior Care LLC");
+  });
+  it("falls back to the code, or to no company", () => {
+    expect(cardDisplayLabel({ card_nickname: "Una", card_last_four: "1234", llc_id: "LLC-0099" }, {})).toBe("Una ••1234 · LLC-0099");
+    expect(cardDisplayLabel({ card_last_four: "1234" })).toBe("Card ••1234");
+  });
+});
+describe("in-transit transfer task", () => {
+  const sql = fs.readFileSync("supabase/migrations/20261216231500_intercompany_in_transit_task.sql", "utf8");
+  it("creates, moves, closes, and never blocks the transfer", () => {
+    expect(sql).toMatch(/after insert or update of status, expected_by on public\.intercompany_transfer/);
+    expect(sql).toMatch(/uq_task_intercompany_in_transit_open/);
+    expect(sql).toMatch(/new\.status = 'confirmed'/);
+    expect(sql).toMatch(/exception when others then\s+raise warning/);
+    expect(sql).toMatch(/'accounting_manager'/);
+  });
+});
