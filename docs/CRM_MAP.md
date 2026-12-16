@@ -317,7 +317,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    **Admission packet from the lead** (added 2026-12-15): the lead page's "Admission packet (LIC 604 + forms)" card
    (`LeadAdmissionPacketCard`, shown while the lead is open and not converted) calls edge function
    `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
-   unchanged). The caller must pass `can_access_pipeline()` (asked of the database with the caller's token). It fills
+   unchanged). The same card also opens from Document Generators > Admission Packet > "For a lead" (`LeadPacketPicker`,
+   open unconverted leads by name). The caller must pass `can_generate_lead_packet()` (= `can_access_pipeline()` plus
+   primary role `accounting_manager` / `home_director`, migration `20261216071500`, which also lets those seats read the
+   five packet `lead_document` types only; asked of the database with the caller's token). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
    birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
@@ -377,6 +380,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
+   **How each outside company is paid, per paying LLC** (added 2026-12-16): `placement_company_payment_method` (Zelle,
+   ACH, check, invoice link or other, with details and a note; RLS on, no client grant; soft remove only), read and
+   written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).
+   Edited under "Edit saved terms"; shown read-only in the Pay dialog with the paying company first. Reference only:
+   it never records or changes a payment. Rules: `src/lib/placementPaymentMethods.js`.
 
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every

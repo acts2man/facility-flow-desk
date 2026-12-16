@@ -38,9 +38,10 @@ const OPTIONS = {
     { id: "b-9009", llc_id: "LLC-0009", account_name: "Operating", bank_name: "Wells Fargo", last_four: "9009" },
   ],
 };
-const draw = (element) => {
+const draw = (element, seed) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   client.setQueryData(["placement-pay-options"], OPTIONS);
+  for (const [k, v] of seed || []) client.setQueryData(k, v);
   return renderToString(React.createElement(QueryClientProvider, { client }, element)).replace(/<!-- -->/g, "");
 };
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -125,3 +126,28 @@ describe("Vendor dialog", () => {
     expect(html).not.toMatch(/type="(password|file)"/);
   });
 });
+
+describe("Pay dialog: saved per-LLC payment info for an outside company", () => {
+  const target = { kind: "company_item", id: "i9", company: "All About Seniors", payee: "All About Seniors", amount: 300, mechanism: "contractor",
+    home: { facility_id: "f1", label: "#9 Home", llc_id: "LLC-0009", llc_name: "Loving Legacy Senior Care LLC" } };
+  const saved = [
+    { id: "m1", llc_id: "LLC-0014", llc_name: "Sacramento Senior Placement LLC", method: "check", details: null, note: null },
+    { id: "m2", llc_id: "LLC-0009", llc_name: "Loving Legacy Senior Care LLC", method: "zelle", details: "916-555-0100", note: "text after" },
+  ];
+  it("lists every saved LLC, the paying company first, with no edit controls", () => {
+    const html = draw(React.createElement(PayDialog, { target, onClose() {}, onPaid() {} }),
+      [[["placement-company-pay-methods", "all about seniors"], saved]]);
+    const t = text(html);
+    expect(t).toContain("How to pay All About Seniors, by paying company");
+    const box = text(html.slice(html.indexOf('data-testid="company-pay-methods"')));
+    expect(box).toContain("Loving Legacy Senior Care LLC (LLC-0009) · paying now");
+    expect(box.indexOf("Zelle : 916-555-0100")).toBeGreaterThan(-1);
+    expect(box.indexOf("Zelle : 916-555-0100")).toBeLessThan(box.indexOf("Sacramento Senior Placement LLC (LLC-0014)"));
+    expect(box).not.toMatch(/\bRemove\b|\bEdit\b|Add a payment method/);
+  });
+  it("a Mike / Jose line shows no company payment info", () => {
+    const html = draw(React.createElement(PayDialog, { target: { kind: "line", id: "l1", payee: "Jose Aranda", amount: 250, mechanism: "contractor" }, onClose() {}, onPaid() {} }));
+    expect(html).not.toContain('data-testid="company-pay-methods"');
+  });
+});
+
