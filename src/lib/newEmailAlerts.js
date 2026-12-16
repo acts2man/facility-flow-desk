@@ -413,3 +413,52 @@ export function writeDesktopPopups(userId, enabled, storage = globalThis.localSt
     /* storage unavailable */
   }
 }
+
+// ── Communications menu badge ───────────────────────────────────────────────
+// The badge counts threads with an inbound email since this person last opened
+// the Emails page, that they have not opened since (the database decides that,
+// in public.communication_new_email_counts). Only inboxes this person has left
+// ticked in the alert checklist count, so muting an inbox also quiets the badge.
+
+const LAST_SEEN_KEY_PREFIX = "comms-emails-last-seen:";
+export const NEW_EMAIL_COUNTS_QUERY_KEY = "communications-new-email-counts";
+
+/** ISO time this person last had the Emails page open, or null. */
+export function readEmailsLastSeen(userId, storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem(keyFor(LAST_SEEN_KEY_PREFIX, userId));
+    if (!raw) return null;
+    const t = Date.parse(raw);
+    return Number.isFinite(t) ? new Date(t).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeEmailsLastSeen(userId, iso = new Date().toISOString(), storage = globalThis.localStorage) {
+  try {
+    storage?.setItem(keyFor(LAST_SEEN_KEY_PREFIX, userId), iso);
+  } catch {
+    /* storage unavailable: the badge falls back to the last day */
+  }
+}
+
+/** Sum of the per-inbox counts for the inboxes this person still alerts on. */
+export function newEmailBadgeTotal(rows, prefs) {
+  if (!Array.isArray(rows)) return 0;
+  let total = 0;
+  for (const r of rows) {
+    const n = Number(r?.thread_count);
+    if (!r?.inbox_key || !Number.isFinite(n) || n <= 0) continue;
+    if (!inboxAlertEnabled(r.inbox_key, prefs)) continue;
+    total += Math.floor(n);
+  }
+  return total;
+}
+
+/** What the badge prints: nothing at 0, "99+" above 99. */
+export function newEmailBadgeLabel(total) {
+  const n = Number(total);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n > 99 ? "99+" : String(Math.floor(n));
+}

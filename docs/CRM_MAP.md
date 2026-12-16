@@ -540,6 +540,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   holds it). The MasterCare Outstanding Report email (sent from billing@) signs with the Accounting block too.
 - Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by
   `email_recipient_access()`; the thread tables themselves are open to any signed-in login. CLAUDE.md §8.
+- **New-email alerts and the menu badge.** `NewEmailNotificationsProvider` (mounted once in `Layout.jsx`) toasts each
+  inbound email the person may see (`src/lib/newEmailAlerts.js`, per-inbox checkboxes on the Emails page, workforce off by
+  default). The Communications menu group and its Emails item carry a red count (`CommunicationsNavBadge`, added
+  2026-12-16): threads with an inbound email since this person last opened Emails (kept in the browser,
+  `comms-emails-last-seen:<user>`) that they have not opened since, summed over the inboxes they left ticked, capped at
+  "99+". The count comes from `communication_new_email_counts(p_since)` (SECURITY INVOKER, read only, same visibility
+  rule as `email_recipient_suggestions()`, own read state, window clamped to 14 days, no anon). Hidden on the Emails
+  page, while "view as" is on, and for any seat the Emails route refuses; refreshed every minute and on each alert.
 - IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording
   edge function in the repo or on live, so CLAUDE.md §9's endpoints describe the retired Base44 setup.
 
