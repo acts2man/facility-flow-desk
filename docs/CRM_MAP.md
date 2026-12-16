@@ -319,7 +319,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
    unchanged). The caller must pass `can_access_pipeline()` (asked of the database with the caller's token). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
-   birth, admission/effective date = `expected_move_in_date`, Private Pay vs Program-Funded from the lead's Primary +
+   birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
    `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies

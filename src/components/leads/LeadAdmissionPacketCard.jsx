@@ -47,7 +47,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
   const previewQ = useQuery({
     queryKey: [
       "lead-packet-preview", leadId, lead?.target_facility_id, lead?.payer_alias_id,
-      lead?.secondary_payer_alias_id, lead?.payer_not_known, lead?.status,
+      lead?.secondary_payer_alias_id, lead?.payer_not_known, lead?.status, lead?.expected_move_in_date,
     ],
     queryFn: () => previewLeadPacket(leadId),
     enabled: !!leadId,
