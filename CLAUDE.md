@@ -1098,6 +1098,12 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Rules** live in `src/lib/payoutStatementModel.js`: voided rows never show; amount = gross (else net), never loan/advance; only `taxable_1099` counts toward the total; Payout Date = `pay_period.pay_date`, Payment Issued = `contractor_payment.pay_date`; the pay period wins over a row's own period (listed for review); weekend/bank-holiday pay dates are flagged, never moved. The scheduled row and the duplicate check price timecards through `payout_rate_at_home()` only.
 > - **Owner decisions (2026-10-19).** A company with no EIN is **blocked** ("Add this company's EIN before printing statements."); never print "EIN: Not on file". A payer whose legal name is "Sacramento Senior Care LLC" (LLC-0013, the real payer for office staff) **prints**, with the on-screen warning kept. Weekend/holiday pay dates (e.g. Juneteenth, 2027-01-01) stay flagged only; no `pay_period` date is changed.
 
+### `send-collections-reminders`: who may call it
+
+> **Added 2026-12-16.** The function now refuses every caller except (1) a Bearer byte-equal to its own `SUPABASE_SERVICE_ROLE_KEY` and (2) an active, not-banned login with exactly one role row in `executive_director`, `app_manager`, `office_manager`, `accounting_manager`, `resident_services_coordinator` (rules: `supabase/functions/_shared/collectionsReminderAuth.ts`). Before it, the public anon key was enough (the gateway's `verify_jwt` accepts it). It is declared in `config.toml`, so the merge deploys it.
+> - **Before turning cron job 33 (`send-collections-reminders-daily`, inactive) on, give it an accepted credential.** It sends the vault `service_role_key` (a JWT with role `service_role`), which `send-invoices` already treats as "claims service_role but is not the service key"; this gate refuses it the same way, so job 33 would get 401 and send nothing. Fix by the same route `send-invoices` uses for job 16 (a sweep token), in its own PR.
+> - The Collections worklist batch row now shows "not allowed" for `compliance_manager` and for tab-grant seats outside the five roles.
+
 ### Check Deposits (`/check-deposits`)
 
 > **Added 2026-12-15.** Migration `20261215163300_check_deposit_queue.sql`, rolled-back live proof `supabase/tests/check_deposit_queue/` (`assemble.sh`, `PROOF_RESULT.txt`), pinned by `src/lib/__tests__/checkDeposits.test.js`. Full description: `docs/CRM_MAP.md` §6.4.
