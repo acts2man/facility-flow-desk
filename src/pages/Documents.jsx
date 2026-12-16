@@ -97,8 +97,8 @@ const documentGenerators = [
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
   { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
-  { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a credit/debit card for rent (3% fee). Pick the resident and the name fills in" },
-  { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a bank account for rent (1% fee). Bank numbers stay blank to write by hand" },
+  { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a credit/debit card for rent (up to 3% on credit cards, no fee on debit). Pick the resident and the name fills in" },
+  { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a bank account for rent (up to 1% fee). Bank numbers stay blank to write by hand" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
