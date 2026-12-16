@@ -58,7 +58,7 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'discharge-paperwork', // private-buckets PR B1 (migration 20261215234700)
   'resident-photos', // private-buckets PR B4 (migration 20261215235547)
   'care-home-files', // private-buckets PR B3 (migration 20261216003500): staff documents + the OLDER task files
-  'communication-attachments', // private-buckets PR B2 (migration 20261216010000): email attachments; composers sign before crm-send-messages
+  'communication-attachments', // private-buckets PR B2 (migration 20261216012000): email attachments; composers sign before crm-send-messages
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
