@@ -136,3 +136,15 @@ verify_jwt = true
 # from this project's discharge-paperwork bucket.
 [functions.send-mc-notification]
 verify_jwt = true
+
+# issue-timesheet-links: sends caregivers their per-shift time-report links (hourly
+# cron, and the Send / Resend buttons on Scheduling and Timesheets). Live v76 was
+# hand-deployed and its signed-in path only asked "is this a real login?", so any
+# active login could mint links (and get a rejected shift's portal token back).
+# main already asks public.can_manage_timesheet_links() with the caller's token and
+# compares the cron token in constant time; otherwise main and live v76 are the
+# same (index.ts and both _shared files compared line by line, 2026-12-16).
+# Declared so a merge deploys it. verify_jwt = false matches live: pg_cron sends
+# no Authorization header.
+[functions.issue-timesheet-links]
+verify_jwt = false

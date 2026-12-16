@@ -493,7 +493,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 
 ### 6.5 Staff time to payout
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
-2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them;
+2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them; a signed-in call (Send / Resend buttons) must pass `can_manage_timesheet_links()` (declared in `config.toml` 2026-12-16, so a merge deploys it);
    caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`. The portal refuses
    a link that was revoked, or whose caregiver / home no longer match the shift on the board ("reassigned"); it is
    declared in `supabase/config.toml` (`verify_jwt = false`, the link token is the authentication), so a merge deploys it.
