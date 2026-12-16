@@ -216,7 +216,7 @@ export function accountTags(resident, profiles = []) {
   if (/trust/.test(contacts) || /trust/.test(relOther) || rel === "trustee") tags.push("trustee");
   return tags;
 }
-export const TAG_LABELS = { ceps: "CEPS / payee service", conservator: "Conservator", trustee: "Trustee" };
+export const TAG_LABELS = { ceps: "CEPS / payee service", conservator: "Conservator", trustee: "Trustee", record_only: "Billed for the record only" };
 
 /**
  * The note text the collections resend dialogs write (SendReminderDialog:
@@ -239,6 +239,11 @@ export function isResendEffort(e) {
   return String(e.notes || "").trim().toLowerCase().startsWith(RESEND_NOTE_PREFIX);
 }
 
+/** A Billing - Collections note copied into the history (history, not work). */
+export function isNoteEffort(e) {
+  return e?.outcome === "note";
+}
+
 /**
  * Recently Recovered rule (b), strict: some effort dated on/after `since`
  * (the 30-day window start) AND strictly before `latestPaymentDate`.
@@ -248,7 +253,7 @@ export function isResendEffort(e) {
  */
 export function hasQualifyingRecoveryEffort(efforts, latestPaymentDate, since) {
   return (efforts || []).some(e => {
-    if (isResendEffort(e)) return false;
+    if (isResendEffort(e) || isNoteEffort(e)) return false;
     const d = e?.contact_date ? String(e.contact_date).slice(0, 10) : null;
     return !!d && d >= since && d < latestPaymentDate;
   });
@@ -438,8 +443,16 @@ export function buildCollectionsReview({
     acc.cases = accCases;
     acc.caseFlag = accCases.length === 0 ? "NO COLLECTION CASE"
       : accCases.every(c => c.status === "closed") ? "CASES CLOSED ONLY" : null;
-    acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort);
-    acc.noEffort = acc.efforts.length === 0;
+    // A Billing - Collections note is copied into the history as outcome
+    // 'note' (2026-12-16). It shows in the list but is not work: it never
+    // clears "no effort" or sets the last-effort date. A note written from
+    // this report's meeting box is already shown under Meeting notes, so its
+    // history copy is left out here.
+    acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id)
+      .filter(e => !(isNoteEffort(e) && isMeetingNote({ body: e.notes })))
+      .map(flagEffort);
+    const workEfforts = acc.efforts.filter(e => !isNoteEffort(e));
+    acc.noEffort = workEfforts.length === 0;
     // A payer track that is first worked N days past due (Kaiser / ILS / CalAIM:
     // 45, MasterCare: 45, program fast: 14) is not "no effort" before that day:
     // the queue has not handed it to anyone yet. Say when it will.
@@ -452,7 +465,7 @@ export function buildCollectionsReview({
         acc.noEffort = false;
       }
     }
-    acc.otherPayerEfforts = acc.efforts.length === 0 ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort) : [];
+    acc.otherPayerEfforts = workEfforts.length === 0 ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort) : [];
     acc.noMatchingPaymentCount = acc.efforts.filter(e => e.noMatchingPayment).length;
     acc.plans = plansFor(acc.resident_id);
     acc.plan = acc.plans[0] || null;
@@ -470,11 +483,13 @@ export function buildCollectionsReview({
     acc.billingContact = [...new Set((activeProfiles.length ? activeProfiles : profiles)
       .map(bp => String(bp.billing_contact_name || "").trim()).filter(Boolean))].join(" / ") || null;
     acc.tags = accountTags(residentById[acc.resident_id], activeProfiles.length ? activeProfiles : profiles);
+    // Bill for the record only (2026-12-16): off the daily queue, reviewed quarterly.
+    if (accCases.some(c => c.status !== "closed" && c.record_only_since)) acc.tags = [...(acc.tags || []), "record_only"];
     acc.meetingNotes = notesByResident[acc.resident_id] || [];
     const open = accCases.filter(c => c.status !== "closed");
     acc.caseStatus = (open[0] || accCases[0])?.status || null;
     // Last effort (newest dated effort for this account) and the case follow-up.
-    const lastDated = acc.efforts.find(e => e.contact_date);
+    const lastDated = workEfforts.find(e => e.contact_date);
     acc.lastEffortDate = lastDated ? String(lastDated.contact_date).slice(0, 10) : null;
     acc.lastEffortDaysAgo = acc.lastEffortDate ? daysBetween(acc.lastEffortDate, today) : null;
     const followUps = open.map(c => c.next_follow_up_date).filter(Boolean).map(d => String(d).slice(0, 10)).sort();

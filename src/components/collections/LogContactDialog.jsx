@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { suggestCaseContact, applyContactSuggestion, notesWithContactDetails } from "@/lib/collectionsContact";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -148,6 +149,22 @@ export default function LogContactDialog({
     enabled: open,
   });
 
+  // Who to call: the billing profile's contact for this payer, else the
+  // resident's responsible party. Read only; a seat that cannot read billing
+  // profiles just gets the responsible party (or empty boxes).
+  const contactQuery = useQuery({
+    queryKey: ["log-contact-suggestion", collectionCase?.resident_id, collectionCase?.payer_alias_id],
+    queryFn: async () => {
+      const [profiles, resident] = await Promise.all([
+        base44.entities.BillingProfile.filter({ resident_id: collectionCase.resident_id }).catch(() => []),
+        base44.entities.Resident.get(collectionCase.resident_id).catch(() => null),
+      ]);
+      return suggestCaseContact({ profiles, resident, payerAliasId: collectionCase.payer_alias_id });
+    },
+    enabled: open && !!collectionCase?.resident_id,
+    staleTime: 5 * 60 * 1000,
+  });
+
   useEffect(() => {
     if (open) {
       setForm({
@@ -172,6 +189,11 @@ export default function LogContactDialog({
       setOverrideError(null);
     }
   }, [open]);
+
+  // Declared after the reset above so it fills the boxes the reset just emptied.
+  useEffect(() => {
+    if (open && contactQuery.data) setForm(f => applyContactSuggestion(f, contactQuery.data));
+  }, [open, contactQuery.data]);
 
   const disposition = DISPOSITIONS.find(d => d.value === form.disposition) || DISPOSITIONS[0];
 
@@ -284,7 +306,11 @@ export default function LogContactDialog({
         contact_phone: f.contact_phone || undefined,
         contact_email: f.contact_email || undefined,
         outcome: disposition.outcome,
-        notes: f.notes || undefined,
+        // log_collection_effort keeps only the contact NAME; the relationship,
+        // phone and email the collector used go into the notes so they are kept.
+        notes: notesWithContactDetails(f.notes, {
+          relationship: f.contact_relationship, phone: f.contact_phone, email: f.contact_email,
+        }) || undefined,
       };
       if (disposition.promptsPTP) {
         payload.amount_promised = parseFloat(f.amount_promised);

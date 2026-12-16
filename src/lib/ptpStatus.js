@@ -71,6 +71,15 @@ export function isPromise(statusOrRow) {
   return status !== "recorded";
 }
 
+/**
+ * The promise a new "Promise to pay" may overwrite: only one still pending.
+ * A kept, partial or broken promise is history (2026-12-16 meeting): saving a
+ * new promise must add a row, never rewrite that one back to pending.
+ */
+export function editablePromise(rows) {
+  return (rows || []).find((p) => p && p.status === "pending") || null;
+}
+
 /** Has the promise been settled by money arriving, in full or in part? */
 export function isSettled(status) {
   return status === "kept" || status === "kept_late" || status === "partial";

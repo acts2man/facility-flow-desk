@@ -384,7 +384,7 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                         <span className="font-medium">{safeFormat(e.contact_date)}</span>
                         <div className="flex gap-1">
                           <Badge variant="outline" className="text-xs h-4 px-1">{METHOD_LABELS[e.contact_method] || e.contact_method}</Badge>
-                          <Badge variant="outline" className="text-xs h-4 px-1">{OUTCOME_LABELS[e.outcome] || e.outcome}</Badge>
+                          <Badge variant="outline" className="text-xs h-4 px-1">{e.outcome === "note" ? "Collections note" : (OUTCOME_LABELS[e.outcome] || e.outcome)}</Badge>
                         </div>
                       </div>
                       {e.notes && <p className="text-muted-foreground mt-0.5 truncate">{e.notes}</p>}
