@@ -68,6 +68,7 @@ export default function CheckRow({ row, check, names, lapseDates, onSaved }) {
   const [pcpAnswer, setPcpAnswer] = useState(null);
   const [pcpNote, setPcpNote] = useState("");
   const [lapseStartDate, setLapseStartDate] = useState(() => todayLA());
+  const [noticeDate, setNoticeDate] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const { user } = useAuth();
@@ -84,6 +85,7 @@ export default function CheckRow({ row, check, names, lapseDates, onSaved }) {
     setPcpAnswer(null);
     setPcpNote("");
     setLapseStartDate(todayLA());
+    setNoticeDate("");
   };
 
   const save = async () => {
@@ -98,7 +100,7 @@ export default function CheckRow({ row, check, names, lapseDates, onSaved }) {
       await uploadProof(path, file);
       if (outcome === "lapsed") {
         await recordLapsedCheck({
-          residentId: row.resident_id, screenshotPath: path, note: note.trim(), lapseStartDate, userEmail: user?.email,
+          residentId: row.resident_id, screenshotPath: path, note: note.trim(), lapseStartDate, noticeDate: noticeDate || null, userEmail: user?.email,
         });
       } else {
         await recordCheck({
@@ -283,6 +285,17 @@ export default function CheckRow({ row, check, names, lapseDates, onSaved }) {
                   className="w-auto bg-background"
                   disabled={saving}
                   data-testid="wic-lapse-date"
+                />
+              </label>
+              <label className="flex flex-wrap items-center gap-2">
+                <span>Notice received (optional)</span>
+                <Input
+                  type="date"
+                  value={noticeDate}
+                  onChange={(e) => setNoticeDate(e.target.value)}
+                  className="w-auto bg-background"
+                  disabled={saving}
+                  data-testid="wic-notice-date"
                 />
               </label>
               <p className="flex items-start gap-2">

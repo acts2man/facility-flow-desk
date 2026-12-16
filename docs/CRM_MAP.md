@@ -655,6 +655,23 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- **Insurance coverage lapse (MasterCare / Anthem).** A lapse is a `coverage_lapse_event` row, written by "Mark Coverage
+  Lapsed" on the Insurance tab or by a Lapsed save on `/weekly-insurance-check`. **Saving a lapse never pauses billing**
+  (owner decision 2026-10-28; migration `20261216051500_coverage_lapse_notice_tasks.sql`). The 30-day clock runs from
+  `notice_received_date` (the date the breach/lapse notice came in), entered in the dialog, on the weekly check, or later on
+  the Insurance tab banner. `coverage_lapse_sync()` (trigger on save + cron `coverage-lapse-daily` 15:35 UTC, active
+  residents only) raises: a high-priority `coverage_lapse_followup` task for the RSC (`weekly_insurance_rsc_assignee()`),
+  due today and recreated the next day while the lapse is open (one open copy, unique index); an executive alert when no
+  notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
+  `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
+  untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
+  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
+  (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
+  tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
+  was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
+  columns are refused to a direct signed-in write (trigger). Not built: deciding whether lapse months are billed after a
+  backdated reinstatement, and skipping lapse-paused profiles in discharge/transfer final invoices.
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
   `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
   such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
@@ -728,7 +745,7 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00, `close-lapsed-pay-periods` 15:15,
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
-`fire-extinguisher-reminders-daily` 15:35,
+`fire-extinguisher-reminders-daily` / `coverage-lapse-daily` 15:35,
 timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
 `escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
 `ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
