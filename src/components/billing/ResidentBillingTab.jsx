@@ -15,7 +15,6 @@ import PaymentHistory from "./PaymentHistory.jsx";
 import StatementsTab from "./StatementsTab";
 import BillingAuditTrail from "./BillingAuditTrail";
 import RecoupDaysPanel from "./RecoupDaysPanel";
-import HoldHistory from "./HoldHistory.jsx";
 import WrapPacketSection from "./WrapPacketSection";
 import SbaStatusSection from "./SbaStatusSection";
 import ResidentIncomeSection from "./ResidentIncomeSection";
@@ -47,7 +46,7 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
   // is asking about — an auth_renewal task's "Enter new authorization dates"
   // button is the first caller (?focus=authorization).
   const focusParam = searchParams.get("focus");
-  const [activeTab, setActiveTab] = useState(() => searchParams.get("sub") || "profiles");
+  const [activeTab, setActiveTab] = useState(() => (searchParams.get("sub") === "holds" ? null : searchParams.get("sub")) || "profiles");
   // Billing-checklist item click → jump to the Billing Profiles sub-tab and tell
   // BillingProfileSection which editor to open/scroll to.
   const [focusTarget, setFocusTarget] = useState(null);
@@ -383,7 +382,6 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
           <TabsTrigger value="collections">Collections</TabsTrigger>
           <TabsTrigger value="pni">PNI</TabsTrigger>
           <TabsTrigger value="audit">Audit Trail</TabsTrigger>
-          <TabsTrigger value="holds">Hold History</TabsTrigger>
         </TabsList>
 
         <TabsContent value="profiles" className="mt-4">
@@ -467,9 +465,6 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
           <PniTab residentId={residentId} resident={resident} />
         </TabsContent>
 
-        <TabsContent value="holds" className="mt-4">
-          <HoldHistory residentId={residentId} resident={resident} billingProfiles={profiles} />
-        </TabsContent>
       </Tabs>
     </div>
   );

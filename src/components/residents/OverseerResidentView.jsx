@@ -27,6 +27,7 @@ import OverseerContactsTab from "@/components/overseer/resident/OverseerContacts
 import TransportationTab from "@/components/residents/TransportationTab";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
+import HoldHistory from "@/components/billing/HoldHistory";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
   overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
@@ -180,8 +181,8 @@ export default function OverseerResidentView() {
       <button onClick={() => navigate(-1)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
-      {/* The same banner the staff page shows for an active hold (reason, how long, payer name). No onViewHistory: she has no hold history list. */}
-      <ActiveHoldBanner holdEvent={activeHoldEvent} />
+      {/* The same banner the staff page shows for an active hold (reason, how long, payer name). "View hold history" opens her Hold History tab. */}
+      <ActiveHoldBanner holdEvent={activeHoldEvent} onViewHistory={() => setActiveTab("holds")} />
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <Badge variant="outline" className="capitalize">{resident.status}</Badge>
         <div className="ml-auto flex gap-2">
@@ -239,6 +240,10 @@ export default function OverseerResidentView() {
         <TabsContent value="tasks"><ReadOnly><ResidentTasksTab residentId={id} /></ReadOnly></TabsContent>
         <TabsContent value="insurance"><OverseerInsuranceView residentId={id} /></TabsContent>
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
+        <TabsContent value="holds">
+          {/* The same list the staff page shows. The payer facts come from her two read-only functions (no amounts). */}
+          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly />
+        </TabsContent>
         <TabsContent value="history">
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />
         </TabsContent>

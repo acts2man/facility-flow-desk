@@ -41,7 +41,7 @@ import LeadershipScorecardMount from "@/components/overseer/LeadershipScorecardM
 import MyReportsMount from "@/components/overseer/MyReportsMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  portalOpensText, isOverseerRole, OVERSEER_OVERVIEW_LOCKED_FIELDS, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
   LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
   LEADERSHIP_SCORECARD_TAB, needsOverseerRules, canSeeMyReports,
@@ -317,8 +317,10 @@ export default function CareHomeDetail() {
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
   const portalClosedForOverseer = isOverseerRole(functionalRole) && !practiceMode && !overseerAccess?.portal_open;
-  // The overseer sees the Overview as read-only: no onUpdate means no editable fields and no Save button.
-  const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
+  // The overseer edits the Overview contact facts of her own home (name and licence number stay read only, see
+  // OVERSEER_OVERVIEW_LOCKED_FIELDS), but only while her portal is open and never on the practice home. No onUpdate = read only.
+  const isOverseer = isOverseerRole(functionalRole);
+  const overviewReadOnly = isOverseer && (practiceMode || portalClosedForOverseer || OVERSEER_READ_ONLY_TAB_IDS.includes("overview"));
 
   const tabButtons = isPhone ? (
     <PhoneSectionPicker
@@ -472,7 +474,7 @@ export default function CareHomeDetail() {
         {currentTab === LEADERSHIP_SCORECARD_TAB && visibleTabIds.includes(LEADERSHIP_SCORECARD_TAB) && (
           <LeadershipScorecardMount facilityId={resolvedFacilityId} />
         )}
-        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
+        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} lockedFields={isOverseer ? OVERSEER_OVERVIEW_LOCKED_FIELDS : undefined} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
         {currentTab === "schedule"   && (isOverseerRole(functionalRole)

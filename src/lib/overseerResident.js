@@ -15,7 +15,7 @@ export function isOverseerResidentViewer(functionalRole) {
 
 // Order is the order on screen.
 export const OVERSEER_RESIDENT_TABS = [
-  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "history",
+  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "holds", "history",
 ];
 
 // Tabs that must be impossible to reach, including by ?tab= deep link.
@@ -24,7 +24,7 @@ export const OVERSEER_BLOCKED_TABS = ["billing", "income", "communications"];
 export const OVERSEER_TAB_LABELS = {
   notes: "Notes", mar: "MAR", assessments: "Assessments", compliance: "Compliance", documents: "Documents",
   contacts: "Contacts", alerts: "Alerts", tasks: "Tasks", insurance: "Insurance",
-  transportation: "PCP & Transportation", history: "Assignment History",
+  transportation: "PCP & Transportation", holds: "Hold History", history: "Assignment History",
 };
 
 /** Any tab id that is not in the allowed list (billing, income, communications, junk) falls back to the first tab. */
