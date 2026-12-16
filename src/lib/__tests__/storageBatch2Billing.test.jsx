@@ -294,7 +294,10 @@ describe("which buckets are signed on read", () => {
   it("resident-photos is (private-buckets PR B4)", () => {
     expect(SIGN_ON_READ_BUCKETS.has("resident-photos")).toBe(true);
   });
-  for (const b of ["care-home-files", "communication-attachments"]) {
+  it("care-home-files is (private-buckets PR B3)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(true);
+  });
+  for (const b of ["communication-attachments"]) {
     it(`${b} is not (a later stage owns it)`, () => {
       expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
     });
