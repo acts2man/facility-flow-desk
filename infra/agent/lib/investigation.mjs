@@ -6,7 +6,7 @@
 // `needs_elevated_review` and the implementation stage refuses to start from it.
 
 import { validateTask } from "./task.mjs";
-import { protectedReason, matchesGlob } from "./policy.mjs";
+import { protectedReason, matchesGlob, reviewReason } from "./policy.mjs";
 import { isTestFile } from "./testPolicy.mjs";
 import { checkIndex, deps, testsFor } from "./archIndex.mjs";
 
@@ -101,8 +101,12 @@ export function validateInvestigation({ raw, task, index, root, sourceSha }) {
 
   // Trusted facts: recomputed here, never read from the model.
   const protected_hits = [];
-  for (const a of affected) { const r = protectedReason(a.path); if (r) protected_hits.push({ path: a.path, rule: r.rule, why: r.why }); }
-  for (const t of [...new_tests_needed.map((x) => x.path), ...proposed_modifiable_tests]) { const r = protectedReason(t); if (r) protected_hits.push({ path: t, rule: r.rule, why: r.why }); }
+  // Review-tier paths count here too. The agent MAY write them, but the report
+  // must still go to elevated review and the release gate still holds the
+  // result for a person - "implemented by the agent" is not "released by it".
+  const hit = (path) => protectedReason(path) ?? reviewReason(path);
+  for (const a of affected) { const r = hit(a.path); if (r) protected_hits.push({ path: a.path, rule: r.rule, why: r.why }); }
+  for (const t of [...new_tests_needed.map((x) => x.path), ...proposed_modifiable_tests]) { const r = hit(t); if (r) protected_hits.push({ path: t, rule: r.rule, why: r.why }); }
   const computed_dependents = affected.filter((a) => a.exists).map((a) => ({ path: a.path, importedBy: deps(index, a.path, 1).importedBy.map((d) => d.path).slice(0, 25), tests: testsFor(index, a.path) }));
   const modelSaidElevated = raw.needs_elevated_review === true;
   const needs = protected_hits.length > 0 || modelSaidElevated;

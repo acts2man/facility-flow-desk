@@ -37,6 +37,13 @@ const h = vi.hoisted(() => ({
   rows: {},
   buckets: [],
   invoke: vi.fn(),
+  view: vi.fn(),
+}));
+// Cheema / SS Card open through the sensitive-doc-access edge function (migration 20261216003000 locks the
+// stored file in storage), so the sensitive branch never signs the stored link itself.
+vi.mock("@/lib/pinLockedDocsApi", async (importOriginal) => ({
+  ...(await importOriginal()),
+  viewPinLockedDoc: (...a) => h.view(...a),
 }));
 
 vi.mock("@/lib/AuthContext", () => ({
@@ -145,6 +152,7 @@ beforeEach(() => {
   h.buckets.length = 0;
   h.rows = {};
   h.invoke.mockReset();
+  h.view.mockReset();
   tab = { location: { href: "" }, close: vi.fn() };
   openSpy = vi.spyOn(window, "open").mockImplementation(() => tab);
   h.auth.current = null;
@@ -164,7 +172,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 // file -> what it must use. `link` = StorageLink, `open` = openStorageFile, `img` = SignedImage, `fetch` = fetchStoredFile.
 const SCREENS = [
-  ["src/components/security/SensitiveDocLink.jsx", ["link", "open"]],
+  ["src/components/security/SensitiveDocLink.jsx", ["link"]],
   ["src/components/residents/ResidentDocumentsSection.jsx", ["link"]],
   ["src/components/residents/TransportationTab.jsx", ["link"]],
   ["src/components/residents/CustomRateBanner.jsx", ["link"]],
@@ -228,7 +236,9 @@ describe("source guard: every converted screen uses the shared helpers", () => {
     const src = read("src/components/security/SensitiveDocLink.jsx");
     expect(src).not.toMatch(/window\.open\(fileUrl/);
     expect(src).toMatch(/getSSNPinStatus/);
-    expect(src).toMatch(/verifySSNPin/);
+    // Cheema / SS Card: the server checks the PIN and signs (sensitive-doc-access); the stored link is never opened.
+    expect(src).toMatch(/viewPinLockedDoc\(documentId, pin\)/);
+    expect(src).not.toMatch(/verifySSNPin|openStorageFile/);
   });
 
   // The files other PRs own (billing-documents, care-home-files, communications, resident photos) and the places where
@@ -289,17 +299,23 @@ describe("SIGN_ON_READ_BUCKETS for stage 3a", () => {
   it("resident-documents is signed on read", () => {
     expect(SIGN_ON_READ_BUCKETS.has("resident-documents")).toBe(true);
   });
-  it("discharge-paperwork is NOT signed on read in this PR (owner decision 2026-11-28: it is split out and joins the set in its own PR, with its migration, so the MasterCare move-in email keeps using the stored link until that PR)", () => {
-    expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(false);
+  it("discharge-paperwork IS signed on read (private-buckets PR B1: it joins the set together with its migration)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("discharge-paperwork")).toBe(true);
   });
-  it("care-home-files, resident-photos and communication-attachments are not (other stages)", () => {
-    for (const b of ["care-home-files", "resident-photos", "communication-attachments"]) {
+  it("resident-photos IS signed on read (private-buckets PR B4)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("resident-photos")).toBe(true);
+  });
+  it("care-home-files IS signed on read (private-buckets PR B3)", () => {
+    expect(SIGN_ON_READ_BUCKETS.has("care-home-files")).toBe(true);
+  });
+  it("communication-attachments is not (other stage)", () => {
+    for (const b of ["communication-attachments"]) {
       expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(false);
     }
   });
   it("the stored shapes are recognised as needing a signature", () => {
     expect(needsSigning(RD_URL)).toBe(true);
-    expect(needsSigning(DP_URL)).toBe(false); // discharge-paperwork joins the set in its own PR
+    expect(needsSigning(DP_URL)).toBe(true);
   });
 });
 
@@ -321,13 +337,14 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(tab.location.href).toBe(SIGNED);
   });
 
-  it("StorageLink: a discharge-paperwork link stays the plain old anchor in this PR (no interception, no request)", async () => {
+  it("StorageLink: a discharge-paperwork link opens signed (createSignedUrl(misc/..., 3600)) like every private bucket", async () => {
     loginAs(seat);
     const host = await mount(<StorageLink value={DP_URL}>Open discharge</StorageLink>);
     const ev = await click(linkByText(host, "Open discharge"));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(createSignedUrl).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(createSignedUrl).toHaveBeenCalledWith(DP_PATH, 3600);
+    expect(h.buckets).toEqual(["discharge-paperwork"]);
+    expect(tab.location.href).toBe(SIGNED);
   });
 
   it("SensitiveDocLink (ordinary document type): plain click signs and opens a new tab", async () => {
@@ -353,7 +370,7 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(tab.location.href).toBe(SIGNED);
   });
 
-  it("Resident Documents tab (real component): a resident-documents row opens signed; a discharge-paperwork row stays plain", async () => {
+  it("Resident Documents tab (real component): a resident-documents row and a discharge-paperwork row both open signed", async () => {
     loginAs(seat);
     h.rows.ResidentDocument = [
       { id: "d1", document_name: "Care plan", document_type: "poi_charity_letter", file_url: RD_URL, created_date: "2026-11-01T00:00:00Z" },
@@ -363,8 +380,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     await click(linkByText(host, "Care plan"));
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH, 3600);
     createSignedUrl.mockClear();
-    await click(linkByText(host, "Discharge x")); // discharge-paperwork is not signed in this PR: plain anchor
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    await click(linkByText(host, "Discharge x"));
+    expect(createSignedUrl).toHaveBeenLastCalledWith(DP_PATH, 3600);
   });
 
   it("mobile Documents tab (real component): open icon signs at click", async () => {
@@ -409,8 +426,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     await click(linkByText(host, "Attachment 1"));
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH, 3600);
     createSignedUrl.mockClear();
-    await click(linkByText(host, "Attachment 2")); // a discharge-paperwork link: plain in this PR
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    await click(linkByText(host, "Attachment 2")); // a discharge-paperwork link: signed too
+    expect(createSignedUrl).toHaveBeenLastCalledWith(DP_PATH, 3600);
   });
 
   it("Custom rate banner approval document (real component): signs at click", async () => {
@@ -445,7 +462,7 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     expect(createSignedUrl).toHaveBeenLastCalledWith(RD_PATH_B, 3600);
   });
 
-  it("Hold history discharge document (real component): still the plain link in this PR (discharge-paperwork is not signed yet)", async () => {
+  it("Hold history discharge document (real component): a discharge-paperwork link opens signed", async () => {
     loginAs(seat);
     h.rows.ResidentHoldEvent = [
       {
@@ -455,8 +472,8 @@ describe.each(Object.entries(SEATS))("seat %s", (_name, seat) => {
     ];
     const host = await mount(withQuery(<HoldHistory residentId="r1" resident={{ id: "r1" }} billingProfiles={[]} />));
     const ev = await click(linkByText(host, "View Discharge Document"));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(createSignedUrl).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(createSignedUrl).toHaveBeenCalledWith(DP_PATH, 3600);
   });
 });
 
@@ -475,13 +492,13 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
   }
 
   for (const [name, seat] of Object.entries(SEATS)) {
-    it(`${name}: after a correct PIN the file opens through createSignedUrl; no signing before the PIN`, async () => {
+    it(`${name}: after a correct PIN the server's signed link opens; the stored link is never signed in the browser`, async () => {
       loginAs(seat);
       h.invoke.mockImplementation(async (fn) => {
         if (fn === "getSSNPinStatus") return { data: { can_access: true, has_pin: true, locked: false } };
-        if (fn === "verifySSNPin") return { data: {} };
         return { data: {} };
       });
+      h.view.mockResolvedValue({ success: true, signed_url: SIGNED, expires_in: 60 });
       const host = await mount(
         <SensitiveDocLink documentType="cheema_packet" documentId="d9" residentId="r1" fileUrl={RD_URL}>
           Open cheema
@@ -495,8 +512,8 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
       await typePin(host);
       const submit = [...document.body.querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit");
       await click(submit);
-      expect(h.invoke).toHaveBeenCalledWith("verifySSNPin", { pin: "123456", resident_id: "r1", document_id: "d9" });
-      expect(createSignedUrl).toHaveBeenCalledWith(RD_PATH, 3600);
+      expect(h.view).toHaveBeenCalledWith("d9", "123456");
+      expect(createSignedUrl).not.toHaveBeenCalled();
       expect(tab.location.href).toBe(SIGNED);
     });
   }
@@ -505,8 +522,9 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
     loginAs(SEATS.executive_director);
     h.invoke.mockImplementation(async (fn) => {
       if (fn === "getSSNPinStatus") return { data: { can_access: true, has_pin: true, locked: false } };
-      return { data: { error: "invalid_pin" } };
+      return { data: {} };
     });
+    h.view.mockResolvedValue({ success: false, error: "INVALID_PIN", attempts_remaining: 4 });
     const host = await mount(
       <SensitiveDocLink documentType="social_security_card" documentId="d9" residentId="r1" fileUrl={RD_URL}>
         Open ssn
@@ -516,7 +534,10 @@ describe("SensitiveDocLink sensitive branch (cheema_packet / social_security_car
     await typePin(host);
     await click([...document.body.querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit"));
     expect(createSignedUrl).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
+    // The blank tab opened inside the click is closed again; nothing is navigated.
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.href).toBe("");
+    expect(document.body.textContent).toMatch(/Incorrect PIN\. 4 attempts remaining/);
   });
 });
 
@@ -709,7 +730,7 @@ describe("fetchStoredFile", () => {
   it("a public (unsigned) bucket is one plain fetch with no signing", async () => {
     const f = vi.fn().mockResolvedValue(okRes("plain"));
     vi.stubGlobal("fetch", f);
-    const plain = `${BASE}/care-home-files/a/b.png`;
+    const plain = `${BASE}/some-unlisted-public-bucket/a/b.png`;
     const r = await fetchStoredFile(plain);
     expect(createSignedUrl).not.toHaveBeenCalled();
     expect(f).toHaveBeenCalledTimes(1);
@@ -719,8 +740,8 @@ describe("fetchStoredFile", () => {
 });
 
 // The MasterCare move-in email: send-mc-notification (an edge function, no login) downloads attachment_url itself, so the
-// wizard must hand it a signed link once discharge-paperwork is private. Until discharge-paperwork joins SIGN_ON_READ_BUCKETS (its own PR)
-// resolveStorageUrl returns the stored link unchanged, so the email path is byte-for-byte what it was. Source-level check; too heavy to mount.
+// wizard must hand it a signed link once discharge-paperwork is private. discharge-paperwork is in SIGN_ON_READ_BUCKETS (PR B1),
+// so resolveStorageUrl hands the edge function a signed link. Source-level check; too heavy to mount.
 describe("activation wizard: the MasterCare email attachment link is signed before it is sent", () => {
   const src = fs.readFileSync(path.join(process.cwd(), "src/components/activation/ActivationSteps.jsx"), "utf8");
   it("imports resolveStorageUrl and awaits it for attachment_url", () => {

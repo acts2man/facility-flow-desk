@@ -269,12 +269,20 @@ export function identifyModule(t: TicketLike): { primary: ModuleMatch | null; se
   return { primary: first, secondary: ranked.slice(1, 4), ambiguous };
 }
 
+/** Recognize reporting scope without treating a heading such as Finance as an engine dependency. */
+export function isRoutineBillingReport(subject: unknown, description: unknown): boolean {
+  const text = [subject, description].filter(value => typeof value === "string").join(" ");
+  return /\b(?:financial reports?|finance reports?|report search|report filters?|insurance reports?)\b/i.test(text)
+    && !/\b(?:autopay|payouts?|payment methods?|fund transfers?|recurring|scheduled|automatic|allocat\w*|generat\w* invoices?|billing rules?|billing rates?|start billing|stop billing)\b/i.test(text);
+}
+
 /** True when ANY plausible module (primary or a close secondary) is money/access code. Fail-closed gate for automation. */
 export function touchesProtectedModule(t: TicketLike, { assessedImplementation = false } = {}): boolean {
   const { primary, secondary } = identifyModule(t);
   if (!primary) return false;
   const needsProtection = (module: CrmModule) =>
-    module.protectedReview && !(assessedImplementation && module.id === "billing_invoicing");
+    module.protectedReview && !(module.id === "billing_invoicing" &&
+      (assessedImplementation || isRoutineBillingReport(t.subject, t.description)));
   if (needsProtection(primary.module)) return true;
   return secondary.some((s) => needsProtection(s.module) && s.score >= primary.score * 0.8);
 }

@@ -1,0 +1,6 @@
+Rolled-back live dry run of 20261215235547_private_bucket_resident_photos.sql (re-run 2026-12-15, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
+Before: resident-photos public, 195 files, 155 own-project resident.profile_image_url rows and 0 pointing at a missing file, staff.profile_image_url set on 0 rows, 4 role-gated storage policies.
+Result: storage.buckets rows updated = 1 (resident-photos true -> false, the only flag that changed); still public afterwards: care-home-files, communication-attachments. Nothing persisted.
+Edge logs, last 24 h: 736 reads of resident photos by their public path, every one from the CRM site (sacseniorcarecrm.com) in a browser; signed reads of other private buckets already succeed (user-profile-photos, billing-documents, resident-documents).
+Who may open a photo after is proved by PR A's rolled-back batch (supabase/tests/private_buckets/PROOF_RESULT.txt, 200 checks): own-home resident photo for an overseer = allowed, another home = refused.
+Not covered: a real signed image load in a browser; the printed face sheet on paper.

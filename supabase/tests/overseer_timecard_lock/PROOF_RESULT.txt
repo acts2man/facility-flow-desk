@@ -1,0 +1,41 @@
+LIVE PROOF RESULT - 20261204016000_overseer_timecard_lock.sql
+Run: 2026-12-04, once, on the live project, with the owner watching, as ONE batch that ends in RAISE EXCEPTION (nothing kept).
+Text that ran: sha256 f76d709cf3790a9779d2ce922c5b41508aa8d489dab2307ad3e060823f1af600 (24216 bytes, 302 lines), built by
+assemble_proof.sh from the repo at 992ea81. Migration md5 5963f0108979793a1ec31cddca26e5e9; #1395 board migration md5
+303ff8b21c1d64345fa2721332be669c (origin/claude/overseer-schedule-view@f9ed83e). Batch took 6.1 s.
+Inputs: pay period 2026-11-14..2026-11-27, paying company LLC-0012, payout run 1cb3c6d0-7b2f-48c9-8fe8-d6122da80a5e.
+
+SUMMARY  PASS 21  FAIL 0
+
+A. EVERY SEAT THAT IS NOT AN OVERSEER (time cards 6314 rows -> 6314, checksum of every value identical, column list identical,
+   the ten caller-run functions identical 10/10, insert / update / delete outcome identical, lock=false):
+   app_manager, executive_director, office_manager, compliance_manager, home_director, home_admin, accounting_manager,
+   resident_services_coordinator (emulated), placement_agent, caregiver (emulated), service_role (edge functions): all PASS.
+   Every one of them: insert 1 / update 1 / delete 1 before AND after.
+   Function result rows, in order (overlaps, missing_rates, payout_runs, payout_preview, outstanding_shifts, mark_paid, unsettled_days,
+   paper_timecards, staggered_breaks, disbursement_batch; E = refused or raised, the same way before and after):
+     app_manager / executive_director / office_manager : 1,0,7,10,E,E,6,1,1,1
+     compliance_manager / home_director                : 0,0,0,0,E,E,0,1,1,E
+     home_admin / accounting_manager / RSC / placement / caregiver : 0,0,0,0,E,E,0,1,0,E
+     service_role                                      : 0,0,0,0,21,E,6,1,1,E
+
+B. THE FIVE OVERSEERS (four pilots + the test login): all PASS.
+   BEFORE: reads 6314 of 6314 time cards; insert 1, update 1, delete 1 (she could read and change every time card).
+   AFTER : reads 0 rows; insert refused 42501; update 0 rows; delete 0 rows.
+   #1395 board data identical before and after (assignments, staff six columns, pay period, pay periods, homes, pay cycle):
+     pilot 1: 2488,16,1,62,3,1   pilot 2: 2011,11,1,62,4,1   pilot 3: 2012,16,1,62,4,1   pilot 4: 2058,20,1,62,3,1   test login: 500,4,1,62,1,1
+
+C. THE TABLE AND EVERYTHING AROUND IT: all PASS.
+   policies BEFORE [authenticated_all:PERMISSIVE:ALL]  AFTER [authenticated_all:PERMISSIVE:ALL,timecard_overseer_lock:RESTRICTIVE:ALL]
+   the 5 triggers on timecard are unchanged; table privileges and row-security flags unchanged
+   ({postgres=arwdDxtm/postgres,authenticated=arwd/postgres,service_role=arwdDxtm/postgres}, true/false);
+   every other policy, function and table has the same fingerprint before and after;
+   exactly the five listed logins hold a home_overseer row (5 logins hold one; 5 of them are the five listed).
+
+LIMITS OF THIS PROOF (stated, not hidden)
+ - pay_period_outstanding_shifts and payout_run_mark_paid raised an error for EVERY seat except service_role (outstanding_shifts), both
+   before and after. "Identical" there means "refused the same way", not "returned the same rows"; their return values were not exercised.
+ - The two emulated seats (resident services coordinator, caregiver) have no active login on live; they were emulated by temporarily changing
+   the placement agent's role inside the transaction (rolled back with everything else).
+ - The proof ran as the database role "authenticated" with that login's id, which is exactly what row security sees. It did not drive the
+   website screens; the screens to click through after merge are listed in the PR.

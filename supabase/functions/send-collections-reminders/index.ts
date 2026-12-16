@@ -40,6 +40,7 @@ import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds } from "../_
 import { bearerToken, decideCollectionsReminderCaller, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/collectionsReminderAuth.ts";
 import { raiseOpenBillingAlert, billingAlertExists, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
 import { pacificDate } from "../_shared/resendOutcome.ts";
+import { readAutoSendPause } from "../_shared/invoiceAutoSendPause.ts";
 
 // A claim left in 'claimed' this long with no resend_id means a run stopped
 // part way (timeout, crash, or an unclear answer from send-invoices). It MAY
@@ -108,6 +109,27 @@ Deno.serve(async (req) => {
       return json(NOT_ALLOWED_BODY, 401);
     }
     const firedBy = gate.via === "service_key" ? "system_cron" : (gate.email ?? "unresolved");
+
+    // KILL SWITCH (app_config invoice_auto_send_paused), read FIRST, before any claim, scan or send. It stops every REAL run,
+    // whoever started it; a dry run sends nothing and still answers. Fails closed: an unreadable or missing switch counts as paused.
+    // A run started by a signed-in person is stopped too (changed 2026-12-15): this function sends through send-invoices with the
+    // SERVICE key, which send-invoices treats as automatic and refuses while paused. Letting the person's run go on only wrote
+    // 'claimed' rows that blocked the day's reminder and raised "outcome unknown" alerts for emails that were never sent.
+    // A person can still send one reminder from the invoice itself (send-invoices, signed in as them), which the switch never blocks.
+    {
+      const realRunRequested = (body as any).dry_run === false;
+      if (realRunRequested) {
+        const pause = await readAutoSendPause(supa);
+        if (pause.paused) {
+          const startedByPerson = firedBy.includes("@");
+          console.warn(`[send-collections-reminders] run NOT started: auto-send paused (${pause.reason}: ${pause.detail})`);
+          return json({ ok: true, skipped: "auto_send_paused", reason: pause.reason, sent: 0,
+            note: startedByPerson
+              ? "Automatic invoice sending is paused, so this batch run sent nothing and claimed nothing. An executive director or app manager turns sending back on; a single reminder can still be sent from the invoice."
+              : undefined });
+        }
+      }
+    }
 
     // START OF RUN: surface reminder claims stuck in 'claimed' with no outcome
     // (>30 min, no resend_id). One deduped alert per row (context_key carries
@@ -407,6 +429,22 @@ Deno.serve(async (req) => {
       }
     } catch (err) {
       unknownOutcome = `send-invoices call failed: ${String(err).slice(0, 300)}`;
+    }
+
+    // The switch turned on between our check and the send: send-invoices answered clearly that it sent NOTHING. That is a known
+    // outcome, not an unknown one. Release this run's claims (status 'skipped_paused' is outside the one-claim-per-day index), so the
+    // day's reminder can still go once sending is turned back on, and raise no "outcome unknown" alert.
+    if (unknownOutcome && rj && rj.skipped === "auto_send_paused") {
+      const { error: relErr } = await supa.from("collections_reminder_log")
+        .update({ status: "skipped_paused", error: "automatic sending was paused; nothing was sent" })
+        .in("id", [...claimIdOf.values()]);
+      if (relErr) {
+        console.error(`[send-collections-reminders] auto-send paused mid-run; could not release claims (they stay 'claimed'): ${relErr.message}`);
+      } else {
+        console.warn(`[send-collections-reminders] auto-send paused mid-run: nothing sent, ${claimIdOf.size} claim(s) released`);
+        return json({ ok: true, skipped: "auto_send_paused", reason: rj.reason ?? null, work_date: workDate, sent: 0,
+          released: toSend.map(s => s.number) });
+      }
     }
 
     if (unknownOutcome) {

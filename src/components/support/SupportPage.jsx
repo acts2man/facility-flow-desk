@@ -18,7 +18,7 @@ export default function SupportPage() {
   // Detail view — /support/:ticketId
   if (ticketId) {
     return (
-      <div className="p-4 sm:p-6">
+      <div className="p-4 sm:p-6 max-md:!p-0">
         <TicketDetail />
       </div>
     );
@@ -36,7 +36,7 @@ export default function SupportPage() {
   };
 
   return (
-    <div className="p-4 sm:p-6">
+    <div className="p-4 sm:p-6 max-md:!p-0">
       <PageHeader
         title={
           <span className="flex items-center gap-2">

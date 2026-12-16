@@ -22,6 +22,9 @@ const FN_BUCKET_MAP = {
   uploadResidentPhotoToSupabase: 'resident-photos',
   // Staff docs are CareHomeFile rows; their bytes live in the care-home-files bucket.
   uploadStaffDocument: 'care-home-files',
+  // Task attachments have their OWN private bucket (migration 20261211150000). They used to share the public staff-documents bucket,
+  // which an Administrator Overseer is locked out of on purpose. Use uploadTaskAttachment() from taskAttachmentUpload.js.
+  uploadTaskAttachment: 'task-attachments',
 };
 
 // Bucket definitions matching backend configuration
@@ -35,6 +38,7 @@ export const BUCKETS = {
   DISCHARGE_PAPERWORK: 'discharge-paperwork',
   CARE_HOME_ACTIVITY: 'care-home-activity',
   CARE_HOME_FILES: 'care-home-files',
+  TASK_ATTACHMENTS: 'task-attachments',
   IVR_AUDIO: 'ivr-audio',
   CALL_RECORDINGS: 'call-recordings',
   COMMUNICATION_ATTACHMENTS: 'communication-attachments',

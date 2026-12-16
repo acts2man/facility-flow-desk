@@ -210,6 +210,9 @@ const FIELD_TYPES = {
     // still read by the Licensing tab so nothing already uploaded disappears,
     // but nothing in the app writes to it any more.
   },
+  facility_fire_extinguisher_service: {
+    facility_id: "t", service_date: "t", expiration_date: "t", vendor_name: "t", notes: "t",
+  },
   facility_licensing_allegation: {
     visit_id: "t", allegation_number: "i", allegation_text: "t", finding: "t",
     finding_notes: "t",
@@ -278,6 +281,46 @@ export async function updateRow(table, id, values) {
   if (error) throw error;
 }
 
+// Lease update that cannot lie. Row security refuses an UPDATE by matching ZERO rows (no error), so updateRow() would report success for a
+// seat the database turned away. Asking for the row back turns that into a real, visible failure.
+export async function updateLeaseRow(id, values) {
+  const { data, error } = await supabase
+    .from("facility_lease")
+    .update({ ...pickWritable("facility_lease", values), updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .select("id");
+  if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error("The lease was not changed. Your role may not edit leases, or the lease no longer exists.");
+  }
+}
+
+// Fire extinguisher saves and deletes ask for the row back: row security refuses by matching ZERO rows (no error), and
+// the screen must not say "saved" when the database turned the change away.
+export async function updateFireExtinguisherRow(id, values) {
+  const { data, error } = await supabase
+    .from("facility_fire_extinguisher_service")
+    .update(pickWritable("facility_fire_extinguisher_service", values))
+    .eq("id", id)
+    .select("id");
+  if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error("The record was not changed. Your role may not edit fire extinguisher records, or it no longer exists.");
+  }
+}
+
+export async function deleteFireExtinguisherRow(id) {
+  const { data, error } = await supabase
+    .from("facility_fire_extinguisher_service")
+    .delete()
+    .eq("id", id)
+    .select("id");
+  if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error("The record was not deleted. Only an administrator can delete fire extinguisher records.");
+  }
+}
+
 export async function deleteRow(table, id) {
   const { error } = await supabase.from(table).delete().eq("id", id);
   if (error) throw error;
@@ -319,6 +362,12 @@ export function listLicenses(facilityId) {
 export function listServiceContracts(facilityId) {
   return selectFacilityRows("facility_service_contract", "*", facilityId, {
     column: "service_type", ascending: true,
+  });
+}
+
+export function listFireExtinguisherServices(facilityId) {
+  return selectFacilityRows("facility_fire_extinguisher_service", "*", facilityId, {
+    column: "expiration_date", ascending: false,
   });
 }
 

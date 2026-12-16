@@ -53,6 +53,11 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'kb-images',
   'user-profile-photos',
   'resident-documents', // storage lockdown stage 3a
+  'task-attachments', // task Attach: private from day one (migration 20261211150000); older task files stay public in care-home-files
+  'check-deposit-receipts', // Check Deposits: private from day one (migration 20261215163300)
+  'discharge-paperwork', // private-buckets PR B1 (migration 20261215234700)
+  'resident-photos', // private-buckets PR B4 (migration 20261215235547)
+  'care-home-files', // private-buckets PR B3 (migration 20261216003500): staff documents + the OLDER task files
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
@@ -224,6 +229,21 @@ export async function resolveStorageUrl(value, opts = {}) {
   })();
   inflight.set(key, job);
   return job;
+}
+
+/**
+ * Sign a LIST of stored links for a server that fetches them itself (crm-send-messages hands each one to Resend, which downloads it
+ * at send time with no login). While a bucket is public each link comes back unchanged; once it is private each becomes a signed
+ * link valid for `expiresIn` seconds (default 1 hour, far longer than the seconds Resend needs). Order and length are kept; a link
+ * that cannot be signed comes back as stored, so the send fails loudly at Resend instead of silently dropping an attachment.
+ *
+ * @param {Array<string|null|undefined>} values
+ * @param {object} [opts] same options as resolveStorageUrl
+ * @returns {Promise<string[]>}
+ */
+export async function signLinksForServerFetch(values, opts = {}) {
+  const list = Array.isArray(values) ? values : [];
+  return Promise.all(list.map((v) => resolveStorageUrl(v, opts)));
 }
 
 /**

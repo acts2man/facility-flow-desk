@@ -100,3 +100,21 @@ describe("help-ticket recovery actions", () => {
     expect(next(retired, 900_000).label).toBe("Check assessment dispatch");
   });
 });
+
+it("keeps a historical protection flag from blocking a training reply or disguising a question", () => {
+  const row = { ...base, protected_review: true, link: { ...base.link, status: "assessed" },
+    assessment: { classification: "training_request", recommendation: "training_reply", protected_area: true } };
+  expect(ticketNextStep(row, ticketProgress(row), Date.now()).target).toBe("reporter");
+  const question = { ...row, assessment: { ...row.assessment, questions: ["Which screen?"] } };
+  expect(ticketProgress(question).label).toBe("Waiting for clarification");
+  expect(ticketNextStep(question, ticketProgress(question), Date.now()).target).toBe("questions");
+});
+
+it("excludes held tickets from the active list, including questions recorded only in Engineering Queue", () => {
+  const held = { ...base, id: "held", protected_review: true, assessment: { classification: "missing_feature" },
+    link: { ...base.link, status: "assessed" } };
+  const question = { ...base, id: "question" };
+  const plan = { ...base, id: "plan", plan_awaiting_approval: true };
+  expect(activeTicketRows([held, question, plan, base], [{ id: question.id, open_question: "Which screen?" }])
+    .map(row => row.id)).toEqual([base.id]);
+});

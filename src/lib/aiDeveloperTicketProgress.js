@@ -1,4 +1,4 @@
-import { holdAction, holdReason } from "./aiDeveloperQueue";
+import { holdAction, mergeTicketQueueRows } from "./aiDeveloperQueue";
 
 // Honest, evidence-based milestone display for ticket runs.
 // Milestones come from recorded events. The percentage estimates progress within a stage.
@@ -25,14 +25,18 @@ export function ticketProgress(row) {
   if (implementing || hasPr) reached = Math.max(reached,4);
   if (hasPr) reached = 5;
 
-  const blocked = STALLED.has(status) || !!holdReason(row);
+  const hold = holdAction(row);
+  const blocked = STALLED.has(status) || !!hold;
   const finishedAssessmentOnly = kind === "assess" && (status === "assessed" || hasAssessment) && !implementing && !hasPr;
   const dispatchAgain = kind === "assess" && status === "closed" && !hasAssessment && !hasPr;
   const complete = ["resolved", "closed"].includes(row?.ticket_status) || link.release_state === "deployed";
   const label = complete ? (link.release_state === "deployed" ? "Deployment verified" : "Ticket resolved")
     : hasPr
     ? link.pr_merged ? "PR merged — deployment not confirmed here" : "Draft PR opened — tests and release still require verification"
-    : blocked ? row?.protected_review && hasAssessment ? "Assessment returned — protected change requires review" : row?.plan_awaiting_approval ? "Plan waiting for review" : "Blocked or needs input"
+    : blocked ? hold?.target === "questions" ? "Waiting for clarification"
+      : hold?.target === "plan" ? "Plan waiting for review"
+      : hold?.target === "protection" ? "Protected change requires review"
+      : "Blocked or needs input"
     : implementing ? "Claude Code implementing"
     : finishedAssessmentOnly ? assessment?.recommendation === "training_reply" ? "Assessment returned — guidance to send" : "Assessment returned"
     : dispatchAgain ? "Previous assessment assignment closed"
@@ -105,11 +109,15 @@ export function ticketCompletion(row, progress, now) {
   };
 }
 
-export function activeTicketRows(rows) {
+export function activeTicketRows(rows, engineeringRows) {
+  const merged = mergeTicketQueueRows(rows, engineeringRows);
   return (Array.isArray(rows) ? rows : [])
-    .filter(r => !!r?.ticket_id && !!r?.link && (
-      ticketProgress(r).complete || ticketProgress(r).active || !!r?.link?.pr_url
-    ))
+    .map(row => merged.get(row.id))
+    .filter(row => {
+      if (!row.ticket_id || !row.link) return false;
+      const progress = ticketProgress(row);
+      return progress.complete || (!holdAction(row) && (progress.active || !!row.link.pr_url));
+    })
     .sort((a,b) => new Date(b.link?.last_event_at || b.updated_at || 0) - new Date(a.link?.last_event_at || a.updated_at || 0))
     .slice(0,25);
 }
@@ -117,7 +125,7 @@ export function activeTicketRows(rows) {
 export function ticketNextStep(row, progress, now) {
   if (progress.complete) return null;
   const hold = holdAction(row);
-  if (hold) return { ...hold, reason: holdReason(row), tab: "holds" };
+  if (hold) return { ...hold, tab: "holds" };
   if (progress.finishedAssessmentOnly && row.assessment?.recommendation === "training_reply") {
     return { target: "reporter", label: "Open ticket to reply", reason: "The assessment recommends a reply to the requester." };
   }

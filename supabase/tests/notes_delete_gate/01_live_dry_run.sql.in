@@ -1,0 +1,120 @@
+-- LIVE DRY RUN for 20261211140500_notes_delete_gate_and_close_delete_policy.sql.
+-- One DO block. Built with apply=false it measures TODAY's behaviour; with apply=true it first runs the migration's statements, then measures.
+-- It ALWAYS ends in RAISE EXCEPTION, so nothing persists and the migration ledger is untouched; the result is the exception text.
+-- Seats are real active logins, one per functional role, labelled by ROLE ONLY (no names, emails or ids in the output).
+-- Every probe runs in its own sub-transaction that is undone, as the `authenticated` database role with that login's JWT subject.
+-- Build with:  bash assemble.sh true  |  bash assemble.sh false
+do $dry$
+declare
+  v_out text := ''; v_seat record; v_probe record; v_msg text; v_state text; v_res text; v_txt text;
+  v_other uuid; v_r uuid; v_r2 uuid;
+  v_n_other uuid; v_n_fresh uuid; v_n_old uuid; v_n_otherdel uuid; v_n_owndel uuid; v_cn uuid; v_fu uuid;
+  v_n2 uuid; v_cnt int; v_ed uuid;
+begin
+  v_out := v_out || 'APPLY_MIGRATION=__APPLY__' || E'\n';
+
+  if __APPLY__ then
+    execute $mig$
+__MIGRATION__
+    $mig$;
+  end if;
+
+  v_out := v_out || '--- functions (md5 of prosrc, owner-rights flag, EXECUTE acl)' || E'\n';
+  v_out := v_out || (select string_agg(p.proname || ' src_md5=' || md5(p.prosrc) || ' len=' || length(p.prosrc) || ' secdef=' || p.prosecdef
+                      || ' lists_accounting_manager=' || (p.prosrc like '%accounting_manager%') || ' acl_md5=' || md5(p.proacl::text), E'\n' order by p.proname)
+                    from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('note_soft_delete','note_restore','note_edit')) || E'\n';
+  v_out := v_out || '--- policies' || E'\n';
+  v_out := v_out || (select string_agg(c.relname || ' | ' || pol.polname || ' | cmd=' || pol.polcmd::text || ' | ' || case when pol.polpermissive then 'permissive' else 'RESTRICTIVE' end
+                      || ' | roles=' || (select string_agg(rolname, ',') from pg_roles where oid = any(pol.polroles))
+                      || ' | md5=' || md5(coalesce(pg_get_expr(pol.polqual, pol.polrelid),'') || '|' || coalesce(pg_get_expr(pol.polwithcheck, pol.polrelid),'') || '|' || pol.polcmd::text || pol.polpermissive::text), E'\n' order by c.relname, pol.polname)
+                    from pg_policy pol join pg_class c on c.oid = pol.polrelid
+                    where c.relnamespace = 'public'::regnamespace and c.relname in ('resident_note','care_note','note_follow_up')) || E'\n';
+
+  -- fixtures (as the table owner; all rolled back with everything else)
+  insert into public.resident(first_name, last_name, date_of_birth, resident_match_key) values ('ZZProof', 'NoteFixture', date '1900-01-01', 'zzproof-notefixture') returning id into v_r;
+  insert into public.care_note(resident_id) values (v_r) returning id into v_cn;
+
+  v_out := v_out || '--- per login (probe results; "yes" = allowed, "no:<reason>" = refused)' || E'\n';
+  for v_seat in
+    select s.role_lbl, s.uid from (
+      select distinct on (fa.assigned_role) fa.assigned_role as role_lbl, up.id as uid
+        from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+       where up.is_active and fa.assigned_role in ('accounting_manager','executive_director','app_manager','compliance_manager','home_director','placement_agent')
+       order by fa.assigned_role, up.id) s
+     order by case s.role_lbl when 'app_manager' then 1 when 'executive_director' then 2 when 'accounting_manager' then 3 when 'compliance_manager' then 4 when 'home_director' then 5 else 6 end
+  loop
+    select id into v_other from public.user_profile where is_active and id <> v_seat.uid order by id limit 1;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id) values (v_r, 'care', 'proof other', v_other) returning id into v_n_other;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id) values (v_r, 'care', 'proof own fresh', v_seat.uid) returning id into v_n_fresh;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id, created_at) values (v_r, 'care', 'proof own old', v_seat.uid, now() - interval '2 hours') returning id into v_n_old;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id, deleted_at) values (v_r, 'care', 'proof other deleted', v_other, now()) returning id into v_n_otherdel;
+    insert into public.resident_note(resident_id, note_type, body, author_user_id, deleted_at) values (v_r, 'care', 'proof own deleted', v_seat.uid, now()) returning id into v_n_owndel;
+    insert into public.note_follow_up(note_id, resident_id) values (v_n_other, v_r) returning id into v_fu;
+
+    perform set_config('request.jwt.claims', json_build_object('sub', v_seat.uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_seat.uid::text, true);
+    execute 'set local role authenticated';
+    v_res := '';
+    for v_probe in
+      select * from (values
+        (1, 'delete_other',         format('select public.note_soft_delete(%L)::text', v_n_other)),
+        (2, 'delete_own_<1h',       format('select public.note_soft_delete(%L)::text', v_n_fresh)),
+        (3, 'delete_own_>1h',       format('select public.note_soft_delete(%L)::text', v_n_old)),
+        (4, 'restore_other',        format('select public.note_restore(%L)::text', v_n_otherdel)),
+        (5, 'restore_own',          format('select public.note_restore(%L)::text', v_n_owndel)),
+        (6, 'DIRECT_DELETE_resident_note rows',  format('with x as (delete from public.resident_note where id = %L returning 1) select count(*)::text from x', v_n_other)),
+        (7, 'DIRECT_DELETE_care_note rows',      format('with x as (delete from public.care_note where id = %L returning 1) select count(*)::text from x', v_cn)),
+        (8, 'DIRECT_DELETE_note_follow_up rows', format('with x as (delete from public.note_follow_up where id = %L returning 1) select count(*)::text from x', v_fu)),
+        (9, 'insert_resident_note rows',  format('with x as (insert into public.resident_note(resident_id, note_type, body, author_user_id) values (%L, ''care'', ''proof insert'', %L) returning 1) select count(*)::text from x', v_r, v_seat.uid)),
+        (10,'update_resident_note rows',  format('with x as (update public.resident_note set body = ''proof edit'' where id = %L returning 1) select count(*)::text from x', v_n_other)),
+        (11,'insert_care_note rows',      format('with x as (insert into public.care_note(resident_id) values (%L) returning 1) select count(*)::text from x', v_r)),
+        (12,'update_care_note rows',      format('with x as (update public.care_note set resident_id = resident_id where id = %L returning 1) select count(*)::text from x', v_cn)),
+        (13,'insert_note_follow_up rows', format('with x as (insert into public.note_follow_up(note_id, resident_id) values (%L, %L) returning 1) select count(*)::text from x', v_n_other, v_r)),
+        (14,'update_note_follow_up rows', format('with x as (update public.note_follow_up set status = status where id = %L returning 1) select count(*)::text from x', v_fu)),
+        (15,'select_resident_note rows>0', format('select (count(*) > 0)::text from public.resident_note where id = %L', v_n_other))
+      ) t(ord, lbl, q) order by ord
+    loop
+      begin
+        execute v_probe.q into v_txt;
+        raise exception 'UNDO:%', v_txt;
+      exception when others then
+        get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+        v_res := v_res || '  ' || rpad(v_probe.lbl, 36) || '= ' || case
+          when v_msg like 'UNDO:%' then case
+             when v_probe.ord <= 5 then case when v_msg like '%"success": true%' then 'yes' else 'no:' || coalesce(substring(v_msg from '"error": "([a-z_]+)"'), v_msg) end
+             else substring(v_msg from 6) end
+          else 'REFUSED ' || v_state || ' ' || left(v_msg, 60) end || E'\n';
+      end;
+    end loop;
+    execute 'reset role';
+    v_out := v_out || '[' || v_seat.role_lbl || ']' || E'\n' || v_res;
+    -- fixtures for this login are left for the final rollback
+  end loop;
+
+  -- the one legitimate hard delete: removing the resident cascades to notes, follow-ups and care notes
+  insert into public.resident(first_name, last_name, date_of_birth, resident_match_key) values ('ZZProof', 'CascadeFixture', date '1900-01-02', 'zzproof-cascadefixture') returning id into v_r2;
+  insert into public.resident_note(resident_id, note_type, body, author_user_id) values (v_r2, 'care', 'cascade', (select id from public.user_profile where is_active order by id limit 1)) returning id into v_n2;
+  insert into public.note_follow_up(note_id, resident_id) values (v_n2, v_r2);
+  insert into public.care_note(resident_id) values (v_r2);
+  select up.id into v_ed from public.user_profile up join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+   where up.is_active and fa.assigned_role = 'executive_director' order by up.id limit 1;
+  perform set_config('request.jwt.claims', json_build_object('sub', v_ed, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_ed::text, true);
+  execute 'set local role authenticated';
+  begin
+    delete from public.resident where id = v_r2;
+    get diagnostics v_cnt = row_count;
+    v_txt := 'resident rows deleted=' || v_cnt;
+  exception when others then
+    get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+    v_txt := 'resident delete REFUSED ' || v_state || ' ' || left(v_msg, 80);
+  end;
+  execute 'reset role';
+  v_out := v_out || '--- cascade (executive_director deletes a fixture resident): ' || v_txt
+    || ' | left: resident_note=' || (select count(*) from public.resident_note where resident_id = v_r2)
+    || ' note_follow_up=' || (select count(*) from public.note_follow_up where resident_id = v_r2)
+    || ' care_note=' || (select count(*) from public.care_note where resident_id = v_r2) || E'\n';
+
+  raise exception E'DRY RUN (rolled back, nothing persisted)\n%', v_out;
+end
+$dry$;

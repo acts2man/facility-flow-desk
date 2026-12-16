@@ -1,0 +1,26 @@
+Rolled-back live proof, 2026-12-15 (project ntkmjjfjlipdqxkykrtw, ledger max 20261215231500 at the time).
+Batch: bash assemble.sh (migration text + 01_checks.sql in one transaction that always ends in RAISE EXCEPTION).
+
+Run 1: 19 pass, 1 fail ("access_log rows=1"). Cause: audit_account_security_event() named
+new.ssn_pin_locked_until inside an IF whose first test was the table name; PL/pgSQL evaluates the whole
+condition, so on functional_assignment and user_facility_access rows the field reference failed and the
+trigger's own handler swallowed it (warning only, no audit row; the change itself still saved).
+Fix: read the lock column from the jsonb copies of OLD/NEW.
+
+Run 2 (the fixed function and its three triggers only, rolled back):
+  ACCESS LOG RESULT: fa=1 user_profile=1 ufa=1 non_access=0 pin_alert=1 pin_leak=0
+  i.e. one security audit row per access change on each of the three tables, none for a non-access column,
+  one PIN-lockout security_alert, and no PIN hash / attempt count copied.
+
+Checks covered (run 1, all passing except the one fixed above):
+  security seat reads its incident; created_by and the report due time are set by the database, not the client;
+  "incident logged" alert reaches every security seat and carries no incident text; Team Lead, placement agent
+  and overseer read 0 rows, update 0 rows and are refused an insert; no delete privilege for signed-in logins and
+  no read for anon on the four tables (read from the grants; no delete statement is sent to live);
+  clock dry run writes nothing; real runs raise exactly one due-soon and one overdue security_alert and one
+  personal alert per seat, idempotently; recording the report resolves every alert; the reporter is stamped by the
+  database (a forged reporter id is ignored); resident record views log once per 15 minutes per screen;
+  access report refused for a Team Lead, returns every login for an executive, no PIN fields;
+  activity_log edits match nothing and removal is blocked by a restrictive policy; cron job registered active.
+
+Not shown: real pg_cron firing; the screens in a browser; Supabase platform sign-in logs (outside the database).

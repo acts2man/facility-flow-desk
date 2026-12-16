@@ -130,7 +130,7 @@ export default function CustomReports() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between max-md:flex-wrap max-md:gap-3">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-gray-800 flex items-center justify-center">
             <FileBarChart className="w-5 h-5 text-white" />

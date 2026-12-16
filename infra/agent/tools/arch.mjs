@@ -21,7 +21,7 @@ import path from "node:path";
 import { buildIndex, checkIndex, search, deps, testsFor, describeFile } from "../lib/archIndex.mjs";
 import { buildDbIndex, describeTable, describeFunction, tableUsers, searchDb, compareWithBaseline } from "../lib/dbIndex.mjs";
 import { loadKnowledge, loadBaseline, queryKnowledge } from "../lib/knowledge.mjs";
-import { protectedReason } from "../lib/policy.mjs";
+import { protectedReason, reviewReason, changeTier } from "../lib/policy.mjs";
 import { validateTask } from "../lib/task.mjs";
 import { extractJson, validateInvestigation } from "../lib/investigation.mjs";
 import { explainErrors } from "../lib/reportSchema.mjs";
@@ -82,7 +82,7 @@ try {
   else if (cmd === "file") out(describeFile(load(), args[0]) ?? { error: "not in the index (new file, or not source)" });
   else if (cmd === "deps") out(deps(load(), args[0], Math.min(3, Number(args[1]) || 2)));
   else if (cmd === "tests") out(testsFor(load(), args[0]));
-  else if (cmd === "protected") out(args.map((p) => ({ path: p, protected: protectedReason(p) })));
+  else if (cmd === "protected") out(args.map((p) => ({ path: p, tier: changeTier(p), protected: protectedReason(p) ?? reviewReason(p) })));
   else if (cmd === "db") out(tableView(String(args[0] ?? "").toLowerCase()));
   else if (cmd === "fn") {
     const model = loadDb();

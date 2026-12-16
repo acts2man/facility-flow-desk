@@ -9,7 +9,7 @@
 // The discharge flow wrote nothing to it. A discharge ends every active billing
 // profile and mints the final invoices — the single most financially
 // consequential action in the system — and the billing trail was silent about
-// it (58 discharges in audit_log, zero in billing_audit_log). When Loring Young
+// it (58 discharges in audit_log, zero in billing_audit_log). When L.Y.
 // was discharged in error on 08/24/2026 the trail showed nothing at all at the
 // moment of discharge; the nearest entry was an unrelated invoice edit 34
 // minutes earlier.
@@ -249,7 +249,7 @@ export async function logDischargeAudit({
 
 /**
  * Write the billing-audit row for a REVERSED discharge — the Reactivate
- * Resident wizard, which is how a discharge entered in error (the Loring Young
+ * Resident wizard, which is how a discharge entered in error (the L.Y.
  * case) gets undone. A reversal restarts billing, so it belongs on the billing
  * trail just as loudly as the discharge did.
  *

@@ -90,7 +90,8 @@ describe("New / Edit task form: reviewer is optional", () => {
 
 describe("Delete is never offered on a recurring copy", () => {
   it("the detail window gate excludes recurring copies (and still excludes lawsuits)", () => {
-    expect(src).toMatch(/const mayDelete = !legal && !isRecurringTask\(task\) && canDeleteTask\(functionalRole\);/);
+    // The overseer rule (overseerTaskDelete.test.js) is OR-ed in after the executive check; both sit behind the legal / recurring exclusions.
+    expect(src).toMatch(/const mayDelete =\s*!legal &&\s*!isRecurringTask\(task\) &&\s*\(canDeleteTask\(functionalRole\) \|\|\s*canOverseerDeleteTask\(/);
   });
   it("the delete action refuses a recurring copy before touching its alerts", () => {
     expect(src).toMatch(/mutationFn: async \(task\) => \{\n(?:\s*\/\/.*\n)*\s*if \(isRecurringTask\(task\)\) throw new Error\(RECURRING_DELETE_REFUSED\);\n\s*await resolveTaskAlerts\(base44, task\.id, \{ resolvedBy: user\?\.email \}\);\n\s*await base44\.entities\.Task\.delete\(task\.id\);/);

@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Badge } from "@/components/ui/badge";
 import { Upload, FileText, ExternalLink, X } from "lucide-react";
 import { WRAP_PACKET_TYPES } from "@/lib/wrapPacket";
+import { PACKET_DOCUMENT_TYPES } from "@/lib/leadAdmissionPacket";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 import StorageLink from "@/components/ui/StorageLink";
 
@@ -31,7 +32,11 @@ export default function LeadDocumentsSection({ leadId }) {
   }, [open]);
 
   // Only show non-wrap-packet docs here; packet docs live in the Wrap Packet card.
-  const otherDocs = documents.filter(d => !WRAP_PACKET_TYPES.includes(d.document_type));
+  // MasterCare referral documents are managed on the MasterCare Long-Term card (replacing keeps history), so they are
+  // not listed here, where a row can be deleted.
+  // Admission packet forms generated from the lead are listed on the Admission packet card.
+  const otherDocs = documents.filter(d => !WRAP_PACKET_TYPES.includes(d.document_type) && d.document_type !== "mc_referral"
+    && !PACKET_DOCUMENT_TYPES.includes(d.document_type));
 
   const handleSave = () => {
     uploadMutation.mutate(

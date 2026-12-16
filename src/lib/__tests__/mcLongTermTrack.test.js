@@ -268,10 +268,18 @@ describe("tables are locked: RLS on, no policy, no client grant", () => {
 });
 
 describe("event log and decision kinds", () => {
-  it("EVENT_TYPES equals the mc_lt_track_event_type_check CHECK", () => {
-    const chk = /constraint mc_lt_track_event_type_check\s*\n?\s*check \(event_type = any \(array\[([\s\S]*?)\]\)\)/.exec(sql)[1];
+  it("EVENT_TYPES equals the mc_lt_track_event_type_check CHECK as the LAST migration to replace it leaves it", () => {
+    // 20261201012000 drops and re-adds the constraint to add 'referral_sent'; the foundation file still holds the
+    // original list. The newest definition wins, exactly as it does in the database.
+    const REPLACED = "supabase/migrations/20261201012000_mc_lt_referral_send.sql";
+    const newest = read(REPLACED);
+    const chk = /add constraint mc_lt_track_event_type_check\s*\n?\s*check \(event_type = any \(array\[([\s\S]*?)\]\)\)/.exec(newest)[1];
     const sqlTypes = chk.split(",").map((x) => x.trim().replace(/'/g, "")).filter(Boolean);
     expect(sqlTypes.sort()).toEqual([...EVENT_TYPES].sort());
+    // and the replacement only ADDS to the original list - nothing that was valid becomes invalid
+    const orig = /constraint mc_lt_track_event_type_check\s*\n?\s*check \(event_type = any \(array\[([\s\S]*?)\]\)\)/.exec(sql)[1];
+    const origTypes = orig.split(",").map((x) => x.trim().replace(/'/g, "")).filter(Boolean);
+    for (const t of origTypes) expect(sqlTypes).toContain(t);
   });
 
   it("DECISION_KINDS equals the kinds mc_lt_record_decision() accepts", () => {

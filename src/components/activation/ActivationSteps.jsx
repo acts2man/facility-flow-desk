@@ -552,7 +552,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
                 <div>
                   <Label className="text-xs text-yellow-800">Authorized By * <span className="font-normal">(name of manager/director who approved)</span></Label>
                   <Input
-                    placeholder="e.g. Troy Johnson"
+                    placeholder="Name of the manager or director who approved"
                     value={draft?.rate_exception_authorized_by || ""}
                     onChange={e => onDraftChange({ rate_exception_authorized_by: e.target.value })}
                     className="mt-1 h-8 text-xs bg-white"
@@ -561,7 +561,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
                 <div>
                   <Label className="text-xs text-yellow-800">Notes <span className="font-normal">(optional — context for why rate was reduced)</span></Label>
                   <Textarea
-                    placeholder="e.g. Case manager requested reduced rate due to limited funds. Approved verbally by Troy on 4/28."
+                    placeholder="e.g. Case manager requested reduced rate due to limited funds. Approved verbally by the director on 4/28."
                     value={draft?.rate_exception_notes || ""}
                     onChange={e => onDraftChange({ rate_exception_notes: e.target.value })}
                     className="mt-1 text-xs bg-white min-h-[60px]"
@@ -1368,6 +1368,15 @@ export function PCPStep({ draft, onDraftChange, showErrors }) {
               value={draft?.pcp_address || ""}
               onChange={e => onDraftChange({ pcp_address: e.target.value })}
               className="mt-1"
+            />
+          </div>
+          <div>
+            <Label>Notes (optional)</Label>
+            <Textarea
+              placeholder="Prior PCP information or other notes"
+              value={draft?.pcp_notes || ""}
+              onChange={e => onDraftChange({ pcp_notes: e.target.value })}
+              className="mt-1 min-h-[72px]"
             />
           </div>
         </div>

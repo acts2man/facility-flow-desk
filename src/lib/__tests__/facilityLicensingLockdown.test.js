@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   canViewFacilityLicensing, canViewOperationsTab, FACILITY_LICENSING_ROLES,
-  FACILITY_LICENSING_OPERATIONS_TABS, canViewLicensing,
+  FACILITY_LICENSING_OPERATIONS_TABS, canViewLicensing, canViewFacilityLease,
 } from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
@@ -19,7 +19,9 @@ const ALL_ROLES = [
 const ALLOWED = new Set(["executive_director", "app_manager", "home_director", "compliance_manager", "office_manager"]);
 // The tab ids in OperationsTab.jsx's OPERATIONS_TABS (that file imports React
 // components, so the ids are read from its source rather than imported).
+// Only the OPERATIONS_TABS array: Fire Extinguishers is appended separately by its own role rule (fireExtinguisher.test.js).
 const OPERATIONS_TAB_IDS = [...read("src/components/carehome/operations/OperationsTab.jsx")
+  .split("export const OPERATIONS_TABS = [")[1].split("];")[0]
   .matchAll(/\{\s*id:\s*"([a-z_]+)",\s*label:/g)].map((m) => m[1]);
 
 describe("care-home licensing access (client)", () => {
@@ -33,14 +35,17 @@ describe("care-home licensing access (client)", () => {
     }
   });
 
-  it("only Licenses and Licensing are gated; every other Operations sub-tab is unchanged for every role", () => {
+  // Lease is gated too, by its OWN rule (facility_lease row security, migration 20261212191500; see facilityLeaseGate.test.js).
+  it("only Licenses, Licensing and Lease are gated; every other Operations sub-tab is unchanged for every role", () => {
     expect(OPERATIONS_TAB_IDS).toEqual(
       ["utilities", "lease", "licenses", "associations", "services", "maintenance", "insurance", "licensing"],
     );
     expect([...FACILITY_LICENSING_OPERATIONS_TABS].sort()).toEqual(["licenses", "licensing"]);
     for (const role of ALL_ROLES) {
       for (const tab of OPERATIONS_TAB_IDS) {
-        const expected = FACILITY_LICENSING_OPERATIONS_TABS.has(tab) ? ALLOWED.has(role) : true;
+        const expected = FACILITY_LICENSING_OPERATIONS_TABS.has(tab) ? ALLOWED.has(role)
+          : tab === "lease" ? canViewFacilityLease(role)
+          : true;
         expect(canViewOperationsTab(tab, role), `${role}/${tab}`).toBe(expected);
       }
     }
@@ -52,10 +57,10 @@ describe("care-home licensing access (client)", () => {
     }
   });
 
-  it("separate from the #903 Licensing section: canViewLicensing is unchanged", () => {
+  it("separate from the #903 Licensing section: canViewLicensing keeps its own list (Team Lead added 2026-12-07)", () => {
     for (const role of ALL_ROLES) {
       expect(canViewLicensing(role), String(role))
-        .toBe(["executive_director", "app_manager", "home_director"].includes(role));
+        .toBe(["executive_director", "app_manager", "home_director", "compliance_manager"].includes(role));
     }
   });
 

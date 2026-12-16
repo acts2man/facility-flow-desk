@@ -31,6 +31,7 @@ import {
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
+import RateFormDialog from "@/components/documents/RateFormDialog";
 
 const EDGE_FUNCTION = "generate-admission-document";
 
@@ -76,6 +77,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const [replaceState, setReplaceState] = useState(null); // { existing_forms: [...] }
   const [replaceReason, setReplaceReason] = useState("");
   const [pendingForms, setPendingForms] = useState([]); // forms of the last generate attempt
+  const [pendingRateForm, setPendingRateForm] = useState(null); // rate form answers of the last attempt
+  const [rateDialogForms, setRateDialogForms] = useState(null); // forms waiting on the rate form dialog
 
   const { data: residents = [], isLoading: loadingResidents } = useQuery({
     queryKey: ["residents", "list-recent-604"],
@@ -93,6 +96,13 @@ export default function AdmissionAgreement604Generator({ onBack }) {
       .filter((x) => !q || x.name.toLowerCase().includes(q))
       .slice(0, 25);
   }, [residents, pickerQuery]);
+
+  // Rate form dialog defaults from the picked resident: move-in date as admission and effective date.
+  const selectedResidentDefaults = useMemo(() => {
+    const r = (residents || []).find((x) => x.id === selected?.id) || {};
+    const moveIn = r.move_in_date ? String(r.move_in_date).slice(0, 10) : "";
+    return { type: "initial", effective_date: moveIn, original_admission_date: moveIn, responsible_party: r.responsible_party_name || "" };
+  }, [residents, selected]);
 
   const selectedFormKeys = useMemo(() => FORMS.filter((f) => checked[f.key]).map((f) => f.key), [checked]);
 
@@ -135,10 +145,16 @@ export default function AdmissionAgreement604Generator({ onBack }) {
     }
   }
 
-  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "" } = {}) {
+  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "", rate_form } = {}) {
     if (!selected?.id || !formsList?.length) return;
+    // The rate form asks its answers first (RateFormDialog); null there means "generate it blank".
+    if (formsList.includes("rate_disclosure") && rate_form === undefined) {
+      setRateDialogForms(formsList);
+      return;
+    }
     setGenerating(true);
     setPendingForms(formsList);
+    setPendingRateForm(rate_form || null);
     try {
       const data = await invokeGenerate({
         resident_id: selected.id,
@@ -146,6 +162,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         replace_confirmed,
         replace_reason,
         uploaded_by: user?.full_name || user?.email || undefined,
+        ...(rate_form ? { rate_form } : {}),
       });
 
       // Keep the variant badge fresh from the real response.
@@ -336,6 +353,16 @@ export default function AdmissionAgreement604Generator({ onBack }) {
       </div>
 
       {/* Packet-aware replace-confirmation modal */}
+      <RateFormDialog
+        open={!!rateDialogForms}
+        onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
+        variant={preview?.variant}
+        defaults={selectedResidentDefaults}
+        busy={generating}
+        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: rateForm }); }}
+        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: null }); }}
+      />
+
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
         <DialogContent>
           <DialogHeader>
@@ -373,7 +400,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
             <Button
               className="bg-purple-600 hover:bg-purple-700"
               disabled={!replaceReason.trim() || generating}
-              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim() })}
+              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & Generate"}
             </Button>

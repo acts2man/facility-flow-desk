@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { listStaffSensitiveDocs } from "@/lib/pinLockedDocsApi";
 import { staffLockedDocType } from "@/lib/staffSensitiveDocTypes";
 import { StaffLockedUpload, StaffLockedList } from "@/components/workforce/StaffLockedDocs";
+import StorageLink from "@/components/ui/StorageLink";
 
 const DOC_CATEGORIES = [
   "Time Cards",
@@ -150,11 +151,16 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
     enabled: !!staffId,
     retry: false,
   });
+  const lockedType = staffLockedDocType(activeTab);
+  // `doc_types` = the locked tabs this caller may use (a Team Lead gets only "w9"; the
+  // allow-list seats get both). Absent before migration 20261211130500: then every tab.
+  const lockedTypesAllowed = Array.isArray(lockedRes?.doc_types) ? lockedRes.doc_types : null;
   const lockedStatus = lockedErr ? "unavailable"
     : lockedRes?.error === "not_authorized" ? "no_access"
-    : lockedRes?.success ? "ok" : "unavailable";
-  const lockedDocs = lockedStatus === "ok" ? (lockedRes.docs || []) : [];
-  const lockedType = staffLockedDocType(activeTab);
+    : lockedRes?.success
+      ? (lockedType && lockedTypesAllowed && !lockedTypesAllowed.includes(lockedType) ? "no_access" : "ok")
+      : "unavailable";
+  const lockedDocs = lockedRes?.success ? (lockedRes.docs || []) : [];
   const lockedForTab = lockedDocs.filter(d => d.doc_type === lockedType);
 
   const [deletingIds, setDeletingIds] = useState(new Set());
@@ -242,13 +248,13 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   return (
     <Card>
       <CardHeader className="pb-0 pt-3 px-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex items-center justify-between gap-3 mb-3 max-md:flex-wrap">
           <CardTitle className="text-sm flex items-center gap-2">
             <FileText className="w-4 h-4 text-primary" />
             Documents ({files.length + lockedDocs.length})
           </CardTitle>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:flex-wrap">
             {lockedType && (
               <StaffLockedUpload
                 staffId={staffId}
@@ -308,7 +314,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
         </div>
 
         {/* Category Tabs */}
-        <div className="flex gap-0 overflow-x-auto border-b border-border -mx-4 px-4">
+        <div className="flex gap-0 overflow-x-auto border-b border-border -mx-4 px-4 max-md:mx-0 max-md:px-0 max-md:flex-wrap max-md:gap-1.5 max-md:overflow-visible max-md:border-b-0">
           {DOC_CATEGORIES.map(cat => {
             const catLocked = staffLockedDocType(cat);
             const count = catLocked
@@ -320,7 +326,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                 key={cat}
                 onClick={() => setActiveTab(cat)}
                 className={`
-                  flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap border-b-2 transition-colors shrink-0
+                  flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap border-b-2 transition-colors shrink-0 max-md:min-h-9 max-md:rounded-full max-md:border
                   ${isActive
                     ? "border-primary text-primary"
                     : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"}
@@ -367,15 +373,15 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
             {activeFiles.map(f => (
               <div key={f.id} className="flex items-center gap-2 p-2 rounded-md hover:bg-accent group">
                 <FileIcon fileType={f.file_type} />
-                <a
-                  href={f.file_url}
+                <StorageLink
+                  value={f.file_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-foreground hover:text-primary flex-1 min-w-0 truncate flex items-center gap-1"
                 >
                   {f.file_name}
                   <ExternalLink className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60" />
-                </a>
+                </StorageLink>
                 {/* Show date badge for time cards */}
                 {activeTab === "Time Cards" && f.document_date && (
                   <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded shrink-0">

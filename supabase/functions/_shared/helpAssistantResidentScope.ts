@@ -31,7 +31,7 @@ export const RESIDENT_BLOCKED_ROLES = new Set(["it_department"]);
 export const normalizeRole = (r: string | null | undefined): string | null => (r ? (LEGACY_ROLE_ALIASES[r] ?? r) : null);
 
 /** Mirror of FACILITY_SCOPED_ROLES, after normalization (the legacy names normalize into these two). */
-export const HOME_LIMITED_ROLES = new Set(["caregiver", "home_admin"]);
+export const HOME_LIMITED_ROLES = new Set(["caregiver", "home_admin", "home_overseer"]);
 /** Mirror of CAN_SEE_FORMER in limitedResidentView.js, after normalization. */
 export const FORMER_RESIDENT_ROLES = new Set(["home_admin"]);
 /** Mirror of the terminal entries of RESIDENT_STATUSES (src/lib/residentStatus.js). */

@@ -91,6 +91,15 @@ describe('detectIssues — payroll rules never expose an amount', () => {
     const { issues } = detectIssues({ assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1', 's2']) });
     expect(issues.filter((i) => i.type === 'no_email')).toHaveLength(2);
   });
+
+  it('skips no_email entirely when emailsKnown is false (view-only board reads no addresses), and still flags it by default', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [asg('f1', '2026-07-11', 's1')];
+    const staffById = { s1: { id: 's1', name: 'No Mail', status: 'active', email: null } };
+    const base = { assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: null };
+    expect(detectIssues({ ...base, emailsKnown: false }).issues.some((i) => i.type === 'no_email')).toBe(false);
+    expect(detectIssues(base).issues.some((i) => i.type === 'no_email')).toBe(true);
+  });
 });
 
 describe('detectIssues — uncovered shifts', () => {

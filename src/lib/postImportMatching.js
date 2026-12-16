@@ -134,6 +134,49 @@ export async function applyVendorRulesChunked(ids) {
   return { ...total, chunks: parts.length, chunkErrors };
 }
 
+/**
+ * Plain-words reason for each error code run_payee_auto_match puts in
+ * partial_failures[].error (the SQLERRM of the per-row RAISE). Codes not listed
+ * here are shown as "failed: <code>" so a new code is never hidden behind a
+ * wrong message.
+ */
+export const PAYEE_FAILURE_LABELS = Object.freeze({
+  intercompany_vendor_blocked: "blocked: intercompany vendor",
+  transaction_already_matched_or_missing: "already matched elsewhere",
+  register_entry_raced: "check-register entry already matched",
+  disbursement_entry_raced: "caregiver payout already matched",
+});
+
+export function payeeFailureLabel(code) {
+  const c = String(code || "").trim();
+  if (!c) return "failed: no reason given";
+  return PAYEE_FAILURE_LABELS[c] || `failed: ${c}`;
+}
+
+/**
+ * Count partial_failures by reason, largest first:
+ * [{ code, label, count }]. Pure; reads only `error`.
+ */
+export function summarizePayeeFailures(partialFailures) {
+  const counts = new Map();
+  for (const f of Array.isArray(partialFailures) ? partialFailures : []) {
+    const code = String(f?.error || "").trim();
+    counts.set(code, (counts.get(code) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([code, count]) => ({ code, label: payeeFailureLabel(code), count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+/** "41 matches could not be applied: 41 blocked: intercompany vendor." */
+export function describePayeeFailures(partialFailures) {
+  const groups = summarizePayeeFailures(partialFailures);
+  const total = groups.reduce((s, g) => s + g.count, 0);
+  if (!total) return "";
+  const parts = groups.map((g) => `${g.count} ${g.label}`).join("; ");
+  return `${total} match${total === 1 ? "" : "es"} could not be applied: ${parts}.`;
+}
+
 /** One-line summary of a chunked payee run for toasts / the result screen. */
 export function describePayeeRun(run) {
   if (!run) return "";

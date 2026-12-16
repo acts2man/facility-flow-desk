@@ -4,10 +4,15 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { Send, X, Upload, RotateCw, HandCoins, Download } from "lucide-react";
+import { Send, X, Upload, RotateCw, HandCoins, Download, Mail } from "lucide-react";
 import { reportDeliveryFailure, friendlyDeliveryError } from "@/lib/invoiceDeliveryErrors";
 import { getDeliveryCapability } from "@/lib/deliveryCapability";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { Input } from "@/components/ui/input";
+import {
+  getDeliveryEmailEditState, validateDeliveryEmail, buildDeliveryEmailUpdate,
+  buildDeliveryEmailFieldChanges, isSameDeliveryEmail,
+} from "@/lib/invoiceDeliveryEmail";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -20,6 +25,10 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   // When the server's repeat-send guard answers 409 on a Resend, ask the user
   // before sending the already-emailed invoice again. { sent_at } or null.
   const [resendPrompt, setResendPrompt] = useState(null);
+  // TKT-01054: the address an invoice is emailed to, editable after the invoice
+  // exists. Delivery only - see src/lib/invoiceDeliveryEmail.js.
+  const [emailDraft, setEmailDraft] = useState(null); // null = not editing
+  const [emailError, setEmailError] = useState("");
 
   const deliveryStatus = invoice?.delivery_status || "not_sent";
 
@@ -109,6 +118,56 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
       // eslint-disable-next-line no-console
       console.error("[invoice cancel] failed:", err);
       toast({ title: "Failed to cancel delivery", description: err?.message, variant: "destructive" });
+    }
+    setIsProcessing(false);
+  };
+
+  // TKT-01054 - set or correct the address this invoice is emailed to.
+  //
+  // An invoice created with no payer email sits in manual_delivery_required,
+  // where "Send Now" appears only once delivery_email is set, and nothing could
+  // set it: InvoiceFormDialog hides the field when editing. The only ways out
+  // were voiding and re-creating the invoice, or marking it manually delivered.
+  //
+  // The payload comes from buildDeliveryEmailUpdate, which whitelists the
+  // address and the last-edited stamps, so no amount, status, period or payer
+  // field can be written from here.
+  const emailEdit = useMemo(
+    () => getDeliveryEmailEditState(invoice, payerAlias),
+    [invoice, payerAlias],
+  );
+
+  const handleSaveDeliveryEmail = async () => {
+    const check = validateDeliveryEmail(emailDraft);
+    if (!check.ok) { setEmailError(check.error); return; }
+    if (isSameDeliveryEmail(emailEdit.current, check.email)) { setEmailDraft(null); setEmailError(""); return; }
+    setIsProcessing(true);
+    try {
+      const user = await resolveCurrentActor(base44);
+      const previous = emailEdit.current;
+      await base44.entities.AccountingInvoice.update(
+        invoice.id,
+        buildDeliveryEmailUpdate(check.email, user?.email),
+      );
+      await logBillingAudit({
+        resident_id: invoice.resident_id,
+        entity_type: "Invoice",
+        entity_id: invoice.id,
+        action: previous ? "delivery_email_changed" : "delivery_email_added",
+        notes: `${previous ? "Changed" : "Added"} delivery email for invoice #${invoice.number}`,
+        performed_by: displayActor(user),
+        field_changes: buildDeliveryEmailFieldChanges(previous, check.email),
+      });
+      toast({ title: previous ? "Delivery email updated" : "Delivery email added" });
+      setEmailDraft(null);
+      setEmailError("");
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      onActionComplete?.();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[invoice delivery email] failed:", err);
+      setEmailError(err?.message || "Could not save the email address.");
+      toast({ title: "Failed to save the email address", description: err?.message, variant: "destructive" });
     }
     setIsProcessing(false);
   };
@@ -341,6 +400,46 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
           fact (delivery_email is now non-null). Always show "Mark Manually
           Delivered" as the in-person / paper fallback so the invoice can be
           moved out of the queue without a fake email send. */}
+      {/* TKT-01054 - add or correct the address this invoice is emailed to.
+          Shown wherever an address can still matter (not_sent,
+          manual_delivery_required, failed) and never for a portal-only payer,
+          whose invoices are uploaded rather than emailed. Once an address is
+          set, the existing "Send Now" above becomes available on its own. */}
+      {emailEdit.editable && emailDraft === null && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => { setEmailDraft(emailEdit.current ?? ""); setEmailError(""); }}
+          disabled={isProcessing}
+        >
+          <Mail className="w-3 h-3 mr-1" />
+          {emailEdit.current ? "Edit email" : "Add email"}
+        </Button>
+      )}
+      {emailEdit.editable && emailDraft !== null && (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <Input
+            type="email"
+            autoFocus
+            className="h-8 w-56"
+            placeholder="billing@example.com"
+            value={emailDraft}
+            aria-label="Delivery email address"
+            aria-invalid={emailError ? "true" : undefined}
+            onChange={(e) => { setEmailDraft(e.target.value); if (emailError) setEmailError(""); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") { e.preventDefault(); handleSaveDeliveryEmail(); }
+              if (e.key === "Escape") { setEmailDraft(null); setEmailError(""); }
+            }}
+          />
+          <Button size="sm" onClick={handleSaveDeliveryEmail} disabled={isProcessing}>Save</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setEmailDraft(null); setEmailError(""); }} disabled={isProcessing}>
+            Cancel
+          </Button>
+          {emailError && <span role="alert" className="text-xs text-destructive">{emailError}</span>}
+        </span>
+      )}
+
       {deliveryStatus === "manual_delivery_required" && invoice?.delivery_email && (
         <Button size="sm" variant="outline" onClick={handleSendNow} disabled={isProcessing}>
           <Send className="w-3 h-3 mr-1" />
@@ -369,7 +468,7 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
 
       {/* Terminal non-email delivery states. Both previously rendered NOTHING —
           14 portal_uploaded and 75 manual_delivered rows had an empty action area
-          (this is why Annie Mannix's ASC invoice showed no buttons at all). Neither
+          (this is why A.M.'s ASC invoice showed no buttons at all). Neither
           is email-resendable (see EMAIL_RESENDABLE_STATUSES), so the only useful
           action is re-obtaining the PDF: to re-upload to the payer's portal, or to
           reprint a hand-delivered copy. */}

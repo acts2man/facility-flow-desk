@@ -1,0 +1,215 @@
+-- Proof for 20261204014000_overseer_staff_directory_scope.sql. ONE batch, run on LIVE, that ALWAYS ends in RAISE EXCEPTION, so nothing is kept.
+-- Build it with assemble_proof.sh (it inlines the migration text where the declaration below says so). Read the answer in the error text: PROOF_REPORT.
+--
+-- Method (all inside the one rolled-back transaction):
+--   1. As each seat (JWT claims + SET LOCAL ROLE authenticated) record, for staff_directory and staff_role_assignment_directory: row count,
+--      a checksum of EVERY value in EVERY row, a checksum of the column list (names + types), and elapsed ms. Also the owner, privileges
+--      and options of both views, and whether overseer_lock_applies() is true.
+--   2. Apply the migration text.
+--   3. Record the same numbers again and compare, seat by seat. Every seat except the overseers must be IDENTICAL.
+--   4. For each pilot overseer, compute the expected people from the BASE tables as the database owner (assigned to her homes OR active
+--      role row at her homes OR on a shift at her homes in the current pay period) and compare with what she reads: same set, 0 extra,
+--      0 missing, only the allowed columns, and the same for the role-assignment view. Also: she still cannot read the real tables.
+--   Two seats have no active login on live (resident_services_coordinator, caregiver). They are EMULATED: the placement agent's
+--   functional_assignment role is changed inside the transaction, measured, and put back; the rollback discards it anyway.
+do $proof$
+declare
+  mig text := $mig$@@MIGRATION@@$mig$;
+  seats jsonb := '[
+    {"seat":"app_manager","uid":"41e48971-5109-4b7f-b81c-02177f6cf06a"},
+    {"seat":"executive_director","uid":"7c46209b-2489-4f63-a2eb-8dacb8e0f1a0"},
+    {"seat":"office_manager","uid":"4e2c7f9b-da59-41a4-80e8-711fcaf3c0de"},
+    {"seat":"compliance_manager","uid":"00e331ef-95d2-4d7a-bed9-96900b569ccf"},
+    {"seat":"home_director","uid":"56e8c703-491b-4d22-98b5-cb982d92dd1a"},
+    {"seat":"home_admin","uid":"06e47972-6378-461c-8706-4d1204a95267"},
+    {"seat":"accounting_manager","uid":"115f6bc1-ba33-400d-9dc2-c4a0e1c842e0"},
+    {"seat":"placement_agent","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b"},
+    {"seat":"resident_services_coordinator (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"resident_services_coordinator"},
+    {"seat":"caregiver (emulated)","uid":"cef8117f-9b42-4dd4-80c3-cfc6fe3efa4b","as_role":"caregiver"},
+    {"seat":"overseer Kristine (3 homes)","uid":"fb7c36ca-93b7-4be0-b627-b5499df59b7f","overseer":true},
+    {"seat":"overseer Diana (4 homes)","uid":"bfbe687a-fc4e-4089-a85c-ed788e33f0f2","overseer":true},
+    {"seat":"overseer Lyenna (4 homes)","uid":"ee98cddc-9d87-403a-8aca-85ce4a9064f1","overseer":true}
+  ]'::jsonb;
+  rels text[] := array['staff_directory','staff_role_assignment_directory'];
+  forbidden text[] := array['pto_eligible','tax_id_type','profile_image_url','notes','legacy_base44_id','created_at','updated_at',
+    'needs_facility_assignment','esign_consent_at','do_not_rehire','do_not_rehire_reason','do_not_rehire_by','do_not_rehire_at',
+    'email_bounced_at','email_bounce_reason','email_bounce_detail','email_bounce_count','email_last_bounce_at','email_delivery_delayed_at',
+    'has_pay_rate','has_payment_method','has_tax_id'];
+  role_forbidden text[] := array['legacy_base44_id','created_at','updated_at','has_pay_rate'];
+  sn_before jsonb := '{}'::jsonb; sn_after jsonb := '{}'::jsonb; objs_before jsonb; objs_after jsonb;
+  seat jsonb; rel text; pass int; k text; n bigint; h text; cols text; ms numeric; t0 timestamptz; lk boolean; orig_role text; pemail text;
+  lines text[] := '{}'; ln text; npass int := 0; nfail int := 0;
+  homes uuid[]; pstart date; pend date; a_ids uuid[]; f_ids uuid[]; e_ids uuid[]; s_ids uuid[]; got uuid[]; got_r uuid[]; exp_r uuid[];
+  wh int; nmiss int; nextra int; nbad bigint; ck text; colname text; base_nn bigint; nonvac int; nforb bigint; r1 jsonb;
+begin
+  -- ---------- objects (owner, privileges, options, comment) ----------
+  select jsonb_object_agg(c.relname, jsonb_build_object('owner', pg_get_userbyid(c.relowner), 'acl', c.relacl::text, 'opts', coalesce(array_to_string(c.reloptions, ','), ''), 'comment', coalesce(obj_description(c.oid, 'pg_class'), '<none>')))
+    into objs_before from pg_class c where c.oid in ('public.staff_directory'::regclass, 'public.staff_role_assignment_directory'::regclass);
+
+  -- ---------- passes 1 (sn_before) and 2 (sn_after) ----------
+  for pass in 1..2 loop
+    if pass = 2 then
+      execute mig;
+      select jsonb_object_agg(c.relname, jsonb_build_object('owner', pg_get_userbyid(c.relowner), 'acl', c.relacl::text, 'opts', coalesce(array_to_string(c.reloptions, ','), ''), 'comment', coalesce(obj_description(c.oid, 'pg_class'), '<none>')))
+        into objs_after from pg_class c where c.oid in ('public.staff_directory'::regclass, 'public.staff_role_assignment_directory'::regclass);
+    end if;
+    for seat in select * from jsonb_array_elements(seats) loop
+      orig_role := null;
+      if seat ? 'as_role' then
+        select lower(email) into pemail from public.user_profile where id = (seat->>'uid')::uuid;
+        select assigned_role into orig_role from public.functional_assignment where lower(user_email) = pemail limit 1;
+        update public.functional_assignment set assigned_role = seat->>'as_role' where lower(user_email) = pemail;
+      end if;
+      perform set_config('request.jwt.claims', json_build_object('sub', seat->>'uid', 'role', 'authenticated')::text, true);
+      perform set_config('request.jwt.claim.sub', seat->>'uid', true);
+      set local role authenticated;
+      select public.overseer_lock_applies() into lk;
+      if pass = 2 then
+        execute 'select cardinality(public.overseer_schedule_homes())' into wh;
+        sn_after := sn_after || jsonb_build_object((seat->>'seat') || '|homes', wh);
+      end if;
+      foreach rel in array rels loop
+        t0 := clock_timestamp();
+        execute format('select count(*), md5(coalesce(string_agg(t::text, ''|'' order by t.id::text), '''')) from public.%I t', rel) into n, h;
+        ms := round((extract(epoch from clock_timestamp() - t0) * 1000)::numeric, 1);
+        select string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' order by a.attnum) into cols
+          from pg_attribute a where a.attrelid = ('public.' || rel)::regclass and a.attnum > 0 and not a.attisdropped
+           and has_column_privilege(('public.' || rel)::regclass, a.attname, 'select');
+        k := (seat->>'seat') || '|' || rel;
+        if pass = 1 then sn_before := sn_before || jsonb_build_object(k, jsonb_build_object('n', n, 'data', h, 'cols', md5(cols), 'ncols', array_length(string_to_array(cols, ','), 1), 'ms', ms, 'lock', lk));
+        else sn_after := sn_after || jsonb_build_object(k, jsonb_build_object('n', n, 'data', h, 'cols', md5(cols), 'ncols', array_length(string_to_array(cols, ','), 1), 'ms', ms, 'lock', lk)); end if;
+      end loop;
+      reset role;
+      if seat ? 'as_role' then
+        update public.functional_assignment set assigned_role = orig_role where lower(user_email) = pemail;
+      end if;
+    end loop;
+  end loop;
+
+  -- ---------- 1. every non-overseer seat identical before and after ----------
+  lines := lines || '=== A. EVERY NON-OVERSEER SEAT: rows, column list, and a checksum of every value, before vs after ==='::text;
+  for seat in select * from jsonb_array_elements(seats) where not (value ? 'overseer') loop
+    k := (seat->>'seat') || '|staff_directory'; ck := (seat->>'seat') || '|staff_role_assignment_directory';
+    lines := lines || format('%s  %-42s staff view rows %s->%s cols %s->%s | role view rows %s->%s cols %s->%s | every value identical: %s / %s | lock=%s | ms %s->%s',
+      case when (sn_before->k->>'n') = (sn_after->k->>'n') and (sn_before->k->>'data') = (sn_after->k->>'data') and (sn_before->k->>'cols') = (sn_after->k->>'cols')
+                and (sn_before->ck->>'n') = (sn_after->ck->>'n') and (sn_before->ck->>'data') = (sn_after->ck->>'data') and (sn_before->ck->>'cols') = (sn_after->ck->>'cols')
+                and (sn_before->k->>'lock') = 'false' and (sn_after->k->>'lock') = 'false' then 'PASS' else 'FAIL' end,
+      seat->>'seat', sn_before->k->>'n', sn_after->k->>'n', sn_before->k->>'ncols', sn_after->k->>'ncols',
+      sn_before->ck->>'n', sn_after->ck->>'n', sn_before->ck->>'ncols', sn_after->ck->>'ncols',
+      ((sn_before->k->>'data') = (sn_after->k->>'data'))::text, ((sn_before->ck->>'data') = (sn_after->ck->>'data'))::text,
+      sn_after->k->>'lock', sn_before->k->>'ms', sn_after->k->>'ms');
+  end loop;
+  ln := format('%s  views: owner, privileges (ACL), options unchanged on both views',
+    case when (objs_before->'staff_directory'->>'owner') = (objs_after->'staff_directory'->>'owner')
+          and (objs_before->'staff_directory'->>'acl') = (objs_after->'staff_directory'->>'acl')
+          and (objs_before->'staff_directory'->>'opts') = (objs_after->'staff_directory'->>'opts')
+          and (objs_before->'staff_role_assignment_directory'->>'owner') = (objs_after->'staff_role_assignment_directory'->>'owner')
+          and (objs_before->'staff_role_assignment_directory'->>'acl') = (objs_after->'staff_role_assignment_directory'->>'acl')
+          and (objs_before->'staff_role_assignment_directory'->>'opts') = (objs_after->'staff_role_assignment_directory'->>'opts') then 'PASS' else 'FAIL' end);
+  lines := lines || ln;
+  select count(*) into nbad from jsonb_array_elements(seats) e where not (e.value ? 'overseer') and coalesce((sn_after->>((e.value->>'seat') || '|homes'))::int, -1) <> 0;
+  lines := lines || format('%s  overseer_schedule_homes() answers an EMPTY list for all 10 non-overseer seats (%s seats got a home)', case when nbad = 0 then 'PASS' else 'FAIL' end, nbad);
+  lines := lines || format('%s  overseer_schedule_homes(): signed-in users can run it (%s), PUBLIC/anon cannot (anon=%s), service_role can (%s); it is SECURITY DEFINER (%s)',
+    case when has_function_privilege('authenticated', 'public.overseer_schedule_homes()', 'execute') and not has_function_privilege('anon', 'public.overseer_schedule_homes()', 'execute')
+              and has_function_privilege('service_role', 'public.overseer_schedule_homes()', 'execute')
+              and (select p.prosecdef from pg_proc p where p.oid = 'public.overseer_schedule_homes()'::regprocedure)
+              and not exists (select 1 from pg_proc p, aclexplode(p.proacl) ac where p.oid = 'public.overseer_schedule_homes()'::regprocedure and ac.grantee = 0) then 'PASS' else 'FAIL' end,
+    has_function_privilege('authenticated', 'public.overseer_schedule_homes()', 'execute'), has_function_privilege('anon', 'public.overseer_schedule_homes()', 'execute'),
+    has_function_privilege('service_role', 'public.overseer_schedule_homes()', 'execute'), (select p.prosecdef from pg_proc p where p.oid = 'public.overseer_schedule_homes()'::regprocedure));
+  select count(*) into nbad from generate_series(-60, 60) as g(d)
+    where (select a.anchor_period_start + floor((((current_date + g.d) - a.anchor_period_start))::numeric / 14)::int * 14 from public.pay_cycle_setting a where a.id = 1)
+          is distinct from (select gp.period_start from public.get_pay_period(current_date + g.d) gp)
+       or (select a.anchor_period_start + floor((((current_date + g.d) - a.anchor_period_start))::numeric / 14)::int * 14 + 13 from public.pay_cycle_setting a where a.id = 1)
+          is distinct from (select gp.period_end from public.get_pay_period(current_date + g.d) gp);
+  lines := lines || format('%s  the inline pay-period formula in the view equals get_pay_period() for 121 dates around today (%s differ)', case when nbad = 0 then 'PASS' else 'FAIL' end, nbad);
+  lines := lines || format('INFO  view comments before: staff_directory=%s | role_directory=%s', objs_before->'staff_directory'->>'comment', objs_before->'staff_role_assignment_directory'->>'comment');
+  lines := lines || format('INFO  owner/options: staff_directory owner=%s opts=[%s]; role_directory owner=%s opts=[%s]; staff_directory acl=%s',
+    objs_after->'staff_directory'->>'owner', objs_after->'staff_directory'->>'opts', objs_after->'staff_role_assignment_directory'->>'owner', objs_after->'staff_role_assignment_directory'->>'opts', objs_after->'staff_directory'->>'acl');
+
+  -- ---------- 2. pilot overseers ----------
+  lines := lines || '=== B. PILOT OVERSEERS: before (what she read) and after, then exactness against the base tables ==='::text;
+  for seat in select * from jsonb_array_elements(seats) where value ? 'overseer' loop
+    k := (seat->>'seat') || '|staff_directory'; ck := (seat->>'seat') || '|staff_role_assignment_directory';
+    lines := lines || format('INFO  %s BEFORE: staff_directory %s rows / %s cols; role_directory %s rows | AFTER: staff_directory %s rows / %s cols; role_directory %s rows (lock applies: %s)',
+      seat->>'seat', sn_before->k->>'n', sn_before->k->>'ncols', sn_before->ck->>'n', sn_after->k->>'n', sn_after->k->>'ncols', sn_after->ck->>'n', sn_after->k->>'lock');
+    -- expected sets, from the BASE tables, as the owner, with her claims set so overseer__my_homes() answers for her
+    perform set_config('request.jwt.claims', json_build_object('sub', seat->>'uid', 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', seat->>'uid', true);
+    select array(select public.overseer__my_homes()) into homes;
+    select gp.period_start, gp.period_end into pstart, pend from public.get_pay_period((now() at time zone 'America/Los_Angeles')::date) gp;
+    select array(select s.id from public.staff s where s.assigned_facility_id = any(homes)
+                 union select r.staff_id from public.staff_role_assignment r where r.status = 'active' and r.facility_id = any(homes)) into a_ids;
+    select array(select sa.staff_id from public.schedule_assignment sa where sa.staff_id is not null and sa.facility_id = any(homes)
+                   and sa.service_date between pstart and pend) into f_ids;
+    select array(select distinct x from unnest(a_ids || f_ids) x) into e_ids;
+    select array(select distinct sa.staff_id from public.schedule_assignment sa where sa.staff_id is not null and sa.facility_id = any(homes)
+                   and sa.service_date between pstart and pend) into s_ids;
+    select array(select r.id from public.staff_role_assignment r where r.status = 'active' and r.facility_id = any(homes)) into exp_r;
+    -- what she actually reads
+    set local role authenticated;
+    select coalesce(array_agg(id), '{}') into got from public.staff_directory;
+    select coalesce(array_agg(id), '{}') into got_r from public.staff_role_assignment_directory;
+    -- column checks, as her
+    select count(*) filter (where assigned_facility_id is not null and not (assigned_facility_id = any(homes))) into nbad from public.staff_directory;
+    lines := lines || format('%s  %s: assigned_facility_id is shown ONLY when it is one of her homes (%s rows break that)', case when nbad = 0 then 'PASS' else 'FAIL' end, seat->>'seat', nbad);
+    execute 'select count(*) from public.staff_directory where ' || (select string_agg(quote_ident(x) || ' is not null', ' or ') from unnest(forbidden) x) into nforb;
+    lines := lines || format('%s  %s: rows showing ANY of the %s blanked columns = %s (must be 0)', case when nforb = 0 then 'PASS' else 'FAIL' end, seat->>'seat', array_length(forbidden, 1), nforb);
+    execute 'select count(*) from public.staff_role_assignment_directory where ' || (select string_agg(quote_ident(x) || ' is not null', ' or ') from unnest(role_forbidden) x) into nforb;
+    lines := lines || format('%s  %s: role-view rows showing ANY blanked column = %s (must be 0)', case when nforb = 0 then 'PASS' else 'FAIL' end, seat->>'seat', nforb);
+    select count(*) filter (where first_name is null or id is null or status is null) into nbad from public.staff_directory;
+    lines := lines || format('%s  %s: the six board columns (id, first_name, last_name, aka_names, role, status) readable; rows with a missing id/first_name/status = %s', case when nbad = 0 then 'PASS' else 'FAIL' end, seat->>'seat', nbad);
+    select jsonb_build_object('email', count(*) filter (where contact_email is not null and btrim(contact_email) <> ''), 'phone', count(*) filter (where contact_phone is not null and btrim(contact_phone) <> ''), 'role_nn', count(*) filter (where role is not null), 'aka_nn', count(*) filter (where aka_names is not null)) into r1 from public.staff_directory;
+    lines := lines || format('INFO  %s: of %s rows she reads, %s have an email, %s a phone, %s a role, %s aka names', seat->>'seat', cardinality(got), r1->>'email', r1->>'phone', r1->>'role_nn', r1->>'aka_nn');
+    -- she still cannot read the real tables
+    select (select count(*) from public.staff) + (select count(*) from public.staff_role_assignment) + (select count(*) from public.staff_editor) + (select count(*) from public.staff_role_assignment_editor) into nbad;
+    lines := lines || format('%s  %s: real tables and editor views still return 0 rows to her (got %s)', case when nbad = 0 then 'PASS' else 'FAIL' end, seat->>'seat', nbad);
+    begin execute 'select count(*) from public.staff_directory where pay_rate is not null' into nbad; lines := lines || format('FAIL  %s: staff_directory unexpectedly has a pay_rate column', seat->>'seat');
+    exception when undefined_column then lines := lines || format('PASS  %s: staff_directory has no pay_rate column (and never did)', seat->>'seat'); end;
+    reset role;
+    -- exactness
+    select count(*) into nmiss from unnest(e_ids) x where not (x = any(got));
+    select count(*) into nextra from unnest(got) x where not (x = any(e_ids));
+    lines := lines || format('%s  %s: staff she reads = expected set exactly. expected %s (assigned or active role row at her homes: %s; plus on a shift at her homes this pay period and not already counted: %s), read %s, missing %s, EXTRA FROM OTHER HOMES %s',
+      case when nmiss = 0 and nextra = 0 and cardinality(got) = cardinality(e_ids) then 'PASS' else 'FAIL' end, seat->>'seat',
+      cardinality(e_ids), cardinality(a_ids), cardinality(e_ids) - cardinality(a_ids), cardinality(got), nmiss, nextra);
+    select count(*) into nmiss from unnest(s_ids) x where not (x = any(got));
+    lines := lines || format('%s  %s: scheduling board check - every caregiver on a shift at her homes this pay period (%s of them, %s..%s) is readable by name (missing %s)',
+      case when nmiss = 0 then 'PASS' else 'FAIL' end, seat->>'seat', cardinality(s_ids), pstart, pend, nmiss);
+    select count(*) into nmiss from unnest(exp_r) x where not (x = any(got_r));
+    select count(*) into nextra from unnest(got_r) x where not (x = any(exp_r));
+    lines := lines || format('%s  %s: role-assignment view = active role rows at her homes exactly. expected %s, read %s, missing %s, extra %s',
+      case when nmiss = 0 and nextra = 0 and cardinality(got_r) = cardinality(exp_r) then 'PASS' else 'FAIL' end, seat->>'seat', cardinality(exp_r), cardinality(got_r), nmiss, nextra);
+    set local role authenticated;
+    select count(*) filter (where not (facility_id = any(homes)) or status <> 'active') into nbad from public.staff_role_assignment_directory;
+    reset role;
+    lines := lines || format('%s  %s: every role row she reads is at one of her homes and active (%s that are not)', case when nbad = 0 then 'PASS' else 'FAIL' end, seat->>'seat', nbad);
+    -- masking is not vacuous: how many of the blanked columns actually hold a value for her people
+    nonvac := 0;
+    foreach colname in array forbidden loop
+      if colname in ('has_pay_rate','has_payment_method','has_tax_id') then
+        base_nn := cardinality(e_ids);   -- a yes/no flag is never NULL for an unmasked reader
+      else
+        execute format('select count(*) from public.staff s where s.id = any($1) and s.%I is not null', colname) into base_nn using e_ids;
+      end if;
+      if base_nn > 0 then nonvac := nonvac + 1; end if;
+    end loop;
+    lines := lines || format('INFO  %s: %s of the %s blanked columns hold a real value for her people in the base table (so the blanking is a real test, not an empty column)', seat->>'seat', nonvac, array_length(forbidden, 1));
+    execute 'select count(*) from public.staff s where s.id = any($1) and s.pay_rate is not null' into base_nn using e_ids;
+    lines := lines || format('INFO  %s: her people with a pay rate on file in the base table = %s (she reads none of that; only the base table holds the amount)', seat->>'seat', base_nn);
+    lines := lines || format('INFO  %s: HOW MANY PEOPLE SHE GETS = %s (staff view), %s (role-assignment view); her homes = %s; on the board this period = %s',
+      seat->>'seat', cardinality(got), cardinality(got_r), cardinality(homes), cardinality(s_ids));
+  end loop;
+
+  -- ---------- 3. lock population ----------
+  select count(*) into n from public.user_profile up where exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer');
+  lines := lines || format('INFO  logins the overseer lock applies to (any home_overseer row, active or not) = %s; the pilots are 3 of them', n);
+  select count(*) into n from public.user_profile up where exists (select 1 from public.functional_assignment fa where lower(fa.user_email) = lower(up.email) and public.normalize_role(fa.assigned_role) = 'home_overseer')
+    and exists (select 1 from public.functional_assignment fb where lower(fb.user_email) = lower(up.email) and public.normalize_role(fb.assigned_role) <> 'home_overseer');
+  lines := lines || format('INFO  of those, logins that ALSO hold a different role (would be filtered too) = %s', n);
+
+  -- ---------- 4. summary ----------
+  select count(*) filter (where l like 'PASS%'), count(*) filter (where l like 'FAIL%') into npass, nfail from unnest(lines) l;
+  lines := lines || format('SUMMARY  PASS %s  FAIL %s', npass, nfail);
+  raise exception E'PROOF_REPORT\n%', array_to_string(lines, E'\n');
+end
+$proof$;

@@ -1,4 +1,5 @@
 import { listAll } from "@/lib/paginatedFetch";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -12,12 +13,16 @@ import { Download, ChevronDown, ChevronRight, Mail } from "lucide-react";
 import { formatCurrency } from "@/lib/financeUtils";
 import { format } from "date-fns";
 
+// TKT-01044: label/bucket for active billing profiles that have no billing contact.
+const NO_CONTACT_LABEL = "No billing contact";
+
 const CONTACT_TYPE_LABELS = {
   payee_service: "Payee Service",
   fiduciary: "Fiduciary",
   family: "Family",
   resident: "Resident",
   other: "Other",
+  none: "No billing contact",
 };
 
 const CONTACT_TYPE_COLORS = {
@@ -26,6 +31,7 @@ const CONTACT_TYPE_COLORS = {
   family: "bg-emerald-50 text-emerald-700 border-emerald-200",
   resident: "bg-amber-50 text-amber-700 border-amber-200",
   other: "bg-gray-100 text-gray-700 border-gray-200",
+  none: "bg-amber-100 text-amber-800 border-amber-300",
 };
 
 function exportToCSV(rows, filename) {
@@ -80,9 +86,8 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
   const balanceByProfile = useMemo(() => {
     const m = {};
     for (const inv of invoices) {
-      if (!["open", "overdue"].includes(inv.status)) continue;
-      if ((inv.balance || 0) <= 0) continue;
-      if (inv.invoice_type === "credit_memo") continue;
+      // Held invoices (intercompany transfer in transit) are not collectible.
+      if (!isCollectibleInvoice(inv)) continue;
       if (!inv.billing_profile_id) continue;
       m[inv.billing_profile_id] = (m[inv.billing_profile_id] || 0) + (inv.balance || 0);
     }
@@ -103,13 +108,16 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
 
   // Flatten profiles into rows
   const rows = useMemo(() => {
+    // TKT-01044: do NOT drop profiles that have no billing contact. Collections
+    // must show every account with a balance; contactless profiles are surfaced
+    // under a "No billing contact" bucket so staff can action them.
     return billingProfiles
-      .filter(p => p.billing_contact_name || p.billing_contact_id)
       .map(p => {
         const resident = residentMap[p.resident_id];
         if (!resident) return null;
         const facility = facilityMap[resident.assigned_facility_id];
         const alias = aliasMap[p.payer_alias_id];
+        const hasContact = !!(p.billing_contact_name || p.billing_contact_id);
         return {
           profileId: p.id,
           residentId: p.resident_id,
@@ -119,8 +127,9 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
           llcId: facility?.llc_id,
           payerName: alias?.alias || p.payer_name || "—",
           payerAliasId: p.payer_alias_id,
-          contactName: p.billing_contact_name || "—",
-          contactType: p.billing_contact_type || "other",
+          hasContact,
+          contactName: p.billing_contact_name || (hasContact ? "—" : NO_CONTACT_LABEL),
+          contactType: hasContact ? (p.billing_contact_type || "other") : "none",
           contactEmail: p.billing_contact_email || "",
           balance: balanceByProfile[p.id] || 0,
           lastInvoiceDate: lastInvoiceDateByProfile[p.id] || null,
@@ -146,7 +155,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
     const g = {};
     for (const r of filtered) {
       const key = r.contactName;
-      if (!g[key]) g[key] = { contactName: r.contactName, contactType: r.contactType, contactEmail: r.contactEmail, rows: [] };
+      if (!g[key]) g[key] = { contactName: r.contactName, contactType: r.contactType, contactEmail: r.contactEmail, noContact: !r.hasContact, rows: [] };
       g[key].rows.push(r);
     }
     return Object.values(g).sort((a, b) => {
@@ -256,7 +265,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
       {/* Grouped table */}
       {groups.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground text-sm">
-          No residents found with billing contacts matching the current filters.
+          No residents found matching the current filters.
         </div>
       ) : (
         <div className="border rounded-lg overflow-hidden">
@@ -287,7 +296,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
                           ? <ChevronDown className="w-4 h-4 text-muted-foreground" />
                           : <ChevronRight className="w-4 h-4 text-muted-foreground" />}
                       </TableCell>
-                      <TableCell className="font-semibold text-sm">{group.contactName}</TableCell>
+                      <TableCell className={`font-semibold text-sm ${group.noContact ? "text-amber-700 italic" : ""}`}>{group.contactName}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={`text-xs ${CONTACT_TYPE_COLORS[group.contactType] || ""}`}>
                           {CONTACT_TYPE_LABELS[group.contactType] || group.contactType}

@@ -33,6 +33,14 @@ export default function LiveTicketProgress({ onOpenThread }) {
     refetchInterval: 10000,
     refetchIntervalInBackground: false,
   });
+  const engineering = useQuery({
+    queryKey: ["ai-dev-overview"], refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("ai_developer_engineering_overview", {});
+      if (error) throw error;
+      return data || [];
+    },
+  });
   const supervision = useQuery({
     queryKey: ["ai-dev-supervision"],
     queryFn: async () => {
@@ -61,7 +69,7 @@ export default function LiveTicketProgress({ onOpenThread }) {
   const supervisionById = new Map(
     (Array.isArray(supervision.data) ? supervision.data : []).map(s => [s.link_id,s])
   );
-  const rows = activeTicketRows(data);
+  const rows = engineering.isSuccess ? activeTicketRows(data, engineering.data) : [];
   const pendingIds = rows
     .filter(row => row.link?.kind === "assess" &&
       ["sent", "accepted", "investigating"].includes(row.link.status) &&
@@ -105,8 +113,9 @@ export default function LiveTicketProgress({ onOpenThread }) {
         </span>
       </div>
       {error && <p className="text-sm text-destructive" role="alert">Ticket progress unavailable: {error.message}</p>}
+      {engineering.isError && <p className="text-sm text-destructive" role="alert">Could not load the current hold decisions.</p>}
       {syncError && <p className="text-xs text-amber-800" role="alert">GitHub synchronization needs attention: {syncError}. The ticket list will continue refreshing.</p>}
-      {!isLoading && !error && !rows.length && <p className="text-sm text-muted-foreground">No currently tracked help-ticket runs.</p>}
+      {!isLoading && engineering.isSuccess && !error && !rows.length && <p className="text-sm text-muted-foreground">No active help-ticket runs. Tickets waiting for a decision are in On Hold.</p>}
       {rows.map(row => {
         const progress = ticketProgress(row);
         const completion = ticketCompletion(row, progress, now);
@@ -114,7 +123,9 @@ export default function LiveTicketProgress({ onOpenThread }) {
         const notice = notices[row.id];
         const steps = PIPELINE_STEPS.map((step,i) => ({ title: step, reached: i < progress.reached }));
         const completionLabel = progress.complete ? "Complete"
-          : row.protected_review && progress.finishedAssessmentOnly ? "Review required"
+          : next?.target === "questions" ? "Clarification needed"
+          : next?.target === "plan" ? "Plan review"
+          : next?.target === "protection" ? "Protected review"
           : progress.blocked ? "Needs attention"
           : next?.target === "retry" ? "Awaiting pickup"
           : next?.target === "reporter" ? "Reply needed"
@@ -161,7 +172,7 @@ export default function LiveTicketProgress({ onOpenThread }) {
           {next && <div className="space-y-1.5">
             {next.reason && <p className="text-xs text-slate-700">{next.reason}</p>}
             <div className="flex flex-wrap gap-2">
-              {next.target === "reporter" ? <Button asChild size="sm" variant="outline"><Link to={`/support/${row.ticket_id}`}>{next.label}</Link></Button>
+              {next.target === "reporter" ? <Button asChild size="sm" variant="outline"><Link to={`/support/${row.ticket_id}?reply=1`}>{next.label}</Link></Button>
                 : next.target === "retry" ? <Button size="sm" disabled={recovery.isPending}
                   onClick={() => recovery.mutate({ threadId: row.id, linkId: row.link.id, action: "retry_assessment" })}>{next.label}</Button>
                 : <Button size="sm" variant="outline" onClick={() => onOpenThread?.(row.id, next)}>{next.label}</Button>}

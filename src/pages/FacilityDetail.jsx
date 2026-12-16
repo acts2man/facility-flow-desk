@@ -17,6 +17,7 @@ import OccupancyBar from "@/components/facility/OccupancyBar";
 import RoomCard from "@/components/facility/RoomCard";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import SignedImage from "@/components/ui/SignedImage";
+import { AdministratorOnRecordLine } from "@/components/admincerts/AdministratorOnRecord";
 
 const ROOM_TYPE_LABELS = {
   private: "Private",
@@ -225,6 +226,7 @@ export default function FacilityDetail() {
                 <span className="text-muted-foreground">{facility.administrator_contact}</span>
               </div>
             )}
+            {facility?.id && <AdministratorOnRecordLine facilityId={facility.id} />}
           </CardContent>
         </Card>
 

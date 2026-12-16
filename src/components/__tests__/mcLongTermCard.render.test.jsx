@@ -37,6 +37,19 @@ vi.mock("@/lib/supabaseClient", () => ({
   },
 }));
 
+// The card now mounts the referral block, which reads lead documents and the signed-in user through the data layer.
+// None of it runs in these renders (the block is only mounted once a track exists), so a stub is enough.
+vi.mock("@/api/base44Client", () => ({
+  base44: {
+    auth: { me: () => Promise.resolve(null) },
+    entities: { LeadDocument: { filter: () => Promise.resolve([]) }, FunctionalAssignment: { filter: () => Promise.resolve([]) } },
+    functions: { invoke: () => Promise.resolve({ data: null }) },
+  },
+}));
+
+// StorageLink pulls in the auth context (browser storage at import time); these renders never show a stored file.
+vi.mock("@/components/ui/StorageLink", () => ({ default: ({ children }) => children }));
+
 import MasterCareLongTermCard, { MasterCareLongTermTrackView } from "@/components/leads/MasterCareLongTermCard";
 import { stageLabel } from "@/lib/mcLongTermStages";
 

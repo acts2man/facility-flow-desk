@@ -111,3 +111,11 @@ describe("TKT-01069 transportation module routing", () => {
     })).toBe(true);
   });
 });
+
+describe("financial report routing", () => {
+  it("treats a report filter as routine while still flagging changes to the automatic invoice schedule", () => {
+    const ticket = { category: "billing_invoicing", subject: "Financial Reports search filter", description: "Filter the displayed insurance results." };
+    expect(__det(ticket).engineering.protected_review).toBe(false);
+    expect(__det({ ...ticket, description: "Change the recurring invoice schedule." }).engineering.protected_review).toBe(true);
+  });
+});

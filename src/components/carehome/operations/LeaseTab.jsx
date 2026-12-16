@@ -3,6 +3,12 @@
  *
  * One current lease (any row not yet marked 'ended') renders as a card with an
  * Edit dialog; every ended lease drops into a read-only history list below it.
+ *
+ * Access follows the database (migration 20261212191500_facility_lease_role_gate.sql), by primary functional role:
+ *   - can WRITE (app_manager, executive_director, office_manager): everything below.
+ *   - can READ only (accounting_manager, resident_services_coordinator): the same cards and history, no Add / Edit.
+ *   - anyone else: the tab is hidden (OperationsTab), and if this component is ever reached it shows a notice and never queries,
+ *     because the database would answer with zero rows and "No lease on file" would be a false statement.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -11,10 +17,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { FileSignature, Pencil } from "lucide-react";
+import { FileSignature, Lock, Pencil } from "lucide-react";
 import {
-  createRow, humanize, listLeases, optionList, updateRow,
+  createRow, humanize, listLeases, optionList, updateLeaseRow,
 } from "@/lib/facilityOperationsData";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewFacilityLease, canWriteFacilityLease } from "@/lib/permissions";
 import { FacilityDocumentsDisclosure } from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton, NumberField,
@@ -34,13 +42,16 @@ const BLANK = {
 export default function LeaseTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { functionalRole } = useAuth();
+  const canRead = canViewFacilityLease(functionalRole);
+  const canWrite = canWriteFacilityLease(functionalRole);
   const [editing, setEditing] = useState(null);
 
   const queryKey = ["facility-ops", "lease", facilityId];
   const { data: rows = [], isLoading, error, refetch } = useQuery({
     queryKey,
     queryFn: () => listLeases(facilityId),
-    enabled: !!facilityId,
+    enabled: !!facilityId && canRead,
   });
 
   const { current, history } = useMemo(() => ({
@@ -53,7 +64,7 @@ export default function LeaseTab({ facilityId, focusId = null }) {
   const saveMutation = useMutation({
     mutationFn: ({ id, values }) =>
       id
-        ? updateRow("facility_lease", id, values)
+        ? updateLeaseRow(id, values)
         : createRow("facility_lease", { ...values, facility_id: facilityId }),
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey });
@@ -63,14 +74,32 @@ export default function LeaseTab({ facilityId, focusId = null }) {
     onError: (err) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
   });
 
+  if (!canRead) {
+    return (
+      <div className="space-y-4">
+        <TabHeader title="Lease" description="Landlord, rent and term for the building this home occupies." />
+        <EmptyState
+          icon={Lock}
+          title="Lease details are not available for your role"
+          description="Leases are limited to the owner, executive and office seats, accounting and resident services."
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <TabHeader
         title="Lease"
         description="Landlord, rent and term for the building this home occupies."
-        actionLabel={current ? undefined : "Add lease"}
-        onAction={current ? undefined : () => setEditing({ ...BLANK })}
+        actionLabel={canWrite && !current ? "Add lease" : undefined}
+        onAction={canWrite && !current ? () => setEditing({ ...BLANK }) : undefined}
       />
+      {!canWrite && (
+        <p className="text-xs text-muted-foreground flex items-center gap-1.5" data-testid="lease-view-only">
+          <Lock className="w-3 h-3" /> View only. Your role can read leases but not add or change them.
+        </p>
+      )}
 
       {isLoading ? (
         <ListSkeleton rows={2} />
@@ -80,9 +109,11 @@ export default function LeaseTab({ facilityId, focusId = null }) {
         <EmptyState
           icon={FileSignature}
           title="No lease on file"
-          description="Record the landlord, monthly rent and lease term for this home."
-          actionLabel="Add lease"
-          onAction={() => setEditing({ ...BLANK })}
+          description={canWrite
+            ? "Record the landlord, monthly rent and lease term for this home."
+            : "No lease has been recorded for this home yet."}
+          actionLabel={canWrite ? "Add lease" : undefined}
+          onAction={canWrite ? () => setEditing({ ...BLANK }) : undefined}
         />
       ) : (
         <div className="space-y-5">
@@ -94,9 +125,11 @@ export default function LeaseTab({ facilityId, focusId = null }) {
                   <ToneBadge tone={STATUS_TONE[current.status] || "grey"}>{humanize(current.status)}</ToneBadge>
                   {current.is_related_party && <ToneBadge tone="blue">Related party</ToneBadge>}
                 </CardTitle>
-                <Button size="sm" variant="outline" onClick={() => setEditing(current)}>
-                  <Pencil className="w-3.5 h-3.5 mr-1" /> Edit
-                </Button>
+                {canWrite && (
+                  <Button size="sm" variant="outline" onClick={() => setEditing(current)}>
+                    <Pencil className="w-3.5 h-3.5 mr-1" /> Edit
+                  </Button>
+                )}
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -137,9 +170,11 @@ export default function LeaseTab({ facilityId, focusId = null }) {
             <EmptyState
               icon={FileSignature}
               title="No active lease"
-              description="Every lease on file has ended. Add the current one to keep rent and term up to date."
-              actionLabel="Add lease"
-              onAction={() => setEditing({ ...BLANK })}
+              description={canWrite
+                ? "Every lease on file has ended. Add the current one to keep rent and term up to date."
+                : "Every lease on file has ended."}
+              actionLabel={canWrite ? "Add lease" : undefined}
+              onAction={canWrite ? () => setEditing({ ...BLANK }) : undefined}
             />
           )}
 
@@ -178,12 +213,14 @@ export default function LeaseTab({ facilityId, focusId = null }) {
         </div>
       )}
 
-      <LeaseDialog
-        row={editing}
-        onClose={() => setEditing(null)}
-        onSave={(values) => saveMutation.mutate({ id: editing?.id, values })}
-        saving={saveMutation.isPending}
-      />
+      {canWrite && (
+        <LeaseDialog
+          row={editing}
+          onClose={() => setEditing(null)}
+          onSave={(values) => saveMutation.mutate({ id: editing?.id, values })}
+          saving={saveMutation.isPending}
+        />
+      )}
     </div>
   );
 }

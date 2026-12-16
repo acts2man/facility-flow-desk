@@ -54,6 +54,9 @@ export default function FacilityDocuments({
   documentTypes,
   title = "Documents",
   className = "",
+  onlyTypes = null,
+  readOnly = false,
+  emptyText = "No documents attached to this record yet.",
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -65,11 +68,14 @@ export default function FacilityDocuments({
   const scoped = entityType === "general" || !!entityId;
 
   const queryKey = documentsQueryKey(facilityId, ["scoped", entityType, entityId || "none"]);
-  const { data: rows = [], isLoading, error } = useQuery({
+  const { data: allRows = [], isLoading, error } = useQuery({
     queryKey,
     queryFn: () => listFacilityDocuments(facilityId, { entityType, entityId }),
     enabled: !!facilityId && scoped,
   });
+
+  // onlyTypes narrows a shared bucket of rows (e.g. the 'general' documents) to the types one tab owns.
+  const rows = onlyTypes ? allRows.filter(r => onlyTypes.includes(r.document_type)) : allRows;
 
   const invalidate = () => qc.invalidateQueries({ queryKey: documentsQueryKey(facilityId) });
 
@@ -103,9 +109,11 @@ export default function FacilityDocuments({
             <ToneBadge tone="amber">{expiringCount} expiring or expired</ToneBadge>
           )}
         </div>
-        <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)}>
-          <Upload className="w-3.5 h-3.5 mr-1" /> Upload
-        </Button>
+        {!readOnly && (
+          <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)}>
+            <Upload className="w-3.5 h-3.5 mr-1" /> Upload
+          </Button>
+        )}
       </div>
 
       {isLoading ? (
@@ -117,10 +125,12 @@ export default function FacilityDocuments({
       ) : rows.length === 0 ? (
         <div className="border border-dashed border-border rounded-lg py-6 px-4 text-center">
           <Paperclip className="w-6 h-6 text-muted-foreground/40 mx-auto mb-2" />
-          <p className="text-xs text-muted-foreground">No documents attached to this record yet.</p>
-          <Button size="sm" className="mt-3" onClick={() => setUploadOpen(true)}>
-            <Upload className="w-3.5 h-3.5 mr-1" /> Upload a document
-          </Button>
+          <p className="text-xs text-muted-foreground">{emptyText}</p>
+          {!readOnly && (
+            <Button size="sm" className="mt-3" onClick={() => setUploadOpen(true)}>
+              <Upload className="w-3.5 h-3.5 mr-1" /> Upload a document
+            </Button>
+          )}
         </div>
       ) : (
         <div className="border border-border rounded-lg divide-y divide-border bg-background">
@@ -130,7 +140,7 @@ export default function FacilityDocuments({
               doc={doc}
               today={today}
               onExpand={() => setPreviewing(doc)}
-              onDelete={() => setDeleting(doc)}
+              onDelete={readOnly ? null : () => setDeleting(doc)}
             />
           ))}
         </div>
@@ -197,9 +207,11 @@ function DocumentRow({ doc, today, onExpand, onDelete }) {
         <Button variant="ghost" size="icon" className="h-7 w-7" title="Expand" onClick={onExpand}>
           <Expand className="w-3.5 h-3.5" />
         </Button>
-        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title="Delete" onClick={onDelete}>
-          <Trash2 className="w-3.5 h-3.5" />
-        </Button>
+        {onDelete && (
+          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title="Delete" onClick={onDelete}>
+            <Trash2 className="w-3.5 h-3.5" />
+          </Button>
+        )}
       </div>
     </div>
   );

@@ -6,10 +6,9 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
-import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
-import { describePinError } from "@/lib/pinLockedDocsApi";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE, canOpenLockedDocType } from "@/lib/pinPolicy";
+import { describePinError, viewPinLockedDoc } from "@/lib/pinLockedDocsApi";
 import StorageLink from "@/components/ui/StorageLink";
-import { openStorageFile } from "@/lib/storageUrls";
 
 /**
  * SensitiveDocLink — drop-in replacement for an <a href={fileUrl} target="_blank">
@@ -20,19 +19,19 @@ import { openStorageFile } from "@/lib/storageUrls";
  *                         bucket is private; identical to a plain anchor while it is public).
  *   Sensitive type      → renders a button; click triggers getSSNPinStatus
  *                         (role check + PIN status) then a PIN modal that
- *                         calls verifySSNPin({ pin, resident_id, document_id }).
- *                         On success the file opens in a new tab and the
- *                         backend writes a SSNAccessLog row (action="reveal",
- *                         resident_id, document_id). Failed PIN / lockout
- *                         are handled and logged by verifySSNPin exactly
- *                         like the W-9 view flow.
+ *                         asks the sensitive-doc-access edge function to view
+ *                         the document. The server re-checks the PIN and the
+ *                         caller's role for THIS document type, logs the open,
+ *                         and returns a 60-second signed link. The stored file
+ *                         link itself no longer opens from a browser: the file
+ *                         is locked in storage (migration 20261216003000).
  *
  * Same PIN and same shared 5-try / 15-minute lockout as every other PIN gate.
  */
 export default function SensitiveDocLink({
   documentType,
   documentId,
-  residentId,
+  residentId: _residentId, // kept for callers; the server reads the resident from the document row
   fileUrl,
   className,
   children,
@@ -90,7 +89,9 @@ export default function SensitiveDocLink({
       toast({ title: "Could not check PIN status", description: err.message, variant: "destructive" });
       return;
     }
-    if (!status?.can_access) {
+    // Cheema packet / Social Security Card carry an SSN, so a Team Lead may open them;
+    // ACH / Credit Card forms and staff ACH files stay locked to her (canOpenLockedDocType).
+    if (!canOpenLockedDocType(status, documentType)) {
       toast({ title: "You don't have permission to view this document.", variant: "destructive" });
       return;
     }
@@ -117,24 +118,28 @@ export default function SensitiveDocLink({
       setPinError(PIN_WRONG_LENGTH_MESSAGE);
       return;
     }
+    // Open the tab now, inside the click, so pop-up blockers allow it; point it at the signed link
+    // once the server answers.
+    const tab = window.open("", "_blank");
     setVerifying(true);
     setPinError("");
     try {
-      const res = await base44.functions.invoke("verifySSNPin", {
-        pin,
-        resident_id: residentId,
-        document_id: documentId,
-      });
-      if (res?.data?.error) {
-        setPinError(describePinError(res.data));
+      const res = await viewPinLockedDoc(documentId, pin);
+      if (!res?.success) {
+        tab?.close();
+        setPinError(describePinError(res));
         return;
       }
-      // Same call as before while the bucket is public (window.open with noopener); signs the link first once the
-      // bucket is private. The PIN gate above is untouched.
-      openStorageFile(fileUrl);
+      if (tab) {
+        try { tab.opener = null; } catch { /* the navigation below still works */ }
+        tab.location.href = res.signed_url;
+      } else {
+        window.open(res.signed_url, "_blank", "noopener,noreferrer");
+      }
       setOpen(false);
       setPin("");
     } catch (err) {
+      tab?.close();
       setPinError(err?.message || "Error");
     } finally {
       setVerifying(false);

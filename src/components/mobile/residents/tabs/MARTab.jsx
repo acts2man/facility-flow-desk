@@ -1,11 +1,18 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pill, CheckCircle2, XCircle, AlertCircle, ChevronDown } from "lucide-react";
+import { Pill, CheckCircle2, XCircle, AlertCircle, ChevronDown, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
+import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
+import PharmacyCard from "@/components/care/PharmacyCard";
+import { useDiscardGuard } from "@/components/common/DiscardGuard";
+import useFormDraft from "@/hooks/useFormDraft";
+import { draftKey, isDirty, loadDraft } from "@/lib/formDraft";
+
+const EMPTY_LOG_DRAFT = { status: "given", notes: "" };
 
 // Resident MAR — mobile.
 // MAR is implemented as `Medication` (active prescription rows) + `MedicationLog`
@@ -33,9 +40,24 @@ export default function MARTab({ resident }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, actualFunctionalRole } = useAuth();
+  // Phase 1 (owner decision 2026-12-02): paper is the record. The Record button is hidden for every role, and the overseer never has it.
+  const isOverseer = actualFunctionalRole === "home_overseer";
   const [logFor, setLogFor] = useState(null);
-  const [draft, setDraft] = useState({ status: "given", notes: "" });
+  const [draft, setDraft] = useState(EMPTY_LOG_DRAFT);
+  // What was typed is kept on this phone as it is typed, and comes back when the sheet is opened again.
+  const uid = user?.id || user?.email || "";
+  const sheetKey = logFor ? draftKey([uid, "mar-log-sheet", logFor.id]) : null;
+  const sheetDraft = useFormDraft(sheetKey, draft, { enabled: !!logFor, initial: EMPTY_LOG_DRAFT, isDirty });
+  const openLog = (med) => {
+    const saved = loadDraftFor(uid, med.id);
+    setDraft(saved ? { ...EMPTY_LOG_DRAFT, ...saved } : EMPTY_LOG_DRAFT);
+    setLogFor(med);
+  };
+  const guard = useDiscardGuard({
+    dirty: !!logFor && isDirty(draft, EMPTY_LOG_DRAFT),
+    onDiscard: () => { sheetDraft.clear(); setLogFor(null); setDraft(EMPTY_LOG_DRAFT); },
+  });
 
   const { data: medications = [], isLoading: medsLoading } = useQuery({
     queryKey: ["medications", residentId],
@@ -76,31 +98,44 @@ export default function MARTab({ resident }) {
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["med-logs-resident", residentId] });
+      sheetDraft.clear();
       setLogFor(null);
-      setDraft({ status: "given", notes: "" });
+      setDraft(EMPTY_LOG_DRAFT);
       toast({ title: "Administration logged" });
     },
     onError: (err) => toast({ title: "Could not save", description: err.message, variant: "destructive" }),
   });
 
+  // Pharmacy sits at the top in every state (loading, no medications, medications).
+  const pharmacyCard = <PharmacyCard residentId={residentId} variant="mobile" />;
+
   if (medsLoading || logsLoading) {
-    return <MobileListSkeleton rows={3} height="h-24" />;
+    return (
+      <div className="space-y-3">
+        {pharmacyCard}
+        <MobileListSkeleton rows={3} height="h-24" />
+      </div>
+    );
   }
 
   if (activeMeds.length === 0) {
     return (
-      <div className="bg-card border border-border rounded-xl p-6">
-        <MobileEmptyState
-          icon={Pill}
-          title="No active medications"
-          subtitle="When a prescriber adds meds, they'll appear here."
-        />
+      <div className="space-y-3">
+        {pharmacyCard}
+        <div className="bg-card border border-border rounded-xl p-6">
+          <MobileEmptyState
+            icon={Pill}
+            title="No active medications"
+            subtitle="When a prescriber adds meds, they'll appear here."
+          />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
+      {pharmacyCard}
       <p className="text-[11px] uppercase tracking-wider text-muted-foreground px-1">Today's MAR</p>
 
       <ul className="space-y-2">
@@ -142,15 +177,17 @@ export default function MARTab({ resident }) {
                 </div>
               </div>
 
-              <div className="mt-3 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => { setLogFor(med); setDraft({ status: "given", notes: "" }); }}
-                  className="flex-1 min-h-[44px] rounded-md bg-primary text-primary-foreground text-xs font-medium"
-                >
-                  Record administration
-                </button>
-              </div>
+              {MAR_LOG_BUTTONS_ENABLED && !isOverseer ? (
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openLog(med)}
+                    className="flex-1 min-h-[44px] rounded-md bg-primary text-primary-foreground text-xs font-medium"
+                  >
+                    Record administration
+                  </button>
+                </div>
+              ) : null}
             </li>
           );
         })}
@@ -161,26 +198,40 @@ export default function MARTab({ resident }) {
           med={logFor}
           draft={draft}
           setDraft={setDraft}
-          onCancel={() => setLogFor(null)}
+          onCancel={guard.requestClose}
           onSubmit={() => logMutation.mutate({ medication_id: logFor.id, status: draft.status, notes: draft.notes })}
           pending={logMutation.isPending}
         />
       ) : null}
+      {guard.prompt}
     </div>
   );
+}
+
+function loadDraftFor(uid, medId) {
+  return loadDraft(draftKey([uid, "mar-log-sheet", medId]));
 }
 
 function LogSheet({ med, draft, setDraft, onCancel, onSubmit, pending }) {
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-black/40" onClick={onCancel} aria-hidden="true" />
+      {/* A tap on the dark area does nothing: a stray touch must not throw away what was typed. Close with the X or Cancel. */}
+      <div className="fixed inset-0 z-40 bg-black/40" aria-hidden="true" data-testid="log-sheet-backdrop" />
       <div
         role="dialog"
         aria-label="Log administration"
         className="fixed left-0 right-0 z-50 bg-card border-t border-border rounded-t-2xl shadow-2xl"
         style={{ bottom: 0, paddingBottom: "env(safe-area-inset-bottom)" }}
       >
-        <div className="px-5 pt-4 pb-2 border-b border-border">
+        <div className="px-5 pt-4 pb-2 border-b border-border relative">
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Close"
+            className="absolute right-3 top-3 h-11 w-11 flex items-center justify-center rounded-md text-muted-foreground"
+          >
+            <X className="w-4 h-4" />
+          </button>
           <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Log administration</p>
           <h3 className="text-sm font-semibold text-foreground mt-0.5 truncate">{med.medication_name}</h3>
           <p className="text-xs text-muted-foreground truncate">

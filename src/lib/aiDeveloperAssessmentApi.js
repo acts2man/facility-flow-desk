@@ -9,6 +9,8 @@ const call = async (fn, args) => {
 
 export const fetchAssessment = (threadId) => call("ai_developer_assessment_get", { p_thread_id: threadId });
 export const fetchTicketReassessment = (ticketId) => call("ai_developer_ticket_reassessment_get", { p_ticket_id: ticketId });
+export const fetchTicketProtectionReview = (ticketId) =>
+  call("ai_developer_ticket_protection_review", { p_ticket_id: ticketId });
 export const fetchAssessConfig = () => call("ai_developer_assess_get_config");
 export const setAssessConfig = ({ enabled, maxPerDay = null, minAgeMinutes = null }) =>
   call("ai_developer_assess_set_config", { p_enabled: enabled, p_max_per_day: maxPerDay, p_min_age_minutes: minAgeMinutes });
