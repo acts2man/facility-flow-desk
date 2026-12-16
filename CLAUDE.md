@@ -624,6 +624,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Role alerts reach every holder of the role** (Team Lead: Julie and Pio Vunimatana; Home Director: Una Waqalala, read 2026-12-07), not one person per home.
 > - **Not tested:** concurrency (the advisory lock is a deliberate surviving mutation), real pg_cron firing at `late_alert_hour`, the rolled-back batch on live.
 
+### Administrator Overseer: duties are issued before their due day
+
+> **Added 2026-12-16 (owner rule).** Migration `20261216091000_overseer_upcoming_duties.sql`, rollback `supabase/rollbacks/20261216091000_rollback_overseer_upcoming_duties.sql`, tests `overseerUpcomingDuties.test.js` / `.dom.test.jsx`. `rhythm.walkthrough` and `rhythm.scorecard` gain `issue_work_days_before: 1` (walkthrough issued the Friday before its Monday, scorecards the Thursday before their Friday; holidays skipped). `overseer_upcoming_duties()` (read-only, overseer only, anon revoked) feeds "Coming up" on her Today tab. The duty engine and its late alerts (counted from the due date) are not changed. Change the day by editing the rule row, not code.
+
 ### Administrator Overseer: "My Reports" in the care-home Reports tab (stage 1, draft)
 
 > **Added 2026-12-12 (draft; pending owner approval; not live until merged. The switch stays OFF).** Migration `20261212190800_overseer_my_reports.sql`, rollback `supabase/rollbacks/20261212190800_rollback_overseer_my_reports.sql`, live rolled-back proof `supabase/tests/overseer_my_reports/` (`assemble.sh`, `PROOF_RESULT.txt`), tests `src/lib/__tests__/myReports.test.js`, `myReports.dom.test.jsx`, `myReportsCareHome.dom.test.jsx`.
