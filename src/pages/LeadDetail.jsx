@@ -295,7 +295,7 @@ export default function LeadDetail() {
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
-      <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} />
+      <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} preAssessmentDone={!!lead.pre_assessment_completed_at} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">

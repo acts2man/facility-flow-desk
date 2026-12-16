@@ -50,6 +50,19 @@ const KAISER = { id: "2d94da69-57c0-42bd-a873-bae3f88a132a", alias: "Kaiser", ca
 const PRIVATE_FULL = { id: "4c9964f7-ab4c-4dd0-be7d-dc6208a7d629", alias: "Private Pay (Full Private Pay)", canonical: "private_pay_full_private_pay" };
 const ALIASES = [MC_LONG_TERM, MC_RECUP, KAISER, PRIVATE_FULL];
 
+// mc_lt_stage_label() was first defined in the foundation migration and renamed its
+// first stage in 20261216065000; read the newest file that defines it.
+function newestLabelFn() {
+  const dir = path.join(root, "supabase/migrations");
+  const names = fs.readdirSync(dir).filter((n) => n.endsWith(".sql")).sort().reverse();
+  for (const n of names) {
+    const text = fs.readFileSync(path.join(dir, n), "utf8");
+    const m = /function public\.mc_lt_stage_label\(p_stage text\)[\s\S]*?(\$fn\$|\$\$)([\s\S]*?)\1/.exec(text);
+    if (m) return m[2];
+  }
+  throw new Error("mc_lt_stage_label not found");
+}
+
 describe("stage list: exactly two homes, and they agree", () => {
   it("the values and their ORDER match public.mc_lt_stages()", () => {
     const fn = /function public\.mc_lt_stages\(\)[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql)[1];
@@ -58,8 +71,8 @@ describe("stage list: exactly two homes, and they agree", () => {
     expect(sqlValues).toEqual(STAGE_VALUES);
   });
 
-  it("every label matches public.mc_lt_stage_label()", () => {
-    const fn = /function public\.mc_lt_stage_label\(p_stage text\)[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql)[1];
+  it("every label matches public.mc_lt_stage_label() (the newest migration that defines it)", () => {
+    const fn = newestLabelFn();
     for (const s of STAGES) {
       const m = new RegExp(`when '${s.value}'\\s+then '([^']*)'`).exec(fn);
       expect(m, s.value).not.toBeNull();
@@ -68,7 +81,7 @@ describe("stage list: exactly two homes, and they agree", () => {
   });
 
   it("the SQL label function defines no stage the client does not have", () => {
-    const fn = /function public\.mc_lt_stage_label\(p_stage text\)[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql)[1];
+    const fn = newestLabelFn();
     const whens = [...fn.matchAll(/when '([a-z_]+)'/g)].map((m) => m[1]);
     expect(whens.sort()).toEqual([...STAGE_VALUES].sort());
   });
@@ -76,7 +89,7 @@ describe("stage list: exactly two homes, and they agree", () => {
   it("the stages are the four Troy named, in order", () => {
     expect(STAGE_VALUES).toEqual(["verify_eligibility", "referral_packet", "wrap_packet", "approved"]);
     expect(STAGES.map((s) => s.label)).toEqual([
-      "Verify Eligibility", "Submit Referral Packet", "Submit Wrap Packet", "Approved",
+      "Verify Anthem Eligibility", "Submit Referral Packet", "Submit Wrap Packet", "Approved",
     ]);
     expect(FIRST_STAGE).toBe("verify_eligibility");
     expect(LAST_STAGE).toBe("approved");

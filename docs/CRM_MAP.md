@@ -264,7 +264,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    intake fields.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
-   track (`mc_lt_track`, CLAUDE.md §12).
+   track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
+   the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
+   greyed with the reason on the card; migration `20261216065000`).
    **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
    sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
    role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
