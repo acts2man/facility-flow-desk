@@ -1,0 +1,4 @@
+Run on live 2026-12-16 (migration text without its DROP TRIGGER IF EXISTS line, then 01_rollback_test.sql), one call,
+ended in RAISE EXCEPTION, nothing kept:
+ROLLED BACK: 0 failed. PASS approval needs navigator; PASS find_navigator +10 work days (2026-12-29); PASS approval with
+navigator; PASS chase copy logs nothing; PASS agent Mark done logs an attempt; PASS next follow-up rescheduled;

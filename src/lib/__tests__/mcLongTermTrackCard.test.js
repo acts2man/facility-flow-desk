@@ -26,6 +26,7 @@ import {
 
 const root = path.resolve(__dirname, "../../..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+const MIG_NAV = read("supabase/migrations/20261216080000_mc_lt_navigator_rules.sql");
 const stripComments = (s) => s
   .replace(/\/\*[\s\S]*?\*\//g, "")
   .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "")
@@ -247,7 +248,13 @@ describe("decisions: either seat may record, order enforced", () => {
     const find = (t) => decisionStates(t).find((d) => d.kind === "wrap_approved");
     expect(find(trackAt("wrap_packet")).allowed).toBe(false);
     expect(find(trackAt("wrap_packet")).reason).toBe("Record the Wrap packet as submitted first.");
-    expect(find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z" })).allowed).toBe(true);
+    // Troy 2026-12-15: the Navigator must be entered before the approval (migration 20261216080000).
+    const noNav = find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z" }));
+    expect(noNav.allowed).toBe(false);
+    expect(noNav.reason).toMatch(/Navigator/);
+    expect(MIG_NAV).toContain("Enter the MasterCare Navigator before recording the Wrap approval.");
+    expect(find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z",
+                                          navigator_known_at: "2026-11-13T19:00:00Z" })).allowed).toBe(true);
   });
 
   it("an already-recorded decision shows who and when instead of a button", () => {
