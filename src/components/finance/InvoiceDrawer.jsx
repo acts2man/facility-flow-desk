@@ -7,7 +7,7 @@
  * CASCADED PAYMENTS SAY WHERE THEY CAME FROM.
  * `cascade_payment_to_oldest()` writes a row against an older invoice when a
  * payment exceeded the one it was posted to. Unlabelled, that row reads as a
- * second payment somebody made — so it says "Applied from the $650.00 payment
+ * second payment somebody made — so it says "Applied from the payment received
  * on Oct 3" and links to the payment it came out of, and a parent row says how
  * much of it went elsewhere. Both carry the same warning: it is one deposit
  * seen twice, not extra money received.

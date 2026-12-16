@@ -502,11 +502,49 @@ Deno.serve(async (req) => {
     if (payErr) throw new Error(`payment insert failed: ${payErr.message}`);
 
     // ── Bump amount_paid and recompute the balance canonically ────────────────
-    const newAmountPaid = round2((Number(invoice.amount_paid) || 0) + amount);
-    const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
-      ...invoice,
-      amount_paid: newAmountPaid,
-    });
+    // Add only what STAYED on this invoice. When the payment is larger than
+    // what the invoice still owes, `cascade_payment_to_oldest()` (AFTER INSERT
+    // trigger) moves the excess to the payer's older open invoices and REDUCES
+    // this payment row by the amount it moved. INSERT ... RETURNING does not
+    // show that reduction, so the row is read again here. Adding the full
+    // settled amount would count the moved part twice (here and on the older
+    // invoice), which is the overpayment double count fixed on 2026-12-16.
+    // If the row cannot be read back (twice), the settled amount is NOT used:
+    // the invoice is re-derived from its own care rows instead (which already
+    // hold the reduced row), so a failed read can never re-create the double
+    // count. Money has settled either way; nothing here returns a 500.
+    let appliedHere: number | null = null;
+    for (let attempt = 0; attempt < 2 && appliedHere === null && payment?.id; attempt++) {
+      const { data: fresh, error: freshErr } = await supabase
+        .from("accounting_payment")
+        .select("amount")
+        .eq("id", payment.id)
+        .maybeSingle();
+      if (!freshErr && fresh && fresh.amount != null && Number.isFinite(Number(fresh.amount))) {
+        appliedHere = round2(Number(fresh.amount));
+      }
+    }
+    let newAmountPaid: number;
+    let newBalance: number;
+    let newStatus: string;
+    if (appliedHere === null) {
+      console.error(`[stripe-webhook] could not re-read payment ${payment?.id}; re-deriving invoice ${invoice.id} from its rows`);
+      const synced = await syncInvoiceFromPayments(supabase, String(invoice.id));
+      const { data: after } = await supabase
+        .from("accounting_invoice")
+        .select("amount_paid, balance, status")
+        .eq("id", invoice.id)
+        .maybeSingle();
+      newAmountPaid = round2(Number(after?.amount_paid ?? invoice.amount_paid ?? 0));
+      newBalance = round2(Number(after?.balance ?? synced.balance ?? invoice.balance ?? 0));
+      newStatus = String(after?.status ?? invoice.status);
+    } else {
+      newAmountPaid = round2((Number(invoice.amount_paid) || 0) + appliedHere);
+      ({ balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+        ...invoice,
+        amount_paid: newAmountPaid,
+      }));
+    }
     const { error: invErr } = await supabase
       .from("accounting_invoice")
       .update({

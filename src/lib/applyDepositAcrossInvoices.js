@@ -23,7 +23,7 @@
 
 import { base44 } from "@/api/base44Client";
 import { logBillingAudit, displayActor } from "@/lib/billingAudit";
-import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
+import { creditInvoiceForPostedPayment } from "@/lib/postedPaymentBump";
 
 /**
  * Flip a bank deposit to fully reconciled. Mirrors the block that previously
@@ -151,18 +151,15 @@ export async function applyDepositAcrossInvoices({
       attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
     });
 
-    // Reduce the invoice — bump amount_paid and recompute the balance canonically
-    // via the shared recomputeInvoiceBalance helper (never delta-patched), so this
-    // surface flips balance + status identically to every other apply path.
-    const newAmountPaid = (invoice.amount_paid || 0) + amount;
-    const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
-      ...invoice,
-      amount_paid: newAmountPaid,
-    });
-    await base44.entities.AccountingInvoice.update(invoice.id, {
-      balance: newBalance,
-      amount_paid: newAmountPaid,
-      status: newStatus,
+    // Reduce the invoice by what stayed on it. A payment bigger than its invoice
+    // has its extra moved to older open invoices by the database, which also
+    // reduces this payment row (migration 20261216104500); the helper re-reads
+    // the row and the invoice (an earlier line may have just credited it).
+    const { balance: newBalance } = await creditInvoiceForPostedPayment({
+      entities: base44.entities,
+      payment,
+      invoice,
+      typedAmount: amount,
     });
 
     await logBillingAudit({
