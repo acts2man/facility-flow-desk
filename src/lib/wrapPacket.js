@@ -12,15 +12,23 @@
 
 import { isMCRecup, isMCLongTerm } from "@/lib/payerCanonical";
 
+// Owner decision 2026-12-15 (same rule as the lead-card Wrap packet, src/lib/leadWrapPacket.js): only the LIC 602A,
+// the Rate Justification letter and the proof of income are required to send. The MC Scorecard and the discharge
+// paperwork stay as upload slots but are optional (the Scorecard is normally completed online from MasterCare's link).
+// A medications list or anything else goes under "Other Documents" (wrap_packet_other), which is always emailed too.
 export const WRAP_PACKET_DOCS = Object.freeze([
-  { type: "lic_602",             label: "LIC 602A Physician's Report" },
-  { type: "rate_justification",  label: "Rate Justification Letter" },
-  { type: "poi_charity_letter",  label: "POI or Charity Letter" },
-  { type: "mc_scorecard",        label: "MC Scorecard" },
-  { type: "discharge_paperwork", label: "Discharge Paperwork" },
+  { type: "lic_602",             label: "LIC 602A Physician's Report", required: true },
+  { type: "rate_justification",  label: "Rate Justification Letter",   required: true },
+  { type: "poi_charity_letter",  label: "POI or Charity Letter",       required: true },
+  { type: "mc_scorecard",        label: "MC Scorecard",                required: false },
+  { type: "discharge_paperwork", label: "Discharge Paperwork",         required: false },
 ]);
 
+// Every upload slot (required and optional). The send function emails the newest file of each, plus every "Other".
 export const WRAP_PACKET_TYPES = WRAP_PACKET_DOCS.map(d => d.type);
+// Only these gate the Submit button and the "complete" badges.
+export const WRAP_PACKET_REQUIRED_DOCS = WRAP_PACKET_DOCS.filter(d => d.required);
+export const WRAP_PACKET_REQUIRED_TYPES = WRAP_PACKET_REQUIRED_DOCS.map(d => d.type);
 
 // True for MasterCare residents (Recuperative OR Long-Term). Wrap-packet UI
 // surfaces should be hidden for everyone else.
@@ -48,13 +56,19 @@ function draftKeyWithFile(draft, type) {
   return (WRAP_PACKET_DRAFT_KEYS[type] || []).find(k => !!draft?.[`${k}_url`]) || null;
 }
 
-// True when all 5 required wrap-packet docs are present in the wizard draft.
+// True when the 3 required wrap-packet docs are present in the wizard draft.
 // This is the wizard-side equivalent of WrapPacketSection's `allUploaded` gate.
 export function allWrapDocsPresentInDraft(draft) {
-  return WRAP_PACKET_TYPES.every(type => !!draftKeyWithFile(draft, type));
+  return WRAP_PACKET_REQUIRED_TYPES.every(type => !!draftKeyWithFile(draft, type));
 }
 
-// Build the wrap-packet document rows from a wizard draft: the 5 required types
+// True when the required docs are present among a resident's document rows (latest per type, with a file).
+export function requiredWrapDocsPresent(documents) {
+  const have = new Set((Array.isArray(documents) ? documents : []).filter(d => d?.file_url).map(d => d.document_type));
+  return WRAP_PACKET_REQUIRED_TYPES.every(t => have.has(t));
+}
+
+// Build the wrap-packet document rows from a wizard draft: the 5 slot types
 // (most-relevant key per type) plus every additional ("wrap_packet_other")
 // supplement. Shape matches persistResidentDocsIdempotent's expectation.
 export function wrapDocsFromDraft(draft) {

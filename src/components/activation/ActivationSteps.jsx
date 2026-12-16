@@ -53,7 +53,7 @@ import {
   allWrapDocsPresentInDraft,
   wrapDocsFromDraft,
   resolveWrapPacketRecipient,
-  WRAP_PACKET_TYPES,
+  WRAP_PACKET_REQUIRED_TYPES,
 } from "@/lib/wrapPacket";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE } from "@/lib/pcpStatus";
@@ -1617,11 +1617,11 @@ export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
         ) : (
           <>
             <p className="text-muted-foreground">
-              Email the {WRAP_PACKET_TYPES.length} required documents (plus any extras) to MasterCare. You can also do this later from the resident's Billing tab.
+              Email the {WRAP_PACKET_REQUIRED_TYPES.length} required documents (plus any extras) to MasterCare. You can also do this later from the resident's Billing tab.
             </p>
             {!allUploaded && (
               <p className="text-xs text-amber-700">
-                All {WRAP_PACKET_TYPES.length} required documents must be uploaded first. Otherwise, send it later from the resident's Billing tab.
+                All {WRAP_PACKET_REQUIRED_TYPES.length} required documents must be uploaded first. Otherwise, send it later from the resident's Billing tab.
               </p>
             )}
             <Button size="sm" onClick={openDialog} disabled={!allUploaded || sending}>
@@ -1636,7 +1636,7 @@ export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
           <DialogHeader><DialogTitle>Send Wrap Packet to MasterCare</DialogTitle></DialogHeader>
           <div className="space-y-3 text-sm">
             <p className="text-muted-foreground">
-              Confirm the recipient. The {WRAP_PACKET_TYPES.length} required documents (plus any extras) will be attached and emailed.
+              Confirm the recipient. The {WRAP_PACKET_REQUIRED_TYPES.length} required documents (plus any extras) will be attached and emailed.
             </p>
             <div>
               <Label>Recipient email</Label>

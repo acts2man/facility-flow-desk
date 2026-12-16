@@ -151,7 +151,7 @@ function DocRow({ doc, existingDoc, residentId, onUploaded }) {
           <XCircle className="w-4 h-4 text-red-400 shrink-0" />
         )}
         <div className="min-w-0">
-          <p className="text-sm font-medium truncate">{doc.label}</p>
+          <p className="text-sm font-medium truncate">{doc.label}{!doc.required && <span className="ml-1 text-xs font-normal text-muted-foreground">(optional)</span>}</p>
           {uploaded && existingDoc?.document_name && (
             <p className="text-xs text-muted-foreground truncate">{existingDoc.document_name}</p>
           )}
@@ -215,7 +215,10 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
   }, [docs]);
 
   const uploadedDocs = WRAP_DOCS.map(d => docMap[d.type]).filter(Boolean).filter(d => d.file_url);
-  const allUploaded = uploadedDocs.length === WRAP_DOCS.length;
+  // Only the required documents gate the send (owner decision 2026-12-15); optional ones are emailed when present.
+  const requiredDocs = WRAP_DOCS.filter(d => d.required);
+  const requiredUploaded = requiredDocs.filter(d => docMap[d.type]?.file_url).length;
+  const allUploaded = requiredUploaded === requiredDocs.length;
 
   // "Other Documents" — unlimited, user-labeled, optional. Not counted toward
   // the 5-required progress bar / submit gate.
@@ -662,7 +665,7 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
         {/* Progress bar */}
         <div className="pt-1">
           <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
-            <span>{uploadedDocs.length} of {WRAP_DOCS.length} documents uploaded</span>
+            <span>{requiredUploaded} of {requiredDocs.length} required documents uploaded</span>
             {allUploaded && !isSubmitted && (
               <span className="text-emerald-600 font-medium">Ready to submit</span>
             )}
@@ -670,7 +673,7 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
           <div className="h-1.5 rounded-full bg-muted overflow-hidden">
             <div
               className={`h-full rounded-full transition-all ${allUploaded ? "bg-emerald-500" : "bg-primary"}`}
-              style={{ width: `${(uploadedDocs.length / WRAP_DOCS.length) * 100}%` }}
+              style={{ width: `${(requiredUploaded / requiredDocs.length) * 100}%` }}
             />
           </div>
         </div>
@@ -690,7 +693,7 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
                 </Button>
                 {!allUploaded && (
                   <p className="text-xs text-muted-foreground text-center mt-1.5">
-                    All 5 documents must be uploaded before submitting
+                    The LIC 602A, Rate Justification and POI must be uploaded before submitting
                   </p>
                 )}
               </>
@@ -762,7 +765,7 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
             <div>
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Documents to be attached ({uploadedDocs.length + otherDocs.length})</p>
               <ul className="text-xs mt-1 space-y-0.5">
-                {WRAP_DOCS.map(d => {
+                {WRAP_DOCS.filter(d => d.required || docMap[d.type]?.file_url).map(d => {
                   const rec = docMap[d.type];
                   return (
                     <li key={d.type} className="flex justify-between gap-2">

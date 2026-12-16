@@ -347,7 +347,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
    browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
    invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
-   `submit-wrap-packet`. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
+   `submit-wrap-packet`. Only the LIC 602A, Rate Justification and POI are required to send (wizard, resident Billing
+   and Compliance cards; `WRAP_PACKET_REQUIRED_TYPES` in `src/lib/wrapPacket.js`, same rule as the lead card); the MC
+   Scorecard and discharge paperwork are optional slots, and a medications list goes under Other. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
    `calendar_based` is refused by `billing_profile_billing_type_check`; #1075). If the catch-up call fails, activation
    still stands, and the wizard shows a red "Catch-up billing did not run" notice (primary, or a billable secondary) so
    the first invoice is checked by hand (`src/lib/catchUpFailureNotice.js`); before that it went only to the console.
