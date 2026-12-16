@@ -51,7 +51,7 @@ create or replace function public.placement_payee_mechanism(p_payee text)
 returns text
 language sql
 immutable
-set search_path = public
+set search_path = public, pg_temp
 as $$
   select case p_payee when 'Jose Aranda' then 'contractor' when 'Mike Her' then 'owner_draw'
                       when 'Cortney Hunley' then 'contractor' end
@@ -63,7 +63,7 @@ create or replace function public.placement_payee_vendor_id(p_payee text)
 returns uuid
 language sql
 stable
-set search_path = public
+set search_path = public, pg_temp
 as $$
   select case p_payee
            when 'Jose Aranda' then '583909e8-968d-487e-8ab8-cb2643890163'::uuid
@@ -231,6 +231,45 @@ begin
   return jsonb_build_object('id', p.id, 'amount_rule', v_rule, 'total_amount', v_total,
                             'status', case when v_rule = 'needs_review' then 'needs_review' else 'active' end);
 end $fn$;
+
+-- A move-in date corrected across 2027-01-01 changes who is owed (split pair vs one advisor). The evaluate step
+-- copies the resident's new move-in onto the payout but never re-makes lines, so do it here: while NO line of the
+-- record has a recorded payment, drop the unpaid lines and make them again under the new rule. A 2027 record whose
+-- advisor is blank or unknown goes to Needs review (as recheck does). If any line is already paid nothing is changed.
+create or replace function public.tg_placement_payout_era_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $fn$
+declare v_old_era boolean; v_new_era boolean;
+begin
+  v_old_era := coalesce(old.move_in_date >= public.placement_payout_individual_start(), false);
+  v_new_era := coalesce(new.move_in_date >= public.placement_payout_individual_start(), false);
+  if v_old_era = v_new_era or new.total_amount is null or new.status <> 'active' then return null; end if;
+  if exists (select 1 from public.placement_payout_line x where x.payout_id = new.id
+              and (x.check_register_id is not null or x.contractor_payment_id is not null)) then
+    raise warning 'placement payout %: move-in crossed 2027-01-01 but a line is already paid; lines left as they are', new.id;
+    return null;
+  end if;
+  delete from public.placement_payout_line where payout_id = new.id;
+  if v_new_era and public.placement_payout_individual_payee(new.move_in_date, new.assigned_agent_snapshot) is null then
+    update public.placement_payout
+       set amount_rule = 'needs_review', total_amount = null, outside_company_name = null,
+           status = 'needs_review', updated_at = now()
+     where id = new.id;
+  else
+    perform public.placement_payout_make_lines(new.id);
+  end if;
+  return null;
+end $fn$;
+
+drop trigger if exists trg_placement_payout_era_change on public.placement_payout;
+create trigger trg_placement_payout_era_change
+  after update of move_in_date on public.placement_payout
+  for each row execute function public.tg_placement_payout_era_change();
+
+revoke all on function public.tg_placement_payout_era_change() from public, anon, authenticated;
 
 revoke all on function public.placement_payout_individual_start() from public, anon;
 revoke all on function public.placement_payout_individual_payee(date, text) from public, anon;

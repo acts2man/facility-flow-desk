@@ -387,7 +387,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Mike Her, Jose Aranda or Cortney Hunley. A blank or other advisor makes the record Needs review with no amount
    until the lead card is fixed and rechecked. Cortney Hunley is a 1099 contractor (vendor row, ACH only, LLC-0014),
    like Jose; Mike stays an owner draw. Payable at move-in + 8 days, unchanged. Page twin: `PLACEMENT_PAYEES` /
-   `SPLIT_PAYEES` / `PLACEMENT_INDIVIDUAL_START` in `src/lib/placementPayouts.js`.
+   `SPLIT_PAYEES` / `PLACEMENT_INDIVIDUAL_START` in `src/lib/placementPayouts.js`. A move-in corrected across
+   2027-01-01 re-makes the unpaid lines (`trg_placement_payout_era_change`); once any line is paid nothing changes.
    **How each outside company is paid, per paying LLC** (added 2026-12-16): `placement_company_payment_method` (Zelle,
    ACH, check, invoice link or other, with details and a note; RLS on, no client grant; soft remove only), read and
    written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).

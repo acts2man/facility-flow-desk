@@ -13,7 +13,7 @@
 // for Jose and companies; Mike is an owner draw with no contractor_payment).
 // "Paid" on a placement-fee row is still a manual marker ("paid outside the
 // CRM, no payment record").
-import { sourceLabel } from "@/lib/leadCardFields";
+import { sourceLabel, NO_FEE_SOURCES, OUTSIDE_COMPANY_SOURCES } from "@/lib/leadCardFields";
 
 // Everyone a placement line can be paid to. Through 2026-12-31 every placement is a
 // 50/50 pair for SPLIT_PAYEES; from 2027-01-01 (by move-in date) the whole amount
@@ -114,7 +114,10 @@ export function snapshotSourceLabel(p) {
 
 // Why a Needs review record is waiting (shown with the "Recheck from lead card" button).
 export function needsReviewReason(p) {
-  if (p?.source && !p?.using_agent && isIndividualEra(p?.move_in_date)) {
+  // The source alone gives a valid amount rule (same as placement_payout_rule()), so a
+  // 2027 record in Needs review is waiting on its Senior Advisor.
+  const sourceOk = (NO_FEE_SOURCES.includes(p?.source) && !p?.using_agent) || OUTSIDE_COMPANY_SOURCES.includes(p?.source);
+  if (sourceOk && isIndividualEra(p?.move_in_date)) {
     const agent = String(p?.assigned_agent || "").trim();
     if (!PLACEMENT_PAYEES.some((n) => n.toLowerCase() === agent.toLowerCase())) {
       return agent

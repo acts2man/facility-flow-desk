@@ -29,6 +29,8 @@ describe("2027 individual placement payee", () => {
   it("Needs review explains a blank or unknown advisor on a 2027 record", () => {
     expect(needsReviewReason({ source: "Self", move_in_date: "2027-01-05", assigned_agent: null })).toMatch(/Senior Advisor is blank/);
     expect(needsReviewReason({ source: "Self", move_in_date: "2027-01-05", assigned_agent: "Other" })).toMatch(/is not Mike Her/);
+    expect(needsReviewReason({ source: "APFM", using_agent: true, move_in_date: "2027-01-05", assigned_agent: "" })).toMatch(/Senior Advisor is blank/);
+    expect(needsReviewReason({ source: "referral", move_in_date: "2027-01-05", assigned_agent: null })).toMatch(/not one of the decided sources/);
     // A known advisor, or a 2026 record, falls through to the source wording.
     expect(needsReviewReason({ source: null, move_in_date: "2027-01-05", assigned_agent: "Cortney Hunley" })).toBe("Source is blank");
     expect(needsReviewReason({ source: null, move_in_date: "2026-12-05", assigned_agent: null })).toBe("Source is blank");

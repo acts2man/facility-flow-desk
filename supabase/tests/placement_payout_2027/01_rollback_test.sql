@@ -77,5 +77,20 @@ begin
     v_fail := v_fail + 1; v_out := v_out || 'FAIL other payee allowed; ';
   exception when check_violation then v_out := v_out || 'PASS other payee refused; '; end;
 
+  -- a move-in corrected across 2027-01-01 re-makes the unpaid lines (v_p: 2027 one line to Jose)
+  update public.placement_payout set move_in_date = '2026-12-30' where id = v_p;
+  if (select count(*) from public.placement_payout_line where payout_id = v_p and amount = 250) = 2
+     and (select count(*) from public.placement_payout_line where payout_id = v_p) = 2
+  then v_out := v_out || 'PASS 2027->2026 re-split; '; else v_fail := v_fail + 1; v_out := v_out || 'FAIL 2027->2026 re-split; '; end if;
+  update public.placement_payout set move_in_date = '2027-01-03' where id = v_p;
+  if (select count(*) from public.placement_payout_line where payout_id = v_p) = 1
+     and exists (select 1 from public.placement_payout_line where payout_id = v_p and payee = 'Jose Aranda' and amount = 500)
+  then v_out := v_out || 'PASS 2026->2027 one line; '; else v_fail := v_fail + 1; v_out := v_out || 'FAIL 2026->2027 one line; '; end if;
+  update public.placement_payout set move_in_date = '2026-12-30', assigned_agent_snapshot = null where id = v_p;
+  update public.placement_payout set move_in_date = '2027-01-03' where id = v_p;
+  if (select status from public.placement_payout where id = v_p) = 'needs_review'
+     and not exists (select 1 from public.placement_payout_line where payout_id = v_p)
+  then v_out := v_out || 'PASS 2027 no advisor -> needs review; '; else v_fail := v_fail + 1; v_out := v_out || 'FAIL era no advisor; '; end if;
+
   raise exception 'ROLLED BACK: % failed. %', v_fail, v_out;
 end $proof$;
