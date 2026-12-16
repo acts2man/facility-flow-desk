@@ -38,7 +38,7 @@ const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public"
 const RETIRED = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public";
 const BUCKETS = ["communication-attachments", "care-home-files", "resident-photos", "discharge-paperwork"];
 // Buckets whose migration PR has landed on this branch: they are in the REAL SIGN_ON_READ_BUCKETS and these tests must not remove them.
-const FLIPPED = new Set(["discharge-paperwork", "resident-photos", "care-home-files"]);
+const FLIPPED = new Set(["discharge-paperwork", "resident-photos", "care-home-files", "communication-attachments"]);
 const NOT_FLIPPED = BUCKETS.filter((b) => !FLIPPED.has(b));
 
 // Real stored shapes read from live on 2026-12-12.
