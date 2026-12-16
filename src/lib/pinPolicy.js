@@ -54,13 +54,14 @@ export function isWeakPin(pin) {
 /**
  * The locked documents a Team Lead (compliance_manager) may open with her PIN:
  * the ones that carry an SSN. Owner decision 2026-12-11. The bank / card ones
- * (resident ach_cc_form, staff ach) stay locked to her.
+ * (resident ach_cc_form, staff ach) stay locked to her. Staff passport and
+ * photo ID added 2026-12-16 (owner decision).
  *
  * SQL twin: public.can_open_pin_locked_doc() in
- * supabase/migrations/20261211130500_team_lead_ssn_documents.sql. Change both
+ * the newest migration that redefines it (20261216084500_staff_id_documents_locked.sql). Change both
  * together; teamLeadDocTypes.test.js fails if they differ.
  */
-export const TEAM_LEAD_DOC_TYPES = ["social_security_card", "cheema_packet", "w9"];
+export const TEAM_LEAD_DOC_TYPES = ["social_security_card", "cheema_packet", "w9", "passport", "photo_id"];
 
 /**
  * Can this person open PIN-locked DOCUMENTS (any type)?
