@@ -44,6 +44,11 @@ export function leadPacketBlocker(lead: LeadRow | null | undefined): string | nu
   }
   if (lead.status === "closed_lost") return "This lead is closed. Reopen it before generating a packet.";
   if (!lead.target_facility_id) return "Pick the home this person will move into on the lead card first.";
+  // Owner decision 2026-12-15: the expected move-in date is the packet's admission and effective date, so a packet
+  // without it would print blank dates. The lead card's Tentative hold section sets it.
+  if (!String(lead.expected_move_in_date || "").trim()) {
+    return "Enter the expected move-in date on the lead card first. It is the packet's admission and effective date.";
+  }
   return null;
 }
 

@@ -17,12 +17,16 @@ import { PACKET_FORMS, orderedForms, variantLabel, PACKET_DOCUMENT_TYPES } from 
 const read = (p) => fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
 const fn = read("supabase/functions/generate-admission-document/index.ts");
 
-const LEAD = { id: "L1", first_name: "Ann", last_name: "Lee", status: "decision", target_facility_id: "F1" };
+const LEAD = { id: "L1", first_name: "Ann", last_name: "Lee", status: "decision", target_facility_id: "F1", expected_move_in_date: "2027-01-05" };
 
 describe("leadPacketBlocker", () => {
   it("allows an open lead with a home", () => expect(leadPacketBlocker(LEAD)).toBeNull());
   it("needs a lead", () => expect(leadPacketBlocker(null)).toMatch(/not found/));
   it("needs the home", () => expect(leadPacketBlocker({ ...LEAD, target_facility_id: null })).toMatch(/Pick the home/));
+  it("needs the expected move-in date (the admission / effective date)", () => {
+    expect(leadPacketBlocker({ ...LEAD, expected_move_in_date: null })).toMatch(/expected move-in date/);
+    expect(leadPacketBlocker({ ...LEAD, expected_move_in_date: "  " })).toMatch(/expected move-in date/);
+  });
   it("refuses a converted lead", () =>
     expect(leadPacketBlocker({ ...LEAD, converted_resident_id: "R1" })).toMatch(/already a resident/));
   it("refuses a closed lead", () => expect(leadPacketBlocker({ ...LEAD, status: "closed_lost" })).toMatch(/closed/));
