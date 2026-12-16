@@ -156,7 +156,10 @@ describe("kill switch: automatic reminders", () => {
     // send-collections-reminders sends through send-invoices with the service key, which send-invoices refuses while paused.
     // Letting the person's batch go on only left 'claimed' rows and "outcome unknown" alerts (review of #1498).
     setSwitch("true");
-    (h.db as any).auth = { getUser: async () => ({ data: { user: { email: "accounting@example.com" } }, error: null }) };
+    // A login the caller gate accepts (active, one allowed role row), so the run reaches the kill switch.
+    (h.db as any).auth = { getUser: async () => ({ data: { user: { id: "u-acct", email: "accounting@example.com" } }, error: null }) };
+    h.db.tables.user_profile = [...(h.db.tables.user_profile ?? []), { id: "u-acct", email: "accounting@example.com", is_active: true }];
+    h.db.tables.functional_assignment = [...(h.db.tables.functional_assignment ?? []), { user_email: "accounting@example.com", assigned_role: "accounting_manager" }];
     Object.assign(inv1(), { due_date: "2026-12-21", delivery_status: "sent" });
     const res = await h.collections(new Request("http://edge/fn", {
       method: "POST",
