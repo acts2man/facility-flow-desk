@@ -11,7 +11,8 @@
 -- The child's own invoice was not even credited unless the caller happened to
 -- re-derive it (only stripe-webhook did).
 --
--- Live examples (left as they are, on Leadership's instruction, pending review):
+-- Live examples (corrected separately the same day after review; this file
+-- changes no existing row):
 -- a $12,002 payment on a $4,500 invoice shows -$7,502 while the same $7,502 also
 -- paid two other invoices; -$571.50 and -$376.24 on two others; and a $5,301.60
 -- child left its target invoice reading fully unpaid.

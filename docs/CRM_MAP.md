@@ -473,10 +473,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   reduction). Screens do this through `creditInvoiceForPostedPayment()` (`src/lib/postedPaymentBump.js`:
   MobilePostPayment, `applyDepositAcrossInvoices`); `stripe-webhook` re-reads the row the same way (hand-deployed,
   not in `config.toml`). Reports that need the whole deposit use `payment_cascade_total(id)` (parent + its live
-  children, only for parents created on/after `payment_cascade_reduces_parent_since()`; older parents already carry
-  the full amount). `check_deposit_expected_amount`, `_collector_work`, `_collector_report` and
-  `record_returned_payment` use it. The four historical double counts were corrected by hand the same day
-  (`billing_audit_log` action `payment_cascade_correction`). Proof: `scripts/verify-cascade-no-double-count-sql.sh`.
+  children, only for parents the cascade marked `cascade_reduced = true`; older parents already carry the full
+  amount). The cascade only reaches invoices of the SAME company (`llc_id`) as the paid invoice, runs once per payment,
+  and only from the insert trigger; the pay page's account list and the invoice past-due block
+  (`_shared/accountPayment.ts`, `_shared/invoiceArrears.ts`, `sameCompany()`) follow the same company rule. Voiding a
+  reduced parent asks for its moved rows to be voided first (`PaymentHistory.jsx`). `check_deposit_expected_amount`, `_collector_work`, `_collector_report` and
+  `record_returned_payment` use it. The migration changes no existing row. The four historical double counts were corrected separately the
+  same day, after a rolled-back dry run and a second review (`billing_audit_log` action `payment_cascade_correction`).
+  Known follow-up: `edit_payment_amount` on a reduced parent writes a new row without `cascade_reduced`, so its
+  children are no longer added to that payment's total. Proof: `scripts/verify-cascade-no-double-count-sql.sh`.
 - Online payments: `pay-portal` and `stripe-webhook` -> `record_portal_payment`.
 - Receipts: Email Receipt dialog -> edge function `render-payment-receipt` (PDF; callers must pass
   `can_use_billing_money_tables()`). Since 2026-12-14 (TKT-01080) it emails the address typed in the dialog with a

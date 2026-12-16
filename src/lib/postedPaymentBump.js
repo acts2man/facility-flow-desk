@@ -54,9 +54,14 @@ export async function creditInvoiceForPostedPayment({ entities, payment, invoice
   } else {
     amountApplied = Number(typedAmount);
   }
-  const freshInvoice = (canGet(entities.AccountingInvoice)
-    ? await entities.AccountingInvoice.get(invoice.id)
-    : null) || invoice;
+  let freshInvoice = invoice;
+  if (canGet(entities.AccountingInvoice)) {
+    freshInvoice = await entities.AccountingInvoice.get(invoice.id);
+    // A stale copy could overwrite a credit the cascade just made: stop instead.
+    if (!freshInvoice) {
+      throw new Error("The payment was saved, but the invoice could not be read back to update it. Refresh and check the invoice before posting again.");
+    }
+  }
   const fields = bumpedInvoiceFields(freshInvoice, amountApplied);
   await entities.AccountingInvoice.update(invoice.id, fields);
   return { amountApplied: roundMoney(amountApplied), invoice: freshInvoice, ...fields };

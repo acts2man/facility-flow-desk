@@ -146,9 +146,13 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
       // cascaded_from_payment_id = this id) is one deposit spread over several
       // rows. Voiding only this row would leave the rest of the deposit paying
       // those invoices. Ask for the other rows to be voided first, so nothing
-      // half-voided is left behind (migration 20261216104500).
-      const liveChildren = ((await base44.entities.AccountingPayment.filter({ cascaded_from_payment_id: payment.id })) || [])
-        .filter((c) => !c.is_soft_deleted && c.status !== "reversed");
+      // half-voided is left behind (migration 20261216104500). Only for rows the
+      // new cascade reduced (cascade_reduced): older child rows never credited
+      // their invoice, so voiding them first would add back money never taken off.
+      const liveChildren = payment.cascade_reduced === true
+        ? ((await base44.entities.AccountingPayment.filter({ cascaded_from_payment_id: payment.id })) || [])
+            .filter((c) => !c.is_soft_deleted && c.status !== "reversed")
+        : [];
       if (liveChildren.length > 0) {
         throw new Error(`Part of this payment was applied to ${liveChildren.length} other invoice(s). Void those rows first (they say "Applied from the payment received on ..."), then void this one.`);
       }

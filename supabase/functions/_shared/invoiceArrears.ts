@@ -20,7 +20,7 @@
 // WHY THE ARREARS SET IS DEFINED THE WAY IT IS
 // `selectArrearsInvoices` picks exactly the invoices `cascade_payment_to_oldest`
 // would credit, in the order it would credit them: same resident, same payer
-// alias, unpaid, ordered `period_start nulls first, due_date nulls first,
+// alias, same company (llc_id, since 2026-12-16), unpaid, ordered `period_start nulls first, due_date nulls first,
 // created_at`. Anything wider would print arrears the cascade cannot collect;
 // anything narrower would hide money the payer is about to be chased for.
 //
@@ -40,6 +40,7 @@ export interface ArrearsInvoice {
   status?: string | null;
   is_soft_deleted?: boolean | null;
   voided_at?: string | null;
+  llc_id?: string | null;
 }
 
 export interface ArrearsPlan {
@@ -124,8 +125,19 @@ export function isCollectible(inv: ArrearsInvoice): boolean {
   if (inv.is_soft_deleted === true) return false;
   if (inv.voided_at) return false;
   const status = String(inv.status ?? "");
-  if (status === "paid" || status === "void") return false;
+  if (status === "paid" || status === "void" || status === "write_off" || status === "credit_memo") return false;
   return (Number(inv.balance) || 0) > 0;
+}
+
+/**
+ * Same company as `current`, the cascade's company rule (2026-12-16): an
+ * overpayment only reaches invoices of the paid invoice's own company
+ * (`llc_id`). A row that was read without `llc_id` (undefined) is not judged.
+ */
+export function sameCompany(inv: ArrearsInvoice, current: ArrearsInvoice): boolean {
+  if (!inv || !current) return false;
+  if (inv.llc_id === undefined || current.llc_id === undefined) return true;
+  return (inv.llc_id ?? null) === (current.llc_id ?? null);
 }
 
 /**
@@ -142,7 +154,7 @@ export function selectArrearsInvoices(
 ): ArrearsInvoice[] {
   if (!current) return [];
   return (candidates || [])
-    .filter((inv) => inv && inv.id !== current.id && isCollectible(inv))
+    .filter((inv) => inv && inv.id !== current.id && isCollectible(inv) && sameCompany(inv, current))
     .filter((inv) => compareCascadeOrder(inv, current) < 0)
     .sort(compareCascadeOrder);
 }
@@ -277,7 +289,7 @@ export async function loadArrearsBlock(
 
     const { data: candidates } = await supa
       .from("accounting_invoice")
-      .select("id, number, period_start, period_end, due_date, created_at, balance, status, is_soft_deleted, voided_at")
+      .select("id, number, period_start, period_end, due_date, created_at, balance, status, is_soft_deleted, voided_at, llc_id")
       .eq("resident_id", invoice.resident_id)
       .eq("payer_alias_id", invoice.payer_alias_id)
       .limit(300);

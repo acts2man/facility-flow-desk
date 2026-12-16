@@ -524,35 +524,30 @@ Deno.serve(async (req) => {
         appliedHere = round2(Number(fresh.amount));
       }
     }
-    let newAmountPaid: number;
-    let newBalance: number;
-    let newStatus: string;
+    let newAmountPaid: number | null = null;
+    let newBalance: number | null = null;
+    let newStatus: string | null = null;
     if (appliedHere === null) {
+      // Re-derive from rows and write NOTHING else over it: syncInvoiceFromPayments
+      // has already set amount_paid / balance / status (or logged why not).
       console.error(`[stripe-webhook] could not re-read payment ${payment?.id}; re-deriving invoice ${invoice.id} from its rows`);
       const synced = await syncInvoiceFromPayments(supabase, String(invoice.id));
-      const { data: after } = await supabase
-        .from("accounting_invoice")
-        .select("amount_paid, balance, status")
-        .eq("id", invoice.id)
-        .maybeSingle();
-      newAmountPaid = round2(Number(after?.amount_paid ?? invoice.amount_paid ?? 0));
-      newBalance = round2(Number(after?.balance ?? synced.balance ?? invoice.balance ?? 0));
-      newStatus = String(after?.status ?? invoice.status);
+      if (synced.ok && synced.balance != null) newBalance = round2(Number(synced.balance));
     } else {
       newAmountPaid = round2((Number(invoice.amount_paid) || 0) + appliedHere);
-      ({ balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
-        ...invoice,
-        amount_paid: newAmountPaid,
-      }));
+      const recomputed = recomputeInvoiceBalance({ ...invoice, amount_paid: newAmountPaid });
+      newBalance = recomputed.balance;
+      newStatus = recomputed.status;
+    }
+    const invoicePatch: Record<string, unknown> = { stripe_payment_status: "paid" };
+    if (newAmountPaid !== null && newStatus !== null) {
+      invoicePatch.amount_paid = newAmountPaid;
+      invoicePatch.balance = newBalance;
+      invoicePatch.status = newStatus;
     }
     const { error: invErr } = await supabase
       .from("accounting_invoice")
-      .update({
-        amount_paid: newAmountPaid,
-        balance: newBalance,
-        status: newStatus,
-        stripe_payment_status: "paid",
-      })
+      .update(invoicePatch)
       .eq("id", invoice.id);
     if (invErr) throw new Error(`invoice update failed: ${invErr.message}`);
 
@@ -570,7 +565,7 @@ Deno.serve(async (req) => {
       entity_type: "Payment",
       entity_id: payment?.id ? String(payment.id) : null,
       action: "payment_posted",
-      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: $${newBalance.toFixed(2)}.`
+      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: ${newBalance === null ? "not re-read (see logs)" : "$" + newBalance.toFixed(2)}.`
         + (hasCareSplit ? ` Fee of $${feeAmount.toFixed(2)} was collected on top and is NOT applied to this invoice.` : ""),
       performed_by: "stripe-webhook@system",
       performed_at: new Date().toISOString(),

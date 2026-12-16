@@ -370,7 +370,7 @@ async function loadAccount(
   try {
     const { data, error } = await supabase
       .from("accounting_invoice")
-      .select("id, number, period_start, period_end, due_date, created_at, balance, status, is_soft_deleted, voided_at")
+      .select("id, number, period_start, period_end, due_date, created_at, balance, status, is_soft_deleted, voided_at, llc_id")
       .eq("resident_id", invoice.resident_id)
       .eq("payer_alias_id", invoice.payer_alias_id)
       .limit(300);
