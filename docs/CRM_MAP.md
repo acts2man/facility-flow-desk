@@ -615,7 +615,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `task-reminder-sweep` reminds like any assigned task. Proof: `supabase/tests/fire_extinguisher/verify_local.sh`.
 - **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
   and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
-- Resident care records: notes (`resident_note`, written only through `note_*` RPCs), MAR and pharmacy, appointments
+- Resident care records: notes (`resident_note`, written only through `note_*` RPCs; a follow-up snoozed 4 times needs a
+  manager's approval for each further snooze, `note_request_snooze_approval` / `note_decide_snooze_approval`, see
+  `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into

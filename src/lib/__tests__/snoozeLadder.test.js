@@ -29,10 +29,11 @@ describe("nextSnoozeState — ladder transitions", () => {
     expect(s.reason).toBe("approved");
   });
 
-  it("5 and beyond is terminal — never allowed, even with approval", () => {
-    expect(nextSnoozeState(5, false).allowed).toBe(false);
-    expect(nextSnoozeState(5, true).allowed).toBe(false);
-    expect(nextSnoozeState(9, true).allowed).toBe(false);
+  it("5 and beyond: each snooze needs its own approval, with no hard maximum", () => {
+    expect(nextSnoozeState(5, false)).toMatchObject({ allowed: false, requiresApproval: true });
+    expect(nextSnoozeState(5, true).allowed).toBe(true);
+    expect(nextSnoozeState(9, true).allowed).toBe(true);
+    expect(nextSnoozeState(9, false).allowed).toBe(false);
   });
 
   it("coerces non-numeric counts to 0", () => {
@@ -67,6 +68,18 @@ describe("snoozeBannerCopy — tone by attempt", () => {
     expect(b.tone).toBe("red");
     expect(b.requestApprovalMode).toBe(true);
   });
+
+  it("past 4 snoozes: a waiting request says so and offers no second request", () => {
+    const b = snoozeBannerCopy(6, "x", { requested: true });
+    expect(b.requestApprovalMode).toBe(false);
+    expect(b.waitingForApproval).toBe(true);
+  });
+
+  it("past 4 snoozes with an approval granted: the snooze form is offered", () => {
+    const b = snoozeBannerCopy(5, "x", { granted: true });
+    expect(b.requestApprovalMode).toBe(false);
+    expect(b.waitingForApproval).toBeFalsy();
+  });
 });
 
 describe("managerRoleFor — approval routing", () => {
@@ -79,6 +92,8 @@ describe("managerRoleFor — approval routing", () => {
     expect(managerRoleFor("resident_services_coordinator")).toBe("executive_director");
     expect(managerRoleFor("executive_director")).toBe("app_manager");
     expect(managerRoleFor("caregiver")).toBe("home_admin");
+    expect(managerRoleFor("home_overseer")).toBe("home_director");
+    expect(managerRoleFor("compliance_manager")).toBe("home_director");
   });
 
   it("falls back to executive_director for unknown roles", () => {
