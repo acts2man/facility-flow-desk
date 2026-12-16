@@ -400,6 +400,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
     period to `accounting_manager`. Since migration `20261215184500` the daily `promote_alerts_to_tasks` (cron 37) turns
     that alert into a task for the first active accounting manager, so a skipped month cannot sit unseen. Transfer final
     invoices still auto-send (`transfer_invoice_delivery_mode()` = `'auto_send'`, owner decision 2026-12-13).
+  - **Stall fixes (2026-12-16, migration `20261216071500`).** (a) usage_based: when the whole period ends before the
+    profile's `start_date` (e.g. first date set to the month before a Nov 1 start), the date now steps forward one
+    period instead of finding zero segments and staying put forever with no alert. (b) The roll-forward guard
+    `enforce_no_unbilled_skip` (trigger on `billing_profile`, `app_config billing_roll_forward_guard`) now counts a
+    period as "skipped" only when it starts BEFORE the period the new `next_invoice_date` itself bills; before this, a
+    date one day off its schedule (the 21st on a 20th schedule) was held every night because the not-yet-due next period
+    looked skipped. A real skip of an unbilled period is still refused and alerted.
   - Invoice numbers always come from `claim_invoice_number(llc, year)`. Each invoice gets a line item, then
     `apply_held_cash_to_invoice` applies any unapplied cash.
   - Delivery status is set at creation: `portal_required` (portal payers / manual-only), `queued` with
