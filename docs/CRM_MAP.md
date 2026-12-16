@@ -380,6 +380,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
+   **Who is paid (Troy, 2026-12-15; migration `20261216075000`):** move-in through 2026-12-31, every placement is a
+   50/50 pair of lines for Mike Her and Jose Aranda. Move-in from 2027-01-01 (`placement_payout_individual_start()`),
+   ONE line for the full amount ($500, or $300 with an outside company) to the Senior Advisor on the lead
+   (`lead.assigned_agent`, snapshotted), matched case-insensitively by `placement_payout_individual_payee()` to
+   Mike Her, Jose Aranda or Cortney Hunley. A blank or other advisor makes the record Needs review with no amount
+   until the lead card is fixed and rechecked. Cortney Hunley is a 1099 contractor (vendor row, ACH only, LLC-0014),
+   like Jose; Mike stays an owner draw. Payable at move-in + 8 days, unchanged. Page twin: `PLACEMENT_PAYEES` /
+   `SPLIT_PAYEES` / `PLACEMENT_INDIVIDUAL_START` in `src/lib/placementPayouts.js`.
    **How each outside company is paid, per paying LLC** (added 2026-12-16): `placement_company_payment_method` (Zelle,
    ACH, check, invoice link or other, with details and a note; RLS on, no client grant; soft remove only), read and
    written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).
