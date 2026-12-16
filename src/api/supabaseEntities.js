@@ -377,6 +377,11 @@ const KNOWN_TABLES = new Set([
   // sorted by -created_date (covered by the global FIELD_ALIASES) and never read
   // created_date as a rendered property, so no exposeCreatedDate entry is needed.
   "promise_to_pay",
+  // Payment arrangements (pay-down / split / agreed date). CollectionPaymentPlan
+  // snake_cases to this name. Missing from this list until 2026-12-16, so the
+  // Collections Review report's listAll() got [] and never showed an
+  // arrangement.
+  "collection_payment_plan",
   "billing_exception",
   // PNI / resident trust ledger — per-resident personal-needs transactions
   // (deposits in, purchases out). PniTransaction snake_cases to this name.

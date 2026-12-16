@@ -25,6 +25,7 @@ import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import ArrangementCard from "@/components/collections/ArrangementCard";
 import UsualPaymentMethodCard from "@/components/collections/UsualPaymentMethodCard";
+import CollectionsMeetingNotesCard from "@/components/collections/CollectionsMeetingNotesCard";
 import { residentPayerIds } from "@/lib/usualPaymentMethod";
 import RecordArrangementDialog from "@/components/collections/RecordArrangementDialog";
 import { useResidentArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
@@ -595,6 +596,9 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
           </div>
         )}
       </div>
+
+      {/* Notes typed in the Collections Review meeting (2026-12-16). */}
+      <CollectionsMeetingNotesCard residentId={residentId} />
 
       {/* Usual payment method (TKT-01039): a payer that always pays on its own
           is not chased before the due date or inside grace. */}
