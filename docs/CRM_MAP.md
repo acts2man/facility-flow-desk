@@ -528,6 +528,24 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   reference, credited to the signed-in collector; `payment_clears_collections_queue` writes no effort, so it is one effort
   per payment. Typing the amount by hand still works for payments posted elsewhere. Crediting payments posted from the
   billing side to the last collector is NOT built (waiting on the owner's time window).
+- Billing - Collections notes in the history (2026-12-16, migration `20261216222000`): saving a resident note of type
+  "Billing - Collections" also writes one `collection_effort` with outcome `note` (method `other`, amount 0, notes = the
+  note, `performed_by` = the author's name, `contact_date` = the Pacific day, `source_note_id` = the note, unique) on the
+  resident's case: an open case first, same company, non-MasterCare, largest balance, newest; no case = nothing. Trigger
+  `trg_resident_note_collections_history` (SECURITY DEFINER, no client grant; a fault only WARNs, the note always saves).
+  A `note` effort is HISTORY, not work: `collection_effort_is_attempt()` / `isAttemptEffort()` are false for it, and
+  `apply_collection_effort_followup()` returns before touching the case (no dates, counters or queue items). The
+  Collections Review report lists it but it never clears "no effort", sets the last-effort date or counts for Recently
+  Recovered, and a note written from the report's meeting box is shown once (under Meeting notes). Not backfilled;
+  a later edit or delete of the note does not change the history row (efforts are append-only). Proof:
+  `bash scripts/verify-collections-notes-history-sql.sh` (throwaway PG16).
+- Log Contact prefill (2026-12-16): the dialog fills empty Contact name / Phone / Email from the resident's billing
+  profile for the case payer (active first; billing contact, else payer name / email), else the responsible party
+  (`src/lib/collectionsContact.js`). `log_collection_effort` stores only the name, so the relationship, phone and email
+  used are appended to the effort notes as "Contact: ...".
+- Promise history (2026-12-16): only a PENDING promise can be edited (`editablePromise` in `src/lib/ptpStatus.js`, the
+  resident Collections tab's Edit button). A kept, partial or broken promise stays as history and a new promise is a new
+  row.
 - Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
   (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
   (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no

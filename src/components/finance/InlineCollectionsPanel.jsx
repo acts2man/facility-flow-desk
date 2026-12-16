@@ -13,7 +13,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { X } from "lucide-react";
 import { format } from "date-fns";
 import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
-import { isPromise, ptpStatusLabel } from "@/lib/ptpStatus";
+import { editablePromise, ptpStatusLabel } from "@/lib/ptpStatus";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -38,10 +38,11 @@ export default function InlineCollectionsPanel({ collectionCase, onClose }) {
     queryFn: () => base44.entities.PromiseToPay.filter({ collection_case_id: collectionCase.id }, "-created_date", 5),
     enabled: !!collectionCase.id,
   });
-  // The most recent ACTUAL promise. A `recorded` row is a remittance line the
-  // import wrote — nobody promised anything — so editing one here would rewrite
-  // a payment record into a commitment and reset its status to pending.
-  const existingPTP = existingPTPs.find((p) => isPromise(p)) || null;
+  // Only a promise that is still PENDING may be edited here. A `recorded` row
+  // is a remittance line (nobody promised anything), and a kept, partial or
+  // broken promise is history: overwriting it would reset it to pending and
+  // lose the record of the broken promise. Those get a NEW promise instead.
+  const existingPTP = editablePromise(existingPTPs);
 
   const [logForm, setLogForm] = useState({
     contact_date: format(new Date(), "yyyy-MM-dd"),

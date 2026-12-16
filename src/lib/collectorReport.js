@@ -47,6 +47,8 @@ export function isAttemptEffort(effort) {
   if (!effort) return false;
   if (isResend(effort)) return false;
   if (effort.outcome === "statement_sent") return false;
+  // A Billing - Collections note copied into the history (2026-12-16) is not work.
+  if (effort.outcome === "note") return false;
   if (effort.contact_method === "system") return false;
   return true;
 }
@@ -63,6 +65,7 @@ export const OUTCOME_LABELS = {
   escalated: "Escalated",
   statement_sent: "Statement sent",
   reminder_resent: "Invoice resent",
+  note: "Collections note",
   other: "Other",
 };
 
