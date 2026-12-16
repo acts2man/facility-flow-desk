@@ -14,6 +14,9 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { PNI_CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
+import { pniPostingWarning, confirmPniPosting } from "@/lib/pniPostingCheck";
+import { usePniPostingCheck } from "@/hooks/usePniPostingCheck";
+import { todayLA } from "@/lib/dateLA";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { format } from "date-fns";
 import { Loader2, X, FileText, Lock, Wallet, AlertTriangle } from "lucide-react";
@@ -70,6 +73,9 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const isPurchase = txnType === "purchase";
 
   const [amount, setAmount] = useState("");
+  // P&I check (2026-12-16 collections meeting): a NEW deposit for a resident
+  // with a payment arrangement or a past-due balance needs a yes first.
+  const pniCheck = usePniPostingCheck([residentId], open && !isEdit);
   const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [description, setDescription] = useState("");
   const [notes, setNotes] = useState("");
@@ -698,7 +704,15 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
-            onClick={() => saveMutation.mutate()}
+            onClick={() => {
+              if (!isEdit && !isPurchase) {
+                const info = pniCheck.data?.[residentId];
+                const warning = info && pniPostingWarning({ residentName: "This resident", plans: info.plans,
+                  invoices: info.invoices, today: todayLA() });
+                if (!confirmPniPosting([warning])) return;
+              }
+              saveMutation.mutate();
+            }}
             disabled={submitDisabled}
             className={isPurchase ? "bg-rose-600 hover:bg-rose-700 text-white" : "bg-emerald-600 hover:bg-emerald-700 text-white"}
           >
