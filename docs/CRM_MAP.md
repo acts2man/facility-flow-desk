@@ -849,9 +849,11 @@ timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promot
 
 Registered but **inactive** (each waits on an owner decision): `invoice-resend-sweep`, `send-collections-reminders-daily`,
 `accounting-exceptions-digest-daily`, `payout-check-list-daily`, `insurance-verification-daily` (replaced by the weekly
-check), `recurring-tasks-daily` (all 16 templates paused too), `past-due-timesheet-tasks-daily`, `pcp-followup-chase-daily`.
+check), `past-due-timesheet-tasks-daily`, `pcp-followup-chase-daily`.
 Active since 2026-12-15/16 (overseer go-live): `overseer-duty-engine-daily`, `walkthrough-task-escalation-daily`,
 `birthday-heads-up-daily` (Mondays), `overseer-filter-tasks-daily` (first business day of the month).
+Active since 2026-12-16: `recurring-tasks-daily` 14:07 Mon-Fri, with all 16 office recurring task templates unpaused
+(migration `20261216101700`; list and first dates in `docs/RECURRING_TASKS.md`).
 
 Cron jobs that call edge functions send `cron_token` read from Vault at run time (CLAUDE.md §11). Refresh this list with
 `select jobname, schedule, active from cron.job order by jobname`.
