@@ -105,8 +105,15 @@ export const PRACTICE_BANNER_TEXT = "PRACTICE HOME - nothing here is real and no
 export const NOT_ASSIGNED_TEXT = "This home is not assigned to you.";
 export const NOT_OPEN_FALLBACK_TEXT = "Your portal is not open yet.";
 
-/** Existing tabs where the overseer sees a read-only copy (no save controls). */
-export const OVERSEER_READ_ONLY_TAB_IDS = ["overview"];
+/** Existing tabs where the overseer sees a read-only copy (no save controls). Empty since 2026-12-16: she edits the Overview. */
+export const OVERSEER_READ_ONLY_TAB_IDS = [];
+
+/**
+ * Overview fields she sees but cannot change (owner decision 2026-12-16: she edits the contact facts of her home, not its identity).
+ * The database allows the same short list (migration 20261216224500): care_home admin_staff / address / notes / region and
+ * facility phone / facility_email. Region and the contact boxes are editable; these two are not.
+ */
+export const OVERSEER_OVERVIEW_LOCKED_FIELDS = ["name", "care_home_license_number"];
 
 /** Links the holding page shows so she can reach her homes (and the Walkthrough draft) before the portal opens. */
 export function overseerHomeLinks(access) {

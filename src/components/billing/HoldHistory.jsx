@@ -32,7 +32,9 @@ function HoldStatusBadge({ event }) {
   return <Badge className="bg-amber-100 text-amber-800">On Hold (tracked)</Badge>;
 }
 
-export default function HoldHistory({ residentId, resident, billingProfiles = [] }) {
+// readOnly: the list only (the Administrator Overseer's Hold History tab). No Update / Edit Dates, Delete or discharge upload;
+// she changes an active hold with the page's own Update Hold and Mark Returned buttons.
+export default function HoldHistory({ residentId, resident, billingProfiles = [], readOnly = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
@@ -120,19 +122,19 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                 </div>
               </div>
               <div className="flex gap-1">
-                {(event.status === "active" || event.status === "returned") && (
+                {!readOnly && (event.status === "active" || event.status === "returned") && (
                   <Button size="sm" variant="outline" onClick={() => { setSelectedHold(event); setUpdateDialogOpen(true); }}>
                     {event.status === "returned" ? "Edit Dates" : "Update"}
                   </Button>
                 )}
-                <Button
+                {!readOnly && <Button
                   size="sm"
                   variant="ghost"
                   className="text-destructive hover:text-destructive hover:bg-destructive/10"
                   onClick={() => { if (confirm("Delete this hold event?")) deleteMutation.mutate(event.id); }}
                 >
                   Delete
-                </Button>
+                </Button>}
               </div>
             </div>
 
@@ -203,7 +205,7 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                   {event.discharge_doc_reminders_sent?.length > 0 && (
                     <p className="text-xs text-amber-600 mt-0.5">Reminders sent: {event.discharge_doc_reminders_sent.join(", ")}</p>
                   )}
-                  <div className="mt-2">
+                  {!readOnly && <div className="mt-2">
                     <input
                       type="file"
                       ref={fileInputRef}
@@ -220,7 +222,7 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                       <Upload className="w-3 h-3 mr-1" />
                       {uploadingFor === event.id ? "Uploading..." : "Upload Discharge Document"}
                     </Button>
-                  </div>
+                  </div>}
                 </div>
               </div>
             )}
@@ -261,7 +263,7 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
         );
       })}
 
-      {selectedHold && (
+      {!readOnly && selectedHold && (
         <HoldEventDialog
           open={updateDialogOpen}
           onOpenChange={setUpdateDialogOpen}

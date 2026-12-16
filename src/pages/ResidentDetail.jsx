@@ -45,6 +45,7 @@ import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActi
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
+import HoldHistory from "@/components/billing/HoldHistory";
 import BedLeasePrivatePayBanner from "@/components/billing/BedLeasePrivatePayBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
@@ -130,6 +131,8 @@ function FullResidentDetail() {
 
   const [activeTab, setActiveTab] = useState(() => {
     const requested = searchParams.get("tab") || "notes";
+    // Hold History used to be a Billing sub-tab (?tab=billing&sub=holds); old links land on its own tab now.
+    if (requested === "billing" && searchParams.get("sub") === "holds") return "holds";
     return requested === "billing" && !canSeeBilling ? "notes" : requested;
   });
   // Keep the visible outer tab in sync with ?tab so deep-links / assistant
@@ -430,11 +433,7 @@ function FullResidentDetail() {
 
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
-        onViewHistory={() => {
-          if (!canSeeBilling) return;
-          setActiveTab("billing");
-          setBillingFocus(prev => ({ tab: "holds", nonce: (prev?.nonce || 0) + 1 }));
-        }}
+        onViewHistory={() => setActiveTab("holds")}
       />
 
       {/* Quick Actions Bar. On phones it is a grid of small tiles, four
@@ -544,6 +543,7 @@ function FullResidentDetail() {
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
           <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
+          <TabsTrigger value="holds">Hold History</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
 
@@ -604,6 +604,10 @@ function FullResidentDetail() {
 
         <TabsContent value="transportation">
           <TransportationTab residentId={id} resident={resident} />
+        </TabsContent>
+
+        <TabsContent value="holds">
+          <HoldHistory residentId={id} resident={resident} billingProfiles={billingProfiles} />
         </TabsContent>
 
         <TabsContent value="history">

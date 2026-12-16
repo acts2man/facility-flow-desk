@@ -720,6 +720,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 - Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),
   MAR checks, scorecards, the Today tab ranking, staff tab, reports. Their homes come from `overseer__my_homes()`; every
   restrictive policy asks `overseer_lock_applies()`. Many features ship behind `overseer_rule` switches that are off.
+- **Home info and hold history (2026-12-16).** An overseer edits the Overview of her own homes (care_home admin staff / address / notes / region,
+  facility phone / `facility_email`); name and licence number stay read only. Enforced in the database by per-command restrictive policies and a
+  column guard (`overseer_home_info_column_guard`, migration `20261216224500`); insert and delete stay refused. Overview saves the real
+  `facility.phone` column (it used to write a non-existent `facility_phone`). **Hold History is its own resident tab** (staff page and overseer
+  page), no longer a Billing sub-tab; hers is read only (`HoldHistory readOnly`), and she still changes a hold with Update Hold / Mark Returned.
+  Assignment History was already on her resident page. Proof: `bash scripts/verify-overseer-home-info-sql.sh`.
 - **Ask for more time (since 2026-12-16 also on walkthrough and MAR-check tasks).** An overseer cannot edit her own task's due date. On any ordinary task, or a task made from a walkthrough (`walkthrough_item`) or MAR check (`mar_check_item`), she gets ONE free extension (a date up to 7 days later, applied at once, heads-up alerts to Team Lead / Home Director / Operations); every later request, or a date more than 7 days out, creates an approval task that the approvers decide on the Tasks page ("Requests for more time"). Recurring, past-due-report, make-up and approval tasks stay fixed. `task_extension_submit()` / `task_extension_decide()`, `docs/OVERSEER_TASK_EXTENSIONS.md`.
 - **Where an overseer is recorded (owner decision, 2026-12-16).** An Administrator Overseer is a worker, so she is a **Staff** record
   (`staff.role = 'administrator_overseer'`, role rows per home in `staff_role_assignment`, a linked `vendor` row when she is paid
