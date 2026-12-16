@@ -5,7 +5,7 @@ import { filterOpenLeads, leadDisplayName } from "@/lib/leadPacketPicker";
 import { PACKET_DOCUMENT_TYPES } from "@/lib/leadAdmissionPacket";
 
 const read = (p) => fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
-const MIG = read("supabase/migrations/20261216071500_lead_packet_generators_gate.sql");
+const MIG = read("supabase/migrations/20261216073000_lead_packet_generators_gate.sql");
 const FN = read("supabase/functions/generate-admission-document/index.ts");
 
 describe("Document Generators lead picker", () => {
