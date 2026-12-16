@@ -4,7 +4,8 @@ import MfaEnrollment from "@/components/MfaEnrollment";
 import sscLogo from "@/assets/ssc-logo.png";
 
 // Forced TOTP enrollment screen. Rendered by PreAuthBoot when the user has a
-// session, no verified factor, and user_profile.mfa_required === true. Blocks
+// session and no verified factor (every login; the database requires aal2 since
+// migration 20261216061000, so mfa_required no longer exempts anyone). Blocks
 // the rest of the app until enrollment succeeds; on success the AAL probe in
 // PreAuthBoot re-evaluates and the app loads normally.
 export default function ForceMfaEnroll({ onEnabled }) {

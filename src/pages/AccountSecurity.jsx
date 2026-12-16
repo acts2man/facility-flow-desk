@@ -43,7 +43,7 @@ export default function AccountSecurity() {
 
   async function handleRemove() {
     if (!verifiedFactor?.id) return;
-    if (!window.confirm("Remove two-factor authentication from your account?")) return;
+    if (!window.confirm("Remove two-factor authentication from your account? You will be signed out and must set up a new code the next time you sign in.")) return;
     setWorking(true);
     setError("");
     try {
@@ -52,7 +52,10 @@ export default function AccountSecurity() {
       });
       if (unErr) throw unErr;
       setVerifiedFactor(null);
-      await bootstrap();
+      // The database refuses every signed-in request without the second step
+      // (aal2), so a login with no factor cannot use the app. Sign this device
+      // out; the next sign-in goes straight to setting up a new code.
+      await supabase.auth.signOut({ scope: "local" });
     } catch (e) {
       setError(e?.message || "Could not remove two-factor.");
     } finally {

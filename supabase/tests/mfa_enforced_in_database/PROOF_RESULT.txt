@@ -1,0 +1,20 @@
+Proof results for 20261216061000_mfa_enforced_in_database.sql
+
+Local (throwaway PostgreSQL 16, real anon / authenticated / service_role / authenticator roles), 2026-12-16:
+  bash scripts/verify-mfa-enforced-sql.sh
+  - migration applied twice (idempotent), 23 of 23 checks passed
+  - rollback file removes the gate registration and the 3 policies; re-apply passes 23 of 23 again
+
+Live (one transaction ending in RAISE, built by assemble_live.sh), 2026-12-16 ~04:10 UTC:
+  ERROR: P0001: ALL CHECKS PASSED: 23 of 23 (dry run, rolled back). other errors: []
+  Afterwards: 0 mfa_aal2_required policies, 0 gate functions, 0 db_pre_request settings (nothing persisted).
+
+What the checks cover: the gate is registered on authenticator; a signed-in (authenticated) caller is refused with
+42501 for aal1, missing aal, empty claims, unparseable claims, "AAL2" and null aal; aal2, anon (with and without
+claims) and service_role pass; on storage.objects, communication_message and ticket_message an aal1 caller reads 0
+rows and its insert is refused, while aal2 and service_role read rows.
+
+What they do NOT cover: a real HTTP request through PostgREST (the function is called directly, the way PostgREST
+calls it); Storage API and Realtime servers themselves (the policies they evaluate are what is tested). After merge,
+live is checked with: the setting on authenticator, a REST call with the anon key still answering, and the API logs
+showing signed-in requests still succeeding.

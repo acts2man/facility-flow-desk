@@ -118,6 +118,12 @@ Applies to every new **table, view, function, edge function and storage bucket**
    approves it.
 5. **New storage bucket** — private. Hand out signed URLs; never a public bucket.
 
+6. **The second sign-in step (aal2) is enforced in the database** (migration `20261216061000`, 2026-12-16):
+   PostgREST's pre-request function `public.mfa_request_gate()` refuses every `authenticated` request without aal2,
+   and restrictive `mfa_aal2_required` policies cover `storage.objects` and the realtime tables. Never unset
+   `pgrst.db_pre_request` or add a path exception to the gate. **A table added to the `supabase_realtime`
+   publication gets its own `mfa_aal2_required` policy in the same migration** (Realtime does not run the gate).
+
 **Every PR that adds one of these says, in plain words, who can read it and who can write it, and how that was tested
 with real roles.** "The screens don't show it" is not a test. A signed-in login can go around the screens.
 
