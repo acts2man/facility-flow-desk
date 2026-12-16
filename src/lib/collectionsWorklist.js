@@ -98,6 +98,9 @@ export const SECTION_META = {
 // ── Reasons ─────────────────────────────────────────────────────────────────
 
 export const REASON_PRE_DUE_MANUAL = "pre_due_manual";
+/** A payer with a record of paying late: a call the day before and the day of
+ *  the due date (2026-12-16). `collections_payer_pays_late()` decides who. */
+export const REASON_PRE_DUE_LATE_PAYER = "pre_due_late_payer";
 export const REASON_PRE_DUE_EMAIL_BATCH = "pre_due_email_batch";
 export const REASON_PRE_DUE_EMAIL_AUTO = "pre_due_email_auto";
 export const REASON_POST_DUE = "post_due";
@@ -120,6 +123,7 @@ export const REASON_PLAN_MISSED = "plan_missed";
 /** Short label for the kind of work, where `reason_detail` needs framing. */
 export const REASON_LABELS = {
   [REASON_PRE_DUE_MANUAL]: "Hand-delivered",
+  [REASON_PRE_DUE_LATE_PAYER]: "Pays late",
   [REASON_PRE_DUE_EMAIL_BATCH]: "Emailed reminders",
   [REASON_PRE_DUE_EMAIL_AUTO]: "Emailed reminders",
   [REASON_POST_DUE]: "Milestone",

@@ -282,7 +282,8 @@ export function cadenceSentence(cadence) {
   // Post-due ladder — suppressed when the contact floor already covers it.
   const floorCoversLadder = floor > 0 && nonEmpty(postDue) && postDue.every((d) => d <= floor);
   if (nonEmpty(postDue) && !floorCoversLadder) {
-    const repeatTail = Number.isFinite(repeat) && repeat > 0 ? `, then every ${repeat} days` : "";
+    const unit = cadence.repeat_in_work_days === true ? "business days" : "days";
+    const repeatTail = Number.isFinite(repeat) && repeat > 0 ? `, then every ${repeat} ${unit}` : "";
     clauses.push(
       `after the due date, cases surface on day ${joinWithAnd(postDue)}${repeatTail}`
     );
@@ -344,6 +345,7 @@ export function cadenceDraftFromRow(row) {
       row?.repeat_interval_days === null || row?.repeat_interval_days === undefined
         ? ""
         : String(row.repeat_interval_days),
+    repeat_in_work_days: row?.repeat_in_work_days === true,
     contact_floor_days:
       row?.contact_floor_days === null || row?.contact_floor_days === undefined
         ? "0"
@@ -384,6 +386,7 @@ export function cadencePayloadFromDraft(draft) {
     pre_due_auto_send_from: String(draft.pre_due_auto_send_from ?? "").trim() || null,
     post_due_days: parseDayList(draft.post_due_days).days,
     repeat_interval_days: num(draft.repeat_interval_days),
+    repeat_in_work_days: draft.repeat_in_work_days === true,
     contact_floor_days: num(draft.contact_floor_days) ?? 0,
     weekly_report_dow: num(draft.weekly_report_dow),
     age_by_due_date: draft.age_by_due_date !== false,
@@ -528,6 +531,7 @@ export const CADENCE_FIELD_ORDER = [
   "pre_due_auto_send_from",
   "post_due_days",
   "repeat_interval_days",
+  "repeat_in_work_days",
   "contact_floor_days",
   "weekly_report_dow",
   "age_by_due_date",
@@ -547,6 +551,7 @@ export const CADENCE_FIELD_LABELS = {
   pre_due_auto_send_from: "Auto-send start date",
   post_due_days: "Post-due ladder",
   repeat_interval_days: "Repeat interval",
+  repeat_in_work_days: "Repeat counts business days",
   contact_floor_days: "Contact floor",
   weekly_report_dow: "Weekly batch day",
   age_by_due_date: "Age by due date",
