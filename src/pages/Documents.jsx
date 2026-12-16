@@ -13,7 +13,7 @@ import {
   Calculator, DollarSign, FileText, Brain, ClipboardList, Activity, Heart,
   FileCheck, Folder, Upload, Search, ChevronRight, Eye, Download, Edit,
   Share, Trash2, Loader2, Stethoscope, CreditCard, Scale, Building2, UserCog,
-  HeartHandshake, Mail, Banknote
+  HeartHandshake, Mail, Banknote, Landmark
 } from "lucide-react";
 
 import CostBreakdownGenerator from "@/components/documents/CostBreakdownGenerator";
@@ -29,6 +29,7 @@ import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessment
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
 import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDepositGenerator";
+import AutoPayAuthorizationGenerator from "@/components/documents/AutoPayAuthorizationGenerator";
 import { openStorageFile } from "@/lib/storageUrls";
 import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 import { useAuth } from "@/lib/AuthContext";
@@ -60,6 +61,8 @@ const documentTypes = [
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800" },
   { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800" },
+  { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800" },
+  { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800" },
   { id: "medical_document", name: "Medical Documents", icon: Stethoscope, color: "bg-cyan-100 text-cyan-800" },
   { id: "payer_authorization", name: "Payer Authorizations", icon: CreditCard, color: "bg-amber-100 text-amber-800" },
   { id: "legal_document", name: "Legal Documents", icon: Scale, color: "bg-slate-100 text-slate-800" },
@@ -94,12 +97,14 @@ const documentGenerators = [
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
   { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
+  { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a credit/debit card for rent (3% fee). Pick the resident and the name fills in" },
+  { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a bank account for rent (1% fee). Bank numbers stay blank to write by hand" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
 // server-side DOCX + resident_document row (not a localStorage draft), so there is
 // no local document to re-open for editing.
-const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter", "ceps_direct_deposit"];
+const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter", "ceps_direct_deposit", "autopay_card_authorization", "autopay_bank_authorization"];
 
 const typeToView = {
   cost_breakdown: "cost_breakdown_generator",
@@ -115,6 +120,8 @@ const typeToView = {
   mc_ecm_referral: "mc_ecm_referral_generator",
   letterhead_letter: "letterhead_letter_generator",
   ceps_direct_deposit: "ceps_direct_deposit_generator",
+  autopay_card_authorization: "autopay_card_authorization_generator",
+  autopay_bank_authorization: "autopay_bank_authorization_generator",
 };
 
 export default function Documents() {
@@ -258,6 +265,8 @@ export default function Documents() {
       mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
       ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
+      autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
+      autopay_bank_authorization_generator: <AutoPayAuthorizationGenerator key="bank" variant="bank" {...genProps} />,
     };
     return generators[view] || null;
   }
