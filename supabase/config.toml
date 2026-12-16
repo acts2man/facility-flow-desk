@@ -119,3 +119,11 @@ verify_jwt = false
 # line). verify_jwt = false matches live.
 [functions.timesheet-portal]
 verify_jwt = false
+
+# stripe-ping: read-only "is the Stripe key live or test" check. Live v72 was
+# hand-deployed with verify_jwt OFF and no check of its own, so anyone could call
+# it. Nothing in the CRM calls it. Declared 2026-12-16 so a merge deploys the
+# gated copy: JWT on, and the function answers only an active platform admin or
+# the service role (the gateway alone also accepts the public anon key).
+[functions.stripe-ping]
+verify_jwt = true
