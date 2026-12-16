@@ -462,6 +462,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `accounting_payment` rows (one per invoice) and recomputes the invoice with `src/lib/invoiceBalance.js`:
   `balance = total - amount_paid - credits_applied - write_offs_applied`, always from scratch, never by delta.
   Spreading one deposit across invoices: `applyDepositAcrossInvoices.js` / `paymentCascade.js` (oldest first).
+- **P&I posting check (added 2026-12-16, screen only).** When Post Payment carves money out as P&I, or a new P&I
+  deposit is saved, the screen asks for a yes first if that resident has an active payment arrangement
+  (`collection_payment_plan`) or will still owe a past-due balance after this posting ("Confirm this money is really P&I
+  and not a payment toward the past-due balance"). It never blocks. Rules: `src/lib/pniPostingCheck.js`; reads:
+  `src/hooks/usePniPostingCheck.js`. Nothing in the database changed.
 - **Overpayment cascade (fixed 2026-12-16, migration `20261216104500_cascade_no_double_count.sql`).** When a payment
   is larger than what its invoice still owes, the AFTER INSERT trigger `trg_payment_clears_collections` runs
   `cascade_payment_to_oldest()`, which moves the excess to the payer's older open invoices (oldest first): it inserts a
