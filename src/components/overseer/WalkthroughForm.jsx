@@ -1,3 +1,4 @@
+import { supabase } from "@/lib/supabaseClient";
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -127,6 +128,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         const rooms = await base44.entities.Room.filter({ facility_id: facilityId });
         if (live) setBedrooms(bedroomCount(rooms));
       } catch { if (live) setBedrooms(null); } // unreadable: the default count, never a blank walkthrough
+    })();
+    return () => { live = false; };
+  }, [facilityId, isPractice]);
+
+  // Home setup says the home has two or more living rooms: draw the second one from the start. Unreadable = leave it as is.
+  useEffect(() => {
+    if (isPractice || !facilityId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const { data: setup } = await supabase.rpc("home_setup_read", { p_facility_id: facilityId });
+        if (live && Number(setup?.living_rooms) >= 2) setLivingRoom2(true);
+      } catch { /* no setup yet */ }
     })();
     return () => { live = false; };
   }, [facilityId, isPractice]);
