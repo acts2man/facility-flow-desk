@@ -1103,9 +1103,26 @@ export function canWriteFacilityLease(functionalRole) {
   return FACILITY_LEASE_WRITE_ROLES.has(functionalRole);
 }
 
+// Care-home Operations records: utility accounts, insurance, service contracts, maintenance log, associations, and the
+// Partner Facilities list (owner decision 2026-12-17). By PRIMARY functional role. Client twin of
+// public.can_use_facility_ops_records() (migration 20261217020000_facility_ops_records_role_gate.sql), which the tables'
+// row-security policies call. The database also lets resident_services_coordinator READ utility accounts, insurance and
+// partner facilities (Reserve Planning sums them); the screens never show those tabs to that seat.
+// facilityOpsRecordsGate.test.js fails if this list drifts from the migration.
+export const FACILITY_OPS_RECORD_ROLES = new Set([
+  "accounting_manager", "executive_director", "app_manager", "office_manager", "home_director", "compliance_manager",
+]);
+export const FACILITY_OPS_RECORD_TABS = new Set(["utilities", "insurance", "services", "maintenance", "associations"]);
+
+/** Whether this seat may see or change those care-home Operations records. Twin of public.can_use_facility_ops_records(). */
+export function canViewFacilityOpsRecords(functionalRole) {
+  return FACILITY_OPS_RECORD_ROLES.has(functionalRole);
+}
+
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
   if (tabId === "lease") return canViewFacilityLease(functionalRole);
+  if (FACILITY_OPS_RECORD_TABS.has(tabId)) return canViewFacilityOpsRecords(functionalRole);
   return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
 }
 

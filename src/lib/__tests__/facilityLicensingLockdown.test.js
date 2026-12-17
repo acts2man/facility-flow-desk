@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+const ROOT = path.resolve(__dirname, "../../..");
 import {
   canViewFacilityLicensing, canViewOperationsTab, FACILITY_LICENSING_ROLES,
-  FACILITY_LICENSING_OPERATIONS_TABS, canViewLicensing, canViewFacilityLease,
+  FACILITY_LICENSING_OPERATIONS_TABS, canViewLicensing, canViewFacilityLease, canViewFacilityOpsRecords,
 } from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
@@ -45,16 +46,15 @@ describe("care-home licensing access (client)", () => {
       for (const tab of OPERATIONS_TAB_IDS) {
         const expected = FACILITY_LICENSING_OPERATIONS_TABS.has(tab) ? ALLOWED.has(role)
           : tab === "lease" ? canViewFacilityLease(role)
-          : true;
+          : canViewFacilityOpsRecords(role);
         expect(canViewOperationsTab(tab, role), `${role}/${tab}`).toBe(expected);
       }
     }
   });
 
-  it("every role keeps at least one Operations sub-tab (no empty screen)", () => {
-    for (const role of ALL_ROLES) {
-      expect(OPERATIONS_TAB_IDS.filter((t) => canViewOperationsTab(t, role)).length, String(role)).toBeGreaterThan(0);
-    }
+  it("a seat with no Operations sub-tab gets a plain message, never a crash (the screen guards tabs.length)", () => {
+    // Since the 2026-12-17 ops-records gate a seat can have none; OperationsTab shows "not available for your role".
+    expect(fs.readFileSync(path.join(ROOT, "src/components/carehome/operations/OperationsTab.jsx"), "utf8")).toMatch(/tabs\.length === 0/);
   });
 
   it("separate from the #903 Licensing section: canViewLicensing keeps its own list (Team Lead added 2026-12-07)", () => {
