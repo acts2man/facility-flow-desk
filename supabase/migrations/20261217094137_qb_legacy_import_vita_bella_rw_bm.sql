@@ -65,7 +65,7 @@ QB customer 291 (MC Recup): DONT SEND BILLING JUST LOG FOR RECORDS (CANT BILL); 
   select count(*) into a1 from system_alert; select count(*) into t1 from task;
   select coalesce(sum(balance),0), coalesce(sum(amount_paid),0) into ex_inv1, ex_pay1 from accounting_invoice where resident_id=v_res and import_batch_id is distinct from v_batch;
   select jsonb_build_object(
-    'resident', (select jsonb_build_object('id',id,'name',first_name||' '||last_name,'status',status,'llc',llc_id,'in',move_in_date,'fac',assigned_facility_id) from resident where id=v_res),
+    'resident', (select jsonb_build_object('id',id,'status',status,'llc',llc_id,'in',move_in_date,'fac',assigned_facility_id) from resident where id=v_res),
     'profiles', (select jsonb_agg(jsonb_build_array(payer_name,status,billing_active,recurring_enabled,next_invoice_date,start_date,end_date,rate_amount) order by start_date) from billing_profile where resident_id=v_res),
     'new_profiles', (select count(*) from billing_profile where resident_id=v_res)-bpn0,
     'new_invoices[n,date,period,total,paid,bal,status,profile_payer]', (select jsonb_agg(jsonb_build_array(number,date,period_start||'..'||period_end,total,amount_paid,balance,status,(select payer_name from billing_profile b where b.id=billing_profile_id)) order by date,number) from accounting_invoice where resident_id=v_res and import_batch_id=v_batch),
@@ -159,7 +159,7 @@ QB customers 294/293: rate changed 04/20/2026; MC rate $3,053.70; PP rate $3,246
   select count(*) into a1 from system_alert; select count(*) into t1 from task;
   select coalesce(sum(balance),0), coalesce(sum(amount_paid),0) into ex_inv1, ex_pay1 from accounting_invoice where resident_id=v_res and import_batch_id is distinct from v_batch;
   select jsonb_build_object(
-    'resident', (select jsonb_build_object('id',id,'name',first_name||' '||last_name,'status',status,'llc',llc_id,'in',move_in_date,'fac',assigned_facility_id) from resident where id=v_res),
+    'resident', (select jsonb_build_object('id',id,'status',status,'llc',llc_id,'in',move_in_date,'fac',assigned_facility_id) from resident where id=v_res),
     'profiles', (select jsonb_agg(jsonb_build_array(payer_name,status,billing_active,recurring_enabled,next_invoice_date,start_date,end_date,rate_amount) order by start_date) from billing_profile where resident_id=v_res),
     'new_profiles', (select count(*) from billing_profile where resident_id=v_res)-bpn0,
     'new_invoices[n,date,period,total,paid,bal,status,profile_payer]', (select jsonb_agg(jsonb_build_array(number,date,period_start||'..'||period_end,total,amount_paid,balance,status,(select payer_name from billing_profile b where b.id=billing_profile_id)) order by date,number) from accounting_invoice where resident_id=v_res and import_batch_id=v_batch),
