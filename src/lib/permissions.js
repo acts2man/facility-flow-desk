@@ -1119,6 +1119,18 @@ export function canViewFacilityOpsRecords(functionalRole) {
   return FACILITY_OPS_RECORD_ROLES.has(functionalRole);
 }
 
+// Incident reports and income pathway templates (owner decision 2026-12-17). Client twins of
+// public.can_use_incident_reports() and public.can_manage_income_pathways()
+// (migration 20261217050000_income_pathway_incident_role_gate.sql). Filing an incident stays open to any role.
+export const INCIDENT_REPORT_ROLES = new Set([
+  "home_director", "compliance_manager", "executive_director", "app_manager", "office_manager", "home_overseer",
+]);
+export const INCOME_PATHWAY_ROLES = new Set([
+  "resident_services_coordinator", "accounting_manager", "executive_director", "app_manager", "office_manager",
+]);
+export function canViewIncidentReports(functionalRole) { return INCIDENT_REPORT_ROLES.has(functionalRole); }
+export function canManageIncomePathways(functionalRole) { return INCOME_PATHWAY_ROLES.has(functionalRole); }
+
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
   if (tabId === "lease") return canViewFacilityLease(functionalRole);
