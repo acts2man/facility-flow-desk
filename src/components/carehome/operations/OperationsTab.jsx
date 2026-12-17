@@ -53,6 +53,13 @@ export default function OperationsTab({ facilityId, activeTab: requestedTab, onT
   const { functionalRole, user } = useAuth();
   const tabs = OPERATIONS_TABS.filter(t => canViewOperationsTab(t.id, functionalRole));
   if (canViewFireExtinguishers(functionalRole, user?.role)) tabs.push(FIRE_EXTINGUISHERS_TAB);
+  if (tabs.length === 0) {
+    return (
+      <div className="text-center py-16">
+        <p className="text-sm text-muted-foreground">Operations records are not available for your role.</p>
+      </div>
+    );
+  }
   const activeTab = tabs.some(t => t.id === requestedTab) ? requestedTab : tabs[0].id;
 
   if (!facilityId) {

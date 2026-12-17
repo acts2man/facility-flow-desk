@@ -1,13 +1,18 @@
 import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import CareHomeTaskList from "@/components/carehome/CareHomeTaskList";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewFacilityOpsRecords } from "@/lib/permissions";
 import MaintenanceLogTab from "@/components/carehome/operations/MaintenanceLogTab";
 
 // Maintenance: the home's open repair tasks from walkthroughs (live `task` rows, type walkthrough_item) and the
 // maintenance log (facility_maintenance, the same log as Operations -> Maintenance). It used to read the retired
 // ComplianceTask table and old care_home_file photos and always showed nothing.
 export default function MaintenanceTab({ careHome }) {
+  const { functionalRole } = useAuth();
   const facilityId = careHome?.facility_id || null;
+  // The maintenance log is limited by role in the database (see canViewFacilityOpsRecords); other seats keep the repairs list.
+  const showLog = canViewFacilityOpsRecords(functionalRole);
   return (
     <div className="space-y-6">
       <Card>
@@ -23,7 +28,7 @@ export default function MaintenanceTab({ careHome }) {
           />
         </CardContent>
       </Card>
-      {facilityId && (
+      {facilityId && showLog && (
         <Card>
           <CardHeader className="pb-2 pt-4 px-4">
             <CardTitle className="text-sm">Maintenance log</CardTitle>
