@@ -84,7 +84,7 @@ export default function RosterGenerator({ onBack }) {
             </select>
             <Label className="mt-3 block">Date of update</Label>
             <Input type="date" value={updated} onChange={(e) => setUpdated(e.target.value)} className="w-48" />
-            <p className="text-xs text-gray-500 mt-2">Residents, rooms, physician and representative fill in from the CRM. Type language and ambulatory status here, change any cell, then Print. Reprint whenever someone moves in or out.</p>
+            <p className="text-xs text-gray-500 mt-2">Residents, rooms, physician and representative fill in from the CRM. Language and ambulatory status fill from each resident's Language & Mobility card (PCP & Transportation tab); change any cell, then Print. Reprint whenever someone moves in or out.</p>
           </SectionCard>
         </div>
         {facility && (
