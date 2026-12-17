@@ -64,7 +64,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function open() {
-  await mount(<WalkthroughForm facilityId={FA} />);
+  await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
   await click(btn(container, "Start"));
 }
 
@@ -111,7 +111,7 @@ describe("maintenance choice on the walkthrough screen", () => {
     await click(btn(row("im"), "Needs attention"));
     await click(box(row("im"), "I'll handle it"));
     await unmount();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(box(row("im"), "I'll handle it").checked).toBe(true);
     expect(box(row("im"), "Forward to leadership").checked).toBe(false);
     expect(continueBtn().disabled).toBe(false);
