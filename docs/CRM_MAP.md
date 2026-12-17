@@ -1026,6 +1026,13 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    read and write it and how that was tested.
 8. **Gates use the PRIMARY functional role** unless a rule says otherwise; `additional_roles`, tab grants and platform
    admin widen only where a rule says so. A database gate and its JavaScript twin change together.
+   **Backup roles (owner rule 2026-12-17):** a backup role (`additional_roles`) gets the same access, reminders and tasks
+   as the primary holder. Check Deposits honors it (`can_use_check_deposits()` / `canUseCheckDeposits(role, additionalRoles)`).
+   Task generators: recurring tasks and the collections worklist task include backups; the MasterCare follow-up fan-out
+   includes backup placement agents; the single-person accountant picks (coverage-lapse pause task, intercompany in transit,
+   LLC annual fee tasks, collector of the weekly summary) use `public.role_holder_ids(role)` = primary holders, else
+   backups as a fallback. **Follow-up (not built):** "shared role tasks" - everyone in the role (backups too) gets a copy
+   of those single-person tasks and the first to finish clears it for all.
 9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
 10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
     inactive) and are turned on by the owner.
