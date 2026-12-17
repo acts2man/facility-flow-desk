@@ -10,7 +10,6 @@ import { MobileDrawerProvider } from '@/contexts/MobileDrawerContext';
 import { PWAInstallProvider } from '@/contexts/PWAInstallContext';
 import { FacilityProvider } from '@/lib/FacilityContext';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
-import ViewerWatermark from '@/components/security/ViewerWatermark';
 
 const AuthenticatedRoutes = React.lazy(() => import('@/AuthenticatedRoutes'));
 
@@ -40,7 +39,6 @@ export default function AuthenticatedApp() {
                         active-home selection survives navigation. It reads the
                         URL (useSearchParams) so it must be inside <Router>. */}
                     <FacilityProvider>
-                      <ViewerWatermark />
                       <React.Suspense fallback={<AppLoadingScreen />}>
                         <AuthenticatedRoutes />
                       </React.Suspense>
