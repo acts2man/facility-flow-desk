@@ -695,6 +695,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 3. Timecards are approved (`/timecard-approval`; a trigger requires the shift to be on the board). Pay periods are
    created weekly (`ensure_pay_periods`) and locked by `close_lapsed_pay_periods` (held open while shifts are past due).
 4. Payout preview and runs price each day with `payout_rate_at_home()` (home rate, else the staff default rate).
+   Since 2026-12-17 the preview's amounts (and the check list / run figures built from it) count only days with an APPROVED time report. A scheduled day with no report is listed in red ("on the schedule, no time report") but is in no amount; a pending report is listed in amber; a REJECTED report is not shown at all and does not mark a day open. `app_config.payout_require_approved_timecard` now only decides whether a run may start with no-report days outstanding.
    Recording a payout writes `contractor_payment` + `check_register`; triggers stamp the settled timecards, release
    them on void, and flag 1099 status. Read `docs/PAYMENT_1099_ARCHITECTURE.md` before touching this.
 5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
