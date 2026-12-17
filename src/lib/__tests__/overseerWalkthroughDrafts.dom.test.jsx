@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   uploadCalls: [],
 }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: state.access }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => state.today }));

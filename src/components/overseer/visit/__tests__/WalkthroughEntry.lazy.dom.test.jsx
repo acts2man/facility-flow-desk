@@ -19,6 +19,7 @@ window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, ad
 
 // What the mocked guided chunk does when it is imported: "ok" | "never" | "reject" | "crash-later". `late` lets a test finish a "never" load by hand.
 const ctl = vi.hoisted(() => ({ mode: "ok", imports: 0, release: null, draftKey: null, draftValue: null, crash: null }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true, is_overseer: true } }) }));
 const rulesState = vi.hoisted(() => ({ on: true }));

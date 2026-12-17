@@ -27,6 +27,7 @@ const ITEMS = vi.hoisted(() => ([
   { id: "i3", code: "X03", section: "s2", section_label: "Exterior", label: "Walkways and steps", sort: 3, photo_requirement: "required_if_problem", category: "cleaning" },
   { id: "i4", code: "P21B", section: "s2", section_label: "Exterior", label: "Hot water at each bathroom", sort: 4, photo_requirement: "required", per_resident: true, category: "maintenance" },
 ]));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));

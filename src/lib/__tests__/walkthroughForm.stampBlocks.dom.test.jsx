@@ -19,6 +19,7 @@ import { act } from "react-dom/test-utils";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
 window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 // The two Slice 1 stamp functions are reached through stampApi's own supabase.rpc (the seam), so they are stood in for here by api.stampArrival /
@@ -62,7 +63,7 @@ async function mount(props = {}) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => { root.render(<WalkthroughForm facilityId="f-1" isPractice={false} {...props} />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f-1" isPractice={false} {...props} />); });
   await act(async () => {});
 }
 const button = (text) => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
