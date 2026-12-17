@@ -883,7 +883,7 @@ export default function Tasks() {
       // The task exists now, so its files can go into its own folder. A failure here must NOT read as "the report was not filed" (a retry
       // would file it twice): the report stays, the files that did upload are saved on it, and the failed ones are named to the person.
       let attachmentFailures = [];
-      if (isError && attachmentFiles.length > 0) {
+      if (attachmentFiles.length > 0) {
         const saved = await attachFilesToCreatedTask({
           task: created,
           files: attachmentFiles,
@@ -893,6 +893,13 @@ export default function Tasks() {
         });
         attachmentFailures = saved.failed;
         if (saved.attachments.length > 0) created.attachments = saved.attachments;
+        if (saved.failed.length > 0) {
+          toast({
+            title: "Task created, but not every file was attached",
+            description: `Could not attach: ${saved.failed.map((f) => f.name).join(", ")}. Open the task and use Attach to add ${saved.failed.length === 1 ? "it" : "them"} again.`,
+            variant: "destructive",
+          });
+        }
       }
 
       if (isError) {
@@ -1083,13 +1090,6 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
-        if (res.attachmentFailures?.length) {
-          toast({
-            title: "Report filed, but not every file was attached",
-            description: `Could not attach: ${res.attachmentFailures.map((f) => f.name).join(", ")}. Open the report and use Attach to add ${res.attachmentFailures.length === 1 ? "it" : "them"} again.`,
-            variant: "destructive",
-          });
-        }
       } else if (res?.isMaintenance) {
         toast({
           title: "Maintenance task created",
