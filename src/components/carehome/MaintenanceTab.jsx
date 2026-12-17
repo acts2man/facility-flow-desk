@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import CareHomeTaskList from "@/components/carehome/CareHomeTaskList";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityOpsRecords } from "@/lib/permissions";
+import OverseerRepairsReadOnly from "@/components/carehome/OverseerRepairsReadOnly";
 import MaintenanceLogTab from "@/components/carehome/operations/MaintenanceLogTab";
 
 // Maintenance: the home's open repair tasks from walkthroughs (live `task` rows, type walkthrough_item) and the
@@ -13,6 +14,10 @@ export default function MaintenanceTab({ careHome }) {
   const facilityId = careHome?.facility_id || null;
   // The maintenance log is limited by role in the database (see canViewFacilityOpsRecords); other seats keep the repairs list.
   const showLog = canViewFacilityOpsRecords(functionalRole);
+  // The Administrator Overseer sees a read-only list of her home's repairs (status, who is on it, the latest message).
+  if (functionalRole === "home_overseer") {
+    return <div className="space-y-6"><OverseerRepairsReadOnly facilityId={facilityId} /></div>;
+  }
   return (
     <div className="space-y-6">
       <Card>

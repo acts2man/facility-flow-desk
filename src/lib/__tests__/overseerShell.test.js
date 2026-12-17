@@ -98,7 +98,7 @@ describe("visibleCareHomeTabIds", () => {
   it("overseer on a real home, resident pages OPEN: exactly the allow-list plus the two new tabs, in page order, nothing hidden", () => {
     const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer({ resident_pages_open: true }), allTabIds: WITH_NEW });
     expect(ids).toEqual([
-      "overview", "overseer-today", "overseer-walkthrough", "residents", "staff", "schedule", "daily-ops", "photos", "todo",
+      "overview", "overseer-today", "overseer-walkthrough", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "maintenance",
       "appointments", "training", "meals", "blank-forms", "checklist", "reports",
     ]);
   });
@@ -135,7 +135,8 @@ describe("visibleCareHomeTabIds", () => {
     for (const hidden of OVERSEER_HIDDEN_TAB_IDS) expect(ids).not.toContain(hidden);
     expect(ids).not.toContain("brand-new-tab");
     for (const hidden of OVERSEER_HIDDEN_TAB_IDS) expect(OVERSEER_EXISTING_TAB_IDS).not.toContain(hidden);
-    expect(OVERSEER_HIDDEN_TAB_IDS).toEqual(expect.arrayContaining(["timecards", "operations", "facility-info", "licensing", "staff-association", "documents", "settings", "incidents", "maintenance"]));
+    expect(OVERSEER_HIDDEN_TAB_IDS).toEqual(expect.arrayContaining(["timecards", "operations", "facility-info", "licensing", "staff-association", "documents", "settings", "incidents"]));
+    expect(OVERSEER_EXISTING_TAB_IDS).toContain("maintenance");
   });
   it("every allow-listed id is a real care-home tab", () => {
     for (const id of OVERSEER_EXISTING_TAB_IDS) expect(TODAY_TABS).toContain(id);
