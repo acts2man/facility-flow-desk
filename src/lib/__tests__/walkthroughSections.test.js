@@ -43,7 +43,7 @@ describe("barState", () => {
 });
 
 describe("the redesign migration", () => {
-  const sql = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217063000_walkthrough_sections_redesign.sql"), "utf8");
+  const sql = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217071000_walkthrough_sections_redesign.sql"), "utf8");
   const codes = [...sql.matchAll(/^\s+\('([A-Z0-9]+)', '/gm)].map((m) => m[1]);
   it("has no duplicate item codes", () => { expect(new Set(codes).size).toBe(codes.length); });
   it("covers Bedroom 1 to 10 and Living Room 2", () => {
