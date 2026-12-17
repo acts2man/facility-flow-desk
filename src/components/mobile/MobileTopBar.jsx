@@ -8,6 +8,7 @@ import { mobilePageTitle, isDetailPath } from "@/lib/mobileTitles";
 import AlertBadge from "@/components/AlertBadge";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { useMobileTitleValue } from "@/contexts/MobileTitleContext";
+import { useAuth } from "@/lib/AuthContext";
 
 // Sticky top bar for the mobile shell.
 // Height 56px + env(safe-area-inset-top). Layout reserves this region.
@@ -28,6 +29,9 @@ export default function MobileTopBar() {
   const title = pageTitle || mobilePageTitle(location.pathname);
   const showBack = isDetailPath(location.pathname);
   const { open: openAssistant } = useAssistant();
+  // An Administrator Overseer has no Alert Center (owner 2026-12-17): no bell, no company-wide count.
+  const { functionalRole } = useAuth();
+  const showBell = functionalRole !== "home_overseer";
   const { question } = useMyOpenQuestion();
 
   return (
@@ -77,6 +81,7 @@ export default function MobileTopBar() {
           ) : null}
         </Button>
 
+        {showBell && (
         <Link
           to="/alerts"
           aria-label="Alerts"
@@ -87,6 +92,7 @@ export default function MobileTopBar() {
             <AlertBadge category={null} />
           </span>
         </Link>
+        )}
       </div>
     </header>
   );

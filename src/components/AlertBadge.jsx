@@ -30,7 +30,8 @@ export default function AlertBadge({ category = null, showZero = false }) {
   // billing_setup / finance / placement categories — nav entry, badge, and the
   // computed finance branch alike (STEP 1). Suppress the whole component for
   // those (category, role) pairs before any fetch or render.
-  const categoryHiddenForRole = category != null && !canSeeAlertCategory(functionalRole, category);
+  // Administrator Overseer has no Alert Center, so she gets no company-wide count (owner 2026-12-17).
+  const categoryHiddenForRole = functionalRole === "home_overseer" || (category != null && !canSeeAlertCategory(functionalRole, category));
 
   // For "finance" category, fetch financial data
   const { data: financeData = null } = useQuery({
