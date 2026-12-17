@@ -155,6 +155,11 @@ export function stepGuides(allowed) {
   if (total === 90) return [...GUIDE_90];
   const firstFour = GUIDE_120.slice(0, 4).map((g) => Math.round((g * total) / 120));
   const last = total - firstFour.reduce((s, x) => s + x, 0);
+  // Writing it down never needs more than the 15-minute guide (Troy, 2026-12-17): any extra time goes to the walkthrough itself.
+  if (last > GUIDE_120[4]) {
+    firstFour[1] += last - GUIDE_120[4];
+    return [...firstFour, GUIDE_120[4]];
+  }
   return [...firstFour, last];
 }
 

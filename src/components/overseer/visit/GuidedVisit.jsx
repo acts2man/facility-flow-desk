@@ -13,6 +13,8 @@ import WalkthroughItemRow from "../WalkthroughItemRow";
 import WalkthroughForm from "../WalkthroughForm";
 import BlockerList from "../BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
+import { barState, orderSections, BAR_CLASS } from "@/lib/walkthroughSections";
+import useSeedResidentRows from "@/hooks/useSeedResidentRows";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "../OverseerActionBar";
 import StepHintDialog from "./StepHintDialog";
 import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels";
@@ -146,7 +148,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }, []);
 
   const {
-    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: items ? items.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
@@ -168,7 +170,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const allowed = visit ? visit.allowed : null;
   const grace = visit ? visit.grace : 0;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
-  const sections = useMemo(() => groupSections(items), [items]);
+  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, enabled: !!items && !!wt });
+  const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
@@ -722,15 +725,18 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             <div className="space-y-3" data-testid="walkthrough-items">
               {sections.map((s) => {
                 const p = sectionProgress(s.items, answers);
-                const isOpen = open[s.section] !== false;
+                const isOpen = open[s.section] === true; // sections start closed so she can scroll the bars and pick one
+                const problems = s.items.filter((it) => !it.per_resident && ["needs_attention", "not_met"].includes(answers[it.id]?.status)).length;
+                const state = barState(p, problems);
                 return (
-                  <div key={s.section} className="rounded-lg border">
-                    <button type="button" className="w-full flex items-center justify-between p-3 text-left font-semibold" onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
+                  <div key={s.section} data-section={s.section} data-bar={state} className="space-y-2">
+                    <button type="button" aria-expanded={isOpen} className={`w-full min-h-[3.25rem] flex items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3 text-left text-base font-semibold ${BAR_CLASS[state]}`} onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
                       <span className="flex items-center gap-1">{isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{s.label}</span>
-                      <span className="text-xs font-normal text-muted-foreground">{p.done} of {p.total}</span>
+                      <span className="text-xs font-normal opacity-90">{problems > 0 ? `${problems} need attention · ` : ""}{p.done} of {p.total}</span>
                     </button>
                     {isOpen && (
-                      <div className="p-3 pt-0 space-y-3">
+                      <div className="rounded-2xl border p-3 space-y-3">
+                        <Button type="button" variant="outline" className="w-full min-h-11" data-testid="section-all-met" onClick={() => markSectionMet(s.items)}>All met</Button>
                         {s.items.map((it) => it.per_resident ? (
                           <WalkthroughItemRow
                             key={it.id}
