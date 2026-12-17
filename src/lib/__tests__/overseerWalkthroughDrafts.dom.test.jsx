@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   uploadCalls: [],
 }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: state.access }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => state.today }));
@@ -114,7 +115,7 @@ describe("draft key: person + home + week", () => {
 
 describe("WalkthroughForm keeps answers on the phone", () => {
   it("(a)+(b) restores answers after the screen is closed and reopened, with the SAME request key and draft key", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     expect(state.startCalls).toHaveLength(1);
     const firstKey = state.startCalls[0].clientKey;
@@ -129,7 +130,7 @@ describe("WalkthroughForm keeps answers on the phone", () => {
     await unmount(); // tab killed before the debounced send ran
     expect(state.saveCalls).toHaveLength(0);
 
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     // Reopened on its own, with the stored key: the server returns the same row, no second walkthrough.
     expect(state.startCalls).toHaveLength(2);
     expect(state.startCalls[1].clientKey).toBe(firstKey);
@@ -142,25 +143,25 @@ describe("WalkthroughForm keeps answers on the phone", () => {
   });
 
   it("(b) a different home, or a later week, does not pick up the draft", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     await click(byText("Met"));
     await unmount();
 
-    await mount(<WalkthroughForm facilityId={FB} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FB} />);
     expect(byText("Start")).toBeTruthy();
     expect(byText("Continue saved walkthrough")).toBeUndefined();
     expect(state.startCalls).toHaveLength(1); // nothing resumed
     await unmount();
 
     state.today = "2026-12-28"; // four weeks later: outside the look-back
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(byText("Start")).toBeTruthy();
     expect(state.startCalls).toHaveLength(1);
     await unmount();
 
     state.today = "2026-12-10"; // next week: still found (dates up to 14 days back are allowed)
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(state.startCalls).toHaveLength(2);
     expect(byText("Met").getAttribute("aria-pressed")).toBe("true");
     await unmount();
@@ -169,7 +170,7 @@ describe("WalkthroughForm keeps answers on the phone", () => {
   it("keeps the arrival and departure photo paths in the draft", async () => {
     state.wt = { ...state.wt, arrival_at: null };
     state.uploadResults = [{ ok: true, path: "w1/arrival.jpg" }];
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     const input = container.querySelector('input[type="file"]');
     const file = new File(["x"], "a.jpg", { type: "image/jpeg" });
@@ -178,7 +179,7 @@ describe("WalkthroughForm keeps answers on the phone", () => {
     await settle();
     expect(JSON.parse(window.localStorage.getItem(keyFor(FA))).arrivalPhoto).toEqual(["w1/arrival.jpg"]);
     await unmount();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(container.textContent).toContain("Arrival photo");
     expect(container.textContent).toContain("Photo saved"); // the restored path is shown
     await unmount();
@@ -186,7 +187,7 @@ describe("WalkthroughForm keeps answers on the phone", () => {
 
   it("(c) Submit clears the draft", async () => {
     state.wt = { ...state.wt, departure_at: "2026-12-03T18:00:00Z" };
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     expect(window.localStorage.getItem(keyFor(FA))).not.toBeNull();
     expect(container.textContent).toContain("Review");
@@ -198,12 +199,12 @@ describe("WalkthroughForm keeps answers on the phone", () => {
   });
 
   it("a draft whose walkthrough was already submitted elsewhere is cleared, not reopened", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     await click(byText("Met"));
     await unmount();
     state.wt = { ...state.wt, status: "submitted" };
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(container.textContent).toContain("already submitted");
     expect(window.localStorage.getItem(keyFor(FA))).toBeNull();
     await unmount();

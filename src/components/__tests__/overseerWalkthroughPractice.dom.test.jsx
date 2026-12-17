@@ -10,6 +10,7 @@ import { act } from "react-dom/test-utils";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
 window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 const ITEMS = [{ id: "i-plain", code: "P01", section: "physical_plant", section_label: "Physical plant", sort: 1, label: "Plain item", per_resident: false, photo_requirement: "optional" }];
@@ -34,7 +35,7 @@ const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
 const button = (label, scope = document) => Array.from(scope.querySelectorAll("button")).find((b) => text(b) === label);
 async function click(el) { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); }
 async function mountAndAnswer(props) {
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" {...props} />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" {...props} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await click(button("Start"));
   await click(button("Met", document.querySelector('[data-item-id="i-plain"]')));
@@ -59,7 +60,7 @@ describe("Practice keeps its draft on the phone, like a real walkthrough", () =>
       v: 1, clientKey: "ck-practice", wtId: "wt-1", date: todayLA(), facilityId: null, isPractice: true,
       answers: { "i-plain": { item_id: "i-plain", status: "not_met" } },
     }));
-    await act(async () => { root.render(<WalkthroughForm facilityId="f1" isPractice />); });
+    await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" isPractice />); });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const notMet = button("Not met", document.querySelector('[data-item-id="i-plain"]'));
     expect(notMet.getAttribute("aria-pressed")).toBe("true"); // restored, no Start press needed

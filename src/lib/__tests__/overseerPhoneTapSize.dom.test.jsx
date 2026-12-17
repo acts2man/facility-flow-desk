@@ -19,6 +19,7 @@ const USER = "99999999-9999-4999-8999-999999999999";
 
 const state = vi.hoisted(() => ({ wt: null, submitCalls: [], saveCalls: [] }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -140,7 +141,7 @@ describe("RepairQueue tap sizes and Close sheet", () => {
 describe("Walkthrough pinned action bar", () => {
   it("renders on a phone, above the 64px tab bar, with page padding, and is absent on desktop", async () => {
     setWidth(375);
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(container.querySelector('[data-testid="overseer-action-bar"]')).toBeNull(); // not before Start
     await click(byText("Start"));
     const bar = container.querySelector('[data-testid="overseer-action-bar"]');
@@ -157,7 +158,7 @@ describe("Walkthrough pinned action bar", () => {
 
     setWidth(1280);
     window.localStorage.clear();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     expect(container.querySelector('[data-testid="overseer-action-bar"]')).toBeNull();
     expect(container.firstElementChild.classList.contains("pb-20")).toBe(false);
@@ -167,7 +168,7 @@ describe("Walkthrough pinned action bar", () => {
 
   it("bar Submit walks to the step Submit needs, then submits from Review; Save draft keeps it on the phone", async () => {
     setWidth(375);
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     let bar = container.querySelector('[data-testid="overseer-action-bar"]');
     await click(byText("Save draft", bar));
@@ -180,7 +181,7 @@ describe("Walkthrough pinned action bar", () => {
 
     state.wt = { ...state.wt, departure_at: "2026-12-03T18:00:00Z" };
     window.localStorage.clear();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start")); // resumes at Review
     bar = container.querySelector('[data-testid="overseer-action-bar"]');
     await click(byText("Submit", bar));

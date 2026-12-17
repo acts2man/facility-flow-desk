@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   lostReplies: 0,        // how many next stampDeparture calls reach the server and stamp, but the phone never gets the answer
 }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -85,7 +86,7 @@ async function type(el, value) {
   await settle();
 }
 async function toDepartureStep({ practice = false } = {}) {
-  await mount(<WalkthroughForm facilityId={practice ? null : FA} isPractice={practice} />);
+  await mount(<WalkthroughForm sectionsStartOpen facilityId={practice ? null : FA} isPractice={practice} />);
   await click(byText("Start"));
   await click(byText("Continue to departure"));
   await click(byText("Take departure photo"));

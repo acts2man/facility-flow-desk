@@ -14,6 +14,7 @@ const USER = "99999999-9999-4999-8999-999999999999";
 
 const state = vi.hoisted(() => ({ saveCalls: [], serverAnswers: [] }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -64,7 +65,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function open() {
-  await mount(<WalkthroughForm facilityId={FA} />);
+  await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
   await click(btn(container, "Start"));
 }
 
@@ -111,7 +112,7 @@ describe("maintenance choice on the walkthrough screen", () => {
     await click(btn(row("im"), "Needs attention"));
     await click(box(row("im"), "I'll handle it"));
     await unmount();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(box(row("im"), "I'll handle it").checked).toBe(true);
     expect(box(row("im"), "Forward to leadership").checked).toBe(false);
     expect(continueBtn().disabled).toBe(false);

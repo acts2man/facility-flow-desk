@@ -13,6 +13,7 @@ import { act } from "react-dom/test-utils";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
 window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 const ITEMS = [{ id: "i-plain", code: "P01", section: "physical_plant", section_label: "Physical plant", sort: 1, label: "Plain item", per_resident: false, photo_requirement: "optional" }];
@@ -55,7 +56,7 @@ const is48 = (el) => tokens(el).includes("h-12") && !tokens(el).includes("h-9");
 async function click(el) { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); }
 async function mount(props = {}) {
   onDone = vi.fn();
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" onDone={onDone} {...props} />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" onDone={onDone} {...props} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 const formRoot = () => host.firstElementChild;

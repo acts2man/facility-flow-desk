@@ -27,6 +27,7 @@ const ITEMS = vi.hoisted(() => ([
   { id: "i3", code: "X03", section: "s2", section_label: "Exterior", label: "Walkways and steps", sort: 3, photo_requirement: "required_if_problem", category: "cleaning" },
   { id: "i4", code: "P21B", section: "s2", section_label: "Exterior", label: "Hot water at each bathroom", sort: 4, photo_requirement: "required", per_resident: true, category: "maintenance" },
 ]));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -134,7 +135,7 @@ describe("WalkthroughForm: the whole list on screen and the jump", () => {
   afterEach(async () => { if (root) await act(async () => root.unmount()); container?.remove(); root = container = null; document.body.innerHTML = ""; });
   async function toItems() {
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-    await act(async () => { root.render(<WalkthroughForm facilityId={FA} />); });
+    await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId={FA} />); });
     await wait();
     if (!byText("Start")) throw new Error("no Start button: " + container.textContent);
     await click(byText("Start"));

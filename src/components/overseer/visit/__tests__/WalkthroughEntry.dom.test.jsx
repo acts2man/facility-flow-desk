@@ -14,6 +14,7 @@ const st = vi.hoisted(() => ({
   access: { portal_open: true, is_overseer: true }, accessLoading: false,
   rules: { "page_open.visit_guide": "false" }, rulesLoading: false, rulesCalls: 0,
 }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: st.accessLoading, access: st.access }) }));
 vi.mock("@/hooks/useOverseerRules", () => ({ useOverseerRules: () => { st.rulesCalls += 1; return { rules: st.rules, loading: st.rulesLoading }; } }));

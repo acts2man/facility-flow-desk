@@ -20,6 +20,7 @@ const store = vi.hoisted(() => {
   s.set = (patch) => { Object.assign(s, patch); s.listeners.forEach((l) => l()); };
   return s;
 });
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", async () => {
   const React = await import("react");
