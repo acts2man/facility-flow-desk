@@ -695,6 +695,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   insurance follow-ups, ...). `task_type` decides the row security branch and which guard triggers apply (about 28
   triggers on `task`). Read `docs/TASK_ROUTING_AND_VERIFICATION.md` and `docs/TASK_ERROR_FOUND_ROUTING.md` before changing
   assignment or routing. Only `executive_director`, `app_manager` or the `operations` token holder may reassign.
+  Licensing deadline / target-date tasks (assigned to a CRM person) are ticked done with `licensing_task_mark_done()` (assignee or executive); the licensing review task is never ticked, it ends on Resolve / Remove.
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.

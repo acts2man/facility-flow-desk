@@ -140,6 +140,11 @@ export async function resolveItem({ itemId, outcome, resolutionText, resolvedOn 
   }));
 }
 
+/** Tick a deadline / target-date task done (its assignee, or an Executive Director / App Manager; enforced in the RPC). */
+export async function markDatedTaskDone(taskId) {
+  return unwrap(await supabase.rpc("licensing_task_mark_done", { p_task_id: taskId }));
+}
+
 /** Soft delete (executive_director / app_manager only — enforced in the RPC): the item leaves the list, the tile and every queue; its task is cancelled; history stays. */
 export async function removeItem({ itemId, reason }) {
   return unwrap(await supabase.rpc("licensing_item_remove", { p_item_id: itemId, p_reason: reason || null }));
