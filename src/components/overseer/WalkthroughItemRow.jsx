@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Lightbulb } from "lucide-react";
@@ -24,6 +24,8 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
   const status = answer.status;
   const photos = answer.photo_paths || [];
   const urgentOn = answer.urgent ?? false;
+  const hasHint = !!(item.looks_like || item.check_text || item.then_text);
+  const [hintOpen, setHintOpen] = useState(false);
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -41,7 +43,20 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
         ))}
       </div>
 
-      {showsHint(status) && (item.looks_like || item.check_text || item.then_text) && (
+      {hasHint && (
+        <Button
+          type="button"
+          variant="outline"
+          aria-expanded={hintOpen}
+          data-testid="hint-button"
+          onClick={() => setHintOpen((o) => !o)}
+          className="h-10 text-sm border-yellow-400 text-yellow-900 bg-yellow-50 hover:bg-yellow-100"
+        >
+          <Lightbulb className="h-4 w-4 mr-1" /> Hint
+        </Button>
+      )}
+
+      {(hintOpen || showsHint(status)) && hasHint && (
         <div className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm space-y-1">
           <div className="flex items-center gap-1 font-semibold text-yellow-900"><Lightbulb className="h-4 w-4" /> Hint</div>
           {item.looks_like && <p><span className="font-semibold">Looks like:</span> {item.looks_like}</p>}
