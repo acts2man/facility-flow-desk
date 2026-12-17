@@ -1,6 +1,8 @@
 import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import SignedImage from "@/components/ui/SignedImage";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -253,29 +255,24 @@ export default function StaffDetail() {
 
   async function handlePhotoUpload(e) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file || !staff) return;
     setUploadingPhoto(true);
     try {
-      const reader = new FileReader();
-      reader.onload = async (ev) => {
-        const slug = (staff.full_name || `${staff.first_name} ${staff.last_name}`)
-          .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        await base44.functions.invoke("uploadStaffPhoto", {
-          staffId: staff.id,
-          staffSlug: slug,
-          fileBase64: ev.target.result,
-          fileName: file.name,
-          fileType: file.type,
-        });
-        qc.invalidateQueries(["staff", id]);
-        qc.invalidateQueries(["all-staff"]);
-        setUploadingPhoto(false);
-      };
-      reader.readAsDataURL(file);
-    } catch {
+      // Straight to Supabase Storage: the staff's own folder in the private
+      // care-home-files bucket (the staff-files lock covers it). The old
+      // base44.functions.invoke("uploadStaffPhoto") path had no route and threw.
+      const result = await uploadFileToSupabase(file, "uploadStaffDocument", { staffId: staff.id });
+      if (!result.success) throw new Error(result.error || "Upload failed");
+      await base44.entities.Staff.update(staff.id, { profile_image_url: result.publicUrl });
+      qc.invalidateQueries(["staff", id]);
+      qc.invalidateQueries(["all-staff"]);
+      toast({ title: "Photo saved" });
+    } catch (err) {
+      toast({ title: "Could not save the photo", description: err.message, variant: "destructive" });
+    } finally {
       setUploadingPhoto(false);
     }
-    e.target.value = "";
   }
   const recentShifts = [...shifts].sort((a, b) => b.shift_date.localeCompare(a.shift_date)).slice(0, 10);
   const recentLogs = [...timeLogs].sort((a, b) => new Date(b.clock_in_time) - new Date(a.clock_in_time)).slice(0, 10);
@@ -315,7 +312,7 @@ export default function StaffDetail() {
           {/* Profile Photo */}
           <div className="relative group shrink-0">
             {staff.profile_image_url ? (
-              <img
+              <SignedImage
                 src={staff.profile_image_url}
                 alt={staff.full_name}
                 className="w-16 h-16 rounded-full object-cover border-2 border-border"
