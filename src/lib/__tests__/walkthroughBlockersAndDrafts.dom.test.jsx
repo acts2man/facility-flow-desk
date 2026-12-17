@@ -134,7 +134,7 @@ describe("WalkthroughForm: the whole list on screen and the jump", () => {
   afterEach(async () => { if (root) await act(async () => root.unmount()); container?.remove(); root = container = null; document.body.innerHTML = ""; });
   async function toItems() {
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-    await act(async () => { root.render(<WalkthroughForm facilityId={FA} />); });
+    await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId={FA} />); });
     await wait();
     if (!byText("Start")) throw new Error("no Start button: " + container.textContent);
     await click(byText("Start"));

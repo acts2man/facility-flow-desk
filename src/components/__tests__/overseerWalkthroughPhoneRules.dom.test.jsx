@@ -55,7 +55,7 @@ const is48 = (el) => tokens(el).includes("h-12") && !tokens(el).includes("h-9");
 async function click(el) { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); }
 async function mount(props = {}) {
   onDone = vi.fn();
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" onDone={onDone} {...props} />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" onDone={onDone} {...props} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 const formRoot = () => host.firstElementChild;

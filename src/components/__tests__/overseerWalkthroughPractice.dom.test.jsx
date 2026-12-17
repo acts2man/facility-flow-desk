@@ -34,7 +34,7 @@ const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
 const button = (label, scope = document) => Array.from(scope.querySelectorAll("button")).find((b) => text(b) === label);
 async function click(el) { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); }
 async function mountAndAnswer(props) {
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" {...props} />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" {...props} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await click(button("Start"));
   await click(button("Met", document.querySelector('[data-item-id="i-plain"]')));
@@ -59,7 +59,7 @@ describe("Practice keeps its draft on the phone, like a real walkthrough", () =>
       v: 1, clientKey: "ck-practice", wtId: "wt-1", date: todayLA(), facilityId: null, isPractice: true,
       answers: { "i-plain": { item_id: "i-plain", status: "not_met" } },
     }));
-    await act(async () => { root.render(<WalkthroughForm facilityId="f1" isPractice />); });
+    await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" isPractice />); });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const notMet = button("Not met", document.querySelector('[data-item-id="i-plain"]'));
     expect(notMet.getAttribute("aria-pressed")).toBe("true"); // restored, no Start press needed

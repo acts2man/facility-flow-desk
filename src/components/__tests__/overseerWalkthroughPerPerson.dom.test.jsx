@@ -73,7 +73,7 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await click(button("Start"));
 });

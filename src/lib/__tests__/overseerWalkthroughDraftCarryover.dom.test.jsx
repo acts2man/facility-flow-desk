@@ -92,7 +92,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe("(1) a cancelled walkthrough's answers do not carry into the next walkthrough", () => {
   it("draft saved for A, A cancelled, B starts: B gets none of A's answers", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     await click(byText("Met"));
     expect(JSON.parse(window.localStorage.getItem(keyFor(FA))).answers.i1.status).toBe("met");
@@ -101,7 +101,7 @@ describe("(1) a cancelled walkthrough's answers do not carry into the next walkt
 
     // Reopen: the server says A was cancelled.
     state.wt = { id: "wA", status: "cancelled", facility_id: FA };
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(container.textContent).toContain("cancelled");
     expect(window.localStorage.getItem(keyFor(FA))).toBeNull();
 
@@ -121,11 +121,11 @@ describe("(1) a cancelled walkthrough's answers do not carry into the next walkt
   });
 
   it("the SAME walkthrough still gets its restored answers sent (the fix is not 'never resend')", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     await click(byText("Met"));
     await unmount();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(state.saveCalls).toHaveLength(1);
     expect(state.saveCalls[0]).toMatchObject({ id: "w1", patch: [{ item_id: "i1", status: "met" }] });
     await unmount();
@@ -134,7 +134,7 @@ describe("(1) a cancelled walkthrough's answers do not carry into the next walkt
 
 describe("(1b) the server returns a DIFFERENT walkthrough id (not cancelled): the draft is cleared, not relabelled", () => {
   it("id differs, reopen, reopen again: nothing is sent and the old answer never comes back", async () => {
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     await click(byText("Met")); // draft saved under w1, never sent
     expect(JSON.parse(window.localStorage.getItem(keyFor(FA))).wtId).toBe("w1");
@@ -143,7 +143,7 @@ describe("(1b) the server returns a DIFFERENT walkthrough id (not cancelled): th
 
     // First reopen: the same request key now answers with another walkthrough (w2), still open.
     state.wt = { id: "w2", status: "draft", facility_id: FA, arrival_at: "2026-12-03T17:00:00Z", departure_at: null };
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await act(async () => { vi.advanceTimersByTime(5000); });
     await settle();
     expect(state.saveCalls).toEqual([]);
@@ -154,7 +154,7 @@ describe("(1b) the server returns a DIFFERENT walkthrough id (not cancelled): th
     await unmount();
 
     // Second reopen: this is where the old answer used to be sent, because the draft now said "w2".
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await act(async () => { vi.advanceTimersByTime(5000); });
     await settle();
     expect(state.saveCalls).toEqual([]);
@@ -187,7 +187,7 @@ describe("(2) old-shape drafts (person answers with no row_id) are dropped on lo
 
   it("on screen: an old-shape draft is not restored, not shown, and the walkthrough is not resumed under its old key", async () => {
     window.localStorage.setItem(keyFor(FA), JSON.stringify(oldDraft({ i1: { status: "met" }, i2: { status: "met", resident_label: "Mary Unlabeled" } })));
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(state.startCalls).toHaveLength(0); // not resumed
     expect(container.textContent).not.toContain("Mary Unlabeled");
     expect(window.localStorage.getItem(keyFor(FA))).toBeNull();

@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
+import base44 from "@/api/base44Client";
+import { bedroomCount, itemsForHome, barState } from "@/lib/walkthroughSections";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
@@ -41,10 +43,11 @@ const NOT_SENT_YET = "Not sent yet. Your answers are on this phone and will be s
 
 /**
  * Props: facilityId (string|null), isPractice, careHome?, onDone?()
+ *   sectionsStartOpen? false/absent = every section bar starts closed (phone default). true opens them all (used by tests).
  *   guided?        false or absent = the arrival and departure steps exactly as before. true adds the skip control and the location line (StampPanel).
  *   onStateChange? ({ arrival, departure }) => void, each { at, photo, location } (the same value StampPanel takes). Fires when it changes.
  */
-export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone, guided = false, onStateChange }) {
+export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone, guided = false, onStateChange, sectionsStartOpen = false }) {
   const { loading: accessLoading, access } = useOverseerAccess();
   const gate = submitGate({ isPractice, access: accessLoading ? null : access });
   const auth = useAuth();
@@ -56,7 +59,15 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const restored = found?.draft || null;
   // The request key travels with the draft: re-sending it makes walkthrough_start return the SAME server row.
   const [clientKey, setClientKey] = useState(() => restored?.clientKey || newClientKey());
-  const [items, setItems] = useState(null);
+  const [rawItems, setRawItems] = useState(null);
+  // Bedroom bars follow the home's own room list (same rooms as the Vacancy Tracker). undefined = still reading it.
+  const [bedrooms, setBedrooms] = useState(isPractice || !facilityId ? null : undefined);
+  const [livingRoom2, setLivingRoom2] = useState(false);
+  // Items this home can have at all (Living Room 2 included): what the answer hook may keep from a restored draft.
+  const knownItems = useMemo(
+    () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2: true }) : null),
+    [rawItems, bedrooms],
+  );
   const [loadError, setLoadError] = useState("");
   const [date, setDate] = useState(() => restored?.date || todayLA());
   const [wt, setWt] = useState(null);
@@ -93,7 +104,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
   } = useWalkthroughAnswers({
-    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: items ? items.map((i) => i.id) : undefined,
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: knownItems ? knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
@@ -103,11 +114,32 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     (async () => {
       const r = await walkthroughItemsList();
       if (!live) return;
-      if (r?.ok) setItems(r.items || []); else { setItems([]); setLoadError(r?.error || NOT_AVAILABLE); }
+      if (r?.ok) setRawItems(r.items || []); else { setRawItems([]); setLoadError(r?.error || NOT_AVAILABLE); }
     })();
     return () => { live = false; };
   }, []);
 
+  useEffect(() => {
+    if (isPractice || !facilityId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const rooms = await base44.entities.Room.filter({ facility_id: facilityId });
+        if (live) setBedrooms(bedroomCount(rooms));
+      } catch { if (live) setBedrooms(null); } // unreadable: the default count, never a blank walkthrough
+    })();
+    return () => { live = false; };
+  }, [facilityId, isPractice]);
+
+  // A second living room is drawn once she adds it, or when it already has an answer (a restored draft).
+  useEffect(() => {
+    if (livingRoom2 || !rawItems) return;
+    if (rawItems.some((i) => i.section === "living_room_2" && answers[i.id]?.status)) setLivingRoom2(true);
+  }, [rawItems, answers, livingRoom2]);
+  const items = useMemo(
+    () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2 }) : null),
+    [rawItems, bedrooms, livingRoom2],
+  );
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
@@ -322,17 +354,23 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
 
       {step === "items" && (
         <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">Tap a bar to open it. Do the sections in any order. A bar turns green when every item in it is answered.</p>
           {sections.map((s) => {
             const p = sectionProgress(s.items, answers);
-            const isOpen = open[s.section] !== false;
+            const isOpen = open[s.section] ?? sectionsStartOpen;
+            const problems = s.items.filter((it) => !it.per_resident && ["needs_attention", "not_met"].includes(answers[it.id]?.status)).length;
+            const state = barState(p, problems);
+            const bar = state === "open" ? "border-slate-300 bg-slate-100 text-slate-900" : "border-green-600 bg-green-600 text-white";
             return (
-              <div key={s.section} className="rounded-lg border">
-                <button type="button" className="w-full flex items-center justify-between p-3 text-left font-semibold" onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
-                  <span className="flex items-center gap-1">{isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{s.label}</span>
-                  <span className="text-xs font-normal text-muted-foreground">{p.done} of {p.total}</span>
+              <div key={s.section} data-section={s.section} data-bar={state} className="space-y-2">
+                <button type="button" aria-expanded={isOpen}
+                  className={`w-full min-h-[3.25rem] flex items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3 text-left text-base font-semibold ${bar}`}
+                  onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
+                  <span className="flex items-center gap-2">{state === "open" ? (isOpen ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />) : <CheckCircle2 className="h-5 w-5" />}{s.label}</span>
+                  <span className="text-xs font-normal opacity-90">{problems > 0 ? `${problems} need attention · ` : ""}{p.done} of {p.total}</span>
                 </button>
                 {isOpen && (
-                  <div className="p-3 pt-0 space-y-3">
+                  <div className="rounded-2xl border p-3 space-y-3">
                     {s.items.map((it) => it.per_resident ? (
                       <WalkthroughItemRow
                         key={it.id}
@@ -353,6 +391,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
               </div>
             );
           })}
+          {!livingRoom2 && rawItems.some((i) => i.section === "living_room_2") && (
+            <Button type="button" variant="outline" className="w-full h-12 text-base rounded-2xl" onClick={() => setLivingRoom2(true)}>+ Add a second living room</Button>
+          )}
           {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
           <p className="text-xs text-muted-foreground">{saveState}</p>
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
