@@ -729,7 +729,14 @@ export function pairTimecardsToShifts(shifts, timecards) {
   (shifts || []).forEach((sa) => {
     if (!sa?.id) return;
     const linked = byAssignment[sa.id];
-    if (linked) { paired.set(sa.id, { tc: linked, matchedBy: 'assignment' }); return; }
+    // A REJECTED card filed by a DIFFERENT caregiver does not answer the shift:
+    // the person on the board still owes a report (e.g. a shift moved to
+    // someone else after the first caregiver got the link and filed it). Without
+    // this the shift vanished from the list and the payout screen said
+    // "Missing a report" with nothing on the timesheets page to act on.
+    const rejectedByOther = linked && linked.status === 'rejected'
+      && sa.staff_id && linked.staff_id && linked.staff_id !== sa.staff_id;
+    if (linked && !rejectedByOther) { paired.set(sa.id, { tc: linked, matchedBy: 'assignment' }); return; }
     const unlinked = unlinkedByKey[timecardKey(sa.staff_id, sa.facility_id, sa.service_date)];
     paired.set(sa.id, unlinked ? { tc: unlinked, matchedBy: 'work_date' } : { tc: null, matchedBy: null });
   });
