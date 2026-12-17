@@ -31,7 +31,7 @@ import OperationsTab from "@/components/carehome/operations/OperationsTab";
 import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
 import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
-import { canViewFacilityLicensing } from "@/lib/permissions";
+import { canViewFacilityLicensing, canViewIncidentReports } from "@/lib/permissions";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useOverseerRules } from "@/hooks/useOverseerRules";
@@ -312,7 +312,7 @@ export default function CareHomeDetail() {
   const visibleTabIds = visibleCareHomeTabIds({
     role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
@@ -482,7 +482,7 @@ export default function CareHomeDetail() {
           ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
           : <ScheduleTab careHome={resolved} />)}
         {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} residents={homeResidents} />}
-        {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
+        {currentTab === "incidents" && canViewIncidentReports(functionalRole) && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
         {currentTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
         {currentTab === "operations"          && (
