@@ -517,8 +517,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // Weekly Insurance Check — same hard, both-directions filter, decided by the
     // primary functional role alone (the launch switch is applied in Layout).
     if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
-    // Check Deposits — same hard, both-directions filter, by primary functional role alone.
-    if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole);
+    // Check Deposits — same hard, both-directions filter, by primary or backup (additional) role.
+    if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

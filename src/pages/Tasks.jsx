@@ -3580,12 +3580,12 @@ const SOURCE_CHIP_LABEL = {
 };
 
 function SourceChip({ task }) {
-  const { functionalRole } = useAuth();
+  const { functionalRole, additionalRoles = [] } = useAuth();
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
   // Never offer a link straight into an Access Denied panel.
   const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
-    || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole))
+    || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
     : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
