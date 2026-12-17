@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { FileText, Loader2, AlertTriangle, CheckCircle2, XCircle, ExternalLink, Layers } from "lucide-react";
 import StorageLink from "@/components/ui/StorageLink";
+import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
 import { useToast } from "@/components/ui/use-toast";
 import { useActor } from "@/hooks/useActor";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
@@ -175,6 +176,9 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
               </li>
             ))}
           </ul>
+        )}
+        {results && results.length > 0 && (
+          <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} />
         )}
 
         {packetDocs.length > 0 && (
