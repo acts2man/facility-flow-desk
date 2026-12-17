@@ -1,0 +1,6 @@
+Rolled-back live run 2026-12-17 (migration bodies + probes, ends in RAISE EXCEPTION, nothing persisted). Wrong PIN only.
+team_lead: ach_cc_form=true ach=true resident_view=INVALID_PIN staff_view=INVALID_PIN resident_upload=INVALID_PIN unknown_type=false
+home_director: ach_cc_form=true ach=true resident_view=PIN_NOT_SET staff_view=PIN_NOT_SET resident_upload=PIN_NOT_SET unknown_type=false
+exec_director: ach_cc_form=true ach=true resident_view=INVALID_PIN staff_view=INVALID_PIN resident_upload=INVALID_PIN unknown_type=true
+placement_agent: ach_cc_form=false ach=false resident_view=not_authorized staff_view=not_authorized resident_upload=not_authorized unknown_type=false
+overseer: ach_cc_form=false ach=false resident_view=not_authorized staff_view=not_authorized resident_upload=not_authorized unknown_type=false

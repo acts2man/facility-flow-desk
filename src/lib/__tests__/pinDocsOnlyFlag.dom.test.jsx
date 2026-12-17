@@ -70,12 +70,12 @@ describe("PinLockedDocActions (staff, by type)", () => {
       expect(h.toast).not.toHaveBeenCalled();
       expect(pinInput()).not.toBeNull();
     });
-    it(`Team Lead: staff ACH ${which} toasts and never opens a PIN dialog`, async () => {
+    it(`Team Lead: staff ACH ${which} opens the PIN dialog (owner 2026-12-17)`, async () => {
       h.invoke.mockResolvedValue({ data: TEAM_LEAD });
       const m = await mount(ach);
       await click(m.querySelector(cls));
-      expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "You don't have permission to view this document." }));
-      expect(pinInput()).toBeNull();
+      expect(h.toast).not.toHaveBeenCalled();
+      expect(pinInput()).not.toBeNull();
     });
     it(`RSC: staff ACH ${which} opens the PIN dialog`, async () => {
       h.invoke.mockResolvedValue({ data: RSC });
@@ -89,12 +89,12 @@ describe("PinLockedDocActions (staff, by type)", () => {
 describe("PinLockedDocActions (resident ACH / Credit Card form)", () => {
   const el = <PinLockedDocActions documentId="d1" showDelete viewClassName="v" deleteClassName="d" />;
   for (const [which, cls] of [["view", ".v"], ["delete", ".d"]]) {
-    it(`Team Lead: ${which} button toasts and never opens a PIN dialog`, async () => {
+    it(`Team Lead: ${which} button opens the PIN dialog (owner 2026-12-17)`, async () => {
       h.invoke.mockResolvedValue({ data: TEAM_LEAD });
       const m = await mount(el);
       await click(m.querySelector(cls));
-      expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "You don't have permission to view this document." }));
-      expect(pinInput()).toBeNull();
+      expect(h.toast).not.toHaveBeenCalled();
+      expect(pinInput()).not.toBeNull();
     });
     it(`RSC: ${which} button opens the PIN dialog`, async () => {
       h.invoke.mockResolvedValue({ data: RSC });

@@ -47,7 +47,7 @@ describe("migration text", () => {
   });
 
   it("the JS list is the SQL list (newest migration that redefines the rule)", () => {
-    const newest = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261216084500_staff_id_documents_locked.sql"), "utf8");
+    const newest = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql"), "utf8");
     const m = newest.match(/p_doc_type = any \(array\[([^\]]+)\]\)/);
     const sqlTypes = [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((x) => x[1]);
     expect(sqlTypes.sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
@@ -80,9 +80,10 @@ describe("migration text", () => {
 });
 
 describe("canOpenLockedDocType", () => {
-  it("Team Lead: SS Card, Cheema, W-9 yes; ACH forms no", () => {
+  it("Team Lead: SS Card, Cheema, W-9, ID and (since 2026-12-17) ACH forms yes", () => {
     for (const t of ["social_security_card", "cheema_packet", "w9", "passport", "photo_id"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(true);
-    for (const t of ["ach", "ach_cc_form", undefined, "other"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(false);
+    for (const t of ["ach", "ach_cc_form"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(true);
+    for (const t of [undefined, "other"]) expect(canOpenLockedDocType(TEAM_LEAD, t)).toBe(false);
   });
   it("document seats open every type", () => {
     for (const t of ["social_security_card", "cheema_packet", "w9", "ach", "ach_cc_form"]) {
@@ -95,10 +96,10 @@ describe("canOpenLockedDocType", () => {
       expect(canOpenLockedDocType(null, t)).toBe(false);
     }
   });
-  it("every type that a Team Lead may open exists, and no bank / card type is on her list", () => {
+  it("every type that a Team Lead may open exists (bank / card forms included since 2026-12-17)", () => {
     const known = new Set([...PIN_LOCKED_DOC_TYPES, ...SENSITIVE_DOC_TYPES, ...STAFF_SENSITIVE_DOC_TYPES]);
     for (const t of TEAM_LEAD_DOC_TYPES) expect(known.has(t)).toBe(true);
-    for (const t of ["ach", "ach_cc_form"]) expect(TEAM_LEAD_DOC_TYPES).not.toContain(t);
+    for (const t of ["ach", "ach_cc_form"]) expect(TEAM_LEAD_DOC_TYPES).toContain(t);
   });
 });
 
@@ -123,5 +124,14 @@ describe("the edge function and the staff tab", () => {
     expect(tab).toContain("lockedRes.doc_types");
     expect(tab).toMatch(/!lockedTypesAllowed\.includes\(lockedType\) \? "no_access"/);
     expect(read("src/components/workforce/StaffLockedDocs.jsx")).toContain("docType={d.doc_type}");
+  });
+});
+
+describe("20261217030000: ACH forms open to the SSN seats", () => {
+  const m = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql"), "utf8");
+  it("a resident upload is asked as ach_cc_form, and the document gate is never widened", () => {
+    expect(m).toContain("elsif p_purpose = 'upload' and p_resident_id is not null then");
+    expect(m).toContain("v_type := 'ach_cc_form'");
+    expect(m).not.toMatch(/create or replace function public\._can_access_sensitive_docs/);
   });
 });
