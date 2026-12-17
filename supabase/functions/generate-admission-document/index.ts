@@ -76,6 +76,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import PizZip from "https://esm.sh/pizzip@3.1.7";
 import Docxtemplater from "https://esm.sh/docxtemplater@3.50.0";
 import { applySignatureNames } from "../_shared/admissionSignatureNames.ts";
+import { applyFeeWording } from "../_shared/admissionFeeWording.ts";
 import { applyRateForm, validateRateForm, type RateFormInput, type RateVariant } from "../_shared/rateForm.ts";
 import {
   deriveLeadVariant,
@@ -426,6 +427,9 @@ async function fillTemplate(
     if (rateErr) return { error: rateErr };
     // Resident name in every signature area + checkbox font (no template change).
     applySignatureNames(doc.getZip(), tokens.resident_name);
+    // Card / ACH fee wording (owner decision 2026-12-16); a no-op on forms without those lines.
+    const fees = applyFeeWording(doc.getZip());
+    if (handler.form_type === "fee_schedule" && !fees.credit && !fees.ach) console.warn("fee_schedule: fee wording lines not found");
     return { bytes: doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" }) };
   } catch (fillErr) {
     return { error: `Template fill failed: ${(fillErr as Error)?.message || String(fillErr)}` };
@@ -794,6 +798,7 @@ Deno.serve(async (req) => {
         if (rateErr) throw new Error(rateErr);
         // Resident name in every signature area + checkbox font (no template change).
         applySignatureNames(doc.getZip(), tokens.resident_name);
+        applyFeeWording(doc.getZip());
         outBytes = doc.getZip().generate({ type: "uint8array", compression: "DEFLATE" });
       } catch (fillErr) {
         results.push({

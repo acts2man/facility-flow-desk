@@ -336,7 +336,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees ONLY the lead packet picker there (`src/lib/overseerDocuments.js`);
    `overseer_can_read_object` lets her open those five packet files under the lead's folder and nothing else of the lead's). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
-   birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
+   birth, admission/effective date = `expected_move_in_date` (optional since 2026-12-17: with none, those dates print blank and the packet is still generated), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
    `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
@@ -350,13 +350,15 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the signature-name patch. If any answer cannot be placed (a template was changed), the form is refused, never
    saved half-filled. "Generate it blank instead" sends no `rate_form` (the old behaviour). Answers are not stored
    anywhere: leads and residents have no rate columns for them.
+   **Fee wording (2026-12-17, owner decision, new agreements only).** `_shared/admissionFeeWording.ts` rewrites "Credit/Debit Card 3%" to "Credit card up to 3% (no fee on debit or prepaid cards)" and "ACH 1%" to "ACH up to 1%" in the rendered `word/document.xml` (same line or label and percentage in two cells of one row); idempotent, no template row changes, agreements already on file are untouched. Matches the pay portal rules in `_shared/paymentFees.ts`.
+   **Downloads (2026-12-17).** Under the results of the resident generator and the lead packet card, `PacketDownloadButtons` offers each generated form as a Word file, or all of them as ONE PDF (`src/lib/packetPdf.js`: the saved .docx files are drawn in the browser with `docx-preview`, photographed with html2canvas and put into one letter-size PDF with jsPDF; pages taller than a letter page are cut into letter-height slices). Nothing is saved to the CRM and no server runs; the saved .docx files are unchanged. The PDF is page pictures, so text in it cannot be selected.
    (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
    2026-12-15; it returned resident data.)
    **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
    the form's `word/document.xml` (resident and lead packets alike; no template or `document_template` row changes):
    a "Resident Name: ____" line gets the name (underlined), a "Resident Signature" line with no printed name above it
    (Rate Disclosure) gets a "Resident Name: <name>" line inserted, the LIC 604 signatures-table "RESIDENT:" cell gets
-   the name beside the label, and every checkbox character goes in its own run in "Segoe UI Symbol" (which boxes are
+   the name beside the label, and every checkbox character goes in its own run in "MS Gothic" (Word's own checkbox font; changed from "Segoe UI Symbol" on 2026-12-17 because that font is missing on Macs and phones, which showed "?"; which boxes are
    ticked is unchanged). No real name (blank or the "Resident" fallback) = only the checkbox step runs. Generated
    files are now saved DEFLATE-compressed.
    The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
@@ -769,7 +771,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   viewer (or unassigned, for the `support_default_admin_id` admin) with a reporter message newer than their
   `ticket_seen.last_seen_at`, counting a resolved / closed ticket only when that message came after it was resolved
   (a reply does not reopen a ticket). Opening a ticket (`mark_ticket_seen`) clears it. The reporter badge
-  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply.
+  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply, never an archived ticket (the My Tickets list hides those, so counting them left a badge with nothing behind it; fixed 2026-12-17).
 - **Manage Queue** (`/support?tab=queue`, admins only, `ManageQueue.jsx`) opens showing only tickets that still need
   work: Open, In Progress, Waiting on reporter, Escalated. Resolved and Closed start unchecked in the status filter
   (owner decision 2026-12-16); tick them, or "All", to see finished tickets. Archived tickets have their own view.
@@ -788,6 +790,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   Assignment History was already on her resident page. Proof: `bash scripts/verify-overseer-home-info-sql.sh`.
 - **Walkthrough sections (owner decision 2026-12-17, starts Mon Dec 21).** The walkthrough is a stack of tap-to-open bars, one per part of the home (Exterior Front, Mandatory Compliance Postings & Sign-in sheet, Kitchen and Dining Room, Hallway(s), Living Room(s) with an add-a-second button, Bedroom 1..N, Bathroom(s), Laundry, Garage, Rear and Side Exterior, Toxins/Chemicals/Hygiene/Medications locked, Staff Room, then the old Forms, Resident Care and Resident Check). Bars start closed, can be done in any order, and turn green when every item is answered (`barState`, `src/lib/walkthroughSections.js`). The sections are `walkthrough_item.section` values (migration `20261217063000_walkthrough_sections_redesign.sql`; the old Physical Plant items were re-sectioned by code, P21, P35 and P36 switched off). **Bedroom N bars follow the home's own room list**: `room` rows of type private / shared_male / shared_female, status not inactive (the same rooms the Vacancy Tracker uses), max 10; an unreadable list or a practice walkthrough gets 4. Living Room 2 shows only after she adds it. Migration `20261217063500_walkthrough_week_dec14_reset.sql` removed the ten walkthroughs of the week of Dec 14 (with their answers, 63 repair tasks, urgent/repair rows) and set `walkthrough_late_start_week` to 2026-12-21.
 - **Ask for more time (since 2026-12-16 also on walkthrough and MAR-check tasks).** An overseer cannot edit her own task's due date. On any ordinary task, or a task made from a walkthrough (`walkthrough_item`) or MAR check (`mar_check_item`), she gets ONE free extension (a date up to 7 days later, applied at once, heads-up alerts to Team Lead / Home Director / Operations); every later request, or a date more than 7 days out, creates an approval task that the approvers decide on the Tasks page ("Requests for more time"). Recurring, past-due-report, make-up and approval tasks stay fixed. `task_extension_submit()` / `task_extension_decide()`, `docs/OVERSEER_TASK_EXTENSIONS.md`.
+- **Home filter (2026-12-17).** The Tasks page has a "Home" dropdown next to "Show snoozed" that narrows My Queue, Review inbox, Finished and Created-by-me to one home (`facility_id` on the task). It lists only homes that appear on a task. Screen-only; rules in `src/lib/taskHomeFilter.js`.
 - **Where an overseer is recorded (owner decision, 2026-12-16).** An Administrator Overseer is a worker, so she is a **Staff** record
   (`staff.role = 'administrator_overseer'`, role rows per home in `staff_role_assignment`, a linked `vendor` row when she is paid
   as a 1099 contractor, `status = 'inactive'` when she leaves). Her portal login is separate: a `functional_assignment` row with
