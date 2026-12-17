@@ -42,9 +42,10 @@ const DialogContent = React.forwardRef(({ className, children, ...props }, ref) 
         className
       )}
       // A tap or click outside never closes a dialog (work in progress was being lost). It closes only
-      // with its X, a Cancel / Save button, or Escape. A caller's own handler still wins.
+      // with its X or a Cancel / Save button (Escape is ignored too). A caller's own handler still wins.
       onPointerDownOutside={(e) => e.preventDefault()}
       onInteractOutside={(e) => e.preventDefault()}
+      onEscapeKeyDown={(e) => e.preventDefault()}
       {...props}>
       {children}
       <DialogPrimitive.Close

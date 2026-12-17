@@ -51,6 +51,7 @@ const SheetContent = React.forwardRef(({ side = "right", className, children, ..
       // Outside taps never close a sheet; X, Cancel / Save or Escape do. A caller's own handler wins.
       onPointerDownOutside={(e) => e.preventDefault()}
       onInteractOutside={(e) => e.preventDefault()}
+      onEscapeKeyDown={(e) => e.preventDefault()}
       {...props}>
       <SheetPrimitive.Close
         className="absolute right-4 top-4 rounded-sm opacity-70 max-md:right-2 max-md:top-[max(0.5rem,env(safe-area-inset-top))] max-md:p-2.5 max-md:rounded-full ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
