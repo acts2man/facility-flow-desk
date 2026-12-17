@@ -1050,3 +1050,4 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    Moving Auth email to the CRM's Resend domain (custom SMTP) is a Supabase dashboard setting, not in the repo.
 
 - **Tasks to Maintenance tab link (2026-12-17).** A walkthrough task on the Tasks page carries a "Maintenance tab" chip that opens `/care-home?facility_id=<home>&tab=maintenance` (`maintenanceTabUrl` in `src/lib/repairReviewLink.js`); the Maintenance tab already links back to the task.
+- **Viewer watermark (2026-12-17).** Administrator Overseers (primary role home_overseer, real login) see a faint tiled watermark with their own name over every screen, and the page is hidden when printing (`ViewerWatermark.jsx`, `src/lib/viewerWatermark.js`). A web page cannot block phone screenshots; this only makes one traceable. No screenshot-blocking code existed before.
