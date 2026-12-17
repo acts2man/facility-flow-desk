@@ -679,6 +679,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   Balance.
 
 ### 6.5 Staff time to payout
+Staff profile photo (2026-12-17): the camera button on `/staff/:id` uploads to `care-home-files` at `<staff id>/<ms>-<name>`
+(the staff-files lock covers that folder) and saves the link on `staff.profile_image_url`; the profile header and the
+care-home Staff tab show it through `SignedImage` (the bucket is private). Before this the button called an unrouted
+`uploadStaffPhoto` function and no staff had a photo.
 1. Shifts are planned on the scheduling board (`schedule_assignment`).
 2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them; a signed-in call (Send / Resend buttons) must pass `can_manage_timesheet_links()` (declared in `config.toml` 2026-12-16, so a merge deploys it);
    caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`. The portal refuses

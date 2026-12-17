@@ -176,6 +176,8 @@ describe("no raw read of a stored value of these buckets comes back", () => {
     "src/pages/MobileResidentDetail.jsx",
     "src/pages/Residents.jsx",
     "src/pages/ResidentFaceSheet.jsx",
+    "src/pages/StaffDetail.jsx",
+    "src/components/carehome/StaffTab.jsx",
   ];
   for (const f of PHOTO_FILES) {
     it(`${f}: avatar goes through SignedImage`, () => {

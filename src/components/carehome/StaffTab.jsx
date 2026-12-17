@@ -1,3 +1,4 @@
+import SignedImage from "@/components/ui/SignedImage";
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -239,7 +240,7 @@ export default function StaffTab({ careHome, canManage }) {
             <Card key={s.id}>
               <CardContent className="p-4 flex items-center gap-4">
                 {s.profile_image_url ? (
-                  <img
+                  <SignedImage
                     src={s.profile_image_url}
                     alt={s.full_name}
                     className="w-9 h-9 rounded-full object-cover shrink-0 border border-border"
