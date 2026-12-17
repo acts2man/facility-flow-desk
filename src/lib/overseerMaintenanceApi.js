@@ -52,6 +52,9 @@ export const reassignRepair = (taskId, userId) =>
 /** The holder of a repair (or leadership) asks the person who submitted the finding a question. Changes nothing on the task. */
 export const askQuestion = (taskId, question) =>
   rpc("walkthrough_task_ask", { p_task_id: taskId, p_question: question });
+/** Maintenance member: flag a large item (30-day deadline starts today) and say fix or buy new. Buy new opens one buy task. */
+export const setRepairPlan = (taskId, large, plan, note = null) =>
+  rpc("maintenance_set_repair_plan", { p_task_id: taskId, p_large: !!large, p_plan: plan, p_note: note });
 export const closeRepair = (taskId, note, photoPath = null) =>
   rpc("maintenance_close", { p_task_id: taskId, p_note: note, p_photo_path: photoPath });
 

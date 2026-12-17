@@ -35,6 +35,13 @@ export default function OverseerRepairsReadOnly({ facilityId }) {
               {r.due_date ? `Due ${String(r.due_date).slice(0, 10)}` : "No due date"}
               {r.on_it_by_name ? ` · ${r.on_it_by_name} is on it` : r.assigned_name ? ` · Assigned to ${r.assigned_name}` : ""}
             </p>
+            {(r.large_item || r.plan) && (
+              <p className="text-xs mt-1 font-medium">
+                {r.large_item ? `Large item, due ${String(r.large_due).slice(0, 10)}` : ""}
+                {r.large_item && r.plan ? " · " : ""}
+                {r.plan ? (r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix") : ""}
+              </p>
+            )}
             {r.last_message && (
               <p className="text-xs mt-1"><span className="font-semibold">{r.last_message_by || "Message"}:</span> {r.last_message}</p>
             )}
