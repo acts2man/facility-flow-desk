@@ -47,7 +47,7 @@ describe("migration text", () => {
   });
 
   it("the JS list is the SQL list (newest migration that redefines the rule)", () => {
-    const newest = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql"), "utf8");
+    const newest = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217050000_team_lead_home_director_ach_forms.sql"), "utf8");
     const m = newest.match(/p_doc_type = any \(array\[([^\]]+)\]\)/);
     const sqlTypes = [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((x) => x[1]);
     expect(sqlTypes.sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
@@ -127,8 +127,8 @@ describe("the edge function and the staff tab", () => {
   });
 });
 
-describe("20261217030000: ACH forms open to the SSN seats", () => {
-  const m = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql"), "utf8");
+describe("20261217050000: ACH forms open to the SSN seats", () => {
+  const m = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261217050000_team_lead_home_director_ach_forms.sql"), "utf8");
   it("a resident upload is asked as ach_cc_form, and the document gate is never widened", () => {
     expect(m).toContain("elsif p_purpose = 'upload' and p_resident_id is not null then");
     expect(m).toContain("v_type := 'ach_cc_form'");
