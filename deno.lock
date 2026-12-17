@@ -5744,6 +5744,10 @@
       "integrity": "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="
     }
   },
+  "remote": {
+    "https://esm.sh/@supabase/supabase-js@2.45.0": "36ae57c3f2dc3f94fd122a846b40a87114d29bb2f47e910cb46bee5575febf2e",
+    "https://esm.sh/pdf-lib@1.17.1": "cf7c5527829cb9bbb3aa20d339c530067441c10eb98880360aea9e77c3c87ff8"
+  },
   "workspace": {
     "packageJson": {
       "dependencies": [
@@ -5793,6 +5797,7 @@
         "npm:clsx@^2.1.1",
         "npm:cmdk@1",
         "npm:date-fns@^3.6.0",
+        "npm:docx-preview@~0.4.1",
         "npm:embla-carousel-react@^8.5.2",
         "npm:emoji-picker-react@^4.12.2",
         "npm:eslint-plugin-react-hooks@5",
