@@ -103,12 +103,14 @@ async function toVisit(props) {
 async function answerOneItem(r) {
   await closeTip();
   await next(r.host); await closeTip();
-  await clickEl(byTid(r.host, "item-i1"));
+  await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
 }
 // From step 2 to the check-out screen.
 async function stepsToCheckout(r) {
   for (let i = 1; i < 5; i++) { await next(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
 }
+// Sections start closed (Troy, 2026-12-17): open every bar before reaching for an item.
+async function openBars(h) { for (const b of [...h.querySelectorAll('button[aria-expanded="false"]')]) await clickEl(b); }
 async function closeTip() { const g = bodyButton("Got it"); if (g) await clickEl(g); }
 
 let restoreStamp;
@@ -411,7 +413,7 @@ describe("the same draft as the plain checklist", () => {
     const r = await toVisit();
     await closeTip();
     await next(r.host, "Next step"); await closeTip();
-    await click(r.host, "Smoke alarm");
+    await openBars(r.host); await click(r.host, "Smoke alarm");
     const found = findWalkthroughDraft(window.localStorage, { userId: USER, facilityId: FA, isPractice: false, todayYmd: "2026-12-08" });
     expect(found.draft.answers.i1).toMatchObject({ status: "met" });
     await click(r.host, "Pause or stop");
@@ -544,7 +546,7 @@ describe("check-out: answers first, a reason under every grey button, the save l
     await click(r.host, "Back to items");
     expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
     expect(button(r.host, "Back to check-out")).toBeTruthy();
-    await clickEl(byTid(r.host, "item-i1"));
+    await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
     await click(r.host, "Back to check-out");
     expect(byTid(r.host, "checkout")).toBeTruthy();
     expect(visitCalls("visitStepMark").length).toBe(marksBefore); // the tip and the steps were not re-marked
@@ -641,7 +643,7 @@ describe("late entry: a departure is already recorded and nothing was answered",
     await click(r.host, "Add or change answers");
     expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
     expect(byTid(document.body, "hint")).toBeNull(); // no tip pops up after check-out
-    await clickEl(byTid(r.host, "item-i1"));
+    await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
     await click(r.host, "Back to check-out");
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     await click(r.host, "Finish visit");
