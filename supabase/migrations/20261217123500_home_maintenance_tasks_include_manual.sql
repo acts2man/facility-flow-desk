@@ -1,6 +1,4 @@
 -- Maintenance tab: also include tasks created by hand with the Maintenance choice (task_type maintenance_request).
--- Maintenance tab: every maintenance-side task at a home (walkthrough repairs stay in home_repairs_read), and a message box on any of them.
--- "Maintenance-side task" = a task at this home that is assigned to a Maintenance member, or is the "Buy new" task a repair plan opened.
 -- Both functions are gated by maintenance_review_scope_ok(home): leadership and Maintenance members every home, an overseer her own.
 
 create or replace function public.home_maintenance_tasks(p_facility_id uuid, p_status text default 'all')
