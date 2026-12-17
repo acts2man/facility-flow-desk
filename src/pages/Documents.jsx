@@ -236,12 +236,25 @@ export default function Documents() {
   // Administrator Overseer (owner 2026-12-15): Document Generators shows her ONE thing, a lead's admission packet.
   // The other generators and the upload library stay off her screen (their data is behind her home locks anyway).
   if (overseerDocumentsView(functionalRole)) {
+    // Owner 2026-12-17: she may also print the LIC 9020A resident roster for her own homes (the data reads are
+    // already limited to her homes by the database).
+    if (view === "resident_roster_generator") {
+      return <RosterGenerator onBack={() => setView("list")} />;
+    }
     return (
       <div className="max-w-4xl mx-auto p-6 max-md:p-2 space-y-4">
         <div>
           <h2 className="text-2xl font-bold text-gray-900">Document Generators</h2>
-          <p className="text-sm text-gray-600 mt-1">Make a lead's admission packet (LIC 604 and the forms that go with it).</p>
+          <p className="text-sm text-gray-600 mt-1">Make a lead's admission packet, or print the LIC 9020A resident roster for your homes.</p>
         </div>
+        <button
+          type="button"
+          onClick={() => setView("resident_roster_generator")}
+          className="w-full text-left rounded-lg border border-gray-200 bg-white p-4 hover:bg-gray-50"
+        >
+          <div className="font-semibold text-gray-900">LIC 9020A - Resident Roster</div>
+          <div className="text-sm text-gray-600">Pick a home, check the list, and print.</div>
+        </button>
         <LeadPacketPicker />
       </div>
     );
