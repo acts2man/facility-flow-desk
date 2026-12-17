@@ -56,7 +56,8 @@ import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
-import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
+import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
+import { markDatedTaskDone } from "@/lib/licensingItemsData";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
 import { uploadTaskAttachment, attachFilesToCreatedTask } from "@/lib/taskAttachmentUpload";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -4223,6 +4224,23 @@ function PermitQueueCard({ task, focused, onOpen }) {
 // Remove close it.
 function LicensingQueueCard({ task, focused, onOpen }) {
   const overdue = isOverdue(task);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { user } = useAuth();
+  const [marking, setMarking] = React.useState(false);
+  const canMarkDone = canMarkLicensingTaskDone(task, user?.id);
+  const markDone = async () => {
+    setMarking(true);
+    try {
+      await markDatedTaskDone(task.id);
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      toast({ title: "Marked done" });
+    } catch (e) {
+      toast({ title: "Could not mark it done", description: e?.message || "Try again.", variant: "destructive" });
+    } finally {
+      setMarking(false);
+    }
+  };
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -4243,9 +4261,16 @@ function LicensingQueueCard({ task, focused, onOpen }) {
                 : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
-          <Button size="sm" asChild className="gap-1.5 self-start">
-            <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
-          </Button>
+          <div className="flex gap-2 self-start">
+            {canMarkDone && (
+              <Button size="sm" onClick={markDone} disabled={marking} className="gap-1.5">
+                {marking ? "Saving..." : "Mark done"}
+              </Button>
+            )}
+            <Button size="sm" variant={canMarkDone ? "outline" : "default"} asChild className="gap-1.5">
+              <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
+            </Button>
+          </div>
         </div>
       </CardContent>
     </Card>
