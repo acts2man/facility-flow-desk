@@ -82,7 +82,7 @@ export function pageOpen(rules, page) {
  */
 export const OVERSEER_EXISTING_TAB_IDS = [
   "overview", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
-  "appointments", "meals", "blank-forms", "reports", "maintenance",
+  "appointments", "meals", "blank-forms", "reports", "maintenance", "compliance-docs",
 ];
 
 /** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
@@ -96,7 +96,7 @@ export const OVERSEER_HIDDEN_TAB_IDS = [
  * while the database setting resident_pages_open is not true (the shipped default), exactly like her resident list and
  * resident pages, and they come back when an administrator turns the setting on. A missing or failed access answer counts as closed.
  */
-export const OVERSEER_RESIDENT_DATA_TAB_IDS = ["residents", "appointments"];
+export const OVERSEER_RESIDENT_DATA_TAB_IDS = ["residents", "appointments", "compliance-docs"];
 
 /** The legacy tab id that stays for every role except the overseer. */
 export const LEGACY_WALKTHROUGH_TAB = "walkthrough";
