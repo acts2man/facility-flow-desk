@@ -6,6 +6,7 @@ import { todayLA } from "@/lib/dateLA";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
+import LanguageMobilitySection from "@/components/residents/LanguageMobilitySection";
 import RideDestinationFields from "@/components/residents/RideDestinationFields";
 import TransportPayerDialog from "@/components/residents/TransportPayerDialog";
 import DeleteRideDialog from "@/components/residents/DeleteRideDialog";
@@ -595,6 +596,12 @@ export default function TransportationTab({ residentId, resident }) {
 
       {/* ── Dentist (directly under the PCP block) ───────────────────────── */}
       <DentistSection
+        resident={resident}
+        onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
+
+      {/* ── Language read + ambulatory status (feeds the LIC 9020A roster) ── */}
+      <LanguageMobilitySection
         resident={resident}
         onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
       />

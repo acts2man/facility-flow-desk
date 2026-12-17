@@ -6,6 +6,13 @@ export const REPAIR_REVIEW_PATH = "/care-home";
 export const REPAIR_REVIEW_TAB = "today";
 // The care-home page's own id for the Today tab (CareHomeDetail TABS).
 export const TODAY_TAB_ID = "overseer-today";
+// A task's "Maintenance tab" link opens /care-home?facility_id=..&tab=maintenance.
+export const MAINTENANCE_TAB = "maintenance";
+
+/** @param {string|null|undefined} facilityId */
+export function maintenanceTabUrl(facilityId) {
+  return `${REPAIR_REVIEW_PATH}?${facilityId ? `facility_id=${facilityId}&` : ""}tab=${MAINTENANCE_TAB}`;
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,7 +32,7 @@ export function parseRepairReviewParams(search) {
   const tab = p.get("tab");
   const repair = p.get("repair");
   return {
-    tabId: tab === REPAIR_REVIEW_TAB ? TODAY_TAB_ID : null,
+    tabId: tab === REPAIR_REVIEW_TAB ? TODAY_TAB_ID : tab === MAINTENANCE_TAB ? MAINTENANCE_TAB : null,
     repairId: repair && UUID.test(repair) ? repair.toLowerCase() : null,
   };
 }

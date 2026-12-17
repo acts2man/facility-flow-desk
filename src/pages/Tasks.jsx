@@ -12,8 +12,9 @@ import {
   ArrowUpCircle, RotateCcw, HelpCircle, CalendarClock,
   User, Home, Check, ChevronsUpDown,
   UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
-  Eye, Shuffle, Building2, ClipboardCheck,
+  Eye, Shuffle, Building2, ClipboardCheck, Wrench,
 } from "lucide-react";
+import { maintenanceTabUrl } from "@/lib/repairReviewLink";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -3713,6 +3714,11 @@ function TaskLinkChips({ task }) {
           title={canOpenFacility ? "Open this home" : "Linked to this home"}
         >
           <Home className="w-3 h-3" /> {facilityName}
+        </LinkChip>
+      )}
+      {task.facility_id && task.task_type === "walkthrough_item" && (
+        <LinkChip to={maintenanceTabUrl(task.facility_id)} tone="bg-amber-100 text-amber-800" hoverTone="hover:bg-amber-200" title="Open this home's Maintenance tab">
+          <Wrench className="w-3 h-3" /> Maintenance tab
         </LinkChip>
       )}
     </>
