@@ -58,7 +58,7 @@ export function isWeakPin(pin) {
  * photo ID added 2026-12-16 (owner decision).
  *
  * SQL twin: public.can_open_pin_locked_doc() in
- * the newest migration that redefines it (20261217050000_team_lead_home_director_ach_forms.sql). Change both
+ * the newest migration that redefines it (20261217030000_team_lead_home_director_ach_forms.sql). Change both
  * together; teamLeadDocTypes.test.js fails if they differ.
  */
 export const TEAM_LEAD_DOC_TYPES = ["social_security_card", "cheema_packet", "w9", "passport", "photo_id", "ach", "ach_cc_form"];
