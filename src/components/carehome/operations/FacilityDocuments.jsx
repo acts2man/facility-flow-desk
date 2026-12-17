@@ -65,7 +65,7 @@ export default function FacilityDocuments({
   const [previewing, setPreviewing] = useState(null);
   const [deleting, setDeleting] = useState(null);
 
-  const scoped = entityType === "general" || !!entityId;
+  const scoped = entityType === "general" || entityType === "tax" || !!entityId;
 
   const queryKey = documentsQueryKey(facilityId, ["scoped", entityType, entityId || "none"]);
   const { data: allRows = [], isLoading, error } = useQuery({
