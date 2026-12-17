@@ -180,6 +180,10 @@ describe("Tasks.jsx wiring (source pins)", () => {
     expect(tasks).toMatch(/uploadTaskAttachment\(file, \{ folder: taskId \}\)/);     // composer + paste-a-screenshot
     expect(tasks).toMatch(/await attachFilesToCreatedTask\(\{/);                      // create-task dialog
   });
+  it("create-task dialog: files picked on ANY task type (not only Error Found) are uploaded after the task exists", () => {
+    expect(tasks).toMatch(/if \(attachmentFiles\.length > 0\) \{\s*const saved = await attachFilesToCreatedTask/);
+    expect(tasks).not.toMatch(/isError && attachmentFiles/);
+  });
   it("create-task dialog: the files are uploaded AFTER Task.create, never before, and are never sent in the insert", () => {
     const iCreate = tasks.indexOf("const created = await base44.entities.Task.create({");
     const iAttach = tasks.indexOf("await attachFilesToCreatedTask({");
