@@ -27,7 +27,8 @@ export default function HomeSetupTab({ facilityId }) {
     if (!data) return;
     setForm({
       bathrooms: data.bathrooms ?? "", living_rooms: data.living_rooms ?? "", staff_rooms: data.staff_rooms ?? "",
-      hospice: new Set((data.rooms || []).filter((r) => r.hospice_bedridden).map((r) => r.id)),
+      kinds: Object.fromEntries((data.rooms || []).map((r) => [r.id, r.care_kind || (r.hospice_bedridden ? "hospice" : "")])),
+      other_notes: data.other_notes ?? "",
     });
   }, [data]);
 
@@ -39,34 +40,41 @@ export default function HomeSetupTab({ facilityId }) {
     setSaving(true); setMsg("");
     const { error: err } = await supabase.rpc("home_setup_save", {
       p_facility_id: facilityId, p_bathrooms: num(form.bathrooms), p_living_rooms: num(form.living_rooms),
-      p_staff_rooms: num(form.staff_rooms), p_hospice_room_ids: [...form.hospice],
+      p_staff_rooms: num(form.staff_rooms),
+      p_room_kinds: Object.fromEntries(Object.entries(form.kinds).filter(([, k]) => k)), p_other_notes: form.other_notes,
     });
     setSaving(false);
     if (err) { setMsg("Could not save. Nothing was changed."); return; }
     setMsg("Saved.");
     qc.invalidateQueries({ queryKey: ["home-setup", facilityId] });
   };
-  const toggle = (id) => setForm((f) => { const s = new Set(f.hospice); s.has(id) ? s.delete(id) : s.add(id); return { ...f, hospice: s }; });
+  const setKind = (id, k) => setForm((f) => ({ ...f, kinds: { ...f.kinds, [id]: k } }));
   const field = (key, label) => (
     <label className="text-sm flex flex-col gap-1">{label}
-      <Input type="number" min="0" className="w-24" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+      <Input type="number" min="0" placeholder="Number" className="w-24" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
     </label>
   );
   return (
     <Card>
       <CardHeader className="pb-2 pt-4 px-4"><CardTitle className="text-sm">Home setup</CardTitle></CardHeader>
       <CardContent className="px-4 pb-4 space-y-4">
-        <div className="flex flex-wrap gap-4">{field("bathrooms", "Bathrooms")}{field("living_rooms", "Living rooms")}{field("staff_rooms", "Staff rooms")}</div>
+        <div className="flex flex-wrap gap-4">{field("bathrooms", "How many bathrooms?")}{field("living_rooms", "How many living rooms?")}{field("staff_rooms", "How many caregiver rooms?")}</div>
+        <p className="text-xs text-muted-foreground -mt-2">Type a number in each box. Use 0 if the home has none.</p>
         <div>
-          <p className="text-sm font-medium mb-1">Bedrooms ({(data.rooms || []).length}) - tick a room if it is a hospice or bedridden room</p>
+          <p className="text-sm font-medium mb-1">Bedrooms ({(data.rooms || []).length}) - if a room is a hospice room or a bedridden room, pick which one. Leave it on "Regular" otherwise</p>
           {(data.rooms || []).length === 0 && <p className="text-sm text-muted-foreground">No bedrooms are set up for this home yet.</p>}
           {(data.rooms || []).map((r) => (
-            <label key={r.id} className="flex items-center gap-2 text-sm py-1" data-testid="home-setup-room">
-              <input type="checkbox" checked={form.hospice.has(r.id)} onChange={() => toggle(r.id)} />
-              Room {r.room_number} <span className="text-muted-foreground">({ROOM_LABEL[r.room_type] || r.room_type}, {r.capacity} bed{r.capacity === 1 ? "" : "s"})</span>
+            <label key={r.id} className="flex flex-wrap items-center gap-2 text-sm py-1" data-testid="home-setup-room">
+              <span>Room {r.room_number} <span className="text-muted-foreground">({ROOM_LABEL[r.room_type] || r.room_type}, {r.capacity} bed{r.capacity === 1 ? "" : "s"})</span></span>
+              <select className="border rounded px-2 py-1 text-sm bg-background" value={form.kinds[r.id] || ""} onChange={(e) => setKind(r.id, e.target.value)}>
+                <option value="">Regular</option><option value="hospice">Hospice room</option><option value="bedridden">Bedridden room</option>
+              </select>
             </label>
           ))}
         </div>
+        <label className="text-sm flex flex-col gap-1">Other notes about this home (anything unique we should know)
+          <textarea className="border rounded px-2 py-1 text-sm bg-background min-h-[70px]" maxLength={2000} value={form.other_notes} onChange={(e) => setForm({ ...form, other_notes: e.target.value })} />
+        </label>
         <div className="flex items-center gap-3">
           <Button onClick={save} disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
           {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
