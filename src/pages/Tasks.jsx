@@ -118,6 +118,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
+import { filterTasksByHome, homeFilterOptions, HOME_FILTER_ALL } from "@/lib/taskHomeFilter";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
 import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
@@ -407,6 +408,8 @@ export default function Tasks() {
   // One switch for the whole page, so a task cannot be visible on one tab and
   // invisible on the next.
   const [showSnoozed, setShowSnoozed] = useState(false);
+  // One home at a time across every list on this page (an overseer works one home at a time).
+  const [homeFilter, setHomeFilter] = useState(HOME_FILTER_ALL);
 
   // ── Data ────────────────────────────────────────────────────────────────
   const { data: fetchedTasks = [], isLoading: tasksLoading } = useQuery({
@@ -739,15 +742,15 @@ export default function Tasks() {
   // because they created it, review it, or were named its approver. Execs
   // (seesAllTasks) get the full list unchanged.
   const ownTasks = useMemo(
-    () => (canSeeAllTasks
+    () => filterTasksByHome(canSeeAllTasks
       ? tasks
-      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
-    [tasks, canSeeAllTasks, user?.id, coveredIds],
+      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds)), homeFilter),
+    [tasks, canSeeAllTasks, user?.id, coveredIds, homeFilter],
   );
   // "Created by me": tasks the effective user assigned (even to someone else).
   const createdByMeTasks = useMemo(
-    () => tasks.filter((t) => isCreatedByMe(t, user?.id)),
-    [tasks, user?.id],
+    () => filterTasksByHome(tasks.filter((t) => isCreatedByMe(t, user?.id)), homeFilter),
+    [tasks, user?.id, homeFilter],
   );
   // Per-person performance rollup: an exec sees everyone; a regular staffer sees
   // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
@@ -2588,12 +2591,12 @@ export default function Tasks() {
   // tab badges — until its date passes or "Show snoozed" is switched on. It is
   // never dropped from the underlying data, so nothing can be lost behind one.
   const myQueue = useMemo(
-    () => filterSnoozed(myQueueAll, { showSnoozed }),
-    [myQueueAll, showSnoozed],
+    () => filterTasksByHome(filterSnoozed(myQueueAll, { showSnoozed }), homeFilter),
+    [myQueueAll, showSnoozed, homeFilter],
   );
   const reviewInbox = useMemo(
-    () => filterSnoozed(reviewInboxAll, { showSnoozed }),
-    [reviewInboxAll, showSnoozed],
+    () => filterTasksByHome(filterSnoozed(reviewInboxAll, { showSnoozed }), homeFilter),
+    [reviewInboxAll, showSnoozed, homeFilter],
   );
   const hiddenSnoozedCount = useMemo(
     () => (showSnoozed ? 0 : snoozedCount(myQueueAll) + snoozedCount(reviewInboxAll)),
@@ -2602,8 +2605,8 @@ export default function Tasks() {
   // The viewer's own approved / cancelled rows, for the queue's "Show finished" switch. Picked out of `tasks` (already
   // permission-filtered); no second fetch. Rules: src/lib/taskQueueGrouping.js.
   const finishedMine = useMemo(
-    () => finishedForQueue({ tasks, userId: user?.id, coveredIds }),
-    [tasks, user?.id, coveredIds],
+    () => filterTasksByHome(finishedForQueue({ tasks, userId: user?.id, coveredIds }), homeFilter),
+    [tasks, user?.id, coveredIds, homeFilter],
   );
 
   // ── Recently decided (approval outcomes for the requester) ─────────────────
@@ -2853,7 +2856,19 @@ export default function Tasks() {
       {/* One switch for the whole page. Off (the default), a snoozed task is
           hidden from every list, count and badge here; on, it comes back with a
           "Snoozed until …" mark so it is obvious why it is in the list. */}
-      <div className="flex items-center justify-end gap-2 mt-2">
+      <div className="flex items-center justify-end gap-3 mt-2 flex-wrap">
+        <div className="flex items-center gap-2" data-testid="tasks-home-filter">
+          <Label className="text-xs">Home</Label>
+          <Select value={homeFilter} onValueChange={setHomeFilter}>
+            <SelectTrigger className="w-56 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={HOME_FILTER_ALL}>All homes</SelectItem>
+              {homeFilterOptions(tasks, facilities).map((f) => (
+                <SelectItem key={f.id} value={f.id}>{f.home_number ? `#${f.home_number} ` : ""}{facilityLabel(f)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
           <input
             type="checkbox"
