@@ -77,18 +77,18 @@ export function pageOpen(rules, page) {
  *
  * Owner names -> tab ids: Overview=overview, Residents=residents, Schedule=schedule, Daily Operations=daily-ops,
  * Photos & Activities=photos, To-Do=todo, Training=training, Checklist=checklist, Appointments=appointments,
- * Meals=meals, Blank Forms=blank-forms, Reports=reports, Staff=staff (added 2026-12-04: view only, name / role / status / phone / email of the
+ * Meals=meals, Blank Forms=blank-forms, Reports=reports, Maintenance=maintenance (added 2026-12-17: read-only list of her home's repairs, `home_repairs_read()`), Staff=staff (added 2026-12-04: view only, name / role / status / phone / email of the
  * people at her homes; StaffTab draws the read-only list for her and the database returns nothing else, migration 20261204014000).
  */
 export const OVERSEER_EXISTING_TAB_IDS = [
   "overview", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
-  "appointments", "meals", "blank-forms", "reports",
+  "appointments", "meals", "blank-forms", "reports", "maintenance",
 ];
 
 /** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
 export const OVERSEER_HIDDEN_TAB_IDS = [
   "timecards", "operations", "facility-info", "licensing", "staff-association", "documents",
-  "settings", "incidents", "maintenance", "walkthrough",
+  "settings", "incidents", "walkthrough",
 ];
 
 /**
