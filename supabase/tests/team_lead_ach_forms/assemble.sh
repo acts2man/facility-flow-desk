@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the rolled-back live proof for 20261217030000_team_lead_home_director_ach_forms.sql.
+# Builds the rolled-back live proof for 20261217050000_team_lead_home_director_ach_forms.sql.
 # One batch: begin; migration function bodies; DO block that ends in RAISE EXCEPTION with the report.
 # Wrong PIN only, nothing persists. Usage: bash assemble.sh > proof.sql
 set -euo pipefail
