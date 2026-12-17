@@ -8,7 +8,7 @@
 //
 // Keep doc types in sync with:
 //   - supabase/functions/sensitive-doc-access/index.ts (STAFF_DOC_TYPES)
-//   - the doc_type CHECK, newest in supabase/migrations/20261217050000_team_lead_home_director_ach_forms.sql
+//   - the doc_type CHECK, newest in supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql
 //
 // Who may unlock is decided on the server only (_can_access_sensitive_docs()).
 export const STAFF_SENSITIVE_DOC_TYPES = ["w9", "ach", "social_security_card", "passport", "photo_id"];

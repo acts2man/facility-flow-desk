@@ -34,7 +34,7 @@ describe("staff PIN-locked document types", () => {
   });
 
   it("the newest SQL rule lists exactly TEAM_LEAD_DOC_TYPES (bank / card forms included since 2026-12-17)", () => {
-    const sql = read("supabase/migrations/20261217050000_team_lead_home_director_ach_forms.sql");
+    const sql = read("supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql");
     const m = sql.match(/_can_access_ssn\(\)\s*and p_doc_type = any \(array\[([^\]]+)\]\)/);
     expect(m).toBeTruthy();
     expect(quoted(m[1], "'").sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
