@@ -17,7 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import {
-  listRepairs, markOnIt, takeOver, closeRepair, getClosePhotoSetting, uploadClosingPhoto,
+  listRepairs, markOnIt, takeOver, closeRepair, setRepairPlan, getClosePhotoSetting, uploadClosingPhoto,
   listMembers, reassignRepair, askQuestion,
 } from "@/lib/overseerMaintenanceApi";
 import {
@@ -407,7 +407,19 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
                 <span>Due {fmtDate(r.due_date)}</span>
                 <span>Assigned to {r.assigned_name || "nobody yet"}</span>
                 <span>{r.photo_count || 0} photo{r.photo_count === 1 ? "" : "s"}</span>
+                {r.large_item && <span className="font-medium text-amber-800" data-testid="large-chip">Large item, due {fmtDate(r.large_due)}</span>}
+                {r.plan && <span className="font-medium" data-testid="plan-chip">{r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix"}</span>}
               </div>
+              {canAct && status === "open" && (
+                <div className="flex gap-2 flex-wrap items-center" data-testid="plan-row">
+                  <Button size="sm" variant={r.large_item ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
+                    onClick={() => act((id) => setRepairPlan(id, !r.large_item, r.plan), r.task_id)}>Large item (30 days)</Button>
+                  <Button size="sm" variant={r.plan === "fix" ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
+                    onClick={() => act((id) => setRepairPlan(id, r.large_item, "fix"), r.task_id)}>Fix it</Button>
+                  <Button size="sm" variant={r.plan === "buy_new" ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id || !!r.purchase_task_id}
+                    onClick={() => act((id) => setRepairPlan(id, r.large_item, "buy_new"), r.task_id)}>Buy new</Button>
+                </div>
+              )}
               {(showAsk || showReassign) && !(canAct && status === "open") && (
                 <div className="flex gap-2 flex-wrap">
                   {showAsk && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} onClick={() => setAsking(r)}>Ask a question</Button>}
