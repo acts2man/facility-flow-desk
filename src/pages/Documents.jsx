@@ -32,9 +32,6 @@ import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDeposit
 import AutoPayAuthorizationGenerator from "@/components/documents/AutoPayAuthorizationGenerator";
 import RosterGenerator from "@/components/documents/RosterGenerator";
 import { openStorageFile } from "@/lib/storageUrls";
-import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
-import { useAuth } from "@/lib/AuthContext";
-import { overseerDocumentsView } from "@/lib/overseerDocuments";
 
 const STORAGE_KEY = "saved_documents";
 
@@ -136,7 +133,6 @@ export default function Documents() {
    const [selectedType, setSelectedType] = useState("all");
    const [isUploading, setIsUploading] = useState(false);
    const [documents, setDocuments] = useState(loadDocuments);
-   const { functionalRole } = useAuth();
 
    // Handle category from URL query params
    useEffect(() => {
@@ -233,32 +229,8 @@ export default function Documents() {
     return matchesType && matchesSearch;
   });
 
-  // Administrator Overseer (owner 2026-12-15): Document Generators shows her ONE thing, a lead's admission packet.
-  // The other generators and the upload library stay off her screen (their data is behind her home locks anyway).
-  if (overseerDocumentsView(functionalRole)) {
-    // Owner 2026-12-17: she may also print the LIC 9020A resident roster for her own homes (the data reads are
-    // already limited to her homes by the database).
-    if (view === "resident_roster_generator") {
-      return <RosterGenerator onBack={() => setView("list")} />;
-    }
-    return (
-      <div className="max-w-4xl mx-auto p-6 max-md:p-2 space-y-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900">Document Generators</h2>
-          <p className="text-sm text-gray-600 mt-1">Make a lead's admission packet, or print the LIC 9020A resident roster for your homes.</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setView("resident_roster_generator")}
-          className="w-full text-left rounded-lg border border-gray-200 bg-white p-4 hover:bg-gray-50"
-        >
-          <div className="font-semibold text-gray-900">LIC 9020A - Resident Roster</div>
-          <div className="text-sm text-gray-600">Pick a home, check the list, and print.</div>
-        </button>
-        <LeadPacketPicker />
-      </div>
-    );
-  }
+  // Owner 2026-12-17: an Administrator Overseer now gets this whole page (the other Document Generators have no
+  // data behind her home locks anyway), so there is no separate overseer view.
 
   // Generator routing
   if (view !== "list") {

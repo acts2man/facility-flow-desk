@@ -333,7 +333,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    primary role `accounting_manager` / `home_director`, and `home_overseer` since migration `20261216082000`; migration `20261216073000`, which also lets those seats read the
    five packet `lead_document` types only; asked of the database with the caller's token. The Home Director's sidebar
    and route list include `/documents` since 2026-12-16. An Administrator Overseer reaches
-   `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees ONLY the lead packet picker there (`src/lib/overseerDocuments.js`);
+   `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees the full Documents page (owner decision 2026-12-17; before that only the lead packet picker, `src/lib/overseerDocuments.js`, now unused);
    `overseer_can_read_object` lets her open those five packet files under the lead's folder and nothing else of the lead's). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
    birth, admission/effective date = `expected_move_in_date` (optional since 2026-12-17: with none, those dates print blank and the packet is still generated), Private Pay vs Program-Funded from the lead's Primary +
@@ -1052,4 +1052,4 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 - **Tasks to Maintenance tab link (2026-12-17).** A walkthrough task on the Tasks page carries a "Maintenance tab" chip that opens `/care-home?facility_id=<home>&tab=maintenance` (`maintenanceTabUrl` in `src/lib/repairReviewLink.js`); the Maintenance tab already links back to the task.
 - **Maintenance tab filter fix (2026-12-17).** Migrations `20261217131000` and `20261217131500`: the overseer Maintenance tab's "other tasks" card and its message box now cover only walkthrough repairs and a repair plan's purchase task, not every task assigned to a Maintenance member; it also lists tasks created by hand with the Maintenance choice (`maintenance_request`). The LIC 9020A roster is first in Document Generators.
 - **Viewer watermark (2026-12-17).** Administrator Overseers (primary role home_overseer, real login) see a faint tiled watermark with their own name over every screen, and the page is hidden when printing (`ViewerWatermark.jsx`, `src/lib/viewerWatermark.js`). A web page cannot block phone screenshots; this only makes one traceable. No screenshot-blocking code existed before.
-- 2026-12-17: Administrator Overseer's Document Generators page also lists LIC 9020A - Resident Roster (her homes only; reads limited by the existing overseer locks).
+- 2026-12-17: Administrator Overseer gets the full Documents page (all generators incl. LIC 9020A roster); data reads stay limited by the existing overseer locks.
