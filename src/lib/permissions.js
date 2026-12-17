@@ -1030,8 +1030,9 @@ export function isWeeklyInsuranceCheckPath(path) {
 }
 
 // Check Deposits (/check-deposits): every posted check waits for a mobile deposit, then an audit. By PRIMARY
-// functional role only (additional_roles, tab_access and platform 'admin' do not widen it). Client twin of
-// public.can_use_check_deposits() (migration 20261215163300_check_deposit_queue.sql), which every RPC and the private
+// functional role OR a backup role in additional_roles (owner rule 2026-12-17: a backup holds the same access); tab_access
+// and platform 'admin' do not widen it. Client twin of
+// public.can_use_check_deposits() (migrations 20261215163300 / 20261218091730), which every RPC and the private
 // receipt bucket enforce; checkDeposits.test.js checks this list matches the migration's array.
 export const CHECK_DEPOSITS_PATH = "/check-deposits";
 export const CHECK_DEPOSIT_ROLES = new Set([
@@ -1039,8 +1040,9 @@ export const CHECK_DEPOSIT_ROLES = new Set([
 ]);
 
 /** Whether this seat may open Check Deposits. */
-export function canUseCheckDeposits(functionalRole) {
-  return CHECK_DEPOSIT_ROLES.has(functionalRole);
+export function canUseCheckDeposits(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => CHECK_DEPOSIT_ROLES.has(r));
 }
 
 /** True when `path` is the Check Deposits route (case-insensitive, trailing slash ignored). */
@@ -2194,7 +2196,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
-  if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole);
+  if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

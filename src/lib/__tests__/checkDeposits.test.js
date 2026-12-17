@@ -30,6 +30,11 @@ describe("check deposit access", () => {
   it("JS role list matches the SQL gate", () => {
     expect([...CHECK_DEPOSIT_ROLES].sort()).toEqual(sqlRoles());
   });
+  it("a backup (additional) role gets in like the primary", () => {
+    expect(canUseCheckDeposits("resident_services_coordinator", ["accounting_manager", "placement_agent"])).toBe(true);
+    expect(canUseCheckDeposits("resident_services_coordinator", ["placement_agent"])).toBe(false);
+    expect(canUseCheckDeposits("resident_services_coordinator", [])).toBe(false);
+  });
   it("accountant and office manager seats get in, others do not", () => {
     expect(canUseCheckDeposits("accounting_manager")).toBe(true);
     expect(canUseCheckDeposits("office_manager")).toBe(true);
