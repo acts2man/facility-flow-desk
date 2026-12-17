@@ -202,7 +202,7 @@ describe('a worker can carry both at once, and both are shown', () => {
     // sky for "who pays", red/amber for "what is behind the days". If they ever
     // share a colour the row stops being readable at a glance.
     expect(PANEL).toContain('text-sky-800 dark:text-sky-300">\n                            Also paid by');
-    expect(PANEL).toContain('text-red-700 dark:text-red-400">\n                            {r.unconfirmed_days} unconfirmed day');
+    expect(PANEL).toContain('text-red-700 dark:text-red-400">\n                            {r.unconfirmed_days} day{Number(r.unconfirmed_days)');
     expect(PANEL).toContain('text-amber-700 dark:text-amber-400">');
   });
 });

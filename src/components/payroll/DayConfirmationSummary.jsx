@@ -91,32 +91,30 @@ export default function DayConfirmationSummary({ rows = [], showDetail = true })
               : "border-border bg-muted/40"
         }`}
       >
-        <Count icon={CheckCircle2} tone="" n={totals.totalDays} label="total days" />
+        <Count icon={CheckCircle2} tone="" n={totals.totalDays} label="days in the amounts" />
         <Count
           icon={CheckCircle2}
           tone="text-green-700 dark:text-green-400"
           n={totals.approvedDays}
-          label="signed and approved"
+          label="with an approved time report"
         />
         <Count
           icon={CalendarX}
           tone={totals.unconfirmedDays > 0 ? "text-red-700 dark:text-red-400" : "text-muted-foreground"}
           n={totals.unconfirmedDays}
-          label="unconfirmed"
+          label="on the schedule, no time report"
         />
         <Count
           icon={Clock}
           tone={totals.unapprovedDays > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}
           n={totals.unapprovedDays}
-          label="not approved"
+          label="waiting on approval"
         />
         {/* Which rule produced these amounts. Without it the same screen means
             two different things a flag-flip apart. */}
         {totals.unconfirmedDays > 0 && (
           <span className="text-xs font-medium">
-            {totals.requireApproved
-              ? "Unconfirmed days pay nothing."
-              : "Unconfirmed days are still being paid off the schedule board."}
+            Days with no time report are not in any amount. Get the report sent in and approved and they are added.
           </span>
         )}
       </div>
@@ -140,7 +138,7 @@ export default function DayConfirmationSummary({ rows = [], showDetail = true })
           {totals.unapproved.length > 0 && (
             <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
               <p className="text-xs font-semibold">
-                {totals.unapprovedDays} time report{totals.unapprovedDays === 1 ? "" : "s"} filed but not approved — {totals.unapprovedDays === 1 ? "it pays" : "they pay"} $0.00
+                {totals.unapprovedDays} time report{totals.unapprovedDays === 1 ? "" : "s"} filed but not approved — not in any amount until approved
               </p>
               {groupUnapproved(totals.unapproved).map((g) => (
                 <DayList
