@@ -2,7 +2,7 @@
 //
 // Lets the seats that reach Document Generators find an OPEN lead (not placed, not closed, not converted) by name and
 // generate its admission packet with the same card the lead page uses (LeadAdmissionPacketCard), so the rules, the
-// preview blocker (home and expected move-in date required) and where the files are saved are identical. Who may
+// preview blocker (the home is required; the move-in date is optional) and where the files are saved are identical. Who may
 // generate is decided by the edge function (public.can_generate_lead_packet()), not here.
 
 import React, { useMemo, useState } from "react";

@@ -5,7 +5,7 @@
 // A packet generated from a LEAD (before the person moves in) is filled from the lead card:
 //   - the home        = lead.target_facility_id (the home picked on the lead card); required
 //   - date of birth   = lead.date_of_birth
-//   - admission date  = lead.expected_move_in_date (blank when not set)
+//   - admission date  = lead.expected_move_in_date (blank when not set; the packet is still generated)
 //   - variant         = the lead's Primary + Secondary Payer (payer_alias canonicals)
 // The filled files are saved as lead documents under <lead_id>/ in the resident-documents bucket, so the lead
 // carry-over at conversion (20261215181000) copies them onto the resident with the same document types.
@@ -44,11 +44,8 @@ export function leadPacketBlocker(lead: LeadRow | null | undefined): string | nu
   }
   if (lead.status === "closed_lost") return "This lead is closed. Reopen it before generating a packet.";
   if (!lead.target_facility_id) return "Pick the home this person will move into on the lead card first.";
-  // Owner decision 2026-12-15: the expected move-in date is the packet's admission and effective date, so a packet
-  // without it would print blank dates. The lead card's Tentative hold section sets it.
-  if (!String(lead.expected_move_in_date || "").trim()) {
-    return "Enter the expected move-in date on the lead card first. It is the packet's admission and effective date.";
-  }
+  // Owner decision 2026-12-17 (replaces 2026-12-15): a lead with no expected move-in date can still get a packet; the
+  // admission and effective dates print blank and are filled by hand, so the date is NOT required here.
   return null;
 }
 

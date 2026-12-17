@@ -42,14 +42,14 @@ describe("patchSignatureXml", () => {
     expect(xml).toContain(`${t("RESIDENT:")}</w:r><w:r><w:rPr><w:b/><w:bCs/><w:sz w:val="17"/><w:szCs w:val="17"/></w:rPr>${t(" Jane Doe")}</w:r></w:p>`);
   });
 
-  it("gives each checkbox its own Segoe UI Symbol run and keeps which is ticked", () => {
+  it("gives each checkbox its own MS Gothic run and keeps which is ticked", () => {
     const { xml, counts } = patchSignatureXml(doc(box), "Jane Doe");
     expect(counts.checkbox_runs).toBe(1);
     expect(text(xml)).toBe("Program portion:  $ ____  per  ☐ day    ☒ month");
     const runs = [...xml.matchAll(/<w:r>(<w:rPr>.*?<\/w:rPr>)<w:t[^>]*>([^<]*)<\/w:t><\/w:r>/g)];
     for (const [, rPr, s] of runs) {
       const isBox = /^[☐☑☒]$/.test(s);
-      expect(rPr.includes('w:ascii="Segoe UI Symbol"')).toBe(isBox);
+      expect(rPr.includes('w:ascii="MS Gothic"')).toBe(isBox);
       if (!isBox) expect(/[☐☑☒]/.test(s)).toBe(false);
     }
     expect(runs.filter(([, , s]) => s === "☐").length).toBe(1);
