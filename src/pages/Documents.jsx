@@ -30,6 +30,7 @@ import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECM
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
 import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDepositGenerator";
 import AutoPayAuthorizationGenerator from "@/components/documents/AutoPayAuthorizationGenerator";
+import RosterGenerator from "@/components/documents/RosterGenerator";
 import { openStorageFile } from "@/lib/storageUrls";
 import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 import { useAuth } from "@/lib/AuthContext";
@@ -99,6 +100,7 @@ const documentGenerators = [
   { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
   { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a credit/debit card for rent (up to 3% on credit cards, no fee on debit). Pick the resident and the name fills in" },
   { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a bank account for rent (up to 1% fee). Bank numbers stay blank to write by hand" },
+  { id: "resident_roster", name: "LIC 9020A - Resident Roster", icon: ClipboardList, color: "bg-slate-100 text-slate-800", description: "Register of Facility Residents for one home, filled from the CRM's current residents. Print it again after every move-in or move-out" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
@@ -122,6 +124,7 @@ const typeToView = {
   ceps_direct_deposit: "ceps_direct_deposit_generator",
   autopay_card_authorization: "autopay_card_authorization_generator",
   autopay_bank_authorization: "autopay_bank_authorization_generator",
+  resident_roster: "resident_roster_generator",
 };
 
 export default function Documents() {
@@ -267,6 +270,7 @@ export default function Documents() {
       ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
       autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
       autopay_bank_authorization_generator: <AutoPayAuthorizationGenerator key="bank" variant="bank" {...genProps} />,
+      resident_roster_generator: <RosterGenerator {...genProps} />,
     };
     return generators[view] || null;
   }
