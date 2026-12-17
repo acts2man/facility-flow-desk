@@ -33,12 +33,11 @@ describe("staff PIN-locked document types", () => {
     expect(quoted(m[1], "'").sort()).toEqual(ui);
   });
 
-  it("the newest SQL rule lists exactly TEAM_LEAD_DOC_TYPES and no bank type", () => {
-    const sql = read(ID_MIGRATION);
+  it("the newest SQL rule lists exactly TEAM_LEAD_DOC_TYPES (bank / card forms included since 2026-12-17)", () => {
+    const sql = read("supabase/migrations/20261217030000_team_lead_home_director_ach_forms.sql");
     const m = sql.match(/_can_access_ssn\(\)\s*and p_doc_type = any \(array\[([^\]]+)\]\)/);
     expect(m).toBeTruthy();
     expect(quoted(m[1], "'").sort()).toEqual([...TEAM_LEAD_DOC_TYPES].sort());
-    expect(m[1]).not.toMatch(/'ach/);
   });
 
   it("the list function offers every staff tab type", () => {
@@ -55,7 +54,7 @@ describe("staff PIN-locked document types", () => {
     expect(TEAM_LEAD_DOC_TYPES).toContain("social_security_card");
     expect(TEAM_LEAD_DOC_TYPES).toContain("passport");
     expect(TEAM_LEAD_DOC_TYPES).toContain("photo_id");
-    expect(TEAM_LEAD_DOC_TYPES).not.toContain("ach");
+    expect(TEAM_LEAD_DOC_TYPES).toContain("ach"); // opened to Team Leads / Home Directors 2026-12-17
   });
 
   it("every locked tab maps to a known type and exists on the Documents card", () => {
