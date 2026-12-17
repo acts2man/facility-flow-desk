@@ -27,9 +27,43 @@ export function itemsForHome(items, { bedrooms, livingRoom2 = false } = {}) {
   });
 }
 
-/** green = every item answered; amber = answered but something needs attention; open = not finished. */
+/**
+ * done (green) = every item answered and nothing needs attention; attention (orange) = every item answered but something needs attention;
+ * partial (yellow) = started, not finished; open (grey) = nothing answered yet.
+ */
 export function barState(progress, problems = 0) {
   if (!progress || !progress.total) return "open";
-  if (progress.done < progress.total) return "open";
+  if (progress.done === 0) return "open";
+  if (progress.done < progress.total) return "partial";
   return problems > 0 ? "attention" : "done";
+}
+
+/** Tailwind classes for a section bar in each state. */
+export const BAR_CLASS = {
+  open: "border-slate-300 bg-slate-100 text-slate-900",
+  partial: "border-yellow-500 bg-yellow-300 text-yellow-950",
+  attention: "border-orange-600 bg-orange-500 text-white",
+  done: "border-green-600 bg-green-600 text-white",
+};
+
+// The order the overseer walks the home (Troy, 2026-12-17). A section not in this list goes after these, in its usual order.
+export const SECTION_ORDER = [
+  "exterior_front", "compliance", "kitchen_dining", "living_room", "living_room_2", "hallways",
+  "bedroom_1", "bedroom_2", "bedroom_3", "bedroom_4", "bedroom_5", "bedroom_6", "bedroom_7", "bedroom_8", "bedroom_9", "bedroom_10",
+  "bathrooms", "staff_room", "laundry", "garage", "toxins", "forms", "resident_check", "resident_care", "exterior_rear",
+];
+export const SECTION_LABEL_OVERRIDES = {
+  exterior_front: "Exterior of home",
+  staff_room: "Caregiver room",
+  exterior_rear: "Rear Exterior of Home",
+  kitchen_dining: "Kitchen and Dining",
+};
+
+/** Sections (from groupSections) in walking order, with the agreed labels. */
+export function orderSections(sections) {
+  const rank = (k) => { const i = SECTION_ORDER.indexOf(k); return i === -1 ? SECTION_ORDER.length : i; };
+  return (sections || [])
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank(a.s.section) - rank(b.s.section) || a.i - b.i)
+    .map(({ s }) => (SECTION_LABEL_OVERRIDES[s.section] ? { ...s, label: SECTION_LABEL_OVERRIDES[s.section] } : s));
 }

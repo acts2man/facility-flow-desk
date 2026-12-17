@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems,
+  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems, visibleRows,
 } from "@/lib/walkthroughAnswers";
 import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
 
@@ -150,6 +150,37 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     const r = removeRow(answersRef.current, key);
     apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
   }
+  // Fill a person item with the home's residents (names come from the CRM, she never types them). Skips a name already on the item.
+  function seedRows(itemId, names) {
+    let map = answersRef.current;
+    const touch = [];
+    for (const n of names || []) {
+      const label = String(n || "").trim();
+      if (!label) continue;
+      const r = addBlankRow(map, itemId);
+      const c = commitName(changeRow(r.map, r.key, { resident_label: label }), r.key);
+      map = c.map;
+      if (map[c.key] && !c.reused) touch.push(c.key);
+    }
+    if (map !== answersRef.current) apply(map, touch);
+  }
+  // "All met": every item of a section not yet answered becomes Met (person rows too). An answer she already gave is left alone.
+  function markSectionMet(sectionItems) {
+    let map = answersRef.current;
+    const touch = [];
+    for (const it of sectionItems || []) {
+      if (it.per_resident) {
+        for (const r of visibleRows(map, it.id)) {
+          if (r.status || !String(r.resident_label || "").trim()) continue;
+          const a = answerRow(map, r.key, { status: "met" });
+          map = a.map; touch.push(a.key);
+        }
+      } else if (!map[it.id]?.status) {
+        map = mergeAnswer(map, it.id, { status: "met" }); touch.push(it.id);
+      }
+    }
+    if (touch.length) apply(map, touch);
+  }
   // Forget every answer and everything queued (WalkthroughForm uses it when the server says the walkthrough was cancelled).
   function reset() {
     if (timer.current) clearTimeout(timer.current);
@@ -158,7 +189,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   function discardDraft() { if (!callerOwnsDraft && draftOn.current) clearDraft(storage(), clientKey); }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
-  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft, reset };
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset };
 }
 
 export default useWalkthroughAnswers;

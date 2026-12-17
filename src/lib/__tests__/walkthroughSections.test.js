@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { bedroomCount, itemsForHome, barState, DEFAULT_BEDROOMS, MAX_BEDROOMS } from "@/lib/walkthroughSections";
+import { bedroomCount, itemsForHome, barState, orderSections, DEFAULT_BEDROOMS, MAX_BEDROOMS } from "@/lib/walkthroughSections";
 
 const room = (room_type, status = "active") => ({ room_type, status });
 
@@ -37,7 +37,8 @@ describe("itemsForHome", () => {
 describe("barState", () => {
   it("is green only when every item is answered", () => {
     expect(barState({ done: 3, total: 3 }, 0)).toBe("done");
-    expect(barState({ done: 2, total: 3 }, 0)).toBe("open");
+    expect(barState({ done: 2, total: 3 }, 0)).toBe("partial");
+    expect(barState({ done: 0, total: 3 }, 0)).toBe("open");
     expect(barState({ done: 0, total: 0 }, 0)).toBe("open");
   });
 });
@@ -54,5 +55,14 @@ describe("the redesign migration", () => {
     const check = sql.slice(sql.indexOf("add constraint"), sql.indexOf("insert into"));
     const used = new Set([...sql.matchAll(/^\s+\('[A-Z0-9]+', '([a-z0-9_]+)'/gm)].map((m) => m[1]));
     for (const s of used) expect(check).toContain(`'${s}'`);
+  });
+});
+
+describe("orderSections", () => {
+  it("puts Resident Care near the end and uses the agreed labels", () => {
+    const mk = (section, label = section) => ({ section, label, items: [] });
+    const out = orderSections([mk("resident_care"), mk("exterior_rear"), mk("hallways"), mk("living_room"), mk("exterior_front"), mk("staff_room", "Staff Room"), mk("zzz")]);
+    expect(out.map((s) => s.section)).toEqual(["exterior_front", "living_room", "hallways", "staff_room", "resident_care", "exterior_rear", "zzz"]);
+    expect(out.find((s) => s.section === "staff_room").label).toBe("Caregiver room");
   });
 });

@@ -153,7 +153,7 @@ describe("Walkthrough pinned action bar", () => {
     expect(byText("Save draft", bar)).toBeTruthy();
     expect(byText("Submit", bar)).toBeTruthy();
     for (const b of buttons(bar)) expect(b.classList.contains("min-h-[48px]")).toBe(true);
-    expect(container.firstElementChild.classList.contains("pb-20")).toBe(true);
+    expect(container.firstElementChild.classList.contains("pb-32")).toBe(true);
     await unmount();
 
     setWidth(1280);
@@ -161,7 +161,7 @@ describe("Walkthrough pinned action bar", () => {
     await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     expect(container.querySelector('[data-testid="overseer-action-bar"]')).toBeNull();
-    expect(container.firstElementChild.classList.contains("pb-20")).toBe(false);
+    expect(container.firstElementChild.classList.contains("pb-32")).toBe(false);
     expect(byText("Continue to departure")).toBeTruthy(); // desktop flow unchanged
     await unmount();
   });

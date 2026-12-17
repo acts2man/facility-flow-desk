@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { base44 } from "@/api/base44Client";
-import { bedroomCount, itemsForHome, barState } from "@/lib/walkthroughSections";
+import { bedroomCount, itemsForHome, barState, orderSections, BAR_CLASS } from "@/lib/walkthroughSections";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
@@ -15,6 +15,7 @@ import OverReasonPanel from "./OverReasonPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
 import BlockerList from "./BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
+import useSeedResidentRows from "@/hooks/useSeedResidentRows";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -103,7 +104,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // The answers and the save queue (the hook has no screen of its own). The draft stays THIS form's record (one per person + home + week, with
   // the request key, the walkthrough id and the stamp photos in it), so the hook is given the restored answers and a callback instead of its own key.
   const {
-    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, reset: resetAnswers,
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: knownItems ? knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
@@ -154,7 +155,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2 }) : null),
     [rawItems, bedrooms, livingRoom2],
   );
-  const sections = useMemo(() => groupSections(items), [items]);
+  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, enabled: !!items && !!wt });
+  const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
@@ -374,17 +376,18 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
             const isOpen = open[s.section] ?? sectionsStartOpen;
             const problems = s.items.filter((it) => !it.per_resident && ["needs_attention", "not_met"].includes(answers[it.id]?.status)).length;
             const state = barState(p, problems);
-            const bar = state === "open" ? "border-slate-300 bg-slate-100 text-slate-900" : "border-green-600 bg-green-600 text-white";
+            const bar = BAR_CLASS[state];
             return (
               <div key={s.section} data-section={s.section} data-bar={state} className="space-y-2">
                 <button type="button" aria-expanded={isOpen}
                   className={`w-full min-h-[3.25rem] flex items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3 text-left text-base font-semibold ${bar}`}
                   onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
-                  <span className="flex items-center gap-2">{state === "open" ? (isOpen ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />) : <CheckCircle2 className="h-5 w-5" />}{s.label}</span>
+                  <span className="flex items-center gap-2">{state === "open" || state === "partial" ? (isOpen ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />) : <CheckCircle2 className="h-5 w-5" />}{s.label}</span>
                   <span className="text-xs font-normal opacity-90">{problems > 0 ? `${problems} need attention · ` : ""}{p.done} of {p.total}</span>
                 </button>
                 {isOpen && (
                   <div className="rounded-2xl border p-3 space-y-3">
+                    <Button type="button" variant="outline" className="w-full min-h-11" data-testid="section-all-met" onClick={() => markSectionMet(s.items)}>All met</Button>
                     {s.items.map((it) => it.per_resident ? (
                       <WalkthroughItemRow
                         key={it.id}
