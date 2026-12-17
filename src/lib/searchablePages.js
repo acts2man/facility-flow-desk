@@ -102,7 +102,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Payer Authorizations", path: "/documents?category=payer_authorization", section: "Documents", keywords: ["authorizations"] },
   { label: "Legal Documents", path: "/documents?category=legal_document", section: "Documents", keywords: ["legal"] },
   { label: "Facility Documents", path: "/documents?category=facility_document", section: "Documents", keywords: ["facility documents"] },
-  { label: "Staff Documents", path: "/documents?category=staff_document", section: "Documents", keywords: ["staff documents"] },
+  { label: "Team Member Documents", path: "/documents?category=staff_document", section: "Documents", keywords: ["staff documents", "team documents"] },
 
   // ── Reports ────────────────────────────────────────────────────────────────
   { label: "Profitability", path: "/profitability", section: "Reports", keywords: ["profit", "margin", "p&l", "p & l", "pl", "pnl", "profit and loss", "income statement"] },
