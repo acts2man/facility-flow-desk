@@ -550,8 +550,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `src/lib/collectionsPostPayment.js`; every open invoice when the case has no payer). Posting is unchanged. After it
   posts, the dialog logs ONE `payment_received` effort for applied + held (PNI excluded) with the posted method and
   reference, credited to the signed-in collector; `payment_clears_collections_queue` writes no effort, so it is one effort
-  per payment. Typing the amount by hand still works for payments posted elsewhere. Crediting payments posted from the
-  billing side to the last collector is NOT built (waiting on the owner's time window).
+  per payment. Typing the amount by hand still works for payments posted elsewhere.
+- Billing-side payments credit the collector (2026-12-17, migration `20261217041500`, window confirmed by the owner: 21
+  days). AFTER INSERT trigger `trg_payment_credits_collector` on `accounting_payment` (`credit_collector_for_payment`)
+  writes ONE `payment_received` effort per payment event (rows sharing a reference number and date are one event),
+  `performed_by` = the collector whose latest real attempt on that case is within 21 days before the payment date
+  (`collections_credit_window_days()`; resends, statements, system rows and earlier payment efforts do not count).
+  MasterCare (`collections_track = 'mastercare'`) is never credited; no recent collector = no effort. A fault only raises
+  a WARNING; the payment still posts. Limit: effort amount is the first row of the event (efforts are append-only).
+  `log_collection_effort` returns the existing effort instead of a second one when the queue's own post-then-log call
+  matches an auto-credited effort (same case, day, amount).
 - Billing - Collections notes in the history (2026-12-16, migration `20261216222000`): saving a resident note of type
   "Billing - Collections" also writes one `collection_effort` with outcome `note` (method `other`, amount 0, notes = the
   note, `performed_by` = the author's name, `contact_date` = the Pacific day, `source_note_id` = the note, unique) on the
