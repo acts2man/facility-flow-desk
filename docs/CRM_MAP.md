@@ -769,7 +769,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   viewer (or unassigned, for the `support_default_admin_id` admin) with a reporter message newer than their
   `ticket_seen.last_seen_at`, counting a resolved / closed ticket only when that message came after it was resolved
   (a reply does not reopen a ticket). Opening a ticket (`mark_ticket_seen`) clears it. The reporter badge
-  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply.
+  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply, never an archived ticket (the My Tickets list hides those, so counting them left a badge with nothing behind it; fixed 2026-12-17).
 - **Manage Queue** (`/support?tab=queue`, admins only, `ManageQueue.jsx`) opens showing only tickets that still need
   work: Open, In Progress, Waiting on reporter, Escalated. Resolved and Closed start unchecked in the status filter
   (owner decision 2026-12-16); tick them, or "All", to see finished tickets. Archived tickets have their own view.
