@@ -31,6 +31,7 @@ import {
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
+import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
 import RateFormDialog from "@/components/documents/RateFormDialog";
 import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 
@@ -366,6 +367,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                   </li>
                 ))}
               </ul>
+              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} /></div>
               <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
           </Card>
