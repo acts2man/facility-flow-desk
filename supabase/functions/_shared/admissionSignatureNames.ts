@@ -1,6 +1,6 @@
 /**
  * Admission packet: print the resident's name in every signature area and give
- * every checkbox character its own run in "Segoe UI Symbol".
+ * every checkbox character its own run in "MS Gothic".
  *
  * Runs on the FILLED word/document.xml (after docxtemplater has rendered the
  * tokens), so no template file and no document_template row changes. Used by
@@ -15,7 +15,7 @@
  *      gets a new "Resident Name: <name>" paragraph inserted above it.
  *   3. The LIC 604 signatures table cell "RESIDENT:" gets the name next to the
  *      label (same weight and size, no highlight).
- *   4. Every ☐ ☒ ☑ goes in its own run with rFonts "Segoe UI Symbol". Which box
+ *   4. Every ☐ ☒ ☑ goes in its own run with rFonts "MS Gothic". Which box
  *      is ticked never changes: the characters are copied as they are.
  *
  * Rules 1-3 are skipped when there is no real name (blank, or the "Resident"
@@ -33,7 +33,7 @@ export type SignaturePatchCounts = {
 const CHECKBOX_RE = /[☐☑☒]/;
 const CHECKBOX_SPLIT_RE = /([☐☑☒])/;
 const SYMBOL_FONT =
-  '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol" w:eastAsia="Segoe UI Symbol" w:cs="Segoe UI Symbol"/>';
+  '<w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic" w:eastAsia="MS Gothic" w:cs="MS Gothic" w:hint="eastAsia"/>';
 
 // One run holding exactly one <w:t>: <w:r ...>[<w:rPr>...</w:rPr>]<w:t ...>text</w:t></w:r>
 const RUN_RE =
@@ -139,7 +139,7 @@ export function patchSignatureXml(
     });
   }
 
-  // Rule 4: each checkbox character in its own run, font Segoe UI Symbol.
+  // Rule 4: each checkbox character in its own run, font MS Gothic.
   out = out.replace(RUN_RE, (whole, rPr = "", text) => {
     if (!CHECKBOX_RE.test(text)) return whole;
     counts.checkbox_runs++;

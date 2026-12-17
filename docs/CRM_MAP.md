@@ -336,7 +336,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees ONLY the lead packet picker there (`src/lib/overseerDocuments.js`);
    `overseer_can_read_object` lets her open those five packet files under the lead's folder and nothing else of the lead's). It fills
    the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
-   birth, admission/effective date = `expected_move_in_date` (required since 2026-12-16), Private Pay vs Program-Funded from the lead's Primary +
+   birth, admission/effective date = `expected_move_in_date` (optional since 2026-12-17: with none, those dates print blank and the packet is still generated), Private Pay vs Program-Funded from the lead's Primary +
    Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
    `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
    `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
@@ -350,13 +350,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the signature-name patch. If any answer cannot be placed (a template was changed), the form is refused, never
    saved half-filled. "Generate it blank instead" sends no `rate_form` (the old behaviour). Answers are not stored
    anywhere: leads and residents have no rate columns for them.
+   **Fee wording (2026-12-17, owner decision, new agreements only).** `_shared/admissionFeeWording.ts` rewrites "Credit/Debit Card 3%" to "Credit card up to 3% (no fee on debit or prepaid cards)" and "ACH 1%" to "ACH up to 1%" in the rendered `word/document.xml` (same line or label and percentage in two cells of one row); idempotent, no template row changes, agreements already on file are untouched. Matches the pay portal rules in `_shared/paymentFees.ts`.
    (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
    2026-12-15; it returned resident data.)
    **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
    the form's `word/document.xml` (resident and lead packets alike; no template or `document_template` row changes):
    a "Resident Name: ____" line gets the name (underlined), a "Resident Signature" line with no printed name above it
    (Rate Disclosure) gets a "Resident Name: <name>" line inserted, the LIC 604 signatures-table "RESIDENT:" cell gets
-   the name beside the label, and every checkbox character goes in its own run in "Segoe UI Symbol" (which boxes are
+   the name beside the label, and every checkbox character goes in its own run in "MS Gothic" (Word's own checkbox font; changed from "Segoe UI Symbol" on 2026-12-17 because that font is missing on Macs and phones, which showed "?"; which boxes are
    ticked is unchanged). No real name (blank or the "Resident" fallback) = only the checkbox step runs. Generated
    files are now saved DEFLATE-compressed.
    The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
