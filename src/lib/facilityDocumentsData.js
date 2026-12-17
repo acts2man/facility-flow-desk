@@ -46,7 +46,7 @@ export const EXPIRING_SOON_DAYS = 60;
 /** facility_document_entity_type_check */
 export const ENTITY_TYPES = [
   "general", "insurance_policy", "lease", "license", "utility_account",
-  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher",
+  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher", "tax",
 ];
 
 /** facility_document_document_type_check */
@@ -57,6 +57,7 @@ export const DOCUMENT_TYPES = [
   "plan_of_correction", "civil_penalty", "invoice", "receipt", "warranty",
   "service_agreement", "utility_bill", "photo", "correspondence", "other",
   "meal_plan", "diet_order", "staff_association",
+  "tax_return", "tax_payment", "tax_notice",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -85,6 +86,9 @@ const DOCUMENT_TYPE_LABELS = {
   meal_plan: "Meal plan / menu",
   diet_order: "Diet order",
   staff_association: "Staff association",
+  tax_return: "Tax return",
+  tax_payment: "Tax payment / confirmation",
+  tax_notice: "Tax notice",
 };
 
 /**
@@ -102,6 +106,7 @@ const ENTITY_TYPE_LABELS = {
   maintenance: "Maintenance",
   licensing_visit: "Licensing visit",
   fire_extinguisher: "Fire Extinguishers",
+  tax: "Taxes",
 };
 
 /**
@@ -119,6 +124,7 @@ const ENTITY_TYPE_OPERATIONS_TAB = {
   maintenance: "maintenance",
   licensing_visit: "licensing",
   fire_extinguisher: "fire_extinguishers",
+  tax: null,
 };
 
 /**
@@ -136,6 +142,7 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   maintenance: ["invoice", "receipt", "warranty", "photo", "correspondence", "other"],
   licensing_visit: ["inspection_report", "deficiency_notice", "plan_of_correction", "civil_penalty", "correspondence", "other"],
   fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
+  tax: ["tax_return", "tax_payment", "tax_notice", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
 
@@ -353,7 +360,7 @@ export async function uploadFacilityDocuments({
   const list = Array.from(files || []);
   if (!list.length) return [];
   if (!facilityId) throw new Error("No facility to attach these documents to.");
-  if (entityType !== "general" && !entityId) {
+  if (entityType !== "general" && entityType !== "tax" && !entityId) {
     throw new Error("Save this record before attaching documents to it.");
   }
 
@@ -375,7 +382,7 @@ export async function uploadFacilityDocuments({
       .insert({
         facility_id: facilityId,
         entity_type: entityType,
-        entity_id: entityType === "general" ? null : entityId,
+        entity_id: entityType === "general" || entityType === "tax" ? null : entityId,
         document_type: documentType || null,
         title: title || null,
         file_name: file.name || "file",

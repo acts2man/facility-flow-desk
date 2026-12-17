@@ -33,7 +33,8 @@ import OperationsTab from "@/components/carehome/operations/OperationsTab";
 import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
 import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
-import { canViewFacilityLicensing, canViewIncidentReports } from "@/lib/permissions";
+import { canViewFacilityLicensing, canViewIncidentReports, canViewFacilityOpsRecords } from "@/lib/permissions";
+import TaxesTab from "@/components/carehome/TaxesTab";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useOverseerRules } from "@/hooks/useOverseerRules";
@@ -90,6 +91,7 @@ const TABS = [
   { id: "reports",     label: "Reports" },
   { id: "home-setup",  label: "Home Setup" },
   { id: "documents",   label: "Documents" },
+  { id: "taxes",       label: "Taxes" },
   { id: "settings",    label: "Settings" },
 ];
 
@@ -316,7 +318,7 @@ export default function CareHomeDetail() {
   const visibleTabIds = visibleCareHomeTabIds({
     role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
@@ -526,6 +528,7 @@ export default function CareHomeDetail() {
             onOpenRecord={openOperationsRecord}
           />
         )}
+        {currentTab === "taxes" && canViewFacilityOpsRecords(functionalRole) && <TaxesTab careHome={resolved} />}
         {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>
