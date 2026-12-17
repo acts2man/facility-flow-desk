@@ -246,7 +246,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Documents", label: "Payer Authorizations", path: "/documents?category=payer_authorization", icon: CreditCard },
   { group: "Documents", label: "Legal Documents",      path: "/documents?category=legal_document",      icon: Scale },
   { group: "Documents", label: "Facility Documents",   path: "/documents?category=facility_document",   icon: Building2 },
-  { group: "Documents", label: "Staff Documents",      path: "/documents?category=staff_document",      icon: UserCog },
+  { group: "Documents", label: "Team Member Documents", path: "/documents?category=staff_document",      icon: UserCog },
 
   // Renamed: "Finance Dashboard" → "Budget & Spending" (label only; route kept).
   { group: "Reports", label: "Profitability",         path: "/profitability",         icon: TrendingUp },
