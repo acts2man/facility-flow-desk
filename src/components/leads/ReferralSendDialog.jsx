@@ -205,7 +205,7 @@ export default function ReferralSendDialog({ open, onOpenChange, leadId, canTest
                 }}
               />
               <span>
-                <strong>Owner test send.</strong> Email goes only to your own login address, with no copies, and
+                <strong>Test send.</strong> Email goes only to your own login address, with no copies, and
                 nothing reaches MasterCare. It is still logged and stamps the track as a test.
               </span>
             </label>

@@ -197,9 +197,9 @@ describe("client rules", () => {
     expect(currentReferralDoc(undefined)).toBeNull();
   });
 
-  it("only the owner is offered test mode", () => {
+  it("every signed-in seat is offered test mode (it only ever goes to their own email)", () => {
     expect(canOfferReferralTestMode(REFERRAL_OWNER_USER_ID)).toBe(true);
-    expect(canOfferReferralTestMode("someone-else")).toBe(false);
+    expect(canOfferReferralTestMode("someone-else")).toBe(true);
     expect(canOfferReferralTestMode(null)).toBe(false);
   });
 
