@@ -21,7 +21,12 @@ export const CORRECTED_OPTIONS = [
   { value: "prior_rate_addendum", label: "Prior Rate Disclosure & Change Addendum" },
 ];
 
+// Screen-only choice: the printed form has no such box, so it prints as the form's "Other" with this text.
+export const INITIAL_REASON = "initial_admission";
+export const INITIAL_REASON_PRINT = "Initial admission rate";
+
 const REASON_TEXT = {
+  [INITIAL_REASON]: "Initial admission / move-in rate",
   general_increase: "General rate increase (60+ days' written notice)",
   level_of_care: "Level-of-care increase",
   accommodation: "Change in accommodation (room type or unit)",
@@ -35,7 +40,8 @@ const REASON_TEXT = {
 
 /** The reasons printed on that version of the form, in the form's order. */
 export function reasonOptions(variant) {
-  return (REASONS[variant] || []).map((value) => ({ value, label: REASON_TEXT[value] || value }));
+  const list = (REASONS[variant] || []).map((value) => ({ value, label: REASON_TEXT[value] || value }));
+  return [{ value: INITIAL_REASON, label: REASON_TEXT[INITIAL_REASON] }, ...list];
 }
 
 export const BASIS_OPTIONS = [
@@ -59,7 +65,7 @@ export function emptyRateForm(defaults = {}) {
     correction_nature: "",
     responsible_party: defaults.responsible_party || "",
     original_admission_date: defaults.original_admission_date || "",
-    reasons: [],
+    reasons: (defaults.type || "initial") === "initial" ? [INITIAL_REASON] : [],
     reason_other: "",
     effective_date: defaults.effective_date || "",
     include_previous: defaults.type === "change" || defaults.type === "correction",
@@ -84,7 +90,11 @@ function blockPayload(b, variant) {
 /** The request's `rate_form`: only what applies to the chosen type and version of the form. */
 export function toRateFormPayload(state, variant) {
   const isCorrection = state.type === "correction";
-  const reasons = state.reasons || [];
+  const picked = state.reasons || [];
+  const hasInitial = picked.includes(INITIAL_REASON);
+  const reasons = hasInitial ? [...picked.filter((r) => r !== INITIAL_REASON && r !== "other"), "other"] : picked;
+  const typedOther = (picked.includes("other") ? state.reason_other || "" : "").trim();
+  const reasonOther = hasInitial ? [INITIAL_REASON_PRINT, typedOther].filter(Boolean).join("; ") : state.reason_other;
   const basis = variant === "program_funded" ? state.basis || [] : [];
   return {
     type: state.type,
@@ -94,7 +104,7 @@ export function toRateFormPayload(state, variant) {
     responsible_party: state.responsible_party,
     original_admission_date: state.original_admission_date,
     reasons,
-    reason_other: reasons.includes("other") ? state.reason_other : "",
+    reason_other: reasons.includes("other") ? reasonOther : "",
     effective_date: state.effective_date,
     previous: state.include_previous ? blockPayload(state.previous, variant) : null,
     new: blockPayload(state.new, variant),
