@@ -82,9 +82,9 @@ export function markedSentWarning(preview) {
   return "This lead is already marked as \"referral sent\", although no send from the CRM is on file. Make sure MasterCare has not already received the referral before you send it again.";
 }
 
-/** The offer of "send a test to me" - the owner only. The server is the authority. */
+/** The offer of "send a test to me" - every signed-in seat that may send (owner decision 2026-12-18). The server is the authority. */
 export function canOfferReferralTestMode(userId) {
-  return !!userId && userId === REFERRAL_OWNER_USER_ID;
+  return !!userId;
 }
 
 /**

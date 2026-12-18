@@ -436,10 +436,12 @@ describe("live send", () => {
 });
 
 describe("owner test mode: nothing reaches MasterCare", () => {
-  it("a non-owner asking for test mode is refused", async () => {
-    const { json } = await call({ ...base, test_mode: true }, as("app_manager"));
-    expect(json).toEqual({ success: false, error: "Test mode is for the owner only." });
-    nothingHappened();
+  it("a non-owner's test goes only to their own login, with no CC and not the MasterCare address", async () => {
+    const { json } = await call({ ...base, test_mode: true, to: ALIAS_EMAIL, cc: [...REFERRAL_CC] }, as("app_manager"));
+    expect(json).toMatchObject({ success: true, test_mode: true, cc: [] });
+    const body = resendCalls()[0].body;
+    expect(body.to).toHaveLength(1);
+    expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|inbox\.sacseniorcarecrm/);
   });
 
   it("goes ONLY to the owner's login email, with no CC and not the MasterCare address - even with live sending off", async () => {

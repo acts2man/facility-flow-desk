@@ -171,10 +171,8 @@ Deno.serve(async (req) => {
     const sendId = String(payload?.send_id ?? "").toLowerCase();
     if (action === "send" && !UUID.test(sendId)) return json({ success: false, error: SEND_ID_MISSING_MESSAGE });
     const wantTest = payload?.test_mode === true;
-    if (wantTest && !isOwner(access.userId)) {
-      console.warn(`[mc-referral-send] refused: test mode asked by a non-owner (${access.userId})`);
-      return json({ success: false, error: "Test mode is for the owner only." });
-    }
+    // Test mode (owner decision 2026-12-18): any caller who passed the role check above may ask for it. It can only ever
+    // go to the caller's OWN login email (plan.to = access.email, never a request value), with no CC.
     const noteResult = cleanNote(payload?.note);
     if ("error" in noteResult) return json({ success: false, error: noteResult.error });
 
