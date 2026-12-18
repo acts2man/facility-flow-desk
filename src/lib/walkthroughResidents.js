@@ -8,10 +8,11 @@ import {
 } from "./walkthroughAnswers";
 
 /**
- * "One row each" items whose rows are NOT residents: F02 (one row per employee file) and P21B (one row per bathroom).
+ * "One row each" items whose rows are NOT residents: F02 (one row per employee file), P21B (one row per bathroom) and
+ * SR02 (one row per caregiver room).
  * They keep the typed-name rows (PersonRows) and are never filled with resident names.
  */
-export const NOT_RESIDENT_ROW_CODES = ["F02", "P21B"];
+export const NOT_RESIDENT_ROW_CODES = ["F02", "P21B", "SR02"];
 
 /** A per-person item whose rows are the home's residents. */
 export const isResidentItem = (item) => isPerPerson(item) && !NOT_RESIDENT_ROW_CODES.includes(item?.code);

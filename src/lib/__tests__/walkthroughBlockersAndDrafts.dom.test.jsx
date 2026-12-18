@@ -28,6 +28,7 @@ const ITEMS = vi.hoisted(() => ([
   { id: "i4", code: "P21B", section: "s2", section_label: "Exterior", label: "Hot water at each bathroom", sort: 4, photo_requirement: "required", per_resident: true, category: "maintenance" },
 ]));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: async () => ({ data: null, error: null }) } })); // no Home Setup saved: one row each
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -179,7 +180,10 @@ describe("WalkthroughForm: the whole list on screen and the jump", () => {
     expect(bath.textContent).toContain("One row for each bathroom");
     await click(byText("Add another bathroom", bath));
     expect(rowFor("i4").querySelector('input[placeholder="Bathroom (for example Hall bath)"]')).not.toBeNull();
-    await click(byText("Met", rowFor("i4")));
+    // Since 2026-12-18 the item starts with one row from Home Setup ("Bathroom 1"); the added row is the nameless one.
+    expect(rowFor("i4").querySelector('input[value="Bathroom 1"]')).not.toBeNull();
+    const mets = [...rowFor("i4").querySelectorAll("button")].filter((b) => b.textContent.trim() === "Met");
+    await click(mets[mets.length - 1]);
     expect(container.querySelector('[data-testid="blocker-list"]').textContent).toContain(ROW_WORDING_BY_CODE.P21B.needName);
   });
 });

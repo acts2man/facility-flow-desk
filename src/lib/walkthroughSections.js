@@ -16,15 +16,41 @@ const bedroomNo = (section) => {
   return m ? Number(m[1]) : null;
 };
 
-/** Items for this home: Bedroom N beyond the home's count is dropped; Living Room 2 only when it was added or already has an answer. */
-export function itemsForHome(items, { bedrooms, livingRoom2 = false } = {}) {
+/**
+ * Items for this home: Bedroom N beyond the home's count is dropped; Living Room 2 only when it was added or already has an
+ * answer; the caregiver-room rows (SR02) only when the home has a caregiver room (Home Setup says 0 = no Caregiver Room section;
+ * not set = keep it).
+ */
+export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRooms = null } = {}) {
   const max = bedrooms == null ? DEFAULT_BEDROOMS : bedrooms;
   return (items || []).filter((it) => {
     const n = bedroomNo(it.section);
     if (n != null) return n <= max;
     if (it.section === "living_room_2") return !!livingRoom2;
+    if (it.code === "SR02" && caregiverRooms === 0) return false;
     return true;
   });
+}
+
+/** A Home Setup count as a whole number 0..20, or null when it is not set or not a number. */
+export function setupCount(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? Math.min(n, 20) : null;
+}
+
+/**
+ * The rows a "one row each" room item starts with, from the home's Home Setup (owner decision 2026-12-18):
+ * P21B one row per bathroom, SR02 one row per caregiver room. Count not set = one row (she can add more); 0 = none.
+ * Any other item: null (not filled from setup).
+ */
+export const SETUP_ROW_ITEMS = { P21B: { key: "bathrooms", name: "Bathroom" }, SR02: { key: "staff_rooms", name: "Caregiver room" } };
+export function setupRowNames(item, setup) {
+  const spec = SETUP_ROW_ITEMS[item?.code];
+  if (!spec) return null;
+  const n = setupCount(setup?.[spec.key]);
+  const count = n == null ? 1 : n;
+  return Array.from({ length: count }, (_, i) => `${spec.name} ${i + 1}`);
 }
 
 /**
