@@ -293,8 +293,8 @@ describe("applyRateForm", () => {
 describe("rate form dialog helpers (src/lib/rateFormDialog.js)", async () => {
   const d = await import("../rateFormDialog.js");
   it("lists the reasons printed on each version of the form", () => {
-    expect(d.reasonOptions("private_pay").map((r) => r.value)).toEqual(["general_increase", "level_of_care", "accommodation", "other"]);
-    expect(d.reasonOptions("program_funded")).toHaveLength(8);
+    expect(d.reasonOptions("private_pay").map((r) => r.value)).toEqual(["initial_admission", "general_increase", "level_of_care", "accommodation", "other"]);
+    expect(d.reasonOptions("program_funded")).toHaveLength(9);
   });
   it("sends only what applies, and the server's checks pass on a filled-in dialog", () => {
     const s = d.emptyRateForm({ effective_date: "2027-01-01", original_admission_date: "2026-12-20" });
@@ -318,5 +318,27 @@ describe("rate form dialog helpers (src/lib/rateFormDialog.js)", async () => {
     expect(d.rateFormErrors(d.emptyRateForm(), "private_pay")).toEqual(
       expect.arrayContaining(["Enter the effective date.", "New rate: enter the resident's portion."]),
     );
+  });
+});
+
+import { emptyRateForm as _empty, toRateFormPayload as _payload, rateFormErrors as _errs, reasonOptions as _opts, INITIAL_REASON as _IR } from "../rateFormDialog";
+import { describe as _d, it as _it, expect as _e } from "vitest";
+_d("initial admission reason", () => {
+  _it("is first in the list and the default for an initial disclosure", () => {
+    _e(_opts("program_funded")[0].value).toBe(_IR);
+    _e(_empty().reasons).toEqual([_IR]);
+    _e(_empty({ type: "change" }).reasons).toEqual([]);
+  });
+  _it("prints as Other with the initial admission text", () => {
+    const s = { ..._empty({ effective_date: "2026-12-01" }), new: { resident_amount: "100", resident_per: "month", program_amount: "", program_per: "month", funding_source: "", total: "" } };
+    const p = _payload(s, "private_pay");
+    _e(p.reasons).toEqual(["other"]);
+    _e(p.reason_other).toBe("Initial admission rate");
+    _e(_errs(s, "private_pay").filter((m) => /other/i.test(m))).toEqual([]);
+  });
+  _it("keeps another typed reason beside it", () => {
+    const s = { ..._empty(), reasons: [_IR, "other"], reason_other: "Room change" };
+    const p = _payload(s, "private_pay");
+    _e(p.reason_other).toBe("Initial admission rate; Room change");
   });
 });

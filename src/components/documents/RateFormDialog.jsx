@@ -15,6 +15,7 @@ import {
   BASIS_OPTIONS,
   reasonOptions,
   emptyRateForm,
+  INITIAL_REASON,
   toRateFormPayload,
   rateFormErrors,
   suggestedTotal,
@@ -145,7 +146,11 @@ export default function RateFormDialog({ open, onOpenChange, variant, defaults, 
                   name="rate-form-type"
                   className="mt-1"
                   checked={state.type === t.value}
-                  onChange={() => setState((s) => ({ ...s, type: t.value, include_previous: t.value !== "initial" ? true : s.include_previous }))}
+                  onChange={() => setState((s) => {
+                    const rest = s.reasons.filter((r) => r !== INITIAL_REASON);
+                    const reasons = t.value === "initial" ? (rest.length ? s.reasons : [INITIAL_REASON]) : rest;
+                    return { ...s, type: t.value, reasons, include_previous: t.value !== "initial" ? true : s.include_previous };
+                  })}
                 />
                 <span><span className="font-medium">{t.label}</span> <span className="text-muted-foreground">({t.hint})</span></span>
               </label>
