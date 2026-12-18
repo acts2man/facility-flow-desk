@@ -25,6 +25,8 @@ import {
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 import { accountTypeOf } from "@/lib/financeUtils";
+import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
+import { buildCheckFacilityOptions, facilitySelectValue, lineMissingFacility, facilityIdToStore } from "@/lib/checkRegisterFacilities";
 import {
   matchesCheckSearch, findDuplicateCheck, findDuplicateCheckDifferentAccount,
 } from "@/lib/checkRegisterSearch";
@@ -352,6 +354,12 @@ export default function CheckRegister() {
     queryFn: () => base44.entities.Facility.list(),
     enabled: allowed,
   });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list(),
+    enabled: allowed,
+  });
+  const companyLevelInfo = useMemo(() => buildCompanyLevelChecker(llcs, facilities), [llcs, facilities]);
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
     queryFn: () => base44.entities.Resident.list(),
@@ -625,6 +633,7 @@ export default function CheckRegister() {
           vendors={vendors}
           categories={categories}
           facilities={facilities}
+          companyLevelInfo={companyLevelInfo}
           residents={residents}
           staff={staff}
           payerAliases={payerAliases}
@@ -654,6 +663,7 @@ export default function CheckRegister() {
           vendors={vendors}
           categories={categories}
           facilities={facilities}
+          companyLevelInfo={companyLevelInfo}
           residents={residents}
           staff={staff}
           payerAliases={payerAliases}
@@ -1132,7 +1142,7 @@ function SearchCombo({ options, value, onChange, placeholder = "Select…", sear
  * advance that isn't attached to a person is untrackable. Every other category
  * leaves it optional. Resident is optional and unchanged.
  */
-function CheckAllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove, canRemove }) {
+function CheckAllocationRow({ alloc, categories, facilities, companyLabel = null, residents, staff, onChange, onRemove, canRemove }) {
   const sortedResidents = useMemo(
     () => [...residents].sort((a, b) =>
       `${a.first_name || ""} ${a.last_name || ""}`.localeCompare(`${b.first_name || ""} ${b.last_name || ""}`)),
@@ -1157,11 +1167,12 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, staff, o
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="text-xs mb-1 block font-semibold">Facility *</label>
-          <Select value={alloc.facility_id || ""} onValueChange={v => onChange({ ...alloc, facility_id: v })}>
+          <Select value={facilitySelectValue(alloc.facility_id, !!companyLabel)} onValueChange={v => onChange({ ...alloc, facility_id: facilityIdFromPick(v) || "" })}>
             <SelectTrigger className="h-9 text-sm">
               <SelectValue placeholder={facilities.length ? "Select facility" : "Pick a bank account first"} />
             </SelectTrigger>
             <SelectContent>
+              {companyLabel && <SelectItem value={COMPANY_LEVEL_VALUE}>{companyLabel}</SelectItem>}
               {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -1265,10 +1276,8 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, staff, o
 // Facilities constrained to the check's LLC (derived from the bank account),
 // mirroring how a coded transaction's allocations are scoped to its BankAccount's
 // LLC in ExpenseCoding.
-function buildLlcFacilities(facilities, derivedLlc) {
-  return [...facilities]
-    .filter(f => derivedLlc && f.llc_id === derivedLlc)
-    .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+function buildLlcFacilities(facilities, derivedLlc, isCompanyLevel = false) {
+  return buildCheckFacilityOptions(facilities, derivedLlc, isCompanyLevel);
 }
 
 // Allocation category vocabulary: expense AND non-expense categories for a
@@ -1323,9 +1332,9 @@ function buildInvoiceOptions(invoices, derivedLlc) {
 // staff member (named by line number), the lines must sum to the check amount
 // (within a cent), and refund lines must use income categories. Returns an error
 // string or null.
-function validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories }) {
+function validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories, isCompanyLevel = false }) {
   for (const a of allocations) {
-    if (!a.facility_id) return "Every coding line needs a facility";
+    if (lineMissingFacility(a, isCompanyLevel)) return "Every coding line needs a facility";
     if (!a.expense_category_id) return "Every coding line needs a category";
     if (!(Number(a.amount) > 0)) return "Every coding line needs a positive amount";
   }
@@ -1471,7 +1480,7 @@ function InvoiceLinkField({ invoiceOptions, value, onChange, derivedLlc }) {
  * identically in both. `facilities` is already constrained to the check's LLC and
  * `categories` already filtered by account_type per the toggle.
  */
-function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, residents, staff, amountNum }) {
+function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, companyLabel = null, residents, staff, amountNum }) {
   const totalAllocated = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const remaining = Math.round((amountNum - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
@@ -1499,6 +1508,7 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
             alloc={a}
             categories={gridCategories}
             facilities={llcFacilities}
+            companyLabel={companyLabel}
             residents={residents}
             staff={staff}
             onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
@@ -1532,7 +1542,7 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
  */
 function AddCheckDialog({
   open, onOpenChange, bankAccounts, vendors, categories,
-  facilities, residents, staff = [], payerAliases, billingContacts, invoices,
+  facilities, companyLevelInfo = null, residents, staff = [], payerAliases, billingContacts, invoices,
   existingEntries, bankAccountById, vendorById, canOverridePayrollGuard = false, onCreated,
 }) {
   const { toast } = useToast();
@@ -1617,7 +1627,9 @@ function AddCheckDialog({
 
   // Shared coding vocabularies (see the helpers above CheckTypeToggle) — identical
   // to what Edit uses, so Add and Edit stay in lockstep.
-  const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc), [facilities, derivedLlc]);
+  const isCompanyLevel = !!(derivedLlc && companyLevelInfo?.isCompanyLevel(derivedLlc));
+  const companyLabel = isCompanyLevel ? companyLevelInfo.label(derivedLlc) : null;
+  const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc, isCompanyLevel), [facilities, derivedLlc, isCompanyLevel]);
   const gridCategories = useMemo(() => buildGridCategories(categories, isRefund), [categories, isRefund]);
   const refundCategory970 = useMemo(() => find970Category(gridCategories), [gridCategories]);
   const refundPayeeOptions = useMemo(
@@ -1700,7 +1712,7 @@ function AddCheckDialog({
 
     // Allocation split validation (shared with Edit): facility + category +
     // positive amount per line, lines sum to the check amount, refund lines income.
-    const allocError = validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories });
+    const allocError = validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories, isCompanyLevel });
     if (allocError) return toast({ title: allocError, variant: "destructive" });
 
     // HARD BLOCK on a duplicate check number for this bank account. This is not a
@@ -1749,7 +1761,7 @@ function AddCheckDialog({
       }
 
       const cleanAllocations = allocations.map(a => ({
-        facility_id: a.facility_id,
+        facility_id: facilityIdToStore(a.facility_id),
         expense_category_id: a.expense_category_id,
         resident_id: a.resident_id || null,
         staff_id: a.staff_id || null,
@@ -1904,6 +1916,7 @@ function AddCheckDialog({
             setAllocations={setAllocations}
             gridCategories={gridCategories}
             llcFacilities={llcFacilities}
+            companyLabel={companyLabel}
             residents={residents}
             staff={staff}
             amountNum={amountNum}
@@ -1984,7 +1997,7 @@ function seedEditAllocations(entry) {
  */
 function EditCheckDialog({
   entry, open, onOpenChange, bankAccounts, vendors, categories,
-  facilities, residents, staff = [], payerAliases, billingContacts, invoices,
+  facilities, companyLevelInfo = null, residents, staff = [], payerAliases, billingContacts, invoices,
   existingEntries = [], bankAccountById, vendorById, onSaved,
 }) {
   const { toast } = useToast();
@@ -2024,7 +2037,9 @@ function EditCheckDialog({
 
   // Shared coding vocabularies — the exact helpers Add uses, so Edit's grid and
   // toggle behave identically.
-  const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc), [facilities, derivedLlc]);
+  const isCompanyLevel = !!(derivedLlc && companyLevelInfo?.isCompanyLevel(derivedLlc));
+  const companyLabel = isCompanyLevel ? companyLevelInfo.label(derivedLlc) : null;
+  const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc, isCompanyLevel), [facilities, derivedLlc, isCompanyLevel]);
   const gridCategories = useMemo(() => buildGridCategories(categories, isRefund), [categories, isRefund]);
   const refundCategory970 = useMemo(() => find970Category(gridCategories), [gridCategories]);
   const refundPayeeOptions = useMemo(
@@ -2120,7 +2135,7 @@ function EditCheckDialog({
 
     // Allocation split validation (shared with Add): facility + category + positive
     // amount per line, lines sum to the check amount, refund lines income.
-    const allocError = validateAllocationSplit({ allocations, amountNum: amt, isRefund, gridCategories });
+    const allocError = validateAllocationSplit({ allocations, amountNum: amt, isRefund, gridCategories, isCompanyLevel });
     if (allocError) return toast({ title: allocError, variant: "destructive" });
 
     setSaving(true);
@@ -2148,7 +2163,7 @@ function EditCheckDialog({
       }
 
       const cleanAllocations = allocations.map(a => ({
-        facility_id: a.facility_id,
+        facility_id: facilityIdToStore(a.facility_id),
         expense_category_id: a.expense_category_id,
         resident_id: a.resident_id || null,
         staff_id: a.staff_id || null,
@@ -2309,6 +2324,7 @@ function EditCheckDialog({
             setAllocations={setAllocations}
             gridCategories={gridCategories}
             llcFacilities={llcFacilities}
+            companyLabel={companyLabel}
             residents={residents}
             staff={staff}
             amountNum={amountNum}
