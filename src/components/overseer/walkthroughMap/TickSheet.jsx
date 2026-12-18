@@ -4,8 +4,8 @@ import PhotoCapture from "../PhotoCapture";
 import MaintenanceRoutePicker from "../MaintenanceRoutePicker";
 import { showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
 import { itemBlocker, photoButtonLabel, photoRequired, PROBLEM_STATUSES } from "@/lib/walkthroughAnswers";
-import { TICK_CHOICES } from "@/lib/walkthroughResidents";
-import { C } from "./MapTheme";
+import { TICK_CHOICES, FORM_CHOICES, isFormItem, formChoiceOf } from "@/lib/walkthroughResidents";
+import { C, FORM_ON } from "./MapTheme";
 
 const ON = {
   needs_attention: { background: C.amber, borderColor: "#B45309", color: "#451A03" },
@@ -24,9 +24,17 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
   const status = answer.status;
   const problem = PROBLEM_STATUSES.includes(status);
   const blocker = itemBlocker(item, answer);
+  const form = isFormItem(item);
+  const formPicked = form ? formChoiceOf(answer) : null;
   const pick = (s) => {
     const patch = statusPatch(item, answer, s);
     if (!PROBLEM_STATUSES.includes(s) && answer.urgent) patch.urgent = false;
+    onPatch(patch);
+  };
+  // A form: Missing / Out of date (Not met), Worn (Needs attention) or N/A, with form_issue saying which (owner rule 2026-12-18).
+  const pickForm = (c) => {
+    const patch = { ...statusPatch(item, answer, c.status), form_issue: c.form_issue };
+    if (!PROBLEM_STATUSES.includes(c.status) && answer.urgent) patch.urgent = false;
     onPatch(patch);
   };
   return (
@@ -37,8 +45,22 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
           <span className="text-sm font-bold text-slate-600">{who}</span>
           <h2 className="m-0 text-xl leading-snug font-extrabold">{item.label}</h2>
         </div>
-        <div className="flex flex-col gap-2">
-          {TICK_CHOICES.map((c) => (
+        {form && <p className="m-0 text-sm text-slate-600">What is wrong with this form?</p>}
+        <div className="flex flex-col gap-2" data-testid={form ? "wt-form-choices" : undefined}>
+          {form && FORM_CHOICES.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              data-choice={c.key}
+              aria-pressed={formPicked === c.key}
+              onClick={() => pickForm(c)}
+              className="min-h-14 rounded-xl border-2 text-[15px] font-extrabold"
+              style={formPicked === c.key ? FORM_ON[c.key] : { borderColor: "#94A3B8", background: "#FFFFFF", color: "#1E293B" }}
+            >
+              {c.key === "na" && resident ? "N/A for this person" : c.label}
+            </button>
+          ))}
+          {!form && TICK_CHOICES.map((c) => (
             <button
               key={c.status}
               type="button"
@@ -54,7 +76,7 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
         {problem && showsRouteChoice(item, answer) && (
           <MaintenanceRoutePicker value={pickedRoute(answer)} onChange={(route) => onPatch({ maintenance_route: route })} />
         )}
-        {problem && (
+        {problem && !form && (
           <label className="flex items-center gap-[10px] min-h-[52px] px-[14px] rounded-xl text-base font-bold" style={{ border: "1.5px solid #FCA5A5", background: "#FEF2F2", color: "#991B1B" }}>
             <input type="checkbox" className="h-6 w-6" checked={!!answer.urgent} onChange={(e) => onPatch({ urgent: e.target.checked })} />
             Unsafe right now?

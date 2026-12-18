@@ -75,7 +75,7 @@ export function answerRow(map, key, patch) {
   const c = commitName(map, key);
   return { map: changeRow(c.map, c.key, patch), key: c.key, droppedKey: c.droppedKey };
 }
-const ANSWER_FIELDS = ["status", "note", "urgent", "photo_paths", "maintenance_route"];
+const ANSWER_FIELDS = ["status", "note", "urgent", "photo_paths", "maintenance_route", "form_issue"];
 /**
  * Settle a row's name (on leaving the box or pressing Enter). Same name as another row on the same item (ignoring case and
  * leading/trailing spaces) = the SAME person: that row is reused and this one is dropped, so the database's unique rule is never hit.
@@ -94,7 +94,7 @@ export function commitName(map, key) {
   const { [key]: _gone, ...rest } = map;
   let kept = { ...other, named: true };
   const restored = !!other.removed;
-  if (restored) kept = { ...kept, removed: false, status: undefined, note: "", urgent: false, photo_paths: [] };
+  if (restored) kept = { ...kept, removed: false, status: undefined, note: "", urgent: false, photo_paths: [], form_issue: null };
   if (row.status) { // this row was already answered: that newer answer wins
     for (const f of ANSWER_FIELDS) if (row[f] !== undefined) kept[f] = row[f];
   }
@@ -121,7 +121,7 @@ export function removeRow(map, key) {
   const row = map[key];
   if (!row) return { map, key, deleted: false };
   if (!row.saved) { const { [key]: _gone, ...rest } = map; return { map: rest, key, deleted: true }; }
-  return { map: { ...map, [key]: { ...row, removed: true, status: "na", note: "", urgent: false, photo_paths: [] } }, key, deleted: false };
+  return { map: { ...map, [key]: { ...row, removed: true, status: "na", note: "", urgent: false, photo_paths: [], form_issue: null } }, key, deleted: false };
 }
 
 const hasName = (a) => !!cleanLabel(a.resident_label);
@@ -143,6 +143,9 @@ const toWire = (a) => {
   if (isRow(a)) w.resident_label = cleanLabel(a.resident_label);
   // The maintenance choice (null is sent on purpose: it clears a stale pick on the server).
   if (a.maintenance_route !== undefined) w.maintenance_route = a.maintenance_route;
+  // A form's choice (Missing / Out of date / Worn). The server keeps it only on a form answered Needs attention or Not met and
+  // clears it on every other save, so it is sent with each save of that answer (migration 20261218160500).
+  if (a.form_issue) w.form_issue = a.form_issue;
   return w;
 };
 export const answersToArray = (map) => sendable(map).map(([, a]) => toWire(a));
