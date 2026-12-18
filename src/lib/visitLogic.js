@@ -2,7 +2,8 @@
 // Ported from PR #1386 and adapted to main (migrations 20261203183000 walkthrough_visit and 20261207043500 walkthrough_pause_stop).
 //
 //   One clock for the whole visit: arrival photo to departure photo. Travel is not counted.
-//   Allowed minutes = 360 / (the overseer's number of active main homes). The SERVER stores it and the grace (rule visit_grace_minutes).
+//   Allowed minutes = 360 / (the overseer's number of active main homes, counted as at least 3), so never more than 2 hours: four homes = 90,
+//   three or fewer = 120 (owner decision 2026-12-18). The SERVER stores it and the grace (rule visit_grace_minutes).
 //   The clock counts ACTIVE time: wall time minus a stop (in full) minus the excused part of a pause (at most 60 minutes in all; time past
 //   that counts again). The server does that arithmetic; this file only extends the last answer forward between reads.
 //   Step times are GUIDES: amber when over, never a block. The clock never advances a step by itself.
@@ -36,15 +37,46 @@ export const WALKTHROUGH_STEP = 1; // zero-based index of the step that holds th
 const GUIDE_120 = [10, 45, 30, 20, 15];
 const GUIDE_90 = [8, 34, 22, 15, 11];
 
+/** Homes are counted as at least this many, so a visit is never allowed more than 2 hours (migration 20261218171500). */
+export const MIN_COUNTED_HOMES = 3;
+
 /**
  * The overseer's number of active main homes -> allowed minutes (a number, possibly fractional), or null when the count is not a number.
- * The SERVER computes and stores this for a real visit; this is used by the tests of the rule only.
+ * The SERVER computes and stores this for a real visit; the screen uses it only for the visit plan shown before the clock starts.
  */
 export function allowedMinutes(homeCount) {
   if (homeCount == null || homeCount === "") return null;
   const n = Number(homeCount);
   if (!Number.isFinite(n) || n < 0) return null;
-  return TOTAL_MINUTES_PER_DAY / Math.max(1, Math.floor(n));
+  return TOTAL_MINUTES_PER_DAY / Math.max(MIN_COUNTED_HOMES, Math.floor(n));
+}
+
+/** "2 hours", "1 hour 30 minutes", "45 minutes"; "" for no number. Used in the visit plan. */
+export function durationLabel(m) {
+  if (m == null || m === "" || !Number.isFinite(Number(m))) return "";
+  const t = Math.round(Number(m));
+  const h = Math.floor(t / 60), r = t % 60;
+  const hs = h ? `${h} ${h === 1 ? "hour" : "hours"}` : "";
+  const ms = r ? `${r} ${r === 1 ? "minute" : "minutes"}` : "";
+  return [hs, ms].filter(Boolean).join(" ") || "0 minutes";
+}
+
+// What each part of the visit is for, in one plain line (shortened from the step hints in overseer_visit_step).
+const PLAN_TEXT = {
+  greeting: "Say hello to the residents and caregivers. Let them know you will check the home first and catch up with them after.",
+  walkthrough: "Go through the home section by section on the map. Mark what you see and take photos of anything that needs work.",
+  caregiver_huddle: "Sit down with the caregiver and go over what you found. Praise what is going well and agree on what they will take care of.",
+  encourage_and_train: "Coach one or two skills. Show how it should look, let the caregiver practice, and encourage them.",
+  write_and_send: "Choose who fixes each item, print the caregiver list, take your departure photo and send the walkthrough.",
+};
+
+/**
+ * The visit plan shown before the clock starts: the five parts with their guide minutes for this allowed time (null minutes when the allowed time
+ * is not known). The minutes are a guide only; the screen never moves her on or stops her.
+ */
+export function visitPlan(allowed) {
+  const g = stepGuides(allowed);
+  return STEPS.map((s, i) => ({ key: s.key, label: s.label, minutes: g ? g[i] : null, text: PLAN_TEXT[s.key] }));
 }
 
 /** Server ISO timestamp -> ms, or null. */

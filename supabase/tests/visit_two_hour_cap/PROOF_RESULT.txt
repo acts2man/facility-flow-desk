@@ -1,0 +1,19 @@
+PASS 1 homes: over rule matches allowed (home_count 3)
+PASS 1 homes: practice allowed 120.0000000000000000
+PASS 1 homes: real visit allowed 120
+PASS 2 homes: over rule matches allowed (home_count 3)
+PASS 2 homes: practice allowed 120.0000000000000000
+PASS 2 homes: real visit allowed 120
+PASS 3 homes: over rule matches allowed (home_count 3)
+PASS 3 homes: practice allowed 120.0000000000000000
+PASS 3 homes: real visit allowed 120
+PASS 4 homes: over rule matches allowed (home_count 4)
+PASS 4 homes: practice allowed 90.0000000000000000
+PASS 4 homes: real visit allowed 90
+PASS grants: anon cannot run visit_get
+PASS grants: authenticated can run visit_get
+PASS grants: authenticated cannot run walkthrough_visit__create
+PASS practice: active overseer A (email case differs) added, added_by null
+PASS practice: caregiver D not added
+PASS practice: existing row B kept as it was
+PASS practice: inactive overseer C not added

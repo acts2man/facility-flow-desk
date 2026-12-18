@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, Loader2, CheckCircle2, Lightbulb, Timer, PauseCircle } from "lucide-react";
+import { Loader2, CheckCircle2, Timer, PauseCircle, ListChecks } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
@@ -26,7 +26,7 @@ import CaregiverPrint from "../walkthroughWrap/CaregiverPrint";
 import { fmtWalkDate } from "@/lib/walkthroughWrap";
 import { mapRows, continueTarget, residentNames } from "@/lib/walkthroughResidents";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "../OverseerActionBar";
-import StepHintDialog from "./StepHintDialog";
+import VisitPlanDialog from "./VisitPlanDialog";
 import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels";
 import { walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
@@ -43,12 +43,12 @@ import {
   weekStartOf, walkthroughDraftId, findWalkthroughDraft,
 } from "@/lib/overseerWalkthroughLogic";
 import {
-  STEPS, STEP_COUNT, WALKTHROUGH_STEP, PAUSE_CAP_MS, parseVisit, parsePractice, resumeStepIndex, isLaterPacificDay, reasonNeeded, stepGuides,
-  activeMinutes, practiceActiveMinutes, toMs, formatClock, visitState, stepState, reasonRequired, nextStepIndex, hintFor, minutesLabel,
+  PAUSE_CAP_MS, parseVisit, parsePractice, isLaterPacificDay, reasonNeeded, allowedMinutes,
+  activeMinutes, practiceActiveMinutes, toMs, formatClock, visitState, reasonRequired, minutesLabel,
   clockOffsetMs, serverNowMs,
 } from "@/lib/visitLogic";
 import {
-  visitGet, visitStepsGet, visitStepMark, visitSetOverReason, visitInterrupt, visitResume, NOT_AVAILABLE,
+  visitGet, visitSetOverReason, visitInterrupt, visitResume, NOT_AVAILABLE,
 } from "@/lib/visitApi";
 
 const STATE_CLASS = {
@@ -59,8 +59,6 @@ const STATE_CLASS = {
 const NO_VISIT_MESSAGE = "This visit has no timing. Check out when you are done.";
 const TRY_AGAIN_BTN = "inline-flex items-center min-h-11 px-2 underline"; // a tap target of at least 44px
 const NOT_SENT_YET = "Not sent yet. Your answers are on this phone and will be sent when you have signal.";
-const DOUBLE_TAP_MS = 1500; // a Next tap this soon after a step change is ignored
-const STEP_MARK_WAIT_MS = 6000; // Next step waits this long for the step's end to be saved, then goes on (a note says it was not saved)
 
 function storage() { try { return window.localStorage; } catch { return null; } }
 function fmtTime(iso) {
@@ -79,21 +77,17 @@ function reasonFromVisit(v) {
   const code = v && OVER_REASON_CODES.includes(v.reasonCode) ? v.reasonCode : "";
   return { code, text: code ? String(v.reasonText ?? "") : "" };
 }
-// A step end that gets no answer in time must not hold her on the step.
-function withTimeout(promise, ms) {
-  let t;
-  const timeout = new Promise((resolve) => { t = setTimeout(() => resolve({ ok: false, code: "timeout", error: "" }), ms); });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
-}
 
 /**
- * The guided visit: one clock from the arrival photo to the departure photo, five steps she moves through herself.
+ * The guided visit: one clock from the arrival photo to the departure photo. A visit plan pop-up before the clock starts shows the five parts
+ * of a good visit and their guide minutes; then she goes straight to the walkthrough map and on to check-out, with no "Next step" screens
+ * (owner decision 2026-12-18). No step time is stored any more (visit_step_mark is no longer called).
  * Props: facilityId (string|null), isPractice, careHome?, onDone?()  (the same as WalkthroughForm; WalkthroughEntry picks which one opens)
  *
  * It reads and writes the SAME on-phone draft as WalkthroughForm (one per person + home + week), so a visit can be handed over to the plain
  * checklist at any time without losing an answer or a photo. It is handed over when the arrival was stamped while the guide switch was off
  * (the visit's own `enforce` is false) or no visit row exists: that visit is not timed and the plain form is the one that can finish it.
- * Practice runs the same screens with the real stamp panel and the real walkthrough, and stores no pause, stop, step or reason: pause and stop
+ * Practice runs the same screens with the real stamp panel and the real walkthrough, and stores no pause, stop or reason: pause and stop
  * are simulated on the screen.
  */
 export default function GuidedVisit({ facilityId = null, isPractice = false, careHome, onDone }) {
@@ -112,14 +106,12 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [phase, setPhase] = useState("loading"); // loading | start | arrival | visit | checkout | handoff | done
   const [loadError, setLoadError] = useState("");
   const [rawItems, setRawItems] = useState(null); // walkthrough_items_list; the home's own list is `items` below
-  const [stepRows, setStepRows] = useState([]); // visit_steps_get: tip texts
   const [wt, setWt] = useState(null);
   const [visit, setVisit] = useState(null); // visit_get's visit (parseVisit / parsePractice). Kept when a later refresh fails.
   const visitRef = useRef(null);
   const [visitLoad, setVisitLoad] = useState("idle"); // idle | loading | ok | failed | no_visit
   const lastLoad = useRef("idle");
   const [visitChecked, setVisitChecked] = useState(false); // the first visit read has answered (or timed out): Record departure may be tapped
-  const [stepNote, setStepNote] = useState("");
   // The walkthrough step uses the same layout as the plain walkthrough (owner decision 2026-12-18): the numbered section map, one
   // section on screen at a time (current = its key; null = the map).
   const [current, setCurrent] = useState(null);
@@ -127,13 +119,11 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [wrapStep, setWrapStep] = useState(null); // null | "summary" | "carelist"
   const [wrapDone, setWrapDone] = useState(false);
   const [printData, setPrintData] = useState(null);
-  const [stepIndex, setStepIndex] = useState(() => Math.min(Math.max(Number(restored?.stepIndex) || 0, 0), STEP_COUNT - 1));
-  const [stepStarts, setStepStarts] = useState([]); // server-corrected ms at which each step was entered
   const [arrivalMs, setArrivalMs] = useState(null);
   const [departureMs, setDepartureMs] = useState(null);
   const offsetRef = useRef(0); // server minus device clock; 0 = trust the device clock
   const [now, setNow] = useState(() => Date.now());
-  const [tipOpen, setTipOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false); // "start" = the opening plan before the clock; "visit" = the reminder during the visit
   const [stamps, setStamps] = useState(emptyStamps);
   const [overReason, setOverReason] = useState(() => savedReason(restored?.overReason));
   const [reasonForced, setReasonForced] = useState(false);
@@ -147,11 +137,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [interruptError, setInterruptError] = useState("");
   const [sim, setSim] = useState({ pausedMs: 0, stoppedMs: 0, open: null, stopUsed: false }); // Practice only: nothing here is stored anywhere
   const submitting = useRef(false);
-  const lastMoveAt = useRef(0); // when Next or Previous last moved her to another step (double-tap guard)
   const draftIdRef = useRef(found?.id || null);
   const draftRef = useRef(restored || null);
   const wtIdRef = useRef(null);
-  const startedSteps = useRef(new Set());
   const arrivedRef = useRef(false);
 
   /** Write the draft to this phone (only once a walkthrough has been started, so the key is known). Same record WalkthroughForm reads. */
@@ -176,13 +164,12 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
 
-  // ---- load: the checklist items and the five steps' tip texts -----------------------------------------------------------------------------
+  // ---- load: the checklist items --------------------------------------------------------------------------------------------------------
   useEffect(() => {
     let live = true;
     (async () => {
-      const [it, st] = await Promise.all([walkthroughItemsList(), visitStepsGet()]);
+      const it = await walkthroughItemsList();
       if (!live) return;
-      if (st?.ok) setStepRows(st.steps || []);
       if (it?.ok) { setRawItems(it.items || []); setPhase("start"); } else { setRawItems([]); setLoadError(it?.error || NOT_AVAILABLE); }
     })();
     return () => { live = false; };
@@ -190,7 +177,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   const allowed = visit ? visit.allowed : null;
   const grace = visit ? visit.grace : 0;
-  const guides = useMemo(() => stepGuides(allowed), [allowed]);
+  // Before the visit is read (the opening plan), her allowed time comes from her number of homes by the same rule as the server.
+  const planAllowed = allowed ?? (access?.homes ? allowedMinutes(access.homes.length) : null);
   const formDates = useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
   useSeedSetupRows({ items, answers, seedRows, setup: home.setup, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
@@ -219,37 +207,28 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [saveStuck, setSaveStuck] = useState(false); // the save before the departure stamp timed out or failed: "Try again" is shown
   const [saveNote, setSaveNote] = useState("");
   // Tapping a line in the list takes her to that item. From check-out the items are not on screen, so she goes back to the
-  // walkthrough step; "Back to check-out" then returns her without marking any step time again.
+  // walkthrough map; its Finish takes her to check-out again.
   const [jumpTo, setJumpTo] = useState(null);
-  const returnStep = useRef(null);
   const jumpToBlocker = (b) => {
     setCurrent(b.item.section);
     setWrapStep(null);
-    if (phase === "checkout") {
-      returnStep.current = stepIndex;
-      setPhase("visit");
-      setStepIndex(WALKTHROUGH_STEP);
-    } else if (stepIndex !== WALKTHROUGH_STEP) {
-      setStepIndex(WALKTHROUGH_STEP);
-    }
+    if (phase === "checkout") { setPhase("visit"); persist({ atCheckout: false }); }
     setJumpTo(b);
   };
   // "Back to items" from check-out: the same way back as a blocker line, with no item to scroll to. Before the departure it is the plain way back;
   // after it, it is LATE ENTRY (answers added once the clock has stopped; the arrival and departure stay exactly as recorded, and the database marks the
-  // answers as entered after check-out). Neither calls a step or clock function: Back to check-out returns without marking any step time.
+  // answers as entered after check-out). Neither calls a clock function.
   const backToItems = () => {
     if (phase !== "checkout") return;
-    returnStep.current = stepIndex;
     setError(""); setSaveStuck(false); setSaveNote("");
     setCurrent(null); setWrapStep(null);
-    setPhase("visit");
-    setStepIndex(WALKTHROUGH_STEP);
+    setPhase("visit"); persist({ atCheckout: false });
   };
   useEffect(() => {
     if (!jumpTo) return;
-    if (phase === "visit" && stepIndex === WALKTHROUGH_STEP) scrollToBlocker(null, jumpTo);
+    if (phase === "visit") scrollToBlocker(null, jumpTo);
     setJumpTo(null);
-  }, [jumpTo, phase, stepIndex]);
+  }, [jumpTo, phase]);
 
   // ---- the clock ----------------------------------------------------------------------------------------------------------------------------
   const interruption = isPractice ? sim.open : (visit?.interruption || null);
@@ -265,8 +244,6 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     ? practiceActiveMinutes({ arrivalMs, departureMs, nowMs: now, pausedMs: sim.pausedMs, stoppedMs: sim.stoppedMs, open: sim.open })
     : activeMinutes(visit, now);
   const vState = visitState(active, allowed, grace);
-  const stepElapsed = stepStarts[stepIndex] != null ? Math.max(0, ((departureMs ?? now) - stepStarts[stepIndex]) / 60000) : 0;
-  const sState = stepState(stepElapsed, guides ? guides[stepIndex] : NaN);
 
   // The over-time reason is kept in the draft as she types, so a closed tab at check-out keeps it.
   useEffect(() => {
@@ -300,21 +277,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     return v;
   }
 
-  function enterVisit(arrMs, starts, nextPhase = "visit") {
+  function enterVisit(arrMs, nextPhase = "visit") {
     setArrivalMs(arrMs);
-    setStepStarts(starts?.length ? starts : [arrMs]);
     setNow(serverNowMs(Date.now(), offsetRef.current));
     setPhase(nextPhase);
-  }
-  // The time each step was entered, from the server's step rows (the server's clock, the one the screen shows). A step with no start yet starts now.
-  function stepStartsFrom(steps, arrMs, upTo) {
-    const out = [];
-    for (let i = 0; i <= upTo; i++) {
-      const row = steps.find((x) => x.stepNo === i + 1);
-      out[i] = row?.startedMs ?? (i === 0 ? arrMs : null);
-    }
-    if (out[upTo] == null) out[upTo] = serverNowMs(Date.now(), offsetRef.current);
-    return out;
   }
 
   // ---- starting / resuming ------------------------------------------------------------------------------------------------------------------
@@ -336,7 +302,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
       draftIdRef.current = null; draftRef.current = null;
       resetAnswers(); setStamps(emptyStamps()); setSavedLocallyAt(null);
-      setOverReason({ code: "", text: "" }); setReasonForced(false); setVisitChecked(false); setStepIndex(0);
+      setOverReason({ code: "", text: "" }); setReasonForced(false); setVisitChecked(false);
     };
     if (w.status === "cancelled") {
       forgetDraft();
@@ -370,25 +336,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setBusy(false);
     // A visit that began while the guide switch was off (enforce false), or has no visit row, is not timed: the plain checklist finishes it.
     if (!isPractice && (lastLoad.current === "no_visit" || (v && !v.enforce))) { setPhase("handoff"); return; }
-    if (dep != null) {
-      setStepIndex(STEP_COUNT - 1);
-      enterVisit(arrMs, v ? stepStartsFrom(v.steps, arrMs, STEP_COUNT - 1) : null, "checkout");
-      return;
-    }
+    // Departure recorded, a visit left open past its day, or she was on check-out when the phone closed: check-out. Otherwise the map.
     const lateDay = v ? v.noCheckout : isLaterPacificDay(arrMs, Date.now());
-    const idx = v && !isPractice ? resumeStepIndex(v.steps) : null;
-    if (lateDay || idx === STEP_COUNT) {
-      setStepIndex(STEP_COUNT - 1);
-      enterVisit(arrMs, v && !isPractice ? stepStartsFrom(v.steps, arrMs, STEP_COUNT - 1) : null, "checkout");
-      return;
-    }
-    if (v && !isPractice) {
-      for (const row of v.steps) if (row.startedMs != null) startedSteps.current.add(row.stepNo); // their start is already on the server
-      setStepIndex(idx);
-      enterVisit(arrMs, stepStartsFrom(v.steps, arrMs, idx));
-      return;
-    }
-    enterVisit(arrMs, null); // no readable steps: this phone's saved step (already in stepIndex) is used
+    enterVisit(arrMs, dep != null || lateDay || draftRef.current?.atCheckout ? "checkout" : "visit");
   }
 
   // A saved, unfinished visit resumes by itself once the lists have loaded.
@@ -433,78 +383,15 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     }
   }
 
-  // ---- Next step ----------------------------------------------------------------------------------------------------------------------------
-  // "Next step" saves the step's end and moves on. The five steps are timed checkpoints only: no task is opened or closed. It waits a few seconds for
-  // the save; with no signal the step still advances and a small note says the time was not saved. If the database says a pause or stop is open
-  // ('interrupted') it does NOT advance: the visit is read again and the paused screen shows.
-  async function nextStep() {
-    if (busy || interrupted) return;
-    // A second tap that lands right after the first one moved her on is ignored, so one quick double tap cannot skip a whole step.
-    // ("Back to check-out" is not a step move, so it is never held back.)
-    if (!(stepIndex === WALKTHROUGH_STEP && returnStep.current != null) && Date.now() - lastMoveAt.current < DOUBLE_TAP_MS) return;
-    setBusy(true); setError(""); setStepNote("");
-    try {
-      if (stepIndex === WALKTHROUGH_STEP) commitPendingNames(); // a name still being typed is settled when she leaves the walkthrough step
-      if (stepIndex === WALKTHROUGH_STEP && returnStep.current != null) {
-        // She came back from check-out to fix an item: go straight back to check-out. The step end was already marked once.
-        const back = returnStep.current;
-        returnStep.current = null;
-        setStepIndex(back); setPhase("checkout"); persist({ stepIndex: back });
-        return;
-      }
-      if (!isPractice && wt?.id) {
-        const r = await withTimeout(visitStepMark({ walkthroughId: wt.id, stepNo: stepIndex + 1, action: "end", clientTimeMs: Date.now() }), STEP_MARK_WAIT_MS);
-        if (r?.ok === false && r.code === "interrupted") { await loadVisit(wt.id); return; }
-        if (r?.ok === false && r.code !== "no_visit") setStepNote("Step time not saved (no signal). The visit total is not affected.");
-      }
-      const to = nextStepIndex(stepIndex);
-      const t = serverNowMs(Date.now(), offsetRef.current);
-      lastMoveAt.current = Date.now();
-      if (to == null) { setPhase("checkout"); persist({ stepIndex }); }
-      else {
-        const starts = [...stepStarts]; starts[to] = t;
-        setStepIndex(to); setStepStarts(starts); persist({ stepIndex: to });
-      }
-    } finally { setBusy(false); }
-  }
-
-  // "Previous step" goes back one step, e.g. after Next was tapped by mistake. Only the screen moves: no step time is saved or changed (the
-  // database keeps each step's first start and first end, so tapping Next again later is safe), and the clock keeps running as before.
-  /** Finish on the section map: settle names, go to the first thing that would stop Submit, else on to the next step (or back to check-out). */
+  // ---- to check-out ------------------------------------------------------------------------------------------------------------------------
+  /** Finish on the section map: settle names, go to the first thing that would stop Submit, else on to check-out. */
   function finishItems() {
+    if (busy || interrupted) return;
     commitPendingNames();
     if (blocker) { jumpToBlocker(blocker); return; }
-    setCurrent(null);
-    nextStep();
+    setCurrent(null); setError("");
+    setPhase("checkout"); persist({ atCheckout: true });
   }
-  function prevStep() {
-    if (busy || interrupted || phase !== "visit" || stepIndex <= 0) return;
-    if (stepIndex === WALKTHROUGH_STEP) commitPendingNames();
-    const to = stepIndex - 1;
-    lastMoveAt.current = Date.now();
-    setError(""); setStepNote("");
-    setStepIndex(to); persist({ stepIndex: to });
-  }
-
-  // Each step's start is saved once, when she is on it and the visit is running (also after a reload; the database keeps the first stamp).
-  useEffect(() => {
-    if (isPractice || phase !== "visit" || !wt?.id || interrupted || departureMs != null) return; // after the departure (late entry) no step time is marked
-    const n = stepIndex + 1;
-    if (startedSteps.current.has(n)) return;
-    startedSteps.current.add(n);
-    visitStepMark({ walkthroughId: wt.id, stepNo: n, action: "start", clientTimeMs: Date.now() })
-      .then((r) => {
-        if (r?.ok === false && r.code === "interrupted") { startedSteps.current.delete(n); loadVisit(wt.id); return; }
-        if (r?.ok === false && r.code !== "no_visit") setStepNote("Step time not saved (no signal). The visit total is not affected.");
-      })
-      .catch(() => setStepNote("Step time not saved (no signal). The visit total is not affected."));
-  }, [phase, stepIndex, wt?.id, isPractice, interrupted, departureMs]);
-
-  // The tips open by themselves at the start of each step (when the step has a text); "Show tip" opens them again.
-  const stepHint = hintFor(stepRows, stepIndex);
-  useEffect(() => {
-    if (phase === "visit" && stepHint && !interrupted && departureMs == null) setTipOpen(true);
-  }, [phase, stepIndex, stepHint, interrupted, departureMs]);
 
   // On the check-out screen the visit is read again (the server's live "over", server_now, an open pause), then every 30 seconds until departure.
   useEffect(() => {
@@ -615,7 +502,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       }
       // The database refuses to save answers while a pause or stop is open, so send the waiting ones first.
       if (!(await flush(wt.id))) { setInterruptError("Your answers could not be saved yet. Check your signal and try again."); return; }
-      persist({ answers, stepIndex, overReason });
+      persist({ answers, overReason });
       const r = await visitInterrupt({
         walkthroughId: wt.id, kind, reasonCode: reason.code, reasonText: reason.text, photoPath: evidence.photoPath, skipReason: evidence.skipReason,
       });
@@ -649,15 +536,13 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   // ---- phone bar ------------------------------------------------------------------------------------------------------------------------------
   function saveDraftNow() {
-    persist({ answers, stepIndex, overReason });
+    persist({ answers, overReason });
     if (wt?.id) flush(wt.id);
   }
-  // The walkthrough step has the section map's own bottom bar, and the Summary / caregiver list have theirs.
-  const onMap = phase === "visit" && stepIndex === WALKTHROUGH_STEP;
-  const showBar = isMobile && !!wt && (phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt && !onMap && !(phase === "checkout" && wrapStep);
-  const barOnCheckout = phase === "checkout";
-  const barLabel = barOnCheckout ? (busy ? "Sending..." : finishLabel) : (busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
-  const barDisabled = barOnCheckout ? (busy || departureMs == null || noAnswers || !!blocker || gate.locked) : busy;
+  // The walkthrough map has its own bottom bar, and the Summary / caregiver list have theirs: the phone bar is for check-out only.
+  const showBar = isMobile && !!wt && phase === "checkout" && !interrupted && !showInterrupt && !wrapStep;
+  const barLabel = busy ? "Sending..." : finishLabel;
+  const barDisabled = busy || departureMs == null || noAnswers || !!blocker || gate.locked;
 
   // ---- render ---------------------------------------------------------------------------------------------------------------------------------
   const banner = isPractice ? <PracticeBanner /> : null;
@@ -727,7 +612,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             ? <p className="text-sm">{busy ? "Opening your saved visit..." : "You have a visit saved on this phone."}</p>
             : <p className="text-sm">One clock runs for the whole visit: from your arrival photo to your departure photo. Travel is not counted.</p>}
           {isPractice && <p className="text-xs text-amber-700">Practice stores nothing.</p>}
-          <Button onClick={start} disabled={busy} className="h-12 px-5 text-base">{busy ? "Starting..." : hasSaved ? "Continue saved visit" : "Start visit"}</Button>
+          <Button onClick={hasSaved ? start : () => setPlanOpen("start")} disabled={busy} className="h-12 px-5 text-base" data-testid="start-visit">
+            {busy ? "Starting..." : hasSaved ? "Continue saved visit" : "Start visit"}
+          </Button>
         </div>
       )}
 
@@ -758,38 +645,15 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         </Button>
       )}
 
+      {(phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt && (
+        <button type="button" className="inline-flex items-center min-h-11 px-1 text-sm underline" data-testid="show-plan" onClick={() => setPlanOpen("visit")}>
+          <ListChecks className="h-4 w-4 mr-1" /> Visit plan
+        </button>
+      )}
+
       {phase === "visit" && !interrupted && !showInterrupt && (
         <div className="space-y-3">
-          {stepIndex > 0 && returnStep.current == null && departureMs == null && (
-            <Button type="button" variant="outline" className="min-h-11" data-testid="previous-step" onClick={prevStep} disabled={busy}>
-              <ChevronLeft className="h-4 w-4 mr-1" /> Previous step: {STEPS[stepIndex - 1].label}
-            </Button>
-          )}
-          <ol className="flex flex-wrap gap-1 text-xs" aria-label="Visit steps">
-            {STEPS.map((s, i) => (
-              <li key={s.key} data-testid={`step-pill-${i + 1}`} aria-current={i === stepIndex ? "step" : undefined}
-                className={`rounded-full border px-2 py-1 ${i === stepIndex ? "bg-slate-900 text-white" : i < stepIndex ? "bg-green-100 text-green-900" : "bg-muted"}`}>
-                {i + 1}. {s.label}{guides ? ` (${guides[i]} min)` : ""}
-              </li>
-            ))}
-          </ol>
-
-          <div data-testid="step-card" data-state={sState} className={`rounded-lg border-2 p-3 space-y-2 ${sState === "over" ? STATE_CLASS.over : "border-slate-200"}`}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold" data-testid="step-title">Step {stepIndex + 1} of {STEP_COUNT}: {STEPS[stepIndex].label}</h3>
-              {stepHint && (
-                <button type="button" className="flex items-center min-h-[44px] px-1 text-sm underline" onClick={() => setTipOpen(true)}>
-                  <Lightbulb className="h-4 w-4 mr-1" /> Show tip
-                </button>
-              )}
-            </div>
-            <p className="text-xs" data-testid="step-time">
-              {guides ? `Guide: ${guides[stepIndex]} min. ` : ""}On this step: {formatClock(stepElapsed)}
-              {sState === "over" ? " (over the guide; keep going if you need to)" : ""}
-            </p>
-          </div>
-
-          {stepIndex === WALKTHROUGH_STEP && items && (
+          {items && (
             <div className="rounded-2xl p-2 space-y-3" style={{ background: MAP_COLORS.page }} data-testid="walkthrough-items">
               <MapStyles />
               {(() => {
@@ -824,18 +688,6 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               })()}
             </div>
           )}
-
-          {stepIndex === STEP_COUNT - 1 && (
-            <ul className="text-sm space-y-1" data-testid="review-counts">
-              <li>Met: {counts.met}</li><li>Needs attention: {counts.needs_attention}</li><li>Not met: {counts.not_met}</li>
-              <li>N/A: {counts.na}</li><li>Not answered: {counts.unanswered}</li><li>Marked unsafe right now: {counts.urgent}</li>
-            </ul>
-          )}
-
-          {stepNote && <p data-testid="step-note" className="text-xs text-amber-700">{stepNote}</p>}
-          {stepIndex !== WALKTHROUGH_STEP && <Button onClick={nextStep} disabled={busy} className="max-md:hidden h-12 px-5 text-base" data-testid="next-step">
-            {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
-          </Button>}
         </div>
       )}
 
@@ -860,6 +712,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {phase === "checkout" && !interrupted && !showInterrupt && !wrapStep && (
         <div className="space-y-3" data-testid="checkout">
           <h3 className="font-semibold">Check-out</h3>
+          <ul className="text-sm space-y-1" data-testid="review-counts">
+            <li>Met: {counts.met}</li><li>Needs attention: {counts.needs_attention}</li><li>Not met: {counts.not_met}</li>
+            <li>N/A: {counts.na}</li><li>Not answered: {counts.unanswered}</li><li>Marked unsafe right now: {counts.urgent}</li>
+          </ul>
           <Button type="button" variant="outline" className="min-h-11" data-testid="back-to-items" onClick={backToItems} disabled={busy}>
             {departureMs == null ? "Back to items" : "Add or change answers"}
           </Button>
@@ -903,13 +759,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         </div>
       )}
 
-      <StepHintDialog open={tipOpen && phase === "visit" && !interrupted && !showInterrupt} onClose={() => setTipOpen(false)}
-        stepNo={stepIndex + 1} stepCount={STEP_COUNT} title={STEPS[stepIndex].label} text={stepHint} guideMinutes={guides ? guides[stepIndex] : null} />
+      <VisitPlanDialog open={planOpen === "start" ? phase === "start" : planOpen === "visit" && !interrupted && !showInterrupt}
+        onClose={() => setPlanOpen(false)} onStart={planOpen === "start" ? () => { setPlanOpen(false); start(); } : undefined}
+        allowed={planAllowed} homeName={homeName} busy={busy} />
 
       {showBar && (
         <OverseerActionBar
           onSaveDraft={saveDraftNow}
-          onSubmit={barOnCheckout ? finish : nextStep}
+          onSubmit={finish}
           saveDisabled={busy}
           submitDisabled={barDisabled}
           submitLabel={barLabel}
