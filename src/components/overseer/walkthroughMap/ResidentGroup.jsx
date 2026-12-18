@@ -3,12 +3,13 @@ import { ChevronDown, ChevronUp, Lightbulb, Database } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import PhotoCapture from "../PhotoCapture";
 import {
-  isResidentItem, residentNames, residentState, residentNote, residentPhotos, findPersonRow, homeItemsOf, homeState, firstName, TICK_TAG,
+  isKindItem, residentNames, residentState, residentNote, residentPhotos, findPersonRow, homeItemsOf, homeState, firstName, tickTag,
+  isFormItem, RESIDENT,
 } from "@/lib/walkthroughResidents";
-import { C, TickBox, TAG_STYLE, NUDGE_CLASS } from "./MapTheme";
+import { C, TickBox, TAG_STYLE, FORM_TAG_STYLE, NUDGE_CLASS } from "./MapTheme";
 
 /** "Everything else is met" / "All met": the one box that fills the rest with Met. It flashes when `nudged`. */
-function EverythingBox({ checked, ticked, nudged, onTap, testId, label }) {
+function EverythingBox({ checked, ticked, nudged, onTap, testId, label, labels }) {
   const help = nudged && !checked
     ? "Still needed: tick this if the rest of the list is fine"
     : checked ? "Tap an item below to change it" : ticked ? "Tick when the rest of the list is fine" : "One tap when nothing needs work";
@@ -23,16 +24,19 @@ function EverythingBox({ checked, ticked, nudged, onTap, testId, label }) {
     >
       <TickBox tone={checked ? "met" : null} />
       <span className="flex-1 flex flex-col gap-0.5">
-        <span>{label || (ticked ? "Everything else is met" : "All met")}</span>
+        <span>{label || (ticked ? labels?.rest || "Everything else is met" : labels?.all || "All met")}</span>
         <span className="text-[13px] font-semibold" style={{ color: nudged && !checked ? "#92400E" : "#166534" }}>{help}</span>
       </span>
     </button>
   );
 }
 
-/** One tickable line: empty box = fine (or not looked at yet); a ticked box = needs work / not met / N/A. */
-function TickRow({ text, status, onTap, rowKey, itemId, first }) {
+/** One tickable line: empty box = fine (or not looked at yet); a ticked box = needs work / not met / N/A (or a form's choice). */
+function TickRow({ item, answer, text, status, onTap, rowKey, itemId, first }) {
   const ticked = status && status !== "met";
+  const tag = ticked ? tickTag(item, answer || { status }) : null;
+  const formTag = ticked && isFormItem(item) && FORM_TAG_STYLE[answer?.form_issue] && status !== "na";
+  const tagStyle = formTag ? FORM_TAG_STYLE[answer.form_issue] : TAG_STYLE[status];
   return (
     <button
       type="button"
@@ -45,7 +49,7 @@ function TickRow({ text, status, onTap, rowKey, itemId, first }) {
       <TickBox tone={ticked ? status : null} />
       <span className="flex-1 flex flex-col gap-[3px]">
         <span>{text}</span>
-        {ticked && <span className="self-start text-xs font-extrabold rounded-md px-[7px] py-0.5" style={TAG_STYLE[status]}>{TICK_TAG[status]}</span>}
+        {tag && <span data-testid="wt-tick-tag" className="self-start text-xs font-extrabold rounded-md px-[7px] py-0.5" style={tagStyle}>{tag}</span>}
       </span>
     </button>
   );
@@ -60,16 +64,24 @@ function TickRow({ text, status, onTap, rowKey, itemId, first }) {
  * Props: items (the section's items), answers, walkthroughId, api (the answer hook), onTick({ item, name|null }),
  *   nudge (null | "home" | { resident }), openName / setOpenName.
  */
-export default function ResidentGroup({ items, answers, walkthroughId, api, onTick, nudge, openName, setOpenName }) {
-  const names = residentNames(items, answers);
-  const resItems = items.filter(isResidentItem);
+export default function ResidentGroup({
+  items, answers, walkthroughId, api, onTick, nudge, openName, setOpenName,
+  kind = RESIDENT, title = null, help = "Names come from who lives here today in the CRM. Tap a name to check that person.",
+  emptyText = "No residents are listed for this home. Add a name below if someone lives here.",
+  addPlaceholder = "Someone not listed? First name or room", tickHelp = "Tick anything that needs work", allMetLabels = null,
+  showHome = true, homeTitle = "For the whole home", testId = "wt-residents", countWords = ["question", "questions"],
+}) {
+  const names = residentNames(items, answers, kind);
+  const resItems = items.filter((it) => isKindItem(it, kind));
+  const openKey = (n) => `${kind}:${n}`;
+  const groupLabels = allMetLabels ? { all: allMetLabels.all(resItems.length), rest: allMetLabels.rest } : null;
   const ids = resItems.map((i) => i.id);
   const homeItems = homeItemsOf(items);
   const home = homeState(items, answers);
   const [hintsOpen, setHintsOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const nudgeRef = useRef(null);
-  const nudgedName = nudge && typeof nudge === "object" ? nudge.resident : null;
+  const nudgedName = nudge && typeof nudge === "object" && (nudge.kind || RESIDENT) === kind ? nudge.resident : null;
   useEffect(() => {
     if (nudge && nudgeRef.current && typeof nudgeRef.current.scrollIntoView === "function") nudgeRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [nudge]);
@@ -79,33 +91,34 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
     if (!n) return;
     for (const id of ids) api.seedRows(id, [n]);
     setNewName("");
-    setOpenName(n);
+    setOpenName(openKey(n));
   };
 
   return (
-    <div className="flex flex-col gap-2" data-testid="wt-residents">
+    <div className="flex flex-col gap-2" data-testid={testId} data-kind={kind}>
+      {title && <div className="mt-1 text-[13px] font-extrabold uppercase tracking-[.06em] text-slate-600 px-0.5">{title}</div>}
       <div className="flex items-center gap-2 text-[13px] text-slate-600 px-0.5 pb-0.5">
         <Database className="h-4 w-4 flex-none" style={{ color: C.navySoft }} aria-hidden="true" />
-        <span>Names come from who lives here today in the CRM. Tap a name to check that person.</span>
+        <span>{help}</span>
       </div>
-      {names.length === 0 && <p className="text-sm text-slate-600">No residents are listed for this home. Add a name below if someone lives here.</p>}
+      {names.length === 0 && <p className="text-sm text-slate-600">{emptyText}</p>}
 
       {names.map((name) => {
-        const st = residentState(items, answers, name);
-        const open = openName === name;
+        const st = residentState(items, answers, name, kind);
+        const open = openName === openKey(name);
         const ticked = Object.keys(st.marks).length;
         const look = st.done ? { background: C.green, borderColor: C.greenDark, color: "#FFFFFF" }
           : st.started ? { background: C.amberBg, borderColor: C.amberEdge, color: "#451A03" }
             : { background: "#FFFFFF", borderColor: C.line, color: "#0F172A" };
         const edge = st.done ? C.greenDark : st.started ? C.amberEdge : C.line;
-        const sub = st.done ? (st.problems ? "Checked · rest met" : "All met") : st.started ? `Started · ${st.answered} of ${st.total}` : `${st.total} ${st.total === 1 ? "question" : "questions"} · tap to check`;
+        const sub = st.done ? (st.problems ? "Checked · rest met" : "All met") : st.started ? `Started · ${st.answered} of ${st.total}` : `${st.total} ${st.total === 1 ? countWords[0] : countWords[1]} · tap to check`;
         const nudged = nudgedName === name;
         return (
           <div key={name} className="flex flex-col" data-resident={name} ref={nudged ? nudgeRef : undefined}>
             <button
               type="button"
               aria-expanded={open}
-              onClick={() => setOpenName(open ? null : name)}
+              onClick={() => setOpenName(open ? null : openKey(name))}
               className={`flex items-center gap-2 min-h-[60px] px-[14px] py-2 border-2 text-left text-[17px] font-bold ${open ? "rounded-t-[14px]" : "rounded-[14px]"}`}
               style={look}
             >
@@ -121,16 +134,19 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
                   testId="wt-resident-all-met"
                   checked={st.done}
                   ticked={ticked > 0}
+                  labels={groupLabels}
                   nudged={nudged}
                   onTap={() => { if (!st.done) api.residentFillRest(ids, name, "met"); }}
                 />
-                <div className="px-3 pt-[10px] pb-1.5 text-[13px] font-bold text-slate-600 border-t border-[#E5E7EB]">Tick anything that needs work</div>
+                <div className="px-3 pt-[10px] pb-1.5 text-[13px] font-bold text-slate-600 border-t border-[#E5E7EB]">{tickHelp}</div>
                 {resItems.map((it, i) => {
                   const row = findPersonRow(answers, it.id, name);
                   const s = row?.status;
                   return (
                     <TickRow
                       key={it.id}
+                      item={it}
+                      answer={row}
                       first={i === 0}
                       text={it.label}
                       status={s}
@@ -144,7 +160,7 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
                   <label className="flex flex-col gap-1.5 text-sm font-bold text-slate-700">Notes about {firstName(name)}
                     <Textarea
                       rows={2}
-                      value={residentNote(items, answers, name)}
+                      value={residentNote(items, answers, name, kind)}
                       onChange={(e) => api.residentAll(ids, name, { note: e.target.value })}
                       placeholder="Anything else to know (optional)"
                       className="text-base font-normal bg-white"
@@ -153,10 +169,10 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
                   <PhotoCapture
                     walkthroughId={walkthroughId}
                     size="large"
-                    paths={residentPhotos(items, answers, name)}
+                    paths={residentPhotos(items, answers, name, kind)}
                     onChange={(p) => api.residentAll(ids, name, { photo_paths: p })}
                     label="Add photos"
-                    note="Add as many as you need. Show the room or supplies, never a resident's face."
+                    note={kind === RESIDENT ? "Add as many as you need. Show the room or supplies, never a resident's face." : "Add as many as you need. Never photograph a Social Security card or ID number."}
                   />
                   <button
                     type="button"
@@ -177,7 +193,7 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
                   )}
                   {!st.done && (
                     <button type="button" onClick={() => api.residentFillRest(ids, name, "na")} className="self-start text-[13px] font-semibold underline text-slate-600">
-                      Not here today? Mark the rest N/A
+                      {kind === RESIDENT ? "Not here today? Mark the rest N/A" : "Not checking this person? Mark the rest N/A"}
                     </button>
                   )}
                 </div>
@@ -193,15 +209,15 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
           onChange={(e) => setNewName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") addName(); }}
           maxLength={60}
-          placeholder="Someone not listed? First name or room"
+          placeholder={addPlaceholder}
           className="flex-1 min-h-11 rounded-xl border-[1.5px] border-slate-400 px-3 text-base bg-white"
         />
         <button type="button" onClick={addName} disabled={!newName.trim()} className="min-h-11 rounded-xl px-4 font-bold text-white disabled:opacity-50" style={{ background: C.navySoft }}>Add</button>
       </div>
 
-      {homeItems.length > 0 && (
+      {showHome && homeItems.length > 0 && (
         <>
-          <div className="mt-2 text-[13px] font-extrabold uppercase tracking-[.06em] text-slate-600 px-0.5">For the whole home</div>
+          <div className="mt-2 text-[13px] font-extrabold uppercase tracking-[.06em] text-slate-600 px-0.5">{homeTitle}</div>
           <div className="bg-white border-2 rounded-[14px] overflow-hidden" style={{ borderColor: home.done ? C.greenDark : home.started ? C.amberEdge : C.line }} ref={nudge === "home" ? nudgeRef : undefined}>
             <EverythingBox
               testId="wt-home-all-met"
@@ -215,6 +231,8 @@ export default function ResidentGroup({ items, answers, walkthroughId, api, onTi
               return (
                 <TickRow
                   key={it.id}
+                  item={it}
+                  answer={answers[it.id]}
                   text={it.label}
                   status={s}
                   itemId={it.id}

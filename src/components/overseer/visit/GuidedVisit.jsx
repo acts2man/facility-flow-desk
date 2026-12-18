@@ -170,7 +170,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const allowed = visit ? visit.allowed : null;
   const grace = visit ? visit.grace : 0;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
-  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, enabled: !!items && !!wt });
+  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);

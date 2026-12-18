@@ -6,7 +6,9 @@ import ResidentGroup from "./ResidentGroup";
 import TickSheet from "./TickSheet";
 import { C, MapFooter, TickBox, NUDGE_CLASS } from "./MapTheme";
 import { visibleRows, itemDone, sectionProgress } from "@/lib/walkthroughAnswers";
-import { isResidentSection, residentNames, residentState, rowItemsOf, findPersonRow, nextNudge } from "@/lib/walkthroughResidents";
+import {
+  isResidentSection, residentNames, residentState, rowItemsOf, findPersonRow, nextNudge, isResidentItem, isCaregiverFileItem, RESIDENT, CAREGIVER,
+} from "@/lib/walkthroughResidents";
 
 const SEG = { met: "#4ADE80", needs_attention: "#FBBF24", not_met: "#F87171", na: "#CBD5E1" };
 
@@ -39,19 +41,27 @@ export default function SectionView({ section, number, answers, walkthroughId, a
     if (n && !nudgedOnce) {
       setNudgedOnce(true);
       setNudge(n);
-      if (n && typeof n === "object" && n.resident) setOpenName(n.resident);
+      if (n && typeof n === "object" && n.resident) setOpenName(`${n.kind || RESIDENT}:${n.resident}`);
       return;
     }
     onNext();
   };
 
   // Header progress: one segment per resident in a resident section, one per question otherwise.
-  const names = residents ? residentNames(items, answers) : [];
+  // Forms has two groups of people (Stage 4): residents' files and caregivers' files. Every other resident section has one.
+  const hasRes = items.some(isResidentItem);
+  const hasCare = items.some(isCaregiverFileItem);
+  const people = residents
+    ? [...(hasRes ? residentNames(items, answers).map((nm) => ({ nm, kind: RESIDENT })) : []),
+      ...(hasCare ? residentNames(items, answers, CAREGIVER).map((nm) => ({ nm, kind: CAREGIVER })) : [])]
+    : [];
+  const states = people.map((x) => residentState(items, answers, x.nm, x.kind));
   const segs = residents
-    ? names.map((nm) => { const st = residentState(items, answers, nm); return st.done ? "#4ADE80" : st.started ? C.yellow : "rgba(255,255,255,.22)"; })
+    ? states.map((st) => (st.done ? "#4ADE80" : st.started ? C.yellow : "rgba(255,255,255,.22)"))
     : items.map((it) => (it.per_resident ? (itemDone(it, answers) ? "#4ADE80" : "rgba(255,255,255,.22)") : SEG[answers[it.id]?.status] || "rgba(255,255,255,.22)"));
-  const doneRes = names.filter((nm) => residentState(items, answers, nm).done).length;
-  const subline = residents ? `${doneRes} of ${names.length} residents checked` : `${p.done} of ${p.total} answered`;
+  const doneRes = states.filter((st) => st.done).length;
+  const subline = residents ? `${doneRes} of ${people.length} ${hasCare ? "files" : "residents"} checked` : `${p.done} of ${p.total} answered`;
+  const groupProps = { items, answers, walkthroughId, api, onTick: setTick, nudge: nudge === "section" ? null : nudge, openName, setOpenName };
 
   const tickAnswer = tick ? (tick.name ? findPersonRow(answers, tick.item.id, tick.name) || {} : answers[tick.item.id] || {}) : null;
   const tickPatch = (patch) => {
@@ -80,18 +90,36 @@ export default function SectionView({ section, number, answers, walkthroughId, a
         )}
       </header>
 
-      {residents ? (
-        <ResidentGroup
-          items={items}
-          answers={answers}
-          walkthroughId={walkthroughId}
-          api={api}
-          onTick={setTick}
-          nudge={nudge === "section" ? null : nudge}
-          openName={openName}
-          setOpenName={setOpenName}
-        />
-      ) : (
+      {residents && !hasCare && <ResidentGroup {...groupProps} />}
+      {residents && hasCare && (
+        <div className="flex flex-col gap-4">
+          {hasRes && (
+            <ResidentGroup
+              {...groupProps}
+              title="Resident files"
+              help="One file per resident who lives here today (from the CRM). Tap a name to check that file."
+              tickHelp="Tick any form that is missing, out of date or worn (bent, torn, smudged)"
+              allMetLabels={{ all: (n) => `All ${n} forms are in the binder`, rest: "Every other form is in the binder" }}
+              countWords={["form", "forms"]}
+              showHome={false}
+            />
+          )}
+          <ResidentGroup
+            {...groupProps}
+            kind={CAREGIVER}
+            testId="wt-caregivers"
+            title="Caregiver files"
+            help="Who is on shift today plus 2 picked at random from this home. Tap a name to check that file."
+            emptyText="No caregivers are listed for today. Add a first name below for each file you check."
+            addPlaceholder="Another caregiver? First name"
+            tickHelp="Tick anything that is missing, out of date or worn"
+            allMetLabels={{ all: (n) => `All ${n} items are in the file`, rest: "Everything else is in the file" }}
+            countWords={["item", "items"]}
+            homeTitle="Other paperwork"
+          />
+        </div>
+      )}
+      {!residents && (
         <div className="flex flex-col gap-3">
           {ordinary.length > 0 && (
             <div ref={boxRef} className="rounded-[14px] overflow-hidden" style={{ border: "1.5px solid #86EFAC" }}>

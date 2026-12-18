@@ -36,9 +36,21 @@ export function findings(sections, answers) {
   }
   return out;
 }
+/**
+ * A form's line reads like the task the database makes from it (walkthrough_submit, migration 20261218160500):
+ * "Resident file: LIC 602 (Out of date)", "Caregiver file: CPR (Missing)". Every other item keeps its own label.
+ */
+const FORM_ISSUE_WORD = { missing: "Missing", out_of_date: "Out of date", worn: "Worn" };
+export function findingLabel(it, a) {
+  const code = String(it?.code || "");
+  const kind = code.startsWith("F01-") ? "Resident file: " : code.startsWith("F02-") ? "Caregiver file: " : null;
+  if (!kind) return it?.label || "";
+  const issue = FORM_ISSUE_WORD[a?.form_issue];
+  return `${kind}${it.label}${issue ? ` (${issue})` : ""}`;
+}
 function entry(s, it, a, key, name) {
   return {
-    key, itemId: it.id, residentLabel: name, label: it.label, sectionLabel: s.label || s.section, section: s.section,
+    key, itemId: it.id, residentLabel: name, label: findingLabel(it, a), formIssue: a.form_issue || null, sectionLabel: s.label || s.section, section: s.section,
     category: it.category || null, status: a.status, note: String(a.note || "").trim(), urgent: !!a.urgent,
     maintenanceRoute: a.maintenance_route ?? null,
   };

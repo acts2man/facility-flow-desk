@@ -189,7 +189,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
       : null),
     [rawItems, bedrooms, livingRoom2, setup],
   );
-  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, enabled: !!items && !!wt });
+  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
   useSeedSetupRows({ items, answers, seedRows, setup, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);

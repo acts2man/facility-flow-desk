@@ -214,7 +214,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   }
   // Untick a ticked item: unticked means nothing needs work, so it becomes Met (never blank: a blank row is not sent, and the
   // server would keep the old problem answer).
-  function residentClear(itemId, name) { residentAnswer(itemId, name, { status: "met", urgent: false, maintenance_route: null }); }
+  function residentClear(itemId, name) { residentAnswer(itemId, name, { status: "met", urgent: false, maintenance_route: null, form_issue: null }); }
   // Whole-home items in the same sections: every one not yet answered becomes Met.
   function fillItemsMet(sectionItems) {
     let map = answersRef.current;

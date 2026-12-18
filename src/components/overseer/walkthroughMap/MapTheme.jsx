@@ -63,6 +63,19 @@ export const TAG_STYLE = {
   na: { background: C.slate, color: "#FFFFFF" },
 };
 
+/** Forms (Stage 4 mockup B3-Forms): Missing red, Out of date amber, Worn light amber with a brown edge, N/A slate. */
+export const FORM_ON = {
+  missing: { background: C.red, borderColor: "#7F1D1D", color: "#FFFFFF" },
+  out_of_date: { background: C.amber, borderColor: "#B45309", color: "#451A03" },
+  worn: { background: C.amberBg, borderColor: "#B45309", color: "#451A03" },
+  na: { background: C.slate, borderColor: "#1E293B", color: "#FFFFFF" },
+};
+export const FORM_TAG_STYLE = {
+  missing: { background: C.red, color: "#FFFFFF" },
+  out_of_date: { background: C.amber, color: "#451A03" },
+  worn: { background: C.amberBg, color: "#451A03", border: "1px solid #B45309" },
+};
+
 /**
  * The bottom bar of the map and of a section. On a phone it sits on top of the bottom tab bar (like OverseerActionBar);
  * elsewhere it is part of the page.
