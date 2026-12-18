@@ -90,6 +90,17 @@
     @apply bg-background text-foreground font-sans;
     font-family: var(--font-sans);
   }
+  /* Native <select> popups are drawn by the browser on its own (usually white)
+     background but inherit the field's text color, which is light in dark mode,
+     so options looked blank until hovered. Give every option explicit theme colors. */
+  option,
+  optgroup {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--background));
+  }
+  option:disabled {
+    color: hsl(var(--muted-foreground));
+  }
 }
 
 /* ---------------------------------------------------------------------------
