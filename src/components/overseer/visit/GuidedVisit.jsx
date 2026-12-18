@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, ChevronLeft, ChevronRight, Loader2, CheckCircle2, Lightbulb, Timer, PauseCircle } from "lucide-react";
+import { ChevronLeft, Loader2, CheckCircle2, Lightbulb, Timer, PauseCircle } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
@@ -9,12 +9,22 @@ import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import PracticeBanner from "../PracticeBanner";
 import StampPanel from "../StampPanel";
 import OverReasonPanel from "../OverReasonPanel";
-import WalkthroughItemRow from "../WalkthroughItemRow";
 import WalkthroughForm from "../WalkthroughForm";
 import BlockerList from "../BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
-import { barState, orderSections, BAR_CLASS } from "@/lib/walkthroughSections";
+import { orderSections, setupCount } from "@/lib/walkthroughSections";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
+import useSeedSetupRows from "@/hooks/useSeedSetupRows";
+import useHomeWalkthroughItems from "@/hooks/useHomeWalkthroughItems";
+import useWalkthroughWrap from "@/hooks/useWalkthroughWrap";
+import SectionMap from "../walkthroughMap/SectionMap";
+import SectionView from "../walkthroughMap/SectionView";
+import { C as MAP_COLORS, MapStyles } from "../walkthroughMap/MapTheme";
+import WrapSummary from "../walkthroughWrap/WrapSummary";
+import CaregiverList from "../walkthroughWrap/CaregiverList";
+import CaregiverPrint from "../walkthroughWrap/CaregiverPrint";
+import { fmtWalkDate } from "@/lib/walkthroughWrap";
+import { mapRows, continueTarget, residentNames } from "@/lib/walkthroughResidents";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "../OverseerActionBar";
 import StepHintDialog from "./StepHintDialog";
 import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels";
@@ -29,7 +39,7 @@ import {
   OVER_REASON_CODES, reasonComplete, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
 import {
-  submitGate, facilityArg, groupSections, sectionProgress, reviewCounts, firstBlocker, allBlockers, visibleRows, saveDraft, clearDraft, submitSummary,
+  submitGate, facilityArg, groupSections, reviewCounts, firstBlocker, allBlockers, saveDraft, clearDraft, submitSummary,
   weekStartOf, walkthroughDraftId, findWalkthroughDraft,
 } from "@/lib/overseerWalkthroughLogic";
 import {
@@ -101,7 +111,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   const [phase, setPhase] = useState("loading"); // loading | start | arrival | visit | checkout | handoff | done
   const [loadError, setLoadError] = useState("");
-  const [items, setItems] = useState(null);
+  const [rawItems, setRawItems] = useState(null); // walkthrough_items_list; the home's own list is `items` below
   const [stepRows, setStepRows] = useState([]); // visit_steps_get: tip texts
   const [wt, setWt] = useState(null);
   const [visit, setVisit] = useState(null); // visit_get's visit (parseVisit / parsePractice). Kept when a later refresh fails.
@@ -110,7 +120,13 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const lastLoad = useRef("idle");
   const [visitChecked, setVisitChecked] = useState(false); // the first visit read has answered (or timed out): Record departure may be tapped
   const [stepNote, setStepNote] = useState("");
-  const [open, setOpen] = useState({});
+  // The walkthrough step uses the same layout as the plain walkthrough (owner decision 2026-12-18): the numbered section map, one
+  // section on screen at a time (current = its key; null = the map).
+  const [current, setCurrent] = useState(null);
+  // After the departure: the Summary (who fixes each finding) and the caregiver list, then Finish visit. wrapDone = she went through them.
+  const [wrapStep, setWrapStep] = useState(null); // null | "summary" | "carelist"
+  const [wrapDone, setWrapDone] = useState(false);
+  const [printData, setPrintData] = useState(null);
   const [stepIndex, setStepIndex] = useState(() => Math.min(Math.max(Number(restored?.stepIndex) || 0, 0), STEP_COUNT - 1));
   const [stepStarts, setStepStarts] = useState([]); // server-corrected ms at which each step was entered
   const [arrivalMs, setArrivalMs] = useState(null);
@@ -147,10 +163,15 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setSavedLocallyAt(next.savedAt);
   }, []);
 
+  // This home's items (bedrooms from its rooms, Home Setup rows). A restored draft's answers are enough to know about a second
+  // living room: one that is answered now was drawn already.
+  const home = useHomeWalkthroughItems({ rawItems, facilityId, isPractice, answers: restored?.answers });
+  const items = home.items;
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
   } = useWalkthroughAnswers({
-    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: items ? items.map((i) => i.id) : undefined,
+    walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: home.knownItems ? home.knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
     texts: { saving: "Saving...", saved: "Sent", failed: NOT_SENT_YET },
   });
@@ -162,7 +183,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       const [it, st] = await Promise.all([walkthroughItemsList(), visitStepsGet()]);
       if (!live) return;
       if (st?.ok) setStepRows(st.steps || []);
-      if (it?.ok) { setItems(it.items || []); setPhase("start"); } else { setItems([]); setLoadError(it?.error || NOT_AVAILABLE); }
+      if (it?.ok) { setRawItems(it.items || []); setPhase("start"); } else { setRawItems([]); setLoadError(it?.error || NOT_AVAILABLE); }
     })();
     return () => { live = false; };
   }, []);
@@ -170,12 +191,31 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const allowed = visit ? visit.allowed : null;
   const grace = visit ? visit.grace : 0;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
-  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
+  const formDates = useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
+  useSeedSetupRows({ items, answers, seedRows, setup: home.setup, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
+  const wrap = useWalkthroughWrap({ restored, persist, sections, answers, walkDate: date });
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
   const noAnswers = answeredCount(counts) === 0;
+  const mapApi = {
+    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
+  };
+  const rowsForMap = useMemo(() => mapRows(sections, answers), [sections, answers]);
+  const residentCount = useMemo(() => {
+    const rc = sections.find((x) => x.section === "resident_check") || sections.find((x) => x.items.some((it) => it.per_resident));
+    return rc ? residentNames(rc.items, answers).length : 0;
+  }, [sections, answers]);
+  const bedrooms = home.bedrooms;
+  const setupText = [
+    Number.isFinite(bedrooms) ? `${bedrooms} ${bedrooms === 1 ? "bedroom" : "bedrooms"}` : null,
+    sections.some((x) => x.section === "living_room") ? `${home.livingRoom2 ? 2 : 1} living ${home.livingRoom2 ? "rooms" : "room"}` : null,
+    setupCount(home.setup?.bathrooms) ? `${setupCount(home.setup.bathrooms)} ${setupCount(home.setup.bathrooms) === 1 ? "bathroom" : "bathrooms"}` : null,
+    setupCount(home.setup?.staff_rooms) ? `${setupCount(home.setup.staff_rooms)} caregiver ${setupCount(home.setup.staff_rooms) === 1 ? "room" : "rooms"}` : null,
+    residentCount ? `${residentCount} ${residentCount === 1 ? "resident" : "residents"}` : null,
+  ].filter(Boolean).join(" · ");
   const [saveStuck, setSaveStuck] = useState(false); // the save before the departure stamp timed out or failed: "Try again" is shown
   const [saveNote, setSaveNote] = useState("");
   // Tapping a line in the list takes her to that item. From check-out the items are not on screen, so she goes back to the
@@ -183,7 +223,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [jumpTo, setJumpTo] = useState(null);
   const returnStep = useRef(null);
   const jumpToBlocker = (b) => {
-    setOpen((o) => ({ ...o, [b.item.section]: true }));
+    setCurrent(b.item.section);
+    setWrapStep(null);
     if (phase === "checkout") {
       returnStep.current = stepIndex;
       setPhase("visit");
@@ -200,6 +241,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     if (phase !== "checkout") return;
     returnStep.current = stepIndex;
     setError(""); setSaveStuck(false); setSaveNote("");
+    setCurrent(null); setWrapStep(null);
     setPhase("visit");
     setStepIndex(WALKTHROUGH_STEP);
   };
@@ -428,6 +470,13 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   // "Previous step" goes back one step, e.g. after Next was tapped by mistake. Only the screen moves: no step time is saved or changed (the
   // database keeps each step's first start and first end, so tapping Next again later is safe), and the clock keeps running as before.
+  /** Finish on the section map: settle names, go to the first thing that would stop Submit, else on to the next step (or back to check-out). */
+  function finishItems() {
+    commitPendingNames();
+    if (blocker) { jumpToBlocker(blocker); return; }
+    setCurrent(null);
+    nextStep();
+  }
   function prevStep() {
     if (busy || interrupted || phase !== "visit" || stepIndex <= 0) return;
     if (stepIndex === WALKTHROUGH_STEP) commitPendingNames();
@@ -529,15 +578,23 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     if (needReason && visit && !overReason.code) setOverReason(reasonFromVisit(visit));
   }, [needReason, visit]);
 
+  // Finish visit: when something needs fixing she first goes through the Summary and the caregiver list (owner decision 2026-12-18),
+  // then Finish sends who fixes what (walkthrough_set_fix_plan) and submits. The caregiver list is shown to print on the done screen.
+  const needsWrap = wrap.wrapList.length > 0 && !wrapDone;
+  const finishLabel = needsWrap ? "Next: Summary" : "Finish visit";
   async function finish() {
     if (submitting.current || gate.locked || blocker || departureMs == null || noAnswers) return;
+    if (needsWrap) { commitPendingNames(); setError(""); setWrapStep("summary"); return; }
     submitting.current = true;
     setBusy(true); setError("");
     try {
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); return; }
+      const plan = await wrap.sendPlan(wt.id);
+      if (!plan.ok) { setError(plan.error || NOT_AVAILABLE); return; }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
+      setPrintData(wrap.printData());
       setResult(r); setPhase("done");
     } catch (e) {
       setError(e.message || NOT_AVAILABLE);
@@ -595,9 +652,11 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     persist({ answers, stepIndex, overReason });
     if (wt?.id) flush(wt.id);
   }
-  const showBar = isMobile && !!wt && (phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt;
+  // The walkthrough step has the section map's own bottom bar, and the Summary / caregiver list have theirs.
+  const onMap = phase === "visit" && stepIndex === WALKTHROUGH_STEP;
+  const showBar = isMobile && !!wt && (phase === "visit" || phase === "checkout") && !interrupted && !showInterrupt && !onMap && !(phase === "checkout" && wrapStep);
   const barOnCheckout = phase === "checkout";
-  const barLabel = barOnCheckout ? (busy ? "Sending..." : "Finish visit") : (busy ? "Saving..." : returnStep.current != null && stepIndex === WALKTHROUGH_STEP ? "Back to check-out" : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
+  const barLabel = barOnCheckout ? (busy ? "Sending..." : finishLabel) : (busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step");
   const barDisabled = barOnCheckout ? (busy || departureMs == null || noAnswers || !!blocker || gate.locked) : busy;
 
   // ---- render ---------------------------------------------------------------------------------------------------------------------------------
@@ -619,6 +678,15 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         <p className="text-sm">Visit time: {formatClock(active)}{allowed != null ? ` of ${minutesLabel(allowed)} allowed` : ""}.</p>
         <p className="text-sm">{submitSummary(result)}</p>
         {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was sent to anyone.</p>}
+        {printData && (
+          <div className="space-y-2">
+            <p className="text-sm">{printData.count} {printData.count === 1 ? "item is" : "items are"} on the caregiver list. Print it and hand it to the caregivers.</p>
+            <Button data-testid="wt-print" onClick={() => { try { window.print(); } catch { /* no printer */ } }} className="h-12 text-base">Print caregiver list</Button>
+            <div className="rounded-xl border bg-white p-2 overflow-x-auto">
+              <CaregiverPrint homeLabel={homeName} walkDateText={fmtWalkDate(date)} groups={printData.groups} />
+            </div>
+          </div>
+        )}
         {onDone && <Button onClick={onDone} className="h-12 text-base">Back to Today</Button>}
       </div>
     );
@@ -721,46 +789,39 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             </p>
           </div>
 
-          {stepIndex === WALKTHROUGH_STEP && (
-            <div className="space-y-3" data-testid="walkthrough-items">
-              {sections.map((s) => {
-                const p = sectionProgress(s.items, answers);
-                const isOpen = open[s.section] === true; // sections start closed so she can scroll the bars and pick one
-                const problems = s.items.filter((it) => !it.per_resident && ["needs_attention", "not_met"].includes(answers[it.id]?.status)).length;
-                const state = barState(p, problems);
+          {stepIndex === WALKTHROUGH_STEP && items && (
+            <div className="rounded-2xl p-2 space-y-3" style={{ background: MAP_COLORS.page }} data-testid="walkthrough-items">
+              <MapStyles />
+              {(() => {
+                const idx = current ? sections.findIndex((x) => x.section === current) : -1;
+                if (idx < 0) {
+                  return (
+                    <SectionMap rows={rowsForMap} homeName={homeName} setupText={setupText} onOpen={setCurrent}
+                      continueRow={continueTarget(rowsForMap)} onFinish={finishItems} finishDisabled={busy} mobile={isMobile}>
+                      {!home.livingRoom2 && rawItems.some((i) => i.section === "living_room_2") && (
+                        <Button type="button" variant="outline" className="w-full h-12 text-base rounded-2xl" onClick={() => home.setLivingRoom2(true)}>+ Add a second living room</Button>
+                      )}
+                      {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
+                      <p className="text-xs text-muted-foreground">{saveState}</p>
+                      <BlockerList blockers={blockers} onJump={jumpToBlocker} />
+                      <p className="text-xs text-muted-foreground">The walkthrough is sent at check-out, after the departure photo.</p>
+                    </SectionMap>
+                  );
+                }
+                const sec = sections[idx];
+                const nx = rowsForMap[idx + 1] || null;
                 return (
-                  <div key={s.section} data-section={s.section} data-bar={state} className="space-y-2">
-                    <button type="button" aria-expanded={isOpen} className={`w-full min-h-[3.25rem] flex items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3 text-left text-base font-semibold ${BAR_CLASS[state]}`} onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
-                      <span className="flex items-center gap-1">{isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{s.label}</span>
-                      <span className="text-xs font-normal opacity-90">{problems > 0 ? `${problems} need attention · ` : ""}{p.done} of {p.total}</span>
-                    </button>
-                    {isOpen && (
-                      <div className="rounded-2xl border p-3 space-y-3">
-                        <Button type="button" variant="outline" className="w-full min-h-11" data-testid="section-all-met" onClick={() => markSectionMet(s.items)}>All met</Button>
-                        {s.items.map((it) => it.per_resident ? (
-                          <WalkthroughItemRow
-                            key={it.id}
-                            item={it}
-                            rows={visibleRows(answers, it.id)}
-                            walkthroughId={wt?.id}
-                            onChangeRow={changeRowAnswer}
-                            onChangeName={changeName}
-                            onCommitName={commitRowName}
-                            onAddRow={() => addRow(it.id)}
-                            onRemoveRow={removeRowAt}
-                          />
-                        ) : (
-                          <WalkthroughItemRow key={it.id} item={it} answer={answers[it.id]} walkthroughId={wt?.id} onChange={(patch) => change(it.id, patch)} />
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <>
+                    <SectionView key={sec.section} section={sec} number={idx + 1} answers={answers} walkthroughId={wt?.id} api={mapApi}
+                      formDates={formDates} next={nx}
+                      onBack={() => { commitPendingNames(); setCurrent(null); }}
+                      onNext={() => { commitPendingNames(); setCurrent(nx ? nx.section : null); }}
+                      mobile={isMobile} />
+                    {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
+                    <p className="text-xs text-muted-foreground">{saveState}</p>
+                  </>
                 );
-              })}
-              {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
-              <p className="text-xs text-muted-foreground">{saveState}</p>
-              <BlockerList blockers={blockers} onJump={jumpToBlocker} />
-              <p className="text-xs text-muted-foreground">The walkthrough is sent at check-out, after the departure photo.</p>
+              })()}
             </div>
           )}
 
@@ -772,13 +833,31 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           )}
 
           {stepNote && <p data-testid="step-note" className="text-xs text-amber-700">{stepNote}</p>}
-          <Button onClick={nextStep} disabled={busy} className="max-md:hidden h-12 px-5 text-base" data-testid="next-step">
-            {busy ? "Saving..." : returnStep.current != null && stepIndex === WALKTHROUGH_STEP ? "Back to check-out" : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
-          </Button>
+          {stepIndex !== WALKTHROUGH_STEP && <Button onClick={nextStep} disabled={busy} className="max-md:hidden h-12 px-5 text-base" data-testid="next-step">
+            {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
+          </Button>}
         </div>
       )}
 
-      {phase === "checkout" && !interrupted && !showInterrupt && (
+      {phase === "checkout" && !interrupted && !showInterrupt && wrapStep === "summary" && (
+        <div className="rounded-2xl p-2" style={{ background: MAP_COLORS.page }}>
+          <MapStyles />
+          <WrapSummary resolved={wrap.resolved} counts={wrap.wrapTally} homeName={homeName} onPick={wrap.pickFix}
+            onNext={() => setWrapStep("carelist")} onBack={() => setWrapStep(null)} mobile={isMobile} />
+        </div>
+      )}
+
+      {phase === "checkout" && !interrupted && !showInterrupt && wrapStep === "carelist" && (
+        <div className="rounded-2xl p-2" style={{ background: MAP_COLORS.page }}>
+          <MapStyles />
+          <CaregiverList candidates={wrap.caregiverCandidates} todayYmd={wrap.today} listDue={wrap.listDue} onListDue={wrap.changeListDue}
+            onToggle={wrap.toggleCaregiver} onDue={wrap.dueFor} extras={wrap.extras} onExtras={wrap.changeExtras}
+            otherCounts={{ self: wrap.wrapTally.self, leadership: wrap.wrapTally.leadership }}
+            onNext={() => { setWrapDone(true); setWrapStep(null); }} onBack={() => setWrapStep("summary")} mobile={isMobile} />
+        </div>
+      )}
+
+      {phase === "checkout" && !interrupted && !showInterrupt && !wrapStep && (
         <div className="space-y-3" data-testid="checkout">
           <h3 className="font-semibold">Check-out</h3>
           <Button type="button" variant="outline" className="min-h-11" data-testid="back-to-items" onClick={backToItems} disabled={busy}>
@@ -809,8 +888,16 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {saveNote && <p data-testid="save-note" role="status" className="text-sm text-green-700">{saveNote}</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
+          {wrapDone && wrap.wrapList.length > 0 && (
+            <div className="space-y-2">
+              <p data-testid="review-wrap-line" className="text-sm">
+                Caregiver list: {wrap.wrapTally.caregiver + wrap.extraLines().length} · You fix: {wrap.wrapTally.self} · Maintenance: {wrap.wrapTally.leadership}
+              </p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setWrapStep("carelist")} disabled={busy}>Back to caregiver list</Button>
+            </div>
+          )}
           <Button onClick={finish} disabled={busy || departureMs == null || noAnswers || !!blocker || gate.locked} className="max-md:hidden h-12 px-5 text-base" data-testid="finish-visit">
-            {busy ? "Sending..." : "Finish visit"}
+            {busy ? "Sending..." : finishLabel}
           </Button>
           {finishReason && <p data-testid="finish-disabled-reason" className="text-sm text-muted-foreground">{finishReason}</p>}
         </div>

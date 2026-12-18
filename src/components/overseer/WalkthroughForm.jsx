@@ -1,11 +1,9 @@
-import { supabase } from "@/lib/supabaseClient";
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
-import { base44 } from "@/api/base44Client";
-import { bedroomCount, itemsForHome, barState, orderSections, BAR_CLASS, setupCount } from "@/lib/walkthroughSections";
+import { barState, orderSections, BAR_CLASS, setupCount } from "@/lib/walkthroughSections";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
@@ -26,11 +24,11 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import WrapSummary from "./walkthroughWrap/WrapSummary";
 import CaregiverList from "./walkthroughWrap/CaregiverList";
 import CaregiverPrint from "./walkthroughWrap/CaregiverPrint";
+import { fmtWalkDate } from "@/lib/walkthroughWrap";
+import useHomeWalkthroughItems from "@/hooks/useHomeWalkthroughItems";
+import useWalkthroughWrap from "@/hooks/useWalkthroughWrap";
 import {
-  findings as wrapFindings, resolvePicks, buildPlan, cleanExtras, caregiverRows, printGroups, wrapCounts, defaultDue, dueOk, fmtWalkDate,
-} from "@/lib/walkthroughWrap";
-import {
-  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, setWalkthroughFixPlan, newClientKey,
+  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
   visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
@@ -75,16 +73,10 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // The request key travels with the draft: re-sending it makes walkthrough_start return the SAME server row.
   const [clientKey, setClientKey] = useState(() => restored?.clientKey || newClientKey());
   const [rawItems, setRawItems] = useState(null);
-  // Bedroom bars follow the home's own room list (same rooms as the Vacancy Tracker). undefined = still reading it.
-  const [bedrooms, setBedrooms] = useState(isPractice || !facilityId ? null : undefined);
-  const [livingRoom2, setLivingRoom2] = useState(false);
-  // The home's saved Home Setup (bathrooms, living rooms, caregiver rooms). undefined = still reading; null = none to read.
-  const [setup, setSetup] = useState(isPractice || !facilityId ? null : undefined);
-  // Items this home can have at all (Living Room 2 included): what the answer hook may keep from a restored draft.
-  const knownItems = useMemo(
-    () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2: true }) : null),
-    [rawItems, bedrooms],
-  );
+  // This home's items (bedrooms from its rooms, Home Setup rows), shared with the guided visit. A restored draft's answers are enough
+  // to know about a second living room: one that is answered now was drawn already.
+  const home = useHomeWalkthroughItems({ rawItems, facilityId, isPractice, answers: restored?.answers });
+  const { items, knownItems, setup, bedrooms, livingRoom2, setLivingRoom2 } = home;
   const [loadError, setLoadError] = useState("");
   const [date, setDate] = useState(() => restored?.date || todayLA());
   const [wt, setWt] = useState(null);
@@ -95,11 +87,6 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [current, setCurrent] = useState(null);
   useEffect(() => { if (mapMode && typeof window !== "undefined" && typeof window.scrollTo === "function") { try { window.scrollTo(0, 0); } catch { /* jsdom */ } } }, [current, mapMode]);
   const [step, setStep] = useState("start"); // start | arrival | items | departure | summary | carelist | review | done
-  // The wrap-up (owner decisions 2026-12-18): who fixes each finding, the caregiver list's day, its own lines. Kept with the draft.
-  const today = todayLA();
-  const [picks, setPicks] = useState(() => restored?.wrap?.picks || {});
-  const [listDue, setListDue] = useState(() => (dueOk(today, restored?.wrap?.listDue) ? restored.wrap.listDue : defaultDue(today)));
-  const [extras, setExtras] = useState(() => (Array.isArray(restored?.wrap?.extras) ? restored.wrap.extras : []));
   const [printData, setPrintData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -147,57 +134,15 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     return () => { live = false; };
   }, []);
 
-  useEffect(() => {
-    if (isPractice || !facilityId) return undefined;
-    let live = true;
-    (async () => {
-      try {
-        const rooms = await base44.entities.Room.filter({ facility_id: facilityId });
-        if (live) setBedrooms(bedroomCount(rooms));
-      } catch { if (live) setBedrooms(null); } // unreadable: the default count, never a blank walkthrough
-    })();
-    return () => { live = false; };
-  }, [facilityId, isPractice]);
-
-  // Home Setup drives the walkthrough (owner decision 2026-12-18): two or more living rooms draw the second one from the start,
-  // and the bathroom / caregiver-room counts give the hot-water and caregiver-room rows. Unreadable = the defaults.
-  useEffect(() => {
-    if (isPractice || !facilityId) return undefined;
-    let live = true;
-    // A read that never answers must not hold the room rows forever: after 8 seconds use the defaults (one row each).
-    const giveUp = setTimeout(() => { if (live) setSetup((cur) => (cur === undefined ? null : cur)); }, 8000);
-    (async () => {
-      try {
-        const { data, error } = await supabase.rpc("home_setup_read", { p_facility_id: facilityId });
-        if (!live) return;
-        setSetup(!error && data && typeof data === "object" ? data : null);
-        if (!error && setupCount(data?.living_rooms) >= 2) setLivingRoom2(true);
-      } catch { if (live) setSetup(null); }
-    })();
-    return () => { live = false; clearTimeout(giveUp); };
-  }, [facilityId, isPractice]);
-
-  // A second living room is drawn once she adds it, or when it already has an answer (a restored draft).
-  useEffect(() => {
-    if (livingRoom2 || !rawItems) return;
-    if (rawItems.some((i) => i.section === "living_room_2" && answers[i.id]?.status)) setLivingRoom2(true);
-  }, [rawItems, answers, livingRoom2]);
-  const items = useMemo(
-    // The list never waits for Home Setup; only the room rows do (useSeedSetupRows).
-    () => (rawItems && bedrooms !== undefined
-      ? itemsForHome(rawItems, { bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms) })
-      : null),
-    [rawItems, bedrooms, livingRoom2, setup],
-  );
-  useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
+  const formDates = useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, walkthroughId: wt?.id, enabled: !!items && !!wt });
   useSeedSetupRows({ items, answers, seedRows, setup, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
-  const wrapList = useMemo(() => wrapFindings(sections, answers), [sections, answers]);
-  const resolved = useMemo(() => resolvePicks(wrapList, picks, listDue), [wrapList, picks, listDue]);
-  const wrapTally = useMemo(() => wrapCounts(resolved), [resolved]);
+  // The wrap-up (owner decisions 2026-12-18): who fixes each finding, the caregiver list's day, its own lines. Kept with the draft.
+  const wrap = useWalkthroughWrap({ restored, persist, sections, answers, walkDate: date });
+  const { today, listDue, extras, wrapList, resolved, wrapTally, pickFix, toggleCaregiver, dueFor, changeListDue, changeExtras } = wrap;
   // Tapping a line in the list: open that section, go to the items step if she is on the review step, then scroll once it is drawn.
   const [jumpTo, setJumpTo] = useState(null);
   const jumpToBlocker = (b) => {
@@ -332,16 +277,12 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     setBusy(true); setError("");
     try {
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); submitting.current = false; return; }
-      const lines = cleanExtras(extras, listDue);
-      if (resolved.length || lines.length) {
-        const plan = await setWalkthroughFixPlan(wt.id, buildPlan(resolved), lines);
-        if (!plan?.ok) { setError(plan?.error || NOT_AVAILABLE); submitting.current = false; return; }
-      }
+      const plan = await wrap.sendPlan(wt.id);
+      if (!plan.ok) { setError(plan.error || NOT_AVAILABLE); submitting.current = false; return; }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); submitting.current = false; return; }
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
-      const rows = caregiverRows(resolved, extras, listDue);
-      setPrintData(rows.length ? { groups: printGroups(today, rows), count: rows.length } : null);
+      setPrintData(wrap.printData());
       setResult(r); setStep("done");
     } finally { setBusy(false); }
   }
@@ -360,12 +301,6 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   }
   /** After the departure photo: the Summary when something needs fixing, otherwise straight to Review. */
   function afterDeparture() { return wrapList.length ? "summary" : "review"; }
-  function savePicks(next) { setPicks(next); persist({ wrap: { picks: next, listDue, extras } }); }
-  function pickFix(key, fixBy) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), fix_by: fixBy, offList: fixBy === "caregiver" ? true : picks[key]?.offList } }); }
-  function toggleCaregiver(key, on) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), fix_by: on ? "caregiver" : "self", offList: true } }); }
-  function dueFor(key, ymd) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), due: ymd } }); }
-  function changeListDue(ymd) { setListDue(ymd); persist({ wrap: { picks, listDue: ymd, extras } }); }
-  function changeExtras(next) { setExtras(next); persist({ wrap: { picks, listDue, extras: next } }); }
   // In the Option B layout the items step has its own bottom bar (All sections / Next, Continue / Finish).
   const showBar = isMobile && !!wt && ((step === "items" && !mapMode) || step === "departure" || step === "review");
   const padBottom = showBar || (isMobile && !!wt && step === "items" && mapMode) || (isMobile && (step === "summary" || step === "carelist"));
@@ -493,6 +428,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
                   answers={answers}
                   walkthroughId={wt.id}
                   api={mapApi}
+                  formDates={formDates}
                   next={nx}
                   onBack={() => { commitPendingNames(); setCurrent(null); }}
                   onNext={() => { commitPendingNames(); setCurrent(nx ? nx.section : null); }}
@@ -584,7 +520,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="rounded-2xl p-2" style={{ background: MAP_COLORS.page }}>
           <MapStyles />
           <CaregiverList
-            candidates={resolved.filter((f) => f.fixBy === "caregiver" || picks[f.key]?.offList)}
+            candidates={wrap.caregiverCandidates}
             todayYmd={today} listDue={listDue} onListDue={changeListDue}
             onToggle={toggleCaregiver} onDue={dueFor}
             extras={extras} onExtras={changeExtras}
@@ -606,7 +542,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           </ul>
           {wrapList.length > 0 && (
             <p data-testid="review-wrap-line" className="text-sm">
-              Caregiver list: {wrapTally.caregiver + cleanExtras(extras, listDue).length} · You fix: {wrapTally.self} · Leadership: {wrapTally.leadership}
+              Caregiver list: {wrapTally.caregiver + wrap.extraLines().length} · You fix: {wrapTally.self} · Maintenance: {wrapTally.leadership}
             </p>
           )}
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}

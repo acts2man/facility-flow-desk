@@ -17,9 +17,10 @@ const ON = {
  * The sheet that slides up when she ticks something that needs work: Needs attention / Not met / N/A, the repair choice
  * for a maintenance item, and "Unsafe right now?". For a whole-home item it also holds the note and the photo; a resident's
  * note and photos are the ONE box and ONE button on that resident's panel, so they are not repeated here.
- * Props: who ("Raymond Borg" or "Whole home"), item, answer, walkthroughId, resident (bool), onPatch(patch), onClose().
+ * Props: who ("Raymond Borg" or "Whole home"), item, answer, walkthroughId, resident (bool), crmLine (LIC 602/603A/625: what the CRM
+ * says about the form's date, or null), onPatch(patch), onClose().
  */
-export default function TickSheet({ who, item, answer = {}, walkthroughId, resident = false, onPatch, onClose }) {
+export default function TickSheet({ who, item, answer = {}, walkthroughId, resident = false, crmLine = null, onPatch, onClose }) {
   if (!item) return null;
   const status = answer.status;
   const problem = PROBLEM_STATUSES.includes(status);
@@ -45,6 +46,7 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
           <span className="text-sm font-bold text-slate-600">{who}</span>
           <h2 className="m-0 text-xl leading-snug font-extrabold">{item.label}</h2>
         </div>
+        {crmLine && <p className="m-0 text-sm font-semibold text-slate-700" data-testid="wt-crm-date">{crmLine}</p>}
         {form && <p className="m-0 text-sm text-slate-600">What is wrong with this form?</p>}
         <div className="flex flex-col gap-2" data-testid={form ? "wt-form-choices" : undefined}>
           {form && FORM_CHOICES.map((c) => (
