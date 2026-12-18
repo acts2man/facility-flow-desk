@@ -591,3 +591,11 @@ describe("Anthem eligibility comes after the pre-assessment (owner 2026-12-15)",
     expect(mig).toMatch(/revoke all on function public\.mc_lt_track_advance\(uuid, text, boolean\) from public, anon;/);
   });
 });
+
+import { wrapTurnaround as __wrapTurnaroundNullGuard } from "../mcLongTermTrackView.js";
+import { describe as __d, it as __i, expect as __e } from "vitest";
+__d("wrapTurnaround with null timestamps", () => {
+  __i("returns null, never 1969-12-31, before the wrap packet is submitted", () => {
+    __e(__wrapTurnaroundNullGuard({ wrap_submitted_at: null, wrap_approved_at: null })).toBeNull();
+  });
+});
