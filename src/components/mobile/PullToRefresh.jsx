@@ -108,9 +108,10 @@ export default function PullToRefresh({ onRefresh, children, className = "" }) {
       className={`relative h-full overflow-y-auto mobile-scroll ${className}`}
       style={{
         // Transform the content downward while pulling; reset when released.
-        transform: refreshing ? `translateY(${TRIGGER}px)` : `translateY(${offset}px)`,
+        // No transform at rest: a transform (or will-change: transform) makes this box the frame for every "fixed" bar inside it,
+        // so those bars scrolled away with the page instead of staying on screen.
+        transform: refreshing ? `translateY(${TRIGGER}px)` : offset > 0 ? `translateY(${offset}px)` : undefined,
         transition: pulling.current ? "none" : "transform 0.2s ease-out",
-        willChange: "transform",
       }}
     >
       {(offset > 0 || refreshing) ? (
