@@ -239,6 +239,9 @@ is several rows sharing `reference_number`), `payment_allocation`, `collection_c
   accounting) for the oldest active primary `accounting_manager`, due the transfer's `expected_by` (today when blank). A new
   expected date moves it; `confirmed` closes it as approved; `canceled` or back to `pending` cancels it. One open task per
   transfer; a fault only warns and never blocks the save. Transfers already in transit then were not backfilled.
+- **Transfer with no invoice (2026-12-18).** Confirm on Intercompany Transfers works for a transfer with no
+  `invoice_id` (cash transfer only, e.g. a check deposited into the wrong company's account): it writes the audit row and
+  flips the transfer to `confirmed`, with no payment and no invoice change (`confirmIntercompanyTransfer`).
 - **Card Checkout labels (2026-12-16).** Each card reads "nickname ••last4 · company name" (`cardDisplayLabel` in
   `src/lib/cardCheckout.js`, company from `card_holder.llc_id` -> `llc.name`).
 
@@ -535,6 +538,17 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
   `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
   (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
+- **Wrong-account check deposit drafts the transfer (2026-12-18, migration `20261218144100`).** When an item is marked a
+  problem and its receipt's last 4 is an active bank account of ANOTHER company (exactly one company paid, exactly one
+  account matches), `check_deposit_draft_transfer` creates a `pending` `intercompany_transfer` (`check_deposit_id` set, no
+  invoice, amount = receipt amount, from the company that owns the deposited account to the company the check paid; the
+  receiving account is filled only when that company has one active account) and an `intercompany_send` task for the
+  sender: the holder of the `operations` token (else the oldest active `executive_director`), due today. That task closes
+  by itself when she presses Transfer (in transit) and cannot be marked done while the transfer is pending. In transit
+  then opens the accountant's `intercompany_in_transit` task (above); confirmed resolves the check-deposit problem
+  automatically. Resolve is refused while the linked transfer is pending or in transit; re-recording the deposit cancels a
+  pending draft and is refused once it is in transit. One live transfer per deposit (unique index). The Check Deposits
+  screen shows the transfer on the card (`check_deposit_transfers()`). Existing problem items were backfilled once.
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when

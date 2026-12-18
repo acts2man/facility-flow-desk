@@ -15,8 +15,11 @@ import { todayLA } from "@/lib/dateLA";
 import {
   TABS, STATUS_LABEL, CHECK_DEPOSIT_RECEIPT_BUCKET, money, cleanLast4, parseAmount, amountsMatch, depositFlags,
   countsByTab, itemsForTab, approvableMatchedIds, checkWho, companyNames, accountLabel, explainDepositError,
+  transferByDeposit, transferIsOpen, transferLine, problemOutcome,
 } from "@/lib/checkDeposits";
-import { fetchCheckDeposits, uploadReceipt, recordDeposit, auditDeposits, removeDeposit } from "@/lib/checkDepositsApi";
+import {
+  fetchCheckDeposits, fetchCheckDepositTransfers, uploadReceipt, recordDeposit, auditDeposits, removeDeposit,
+} from "@/lib/checkDepositsApi";
 
 // ── Check Deposits (/check-deposits) ────────────────────────────────────────────────────────────────────────────────
 // Every check posted as a payment lands here by itself (trigger on accounting_payment, one item per physical check).
@@ -24,7 +27,9 @@ import { fetchCheckDeposits, uploadReceipt, recordDeposit, auditDeposits, remove
 //                account's last 4, the amount and the confirmation number. That closes her task.
 //   To audit   — someone else compares it with the check. The CRM flags a wrong account or amount by itself; matched
 //                ones can be approved together, a flagged one needs a note or goes to Problems.
-//   Problems   — stay until resolved with a note or a new receipt is recorded.
+//   Problems   — stay until resolved with a note or a new receipt is recorded. A check that went into ANOTHER company's
+//                account drafts the intercompany transfer that moves it (and a send task); confirming that transfer
+//                resolves the check by itself, and Resolve is hidden while the transfer is still open.
 // ACCESS: Layout refuses roles outside canUseCheckDeposits(); every RPC re-checks public.can_use_check_deposits().
 
 const fmtDate = (d) => {
@@ -256,15 +261,31 @@ function NoteAction({ label, placeholder, variant = "outline", onSubmit }) {
   );
 }
 
-function DepositCard({ item, me, names, openId, onChanged }) {
+function TransferNote({ transfer }) {
+  if (!transfer) return null;
+  const open = transferIsOpen(transfer);
+  return (
+    <div className={`text-sm rounded border p-2 ${open ? "border-amber-300 bg-amber-50" : "bg-muted/40"}`}>
+      <p>{transferLine(transfer)}</p>
+      {open && (
+        <p className="text-muted-foreground">
+          This check resolves by itself when the transfer is confirmed.{" "}
+          <a href="/intercompany-transfers" className="underline">Open Intercompany Transfers</a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DepositCard({ item, me, names, openId, onChanged, transfer }) {
   const [open, setOpen] = useState(item.id === openId);
   const flags = depositFlags(item);
   const mine = item.deposited_by && item.deposited_by === me;
 
   const act = async (fn, okText) => {
     try {
-      await fn();
-      toast({ title: okText });
+      const res = await fn();
+      toast(typeof okText === "function" ? okText(res) : { title: okText });
       onChanged();
     } catch (err) {
       toast({ title: "Not saved", description: explainDepositError(err), variant: "destructive" });
@@ -300,6 +321,7 @@ function DepositCard({ item, me, names, openId, onChanged }) {
           <Photos item={item} />
           <Flags item={item} />
           <ReceiptFacts item={item} names={names} />
+          <TransferNote transfer={transfer} />
 
           {(item.status === "to_deposit" || item.status === "problem") && (
             <DepositForm item={item} onDone={onChanged} />
@@ -319,12 +341,12 @@ function DepositCard({ item, me, names, openId, onChanged }) {
                     onSubmit={(note) => act(() => auditDeposits({ ids: [item.id], action: "approve", note }), "Approved")} />
                 )}
                 <NoteAction label="Mark a problem" variant="destructive" placeholder="What is wrong? (e.g. went to Vita Bella, needs a transfer)"
-                  onSubmit={(note) => act(() => auditDeposits({ ids: [item.id], action: "problem", note }), "Marked as a problem")} />
+                  onSubmit={(note) => act(() => auditDeposits({ ids: [item.id], action: "problem", note }), problemOutcome)} />
               </div>
             )
           )}
 
-          {item.status === "problem" && !mine && (
+          {item.status === "problem" && !mine && !transferIsOpen(transfer) && (
             <div className="border-t pt-3">
               <NoteAction label="Resolve" placeholder="How was it fixed? (e.g. transferred to the right account on 12/16)"
                 onSubmit={(note) => act(() => auditDeposits({ ids: [item.id], action: "resolve", note }), "Resolved")} />
@@ -349,6 +371,8 @@ export default function CheckDeposits() {
   const [params, setParams] = useSearchParams();
   const openId = params.get("id");
   const query = useQuery({ queryKey: ["check-deposits"], queryFn: () => fetchCheckDeposits() });
+  const transfersQ = useQuery({ queryKey: ["check-deposits", "transfers"], queryFn: () => fetchCheckDepositTransfers() });
+  const transfers = useMemo(() => transferByDeposit(transfersQ.data), [transfersQ.data]);
   const items = useMemo(() => query.data?.items || [], [query.data]);
   const me = query.data?.me || null;
   const names = query.data?.names || {};
@@ -415,7 +439,8 @@ export default function CheckDeposits() {
 
       <div className="space-y-3">
         {shown.map((item) => (
-          <DepositCard key={item.id} item={item} me={me} names={names} openId={openId} onChanged={refresh} />
+          <DepositCard key={item.id} item={item} me={me} names={names} openId={openId} onChanged={refresh}
+            transfer={transfers[item.id]} />
         ))}
       </div>
     </div>
