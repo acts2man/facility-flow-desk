@@ -23,6 +23,8 @@ export function StartInterruptionPanel({ walkthroughId, stopUsed = false, pauseL
   const [evidence, setEvidence] = useState(EMPTY_EVIDENCE);
   // Practice stores nothing, so it asks for no photo and no "why no photo" (the reason is still asked, to practise it).
   const problem = interruptProblem({ kind, reason, evidence: practice ? { photoPath: "practice" } : evidence, stopUsed });
+  // The same check with the photo taken as given: what else keeps the button grey (the reason, or a stop already used).
+  const reasonBlock = interruptProblem({ kind, reason, evidence: { photoPath: "given" }, stopUsed });
   const t = REASON_TEXT[kind];
   return (
     <div data-testid="interrupt-panel" className="space-y-3 rounded-lg border-2 border-slate-300 p-3">
@@ -56,6 +58,8 @@ export function StartInterruptionPanel({ walkthroughId, stopUsed = false, pauseL
           {busy ? "Saving..." : kind === "stop" ? "Stop the visit" : "Pause the visit"}
         </Button>
       </div>
+      {/* Why the button is grey. A missing photo / "why no photo" is already said under the photo, so only the other reasons are named here. */}
+      {!busy && reasonBlock && <p data-testid="interrupt-blocked-reason" className="text-sm text-amber-900">{reasonBlock}</p>}
     </div>
   );
 }
