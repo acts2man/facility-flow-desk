@@ -51,7 +51,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
       return { ok: true, departure_at: new Date().toISOString() };
     },
     saveAnswers: async (...a) => { log("saveAnswers", a); if (rpc.hangSave) return new Promise(() => {}); return { ok: true }; },
-    submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
+    setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
 });
 

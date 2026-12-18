@@ -46,7 +46,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
     return { ok: true, departure_at: "2026-12-03T23:30:00Z" };
   },
   saveAnswers: async () => ({ ok: true }),
-  submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   visitGet: async (id) => { state.calls.push(["visitGet", id]); return typeof state.visit === "function" ? state.visit() : state.visit; },

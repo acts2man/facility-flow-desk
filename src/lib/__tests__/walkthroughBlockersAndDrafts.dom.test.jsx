@@ -39,7 +39,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   stampArrival: async () => ({ ok: true, arrival_at: "2026-12-03T17:00:00Z" }),
   stampDeparture: async () => ({ ok: true, departure_at: "2026-12-03T18:00:00Z" }),
   saveAnswers: async (id, patch) => { state.saveCalls.push({ id, patch }); return { ok: true }; },
-  submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),

@@ -39,6 +39,9 @@ export const saveAnswers = (walkthroughId, answers) =>
   rpc("walkthrough_save_answers", { p_walkthrough_id: walkthroughId, p_answers: answers });
 export const getWalkthrough = (walkthroughId) => rpc("walkthrough_get", { p_walkthrough_id: walkthroughId });
 export const submitWalkthrough = (walkthroughId) => rpc("walkthrough_submit", { p_walkthrough_id: walkthroughId });
+/** Who fixes each finding and the caregiver list's own lines (walkthrough_set_fix_plan). Sent right before Submit. */
+export const setWalkthroughFixPlan = (walkthroughId, plan, extras) =>
+  rpc("walkthrough_set_fix_plan", { p_walkthrough_id: walkthroughId, p_plan: plan || [], p_extras: extras || [] });
 export const listForHome = (facilityId, limit = 20) =>
   rpc("walkthrough_list_for_home", { p_facility_id: facilityId || null, p_limit: limit });
 export const overseerToday = (facilityId = null) => rpc("overseer_today", { p_facility_id: facilityId || null });

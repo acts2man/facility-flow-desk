@@ -23,8 +23,14 @@ import SectionView from "./walkthroughMap/SectionView";
 import { C as MAP_COLORS, MapStyles } from "./walkthroughMap/MapTheme";
 import { mapRows, continueTarget, residentNames } from "@/lib/walkthroughResidents";
 import { useIsMobile } from "@/hooks/use-mobile";
+import WrapSummary from "./walkthroughWrap/WrapSummary";
+import CaregiverList from "./walkthroughWrap/CaregiverList";
+import CaregiverPrint from "./walkthroughWrap/CaregiverPrint";
 import {
-  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
+  findings as wrapFindings, resolvePicks, buildPlan, cleanExtras, caregiverRows, printGroups, wrapCounts, defaultDue, dueOk, fmtWalkDate,
+} from "@/lib/walkthroughWrap";
+import {
+  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, setWalkthroughFixPlan, newClientKey,
   visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
@@ -88,7 +94,13 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // Option B: which section is on screen (null = the map).
   const [current, setCurrent] = useState(null);
   useEffect(() => { if (mapMode && typeof window !== "undefined" && typeof window.scrollTo === "function") { try { window.scrollTo(0, 0); } catch { /* jsdom */ } } }, [current, mapMode]);
-  const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
+  const [step, setStep] = useState("start"); // start | arrival | items | departure | summary | carelist | review | done
+  // The wrap-up (owner decisions 2026-12-18): who fixes each finding, the caregiver list's day, its own lines. Kept with the draft.
+  const today = todayLA();
+  const [picks, setPicks] = useState(() => restored?.wrap?.picks || {});
+  const [listDue, setListDue] = useState(() => (dueOk(today, restored?.wrap?.listDue) ? restored.wrap.listDue : defaultDue(today)));
+  const [extras, setExtras] = useState(() => (Array.isArray(restored?.wrap?.extras) ? restored.wrap.extras : []));
+  const [printData, setPrintData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [stamps, setStamps] = useState(emptyStamps);
@@ -183,6 +195,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  const wrapList = useMemo(() => wrapFindings(sections, answers), [sections, answers]);
+  const resolved = useMemo(() => resolvePicks(wrapList, picks, listDue), [wrapList, picks, listDue]);
+  const wrapTally = useMemo(() => wrapCounts(resolved), [resolved]);
   // Tapping a line in the list: open that section, go to the items step if she is on the review step, then scroll once it is drawn.
   const [jumpTo, setJumpTo] = useState(null);
   const jumpToBlocker = (b) => {
@@ -317,9 +332,16 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     setBusy(true); setError("");
     try {
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); submitting.current = false; return; }
+      const lines = cleanExtras(extras, listDue);
+      if (resolved.length || lines.length) {
+        const plan = await setWalkthroughFixPlan(wt.id, buildPlan(resolved), lines);
+        if (!plan?.ok) { setError(plan?.error || NOT_AVAILABLE); submitting.current = false; return; }
+      }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); submitting.current = false; return; }
       if (draftIdRef.current) clearDraft(storage(), draftIdRef.current);
+      const rows = caregiverRows(resolved, extras, listDue);
+      setPrintData(rows.length ? { groups: printGroups(today, rows), count: rows.length } : null);
       setResult(r); setStep("done");
     } finally { setBusy(false); }
   }
@@ -334,11 +356,19 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     if (!wt) return;
     if (step === "review") { submit(); return; }
     commitPendingNames(); // settle names still being typed on the person rows
-    setStep(wt.departure_at ? "review" : "departure");
+    setStep(wt.departure_at ? afterDeparture() : "departure");
   }
+  /** After the departure photo: the Summary when something needs fixing, otherwise straight to Review. */
+  function afterDeparture() { return wrapList.length ? "summary" : "review"; }
+  function savePicks(next) { setPicks(next); persist({ wrap: { picks: next, listDue, extras } }); }
+  function pickFix(key, fixBy) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), fix_by: fixBy, offList: fixBy === "caregiver" ? true : picks[key]?.offList } }); }
+  function toggleCaregiver(key, on) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), fix_by: on ? "caregiver" : "self", offList: true } }); }
+  function dueFor(key, ymd) { savePicks({ ...picks, [key]: { ...(picks[key] || {}), due: ymd } }); }
+  function changeListDue(ymd) { setListDue(ymd); persist({ wrap: { picks, listDue: ymd, extras } }); }
+  function changeExtras(next) { setExtras(next); persist({ wrap: { picks, listDue, extras: next } }); }
   // In the Option B layout the items step has its own bottom bar (All sections / Next, Continue / Finish).
   const showBar = isMobile && !!wt && ((step === "items" && !mapMode) || step === "departure" || step === "review");
-  const padBottom = showBar || (isMobile && !!wt && step === "items" && mapMode);
+  const padBottom = showBar || (isMobile && !!wt && step === "items" && mapMode) || (isMobile && (step === "summary" || step === "carelist"));
   const mapApi = {
     change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
@@ -376,6 +406,15 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="flex items-center gap-2 text-green-700 font-semibold"><CheckCircle2 className="h-5 w-5" /> Walkthrough submitted</div>
         <p className="text-sm">{submitSummary(result)}</p>
         {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was sent to anyone.</p>}
+        {printData && (
+          <div className="space-y-2">
+            <p className="text-sm">{printData.count} {printData.count === 1 ? "item is" : "items are"} on the caregiver list. Print it and hand it to the caregivers.</p>
+            <Button data-testid="wt-print" onClick={() => { try { window.print(); } catch { /* no printer */ } }} className="h-12 text-base">Print caregiver list</Button>
+            <div className="rounded-xl border bg-white p-2 overflow-x-auto">
+              <CaregiverPrint homeLabel={homeName} walkDateText={fmtWalkDate(date)} groups={printData.groups} />
+            </div>
+          </div>
+        )}
         {onDone && <Button onClick={onDone} className="h-12 text-base">Back to Today</Button>}
       </div>
     );
@@ -528,8 +567,29 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
             beforeRecord={!wt.departure_at && needsReason ? <OverReasonPanel value={overReason} onChange={setOverReason} disabled={busy} /> : null}
             initialPaths={draftRef.current?.departurePhoto} onPathsChange={(p) => persist({ departurePhoto: p })} />
           {!wt.departure_at && !isPractice && !visitChecked && <p data-testid="visit-checking" className="text-xs text-muted-foreground">Checking your visit time...</p>}
-          {wt.departure_at && <Button onClick={() => setStep("review")} className="h-12 text-base">Review</Button>}
+          {wt.departure_at && <Button onClick={() => setStep(afterDeparture())} className="h-12 text-base">{wrapList.length ? "Summary" : "Review"}</Button>}
           <Button variant="ghost" onClick={() => setStep("items")} className="h-12 text-base">Back to items</Button>
+        </div>
+      )}
+
+      {step === "summary" && (
+        <div className="rounded-2xl p-2" style={{ background: MAP_COLORS.page }}>
+          <MapStyles />
+          <WrapSummary resolved={resolved} counts={wrapTally} homeName={homeName} onPick={pickFix}
+            onNext={() => setStep("carelist")} onBack={() => setStep("departure")} mobile={isMobile} />
+        </div>
+      )}
+
+      {step === "carelist" && (
+        <div className="rounded-2xl p-2" style={{ background: MAP_COLORS.page }}>
+          <MapStyles />
+          <CaregiverList
+            candidates={resolved.filter((f) => f.fixBy === "caregiver" || picks[f.key]?.offList)}
+            todayYmd={today} listDue={listDue} onListDue={changeListDue}
+            onToggle={toggleCaregiver} onDue={dueFor}
+            extras={extras} onExtras={changeExtras}
+            otherCounts={{ self: wrapTally.self, leadership: wrapTally.leadership }}
+            onNext={() => setStep("review")} onBack={() => setStep("summary")} mobile={isMobile} />
         </div>
       )}
 
@@ -544,10 +604,17 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
             <li>Not answered: {counts.unanswered}</li>
             <li>Marked unsafe right now: {counts.urgent}</li>
           </ul>
+          {wrapList.length > 0 && (
+            <p data-testid="review-wrap-line" className="text-sm">
+              Caregiver list: {wrapTally.caregiver + cleanExtras(extras, listDue).length} · You fix: {wrapTally.self} · Leadership: {wrapTally.leadership}
+            </p>
+          )}
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setStep("items")} disabled={busy} className="h-12 text-base">Back to items</Button>
+            {wrapList.length > 0
+              ? <Button variant="outline" onClick={() => setStep("carelist")} disabled={busy} className="h-12 text-base">Back to caregiver list</Button>
+              : <Button variant="outline" onClick={() => setStep("items")} disabled={busy} className="h-12 text-base">Back to items</Button>}
             <Button className="max-md:hidden h-12 text-base" onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
           </div>
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
