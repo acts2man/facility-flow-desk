@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { OVERSEER_ACTION_BAR_BOTTOM } from "../OverseerActionBar";
 
 // Colours, sizes and the "flash" from the Option B mockup Troy approved on 2026-12-18 (canvas boards B2-Map, B2-ResidentCheck,
@@ -67,12 +67,43 @@ export const TAG_STYLE = {
  * The bottom bar of the map and of a section. On a phone it sits on top of the bottom tab bar (like OverseerActionBar);
  * elsewhere it is part of the page.
  */
+/** How long after the last scroll the bottom bar comes back (owner decision 2026-12-18: hide while scrolling, back when stopped). */
+export const FOOTER_RETURN_MS = 350;
+
+/** true while the page is being scrolled; false again FOOTER_RETURN_MS after the last scroll. Off = always false. */
+export function useScrolling(on) {
+  const [scrolling, setScrolling] = useState(false);
+  useEffect(() => {
+    if (!on) return undefined;
+    let t = null;
+    const onScroll = () => {
+      setScrolling(true);
+      clearTimeout(t);
+      t = setTimeout(() => setScrolling(false), FOOTER_RETURN_MS);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    return () => { window.removeEventListener("scroll", onScroll, { capture: true }); clearTimeout(t); };
+  }, [on]);
+  return on && scrolling;
+}
+
+/** The bottom bar. On a phone it is pinned above the tab bar, slides away while she scrolls and comes back when she stops. */
 export function MapFooter({ mobile, children }) {
+  const hidden = useScrolling(!!mobile);
   return (
     <div
       data-testid="wt-map-footer"
-      className={`${mobile ? "fixed inset-x-0 z-40" : "rounded-2xl"} bg-white border-t border-[#D6DCE4] px-[14px] pt-3 pb-3 flex gap-[10px]`}
-      style={mobile ? { bottom: OVERSEER_ACTION_BAR_BOTTOM, boxShadow: "0 -6px 16px rgba(15,23,42,.08)" } : { boxShadow: "0 -6px 16px rgba(15,23,42,.08)" }}
+      data-hidden={hidden ? "true" : "false"}
+      aria-hidden={hidden || undefined}
+      className={`${mobile ? "fixed inset-x-0 z-40 transition-transform duration-200 ease-out" : "rounded-2xl"} bg-white border-t border-[#D6DCE4] px-[14px] pt-3 pb-3 flex gap-[10px]`}
+      style={mobile
+        ? {
+          bottom: OVERSEER_ACTION_BAR_BOTTOM,
+          boxShadow: "0 -6px 16px rgba(15,23,42,.08)",
+          transform: hidden ? "translateY(calc(100% + 120px))" : "translateY(0)",
+          pointerEvents: hidden ? "none" : undefined,
+        }
+        : { boxShadow: "0 -6px 16px rgba(15,23,42,.08)" }}
     >
       {children}
     </div>
