@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { base44 } from "@/api/base44Client";
-import { bedroomCount, itemsForHome, barState, orderSections, BAR_CLASS } from "@/lib/walkthroughSections";
+import { bedroomCount, itemsForHome, barState, orderSections, BAR_CLASS, setupCount } from "@/lib/walkthroughSections";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
@@ -16,6 +16,7 @@ import WalkthroughItemRow from "./WalkthroughItemRow";
 import BlockerList from "./BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
+import useSeedSetupRows from "@/hooks/useSeedSetupRows";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
 import SectionMap from "./walkthroughMap/SectionMap";
 import SectionView from "./walkthroughMap/SectionView";
@@ -71,6 +72,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // Bedroom bars follow the home's own room list (same rooms as the Vacancy Tracker). undefined = still reading it.
   const [bedrooms, setBedrooms] = useState(isPractice || !facilityId ? null : undefined);
   const [livingRoom2, setLivingRoom2] = useState(false);
+  // The home's saved Home Setup (bathrooms, living rooms, caregiver rooms). undefined = still reading; null = none to read.
+  const [setup, setSetup] = useState(isPractice || !facilityId ? null : undefined);
   // Items this home can have at all (Living Room 2 included): what the answer hook may keep from a restored draft.
   const knownItems = useMemo(
     () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2: true }) : null),
@@ -144,17 +147,22 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     return () => { live = false; };
   }, [facilityId, isPractice]);
 
-  // Home setup says the home has two or more living rooms: draw the second one from the start. Unreadable = leave it as is.
+  // Home Setup drives the walkthrough (owner decision 2026-12-18): two or more living rooms draw the second one from the start,
+  // and the bathroom / caregiver-room counts give the hot-water and caregiver-room rows. Unreadable = the defaults.
   useEffect(() => {
     if (isPractice || !facilityId) return undefined;
     let live = true;
+    // A read that never answers must not hold the room rows forever: after 8 seconds use the defaults (one row each).
+    const giveUp = setTimeout(() => { if (live) setSetup((cur) => (cur === undefined ? null : cur)); }, 8000);
     (async () => {
       try {
-        const { data: setup } = await supabase.rpc("home_setup_read", { p_facility_id: facilityId });
-        if (live && Number(setup?.living_rooms) >= 2) setLivingRoom2(true);
-      } catch { /* no setup yet */ }
+        const { data, error } = await supabase.rpc("home_setup_read", { p_facility_id: facilityId });
+        if (!live) return;
+        setSetup(!error && data && typeof data === "object" ? data : null);
+        if (!error && setupCount(data?.living_rooms) >= 2) setLivingRoom2(true);
+      } catch { if (live) setSetup(null); }
     })();
-    return () => { live = false; };
+    return () => { live = false; clearTimeout(giveUp); };
   }, [facilityId, isPractice]);
 
   // A second living room is drawn once she adds it, or when it already has an answer (a restored draft).
@@ -163,10 +171,14 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     if (rawItems.some((i) => i.section === "living_room_2" && answers[i.id]?.status)) setLivingRoom2(true);
   }, [rawItems, answers, livingRoom2]);
   const items = useMemo(
-    () => (rawItems && bedrooms !== undefined ? itemsForHome(rawItems, { bedrooms, livingRoom2 }) : null),
-    [rawItems, bedrooms, livingRoom2],
+    // The list never waits for Home Setup; only the room rows do (useSeedSetupRows).
+    () => (rawItems && bedrooms !== undefined
+      ? itemsForHome(rawItems, { bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms) })
+      : null),
+    [rawItems, bedrooms, livingRoom2, setup],
   );
   useSeedResidentRows({ items, answers, seedRows, facilityId, isPractice, enabled: !!items && !!wt });
+  useSeedSetupRows({ items, answers, seedRows, setup, enabled: !!items && !!wt });
   const sections = useMemo(() => orderSections(groupSections(items)), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
@@ -339,6 +351,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const setupText = [
     Number.isFinite(bedrooms) ? `${bedrooms} ${bedrooms === 1 ? "bedroom" : "bedrooms"}` : null,
     sections.some((s) => s.section === "living_room") ? `${livingRoom2 ? 2 : 1} living ${livingRoom2 ? "rooms" : "room"}` : null,
+    setupCount(setup?.bathrooms) ? `${setupCount(setup.bathrooms)} ${setupCount(setup.bathrooms) === 1 ? "bathroom" : "bathrooms"}` : null,
+    setupCount(setup?.staff_rooms) ? `${setupCount(setup.staff_rooms)} caregiver ${setupCount(setup.staff_rooms) === 1 ? "room" : "rooms"}` : null,
     residentCount ? `${residentCount} ${residentCount === 1 ? "resident" : "residents"}` : null,
   ].filter(Boolean).join(" · ");
   /** Finish on the map: go to the departure step, or to the first thing that is stopping Submit. */

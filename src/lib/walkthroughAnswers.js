@@ -252,6 +252,14 @@ export const ROW_WORDING_BY_CODE = {
     needName: "Type the bathroom's name for this row (for example Hall bath).",
     dupName: "Another row on this item already has this bathroom name.",
   },
+  SR02: {
+    addLabel: "Add another caregiver room",
+    namePlaceholder: "Caregiver room (for example Caregiver room 2)",
+    emptyText: "No caregiver room is listed. Add one row for each caregiver room.",
+    warning: "One row for each caregiver room. Use the room's name, not a person's name.",
+    needName: "Type the caregiver room's name for this row (for example Caregiver room 1).",
+    dupName: "Another row on this item already has this caregiver room name.",
+  },
 };
 export const rowWording = (item) => ROW_WORDING_BY_CODE[item?.code] || null;
 
