@@ -3,6 +3,7 @@ import {
   mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems, visibleRows,
 } from "@/lib/walkthroughAnswers";
 import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
+import { ensurePersonRow, findPersonRow } from "@/lib/walkthroughResidents";
 
 export const SAVE_DELAY_MS = 800;
 export const FAILED_SAVE_TEXT = "Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit.";
@@ -181,6 +182,49 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     }
     if (touch.length) apply(map, touch);
   }
+  // ── Resident sections, grouped by person (Option B, 2026-12-18). Each still writes one person row per item. ──
+  // One item for one resident (the tick sheet). The row is made when this person has none on that item yet.
+  function residentAnswer(itemId, name, patch) {
+    const e = ensurePersonRow(answersRef.current, itemId, name);
+    const a = answerRow(e.map, e.key, patch);
+    apply(a.map, [a.key], a.droppedKey ? [a.droppedKey] : []);
+  }
+  // The same patch on every one of this resident's rows in the section (the one note box and the one photo button).
+  function residentAll(itemIds, name, patch) {
+    let map = answersRef.current;
+    const touch = [];
+    for (const id of itemIds || []) {
+      const e = ensurePersonRow(map, id, name);
+      const a = answerRow(e.map, e.key, patch);
+      map = a.map; touch.push(a.key);
+    }
+    if (touch.length) apply(map, touch);
+  }
+  // "Everything else is met" (status met) or "Not here today" (status na): every item this resident has no answer for yet.
+  function residentFillRest(itemIds, name, status) {
+    let map = answersRef.current;
+    const touch = [];
+    for (const id of itemIds || []) {
+      if (findPersonRow(map, id, name)?.status) continue;
+      const e = ensurePersonRow(map, id, name);
+      const a = answerRow(e.map, e.key, { status, urgent: false, ...(status === "met" ? { maintenance_route: null } : {}) });
+      map = a.map; touch.push(a.key);
+    }
+    if (touch.length) apply(map, touch);
+  }
+  // Untick a ticked item: unticked means nothing needs work, so it becomes Met (never blank: a blank row is not sent, and the
+  // server would keep the old problem answer).
+  function residentClear(itemId, name) { residentAnswer(itemId, name, { status: "met", urgent: false, maintenance_route: null }); }
+  // Whole-home items in the same sections: every one not yet answered becomes Met.
+  function fillItemsMet(sectionItems) {
+    let map = answersRef.current;
+    const touch = [];
+    for (const it of sectionItems || []) {
+      if (it.per_resident || map[it.id]?.status) continue;
+      map = mergeAnswer(map, it.id, { status: "met" }); touch.push(it.id);
+    }
+    if (touch.length) apply(map, touch);
+  }
   // Forget every answer and everything queued (WalkthroughForm uses it when the server says the walkthrough was cancelled).
   function reset() {
     if (timer.current) clearTimeout(timer.current);
@@ -189,7 +233,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   function discardDraft() { if (!callerOwnsDraft && draftOn.current) clearDraft(storage(), clientKey); }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
-  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset };
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset, residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet };
 }
 
 export default useWalkthroughAnswers;
