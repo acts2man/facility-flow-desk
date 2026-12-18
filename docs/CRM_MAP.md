@@ -279,6 +279,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216064500`) and in
    `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
+   **MasterCare Score reminder:** when a real (not test) Wrap packet send is 72 hours old and the Score is still not checked off, `mc_lt_score_reminder_sync()` (cron `mc-lt-score-reminder-daily`, weekdays 15:10 UTC) creates one `mc_lt_score_reminder` task for the lead's assigned agent (`lead.assigned_agent` matched to a placement-agent login by name; no match = every active placement agent). It closes itself when the Score is checked off or the lead is closed. Tasks only, no email.
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
    the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
