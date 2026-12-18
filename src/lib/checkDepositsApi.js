@@ -53,3 +53,13 @@ export async function auditDeposits({ ids, action, note }) {
 export async function removeDeposit({ id, reason }) {
   return unwrap(await supabase.rpc("check_deposit_remove", { p_id: id, p_reason: reason }));
 }
+
+/** Transfers drafted for wrong-account checks. [] if the database function is not there yet. */
+export async function fetchCheckDepositTransfers() {
+  const { data, error } = await supabase.rpc("check_deposit_transfers");
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") return [];
+    throw error;
+  }
+  return Array.isArray(data) ? data : [];
+}

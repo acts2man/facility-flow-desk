@@ -151,3 +151,72 @@ export function explainDepositError(err) {
 export function receiptPath(depositId, uuid, ext = "jpg") {
   return `${depositId}/${uuid}.${ext}`;
 }
+
+// ── Wrong-account transfers (migration 20261218144100_check_deposit_wrong_account_transfer.sql) ─────────────────────
+// Marking a problem on a check that went into another company's account drafts an intercompany transfer and gives the
+// person who sends bank transfers (the 'operations' holder) a task. check_deposit_transfers() lists those transfers.
+
+export const TRANSFER_STATUS_TEXT = {
+  pending: "waiting to be sent",
+  in_transit: "in transit",
+  confirmed: "confirmed",
+  canceled: "canceled",
+};
+
+/** deposit id -> its transfer. A live one (not canceled) wins over a canceled one; else the newest. */
+export function transferByDeposit(list) {
+  const out = {};
+  for (const t of list || []) {
+    if (!t?.deposit_id) continue;
+    const cur = out[t.deposit_id];
+    if (!cur) { out[t.deposit_id] = t; continue; }
+    const curLive = cur.status !== "canceled";
+    const tLive = t.status !== "canceled";
+    if (tLive && !curLive) out[t.deposit_id] = t;
+    else if (tLive === curLive && String(t.created_at || "") > String(cur.created_at || "")) out[t.deposit_id] = t;
+  }
+  return out;
+}
+
+/** True while a transfer still has to happen (the check resolves by itself when it is confirmed). */
+export function transferIsOpen(t) {
+  return !!t && (t.status === "pending" || t.status === "in_transit");
+}
+
+/** One plain sentence about the transfer for a check card. */
+export function transferLine(t) {
+  if (!t) return "";
+  const from = `${t.from_name || t.from_llc_id || "?"}${t.from_last4 ? ` ...${t.from_last4}` : ""}`;
+  const to = `${t.to_name || t.to_llc_id || "?"}${t.to_last4 ? ` ...${t.to_last4}` : ""}`;
+  let line = `Transfer ${money(t.amount)} from ${from} to ${to}: ${TRANSFER_STATUS_TEXT[t.status] || t.status}`;
+  if (t.status === "in_transit" && t.expected_by) line += ` (expected ${t.expected_by})`;
+  return `${line}.`;
+}
+
+const NOT_DRAFTED_TEXT = {
+  unknown_account: "the account on the receipt is not one of our companies' accounts",
+  ambiguous_account: "more than one of our accounts ends in those 4 digits",
+  several_companies: "the check paid more than one company",
+  right_account: "it went into the right account",
+  no_receipt: "the receipt has no account or amount",
+};
+
+/** Toast for "Mark a problem": what the CRM did about a transfer. */
+export function problemOutcome(res) {
+  const t = (res?.transfers || [])[0];
+  if (t?.drafted) {
+    return {
+      title: "Marked as a problem. Transfer drafted.",
+      description: "It is on Intercompany Transfers, and the person who sends bank transfers has a task to send it. "
+        + "This check resolves by itself when the transfer is confirmed.",
+    };
+  }
+  if (t?.reason === "already_drafted") {
+    return { title: "Marked as a problem", description: "A transfer for this check is already on Intercompany Transfers." };
+  }
+  const why = NOT_DRAFTED_TEXT[t?.reason];
+  return {
+    title: "Marked as a problem",
+    description: why ? `No transfer was drafted because ${why}. Fix it by hand, then Resolve.` : undefined,
+  };
+}
