@@ -202,7 +202,7 @@ describe("(c) every other role is unchanged", () => {
   // 2026-12-15 phone redesign: every office seat gets Tasks; the seats that
   // live in email get the Inbox; home_director no longer gets the Accounting set.
   const ADMINISTRATOR = [HOME, RESIDENTS, TASKS, OCCUPANCY, MORE];
-  const PLACEMENT = [HOME, LEADS, OCCUPANCY, TASKS, MORE];
+  const PLACEMENT = [HOME, LEADS, INBOX, TASKS, MORE];
   const RESIDENT_SERVICES = [HOME, RESIDENTS, LEADS, TASKS, MORE];
   const ACCOUNTING = [HOME, TASKS, COLLECTIONS, INBOX, MORE];
   const EXECUTIVE = [HOME, TASKS, INBOX, RESIDENTS, MORE];
