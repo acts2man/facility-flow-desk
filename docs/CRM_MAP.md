@@ -292,6 +292,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    cancels them, and a lead that becomes placed / closed_lost cancels them. The choice is saved on the lead
    (`followup_route_kind` / `_value`, NULL = placement). Pipeline seats only (`can_access_pipeline()`). No alert or email
    from here; the usual task reminders apply. MasterCare Long-Term follow-ups stay on their own engine (below).
+   **Anthem verify task (2026-12-18, migration `20261218170500`):** a new MC-LT track creates a task for each active RSC ("Verify Anthem eligibility", due next work day); moving the track from Verify Anthem Eligibility to Submit Referral Packet closes it and gives each placement agent a task to submit the referral. Task rows only; failures only warn.
    **Follow-up tasks (migration `20261215193500`):** `mc_lt_followup_sync()` (weekday cron `mc-lt-followup-daily`
    15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
    referral sent but not accepted is due 2 work days after the step or the newest logged attempt; Wrap submitted with
