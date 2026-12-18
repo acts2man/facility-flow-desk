@@ -151,9 +151,10 @@ export function savedNavigator(track) {
  * which case `days` counts from submission to `asOf` (today by default).
  */
 export function wrapTurnaround(track, asOf = new Date()) {
-  const submittedOn = laDateOf(track?.wrap_submitted_at);
+  // new Date(null) is 1970-01-01 (1969-12-31 in Pacific), so a missing timestamp must never reach laDateOf.
+  const submittedOn = track?.wrap_submitted_at ? laDateOf(track.wrap_submitted_at) : null;
   if (!submittedOn) return null;
-  const approvedOn = laDateOf(track?.wrap_approved_at);
+  const approvedOn = track?.wrap_approved_at ? laDateOf(track.wrap_approved_at) : null;
   const endOn = approvedOn || laDateOf(asOf);
   if (!endOn) return null;
   return {
