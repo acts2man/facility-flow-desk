@@ -1,0 +1,12 @@
+Local PG16 proof, 2026-12-18 (throwaway cluster, stub tables and stub gate functions; 01_local_pg16_stub_setup.sql).
+Pacific today 2026-12-18, current period starts 2026-12-12.
+Caregivers: cur (shift 2026-12-15, her home), last (shifts 2026-12-11 and 2026-11-28, her home),
+            old (shift 2026-11-27, two periods back, her home), other_home (shift 2026-12-09, NOT her home).
+
+1. staff_directory as in 20261204014000, overseer login:   cur
+2. after 20261218134500, overseer login:                   cur,last      (first day of last period counts; 2026-11-27 does not)
+3. after 20261218134500, non-overseer login:               cur,last,old,other_home   (ELSE branch, everyone, unchanged)
+4. column count after:                                      31 (unchanged)
+
+Not shown here: the real gate functions on live (stubs only), and live data. Live was read only (SELECT of the view
+definition, 2026-12-18): it equals the 20261204014000 text, and schedule_assignment_overseer has no date limit.
