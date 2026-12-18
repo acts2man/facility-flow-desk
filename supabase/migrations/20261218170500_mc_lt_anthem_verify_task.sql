@@ -1,8 +1,8 @@
 -- MasterCare Long-Term track: starting the track hands the Anthem check to the Resident Services Coordinator,
 -- and clearing it tells placement to send the referral (owner, 2026-12-18).
 --
---   1. AFTER INSERT on mc_lt_track: one task (task_type 'mc_lt_anthem_verify') per active login whose primary role is
---      resident_services_coordinator, due the next work day. "Check the Availity portal; if active, move the track to
+--   1. AFTER INSERT on mc_lt_track: one task (task_type 'mc_lt_anthem_verify') per active login holding the
+--      resident_services_coordinator role (primary or additional), due the next work day. "Check the Availity portal; if active, move the track to
 --      Submit Referral Packet on the lead; if not active, log a follow-up note and tell placement."
 --      Assignee = reviewer, so Mark done closes it.
 --   2. AFTER UPDATE when stage moves verify_eligibility -> referral_packet: closes any open Anthem task for that lead
@@ -37,7 +37,10 @@ begin
         select distinct up.id from public.user_profile up
           join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
          where up.is_active and not coalesce(up.exclude_from_task_assignment, false)
-           and public.normalize_role(fa.assigned_role) = 'resident_services_coordinator'
+           and (public.normalize_role(fa.assigned_role) = 'resident_services_coordinator'
+                or exists (select 1 from jsonb_array_elements_text(
+                             case when jsonb_typeof(fa.additional_roles) = 'array' then fa.additional_roles else '[]'::jsonb end) x
+                            where public.normalize_role(x) = 'resident_services_coordinator'))
       loop
         insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
                                  assigned_to, reviewer_id, status, source_entity_type, source_entity_id,
