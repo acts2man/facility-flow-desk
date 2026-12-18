@@ -7,6 +7,8 @@ import {
   isFormItem, RESIDENT,
 } from "@/lib/walkthroughResidents";
 import { C, TickBox, TAG_STYLE, FORM_TAG_STYLE, NUDGE_CLASS } from "./MapTheme";
+import { crmLineFor } from "@/lib/walkthroughFormDates";
+import { todayLA } from "@/lib/dateLA";
 
 /** "Everything else is met" / "All met": the one box that fills the rest with Met. It flashes when `nudged`. */
 function EverythingBox({ checked, ticked, nudged, onTap, testId, label, labels }) {
@@ -32,7 +34,7 @@ function EverythingBox({ checked, ticked, nudged, onTap, testId, label, labels }
 }
 
 /** One tickable line: empty box = fine (or not looked at yet); a ticked box = needs work / not met / N/A (or a form's choice). */
-function TickRow({ item, answer, text, status, onTap, rowKey, itemId, first }) {
+function TickRow({ item, answer, text, sub = null, status, onTap, rowKey, itemId, first }) {
   const ticked = status && status !== "met";
   const tag = ticked ? tickTag(item, answer || { status }) : null;
   const formTag = ticked && isFormItem(item) && FORM_TAG_STYLE[answer?.form_issue] && status !== "na";
@@ -49,6 +51,7 @@ function TickRow({ item, answer, text, status, onTap, rowKey, itemId, first }) {
       <TickBox tone={ticked ? status : null} />
       <span className="flex-1 flex flex-col gap-[3px]">
         <span>{text}</span>
+        {sub && <span data-testid="wt-crm-date-row" className="text-xs font-semibold text-slate-500">{sub}</span>}
         {tag && <span data-testid="wt-tick-tag" className="self-start text-xs font-extrabold rounded-md px-[7px] py-0.5" style={tagStyle}>{tag}</span>}
       </span>
     </button>
@@ -62,16 +65,17 @@ function TickRow({ item, answer, text, status, onTap, rowKey, itemId, first }) {
  *   - ONE notes box and ONE "Add photos" button per resident (saved on each of that resident's rows), one hints list;
  *   - the section's whole-home items (showers, meals, activities ...) stay whole-home, under "For the whole home".
  * Props: items (the section's items), answers, walkthroughId, api (the answer hook), onTick({ item, name|null }),
- *   nudge (null | "home" | { resident }), openName / setOpenName.
+ *   nudge (null | "home" | { resident }), openName / setOpenName, formDates (LIC 602/603A/625 dates from the CRM, by name, or null).
  */
 export default function ResidentGroup({
-  items, answers, walkthroughId, api, onTick, nudge, openName, setOpenName,
+  items, answers, walkthroughId, api, formDates = null, onTick, nudge, openName, setOpenName,
   kind = RESIDENT, title = null, help = "Names come from who lives here today in the CRM. Tap a name to check that person.",
   emptyText = "No residents are listed for this home. Add a name below if someone lives here.",
   addPlaceholder = "Someone not listed? First name or room", tickHelp = "Tick anything that needs work", allMetLabels = null,
   showHome = true, homeTitle = "For the whole home", testId = "wt-residents", countWords = ["question", "questions"],
 }) {
   const names = residentNames(items, answers, kind);
+  const today = todayLA();
   const resItems = items.filter((it) => isKindItem(it, kind));
   const openKey = (n) => `${kind}:${n}`;
   const groupLabels = allMetLabels ? { all: allMetLabels.all(resItems.length), rest: allMetLabels.rest } : null;
@@ -149,6 +153,7 @@ export default function ResidentGroup({
                       answer={row}
                       first={i === 0}
                       text={it.label}
+                      sub={kind === RESIDENT ? crmLineFor(it, name, formDates, today) : null}
                       status={s}
                       rowKey={row?.key}
                       itemId={it.id}

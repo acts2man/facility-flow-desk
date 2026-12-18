@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // GuidedVisit driven as a user would: the real component and the real visitLogic, with the database stood in for by visitApiMock.js.
-// Mocked: the overseer RPC layer (walkthrough start / stamps / answers), the access hook, PhotoCapture (a button that "takes" a photo) and the
-// checklist rows (one button per item). WalkthroughForm is a marker, so a hand-off to the plain checklist can be seen.
+// Mocked: the overseer RPC layer (walkthrough start / stamps / answers), the access hook, PhotoCapture (a button that "takes" a photo), the room
+// read and home setup (none). The walkthrough step is the real section map (owner decision 2026-12-18: the guided visit uses the same map,
+// Summary, caregiver list and Print as the plain checklist). WalkthroughForm is a marker, so a hand-off to the plain checklist can be seen.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -22,9 +23,8 @@ vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "20
 vi.mock("@/components/overseer/PhotoCapture", () => ({
   default: ({ onChange, label, disabled, paths }) => <button type="button" disabled={disabled} onClick={() => onChange(["w1/p.jpg"])}>{paths?.length ? "photo taken" : label}</button>,
 }));
-vi.mock("@/components/overseer/WalkthroughItemRow", () => ({
-  default: ({ item, onChange }) => <button type="button" data-testid={`item-${item.id}`} onClick={() => onChange({ status: "met" })}>{item.label}</button>,
-}));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: async () => ({ data: null }) } }));
 vi.mock("@/components/overseer/WalkthroughForm", () => ({ default: (p) => <div data-testid="plain-form" data-practice={String(!!p.isPractice)} /> }));
 vi.mock("@/lib/overseerPortalApi", () => {
   const log = (name, args) => rpc.calls.push({ name, args, seq: __mock.tick() });
@@ -51,7 +51,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
       return { ok: true, departure_at: new Date().toISOString() };
     },
     saveAnswers: async (...a) => { log("saveAnswers", a); if (rpc.hangSave) return new Promise(() => {}); return { ok: true }; },
-    setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
+    setWalkthroughFixPlan: async (...a) => { log("setWalkthroughFixPlan", a); return { ok: true, saved: 1, extras: 0 }; }, submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
 });
 
@@ -77,7 +77,24 @@ async function click(h, label) {
   await flush();
 }
 // "Next step" ignores a second tap within DOUBLE_TAP_MS of a step change, so a test that moves on again waits that long first (Date is faked).
-async function next(h, label = "Next step") { vi.setSystemTime(Date.now() + 2000); await click(h, label); }
+// On the walkthrough step there is no "Next step" button: the section map's Finish moves her on (or back to check-out).
+async function next(h, label = "Next step") {
+  vi.setSystemTime(Date.now() + 2000);
+  if (label === "Next step" && onMap(h)) { await mapFinish(h); return; }
+  await click(h, label);
+}
+const onMap = (h) => !!(byTid(h, "wt-map") || byTid(h, "wt-section"));
+async function mapFinish(h) {
+  const back = byTid(h, "wt-all-sections");
+  if (back) await clickEl(back);
+  await clickEl(byTid(h, "wt-map-finish"));
+}
+// Open the item's section from the map and mark it Met.
+async function answerI1(h) {
+  if (!byTid(h, "wt-section")) await clickEl(h.querySelector("[data-map-section]"));
+  const card = h.querySelector('[data-item-id="i1"]');
+  await clickEl([...card.querySelectorAll("button")].find((b) => b.textContent.trim() === "Met"));
+}
 async function clickEl(el) { await act(async () => { el.click(); }); await flush(); }
 async function advance(minutes) { await act(async () => { vi.advanceTimersByTime(minutes * 60000); }); await flush(); }
 function setValue(el, value) {
@@ -103,14 +120,12 @@ async function toVisit(props) {
 async function answerOneItem(r) {
   await closeTip();
   await next(r.host); await closeTip();
-  await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
+  await answerI1(r.host);
 }
 // From step 2 to the check-out screen.
 async function stepsToCheckout(r) {
   for (let i = 1; i < 5; i++) { await next(r.host, i === 4 ? "Next step: check-out" : "Next step"); await closeTip(); }
 }
-// Sections start closed (Troy, 2026-12-17): open every bar before reaching for an item.
-async function openBars(h) { for (const b of [...h.querySelectorAll('button[aria-expanded="false"]')]) await clickEl(b); }
 async function closeTip() { const g = bodyButton("Got it"); if (g) await clickEl(g); }
 
 let restoreStamp;
@@ -185,9 +200,12 @@ describe("the five steps", () => {
     await closeTip();
     await next(r.host, "Next step"); await closeTip();
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
-    await click(r.host, "Next step"); // the second tap of a double tap: same moment
+    expect(button(r.host, "Next step")).toBeFalsy(); // the walkthrough step moves on only from the map's Finish
+    await mapFinish(r.host); // a second tap at the same moment as the first: ignored
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
-    await next(r.host, "Next step"); // a deliberate tap later still works
+    await next(r.host, "Next step"); await closeTip(); // a deliberate tap later still works
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
+    await click(r.host, "Next step"); // and the same holds on the next step
     expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
     r.unmount();
   });
@@ -201,7 +219,7 @@ describe("the five steps", () => {
     await click(r.host, "Previous step");
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
     expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
-    expect(byTid(r.host, "item-i1").getAttribute("aria-pressed") ?? "").not.toBe("false");
+    expect(text(byTid(r.host, "wt-map-count"))).toBe("1 / 1"); // the answer is still there
     expect(visitCalls("visitStepMark").length).toBe(marksBefore);
     await next(r.host, "Next step"); await closeTip();
     expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
@@ -413,7 +431,7 @@ describe("the same draft as the plain checklist", () => {
     const r = await toVisit();
     await closeTip();
     await next(r.host, "Next step"); await closeTip();
-    await openBars(r.host); await click(r.host, "Smoke alarm");
+    await answerI1(r.host);
     const found = findWalkthroughDraft(window.localStorage, { userId: USER, facilityId: FA, isPractice: false, todayYmd: "2026-12-08" });
     expect(found.draft.answers.i1).toMatchObject({ status: "met" });
     await click(r.host, "Pause or stop");
@@ -545,9 +563,9 @@ describe("check-out: answers first, a reason under every grey button, the save l
     const marksBefore = visitCalls("visitStepMark").length;
     await click(r.host, "Back to items");
     expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
-    expect(button(r.host, "Back to check-out")).toBeTruthy();
-    await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
-    await click(r.host, "Back to check-out");
+    expect(byTid(r.host, "wt-map-finish")).toBeTruthy();
+    await answerI1(r.host);
+    await mapFinish(r.host); // Finish on the map takes her back to check-out
     expect(byTid(r.host, "checkout")).toBeTruthy();
     expect(visitCalls("visitStepMark").length).toBe(marksBefore); // the tip and the steps were not re-marked
     await click(r.host, "Take departure photo");
@@ -643,8 +661,8 @@ describe("late entry: a departure is already recorded and nothing was answered",
     await click(r.host, "Add or change answers");
     expect(byTid(r.host, "walkthrough-items")).toBeTruthy();
     expect(byTid(document.body, "hint")).toBeNull(); // no tip pops up after check-out
-    await openBars(r.host); await clickEl(byTid(r.host, "item-i1"));
-    await click(r.host, "Back to check-out");
+    await answerI1(r.host);
+    await mapFinish(r.host);
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     await click(r.host, "Finish visit");
     expect(names()).toContain("saveAnswers");
@@ -655,6 +673,37 @@ describe("late entry: a departure is already recorded and nothing was answered",
     expect(__mock.state().departureMs).toBe(before.dep);
     expect(__mock.state().arrivalMs).toBe(before.arr);
     expect(__mock.state().steps).toEqual(before.visit);
+    r.unmount();
+  });
+});
+
+describe("the end of the visit: Summary, caregiver list, Print (owner decision 2026-12-18)", () => {
+  it("a finding goes to the Summary and the caregiver list before Finish; the plan is saved before the submit; Print is offered", async () => {
+    const r = await toVisit();
+    await closeTip();
+    await next(r.host); await closeTip();
+    await clickEl(r.host.querySelector("[data-map-section]"));
+    const card = r.host.querySelector('[data-item-id="i1"]');
+    await clickEl([...card.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not met"));
+    const note = r.host.querySelector('[data-item-id="i1"] textarea');
+    if (note) await type(note, "Battery chirping in hall");
+    await stepsToCheckout(r);
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(button(r.host, "Next: Summary")).toBeTruthy();
+    await click(r.host, "Next: Summary");
+    expect(byTid(r.host, "wt-wrap-summary")).toBeTruthy();
+    expect(r.host.querySelector('[data-fix="leadership"]')).toBeNull(); // not a repair: Caregiver or I'll fix it only
+    await clickEl(r.host.querySelector('[data-fix="caregiver"]'));
+    await clickEl(byTid(r.host, "wt-wrap-next"));
+    await clickEl(byTid(r.host, "wt-cg-next"));
+    expect(names()).not.toContain("submitWalkthrough");
+    await click(r.host, "Finish visit");
+    const n = names();
+    expect(n.indexOf("setWalkthroughFixPlan")).toBeGreaterThan(-1);
+    expect(n.indexOf("setWalkthroughFixPlan")).toBeLessThan(n.indexOf("submitWalkthrough"));
+    const plan = rpc.calls.find((c) => c.name === "setWalkthroughFixPlan").args[1];
+    expect(plan).toEqual([expect.objectContaining({ item_id: "i1", fix_by: "caregiver" })]);
+    expect(bodyButton("Print caregiver list")).toBeTruthy();
     r.unmount();
   });
 });

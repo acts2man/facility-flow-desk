@@ -4,7 +4,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  FIX_VALUES, findings, defaultFix, addDays, nextWeekday, defaultDue, dueChoices, dueOk, dueTitle, dueShort, fmtWalkDate,
+  FIX_VALUES, choicesFor, findings, defaultFix, addDays, nextWeekday, defaultDue, dueChoices, dueOk, dueTitle, dueShort, fmtWalkDate,
   resolvePicks, buildPlan, cleanExtras, caregiverRows, printGroups, wrapCounts, EXTRA_MAX, EXTRA_TEXT_MAX, whereLabel,
 } from "@/lib/walkthroughWrap";
 
@@ -67,15 +67,23 @@ describe("dates", () => {
 
 describe("the plan", () => {
   const list = findings(sections, { k1: { status: "not_met" }, k2: { status: "needs_attention", maintenance_route: "self" }, f1: { status: "needs_attention" } });
-  it("an item's own due date wins over the list's; Leadership has none; an unknown pick falls back to the default", () => {
-    const r = resolvePicks(list, { k1: { due: "2026-12-19" }, k2: { fix_by: "bogus" }, f1: { fix_by: "leadership", due: "2026-12-20" } }, "2026-12-24");
-    expect(r.map((f) => [f.key, f.fixBy, f.due])).toEqual([["k1", "caregiver", "2026-12-19"], ["k2", "self", "2026-12-24"], ["f1", "leadership", null]]);
+  it("an item's own due date wins over the list's; Leadership (repairs only) has none; anything not offered falls back to the default", () => {
+    const r = resolvePicks(list, { k1: { due: "2026-12-19" }, k2: { fix_by: "leadership", due: "2026-12-20" }, f1: { fix_by: "leadership", due: "2026-12-20" } }, "2026-12-24");
+    // k2 is a repair: Leadership is offered and sends it to Maintenance. f1 is not: Leadership is not offered, so it is "I'll fix it".
+    expect(r.map((f) => [f.key, f.fixBy, f.due])).toEqual([["k1", "caregiver", "2026-12-19"], ["k2", "leadership", null], ["f1", "self", "2026-12-20"]]);
     expect(buildPlan(r)).toEqual([
       { item_id: "k1", resident_label: null, fix_by: "caregiver", due_date: "2026-12-19" },
-      { item_id: "k2", resident_label: null, fix_by: "self", due_date: null }, // "I'll fix it" sends a date only when she picked one
-      { item_id: "f1", resident_label: null, fix_by: "leadership", due_date: null },
+      { item_id: "k2", resident_label: null, fix_by: "leadership", due_date: null },
+      { item_id: "f1", resident_label: null, fix_by: "self", due_date: "2026-12-20" },
     ]);
     expect(wrapCounts(r)).toEqual({ not_met: 1, needs_attention: 2, caregiver: 1, self: 1, leadership: 1 });
+    expect(resolvePicks(list, { k2: { fix_by: "bogus" } }, "2026-12-24")[1].fixBy).toBe("self");
+  });
+  it("Leadership is offered only on a repair (owner rule 2026-12-18)", () => {
+    expect(choicesFor({ category: "maintenance" }).map((c) => c.value)).toEqual(["caregiver", "self", "leadership"]);
+    for (const category of ["cleaning", "files", "resident_care", "safety", null]) {
+      expect(choicesFor({ category }).map((c) => c.value)).toEqual(["caregiver", "self"]);
+    }
   });
   it("her own lines: blanks dropped, long ones cut, at most 30, list day when none of their own", () => {
     const many = Array.from({ length: 35 }, (_, i) => ({ text: `line ${i}` }));

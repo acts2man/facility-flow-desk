@@ -5,6 +5,8 @@ import QuestionCard from "./QuestionCard";
 import ResidentGroup from "./ResidentGroup";
 import TickSheet from "./TickSheet";
 import { C, MapFooter, TickBox, NUDGE_CLASS } from "./MapTheme";
+import { crmLineFor } from "@/lib/walkthroughFormDates";
+import { todayLA } from "@/lib/dateLA";
 import { visibleRows, itemDone, sectionProgress } from "@/lib/walkthroughAnswers";
 import {
   isResidentSection, residentNames, residentState, rowItemsOf, findPersonRow, nextNudge, isResidentItem, isCaregiverFileItem, RESIDENT, CAREGIVER,
@@ -18,7 +20,7 @@ const SEG = { met: "#4ADE80", needs_attention: "#FBBF24", not_met: "#F87171", na
  *   onBack() (to the map), onNext() (to the next section, or the map after the last one), mobile.
  * Pressing Next on a section that was started but not finished flashes "Everything else is met" once; a second press moves on.
  */
-export default function SectionView({ section, number, answers, walkthroughId, api, next, onBack, onNext, mobile = false }) {
+export default function SectionView({ section, number, answers, walkthroughId, api, formDates = null, next, onBack, onNext, mobile = false }) {
   const items = section.items;
   const residents = isResidentSection(items);
   const [nudge, setNudge] = useState(null);
@@ -61,7 +63,7 @@ export default function SectionView({ section, number, answers, walkthroughId, a
     : items.map((it) => (it.per_resident ? (itemDone(it, answers) ? "#4ADE80" : "rgba(255,255,255,.22)") : SEG[answers[it.id]?.status] || "rgba(255,255,255,.22)"));
   const doneRes = states.filter((st) => st.done).length;
   const subline = residents ? `${doneRes} of ${people.length} ${hasCare ? "files" : "residents"} checked` : `${p.done} of ${p.total} answered`;
-  const groupProps = { items, answers, walkthroughId, api, onTick: setTick, nudge: nudge === "section" ? null : nudge, openName, setOpenName };
+  const groupProps = { items, answers, walkthroughId, api, formDates, onTick: setTick, nudge: nudge === "section" ? null : nudge, openName, setOpenName };
 
   const tickAnswer = tick ? (tick.name ? findPersonRow(answers, tick.item.id, tick.name) || {} : answers[tick.item.id] || {}) : null;
   const tickPatch = (patch) => {
@@ -193,6 +195,7 @@ export default function SectionView({ section, number, answers, walkthroughId, a
           answer={tickAnswer}
           walkthroughId={walkthroughId}
           resident={!!tick.name}
+          crmLine={crmLineFor(tick.item, tick.name, formDates, todayLA())}
           onPatch={tickPatch}
           onClose={() => setTick(null)}
         />

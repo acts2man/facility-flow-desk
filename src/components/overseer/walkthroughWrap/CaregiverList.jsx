@@ -110,7 +110,7 @@ export default function CaregiverList({ candidates, todayYmd, listDue, onListDue
           <div className="text-sm text-slate-600 px-0.5 pt-1.5 leading-snug">
             Not on this list: {plural(otherCounts.self, "item you'll fix yourself", "items you'll fix yourself")}
             {otherCounts.self > 0 && otherCounts.leadership > 0 ? ", " : ""}
-            {otherCounts.leadership > 0 ? `${otherCounts.leadership} sent to leadership` : ""}. Those stay on Tasks.
+            {otherCounts.leadership > 0 ? `${plural(otherCounts.leadership, "repair", "repairs")} sent to Maintenance` : ""}. Those stay on Tasks.
           </div>
         )}
         <div className="text-sm text-slate-600 px-0.5 leading-snug">Each line is also saved as a task for you, so you can check it got done.</div>

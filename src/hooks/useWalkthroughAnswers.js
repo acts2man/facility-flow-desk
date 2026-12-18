@@ -152,7 +152,8 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
   }
   // Fill a person item with the home's residents (names come from the CRM, she never types them). Skips a name already on the item.
-  function seedRows(itemId, names) {
+  // patches (optional): { [name]: answer patch } for a row that starts answered, e.g. a 602 the CRM shows as expired.
+  function seedRows(itemId, names, patches = {}) {
     let map = answersRef.current;
     const touch = [];
     for (const n of names || []) {
@@ -161,6 +162,8 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
       const r = addBlankRow(map, itemId);
       const c = commitName(changeRow(r.map, r.key, { resident_label: label }), r.key);
       map = c.map;
+      const patch = Object.prototype.hasOwnProperty.call(patches || {}, label) ? patches[label] : null;
+      if (patch && map[c.key] && !map[c.key].status) map = changeRow(map, c.key, patch);
       if (map[c.key] && !c.reused) touch.push(c.key);
     }
     if (map !== answersRef.current) apply(map, touch);

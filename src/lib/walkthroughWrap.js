@@ -1,8 +1,12 @@
-// The end of a walkthrough (owner decisions 2026-12-18): a Summary of every finding with who fixes it (Caregiver / I'll fix it /
-// Leadership), then the caregiver list (each line has its own due date, Thursday unless she changes it), then Submit and Print.
+// The end of a walkthrough (owner decisions 2026-12-18): a Summary of every finding with who fixes it, then the caregiver list (each
+// line has its own due date, Thursday unless she changes it), then Submit and Print.
+// Who fixes it (owner rule 2026-12-18, clarified 14:56Z): a repair (category maintenance) offers Caregiver / I'll fix it / Leadership,
+// and Leadership sends it to Maintenance (the Maintenance Primary), never the Home Director. Every other finding offers only Caregiver
+// or I'll fix it, and BOTH make a task for the overseer: a caregiver line says the caregivers do it, but she is responsible.
 // Pure functions, no React, no network. The database twin is walkthrough_set_fix_plan / walkthrough_submit
 // (migration 20261218153500_walkthrough_fix_plan.sql).
 import { isPerPerson, visibleRows } from "./walkthroughAnswers";
+import { startingDue } from "./walkthroughFormDates";
 
 export const FIX_CHOICES = [
   { value: "caregiver", label: "Caregiver" },
@@ -10,6 +14,9 @@ export const FIX_CHOICES = [
   { value: "leadership", label: "Leadership" },
 ];
 export const FIX_VALUES = FIX_CHOICES.map((c) => c.value);
+export const isRepair = (f) => f?.category === "maintenance";
+/** The choices one finding offers: a repair has all three (Leadership = Maintenance), anything else only Caregiver / I'll fix it. */
+export const choicesFor = (f) => (isRepair(f) ? FIX_CHOICES : FIX_CHOICES.filter((c) => c.value !== "leadership"));
 const PROBLEM = new Set(["needs_attention", "not_met"]);
 /** Findings a caregiver can usually take care of start on Caregiver; the rest start on "I'll fix it". */
 export const CAREGIVER_FIRST_CATEGORIES = ["cleaning", "resident_care", "safety"];
@@ -50,7 +57,7 @@ export function findingLabel(it, a) {
 }
 function entry(s, it, a, key, name) {
   return {
-    key, itemId: it.id, residentLabel: name, label: findingLabel(it, a), formIssue: a.form_issue || null, sectionLabel: s.label || s.section, section: s.section,
+    key, itemId: it.id, code: it.code || null, residentLabel: name, label: findingLabel(it, a), formIssue: a.form_issue || null, sectionLabel: s.label || s.section, section: s.section,
     category: it.category || null, status: a.status, note: String(a.note || "").trim(), urgent: !!a.urgent,
     maintenanceRoute: a.maintenance_route ?? null,
   };
@@ -63,7 +70,7 @@ export function whereLabel(f) {
 
 /** The pick a finding starts on: a repair keeps the choice she made while walking; otherwise by kind of item. */
 export function defaultFix(f) {
-  if (f.category === "maintenance") return f.maintenanceRoute === "refer" ? "leadership" : "self";
+  if (isRepair(f)) return f.maintenanceRoute === "refer" ? "leadership" : "self";
   return CAREGIVER_FIRST_CATEGORIES.includes(f.category) ? "caregiver" : "self";
 }
 
@@ -120,13 +127,16 @@ export function dueShort(todayYmd, ymd) {
 // ── The plan ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 /**
  * picks: { [finding key]: { fix_by?, due? } }. listDue: the whole list's day. A finding's own due wins over the list's.
+ * todayYmd (optional): the walkthrough's date; gives a 602 / 603A / 625 its 2-week starting due date (startingDue).
  * Returns every finding with its effective pick.
  */
-export function resolvePicks(list, picks, listDue) {
+export function resolvePicks(list, picks, listDue, todayYmd = null) {
   return (list || []).map((f) => {
     const p = (picks || {})[f.key] || {};
-    const fixBy = FIX_VALUES.includes(p.fix_by) ? p.fix_by : defaultFix(f);
-    const ownDue = p.due || null;
+    const allowed = choicesFor(f).map((c) => c.value);
+    const fixBy = allowed.includes(p.fix_by) ? p.fix_by : defaultFix(f);
+    // A 602 / 603A / 625 starts 2 weeks out (owner rule 2026-12-18) until she picks another day.
+    const ownDue = p.due || startingDue(f.code, todayYmd) || null;
     return { ...f, fixBy, ownDue, due: fixBy === "leadership" ? null : (ownDue || listDue || null) };
   });
 }

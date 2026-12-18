@@ -85,9 +85,11 @@ describe("walkthrough wrap-up: Summary, caregiver list, plan before submit, prin
     await mount();
     await click(button("Back to caregiver list"));
     await click(button("‹ Summary"));
-    // CPR cards go to Leadership.
+    // CPR cards are not a repair: only Caregiver / I'll fix it are offered (Leadership is for repairs). Move it to Caregiver and back.
     const fileCard = Array.from(document.querySelectorAll('[data-testid="wt-wrap-item"]')).find((c) => text(c).includes("CPR"));
-    await click(fileCard.querySelector('[data-fix="leadership"]'));
+    expect(fileCard.querySelector('[data-fix="leadership"]')).toBeNull();
+    await click(fileCard.querySelector('[data-fix="caregiver"]'));
+    await click(fileCard.querySelector('[data-fix="self"]'));
     await click(q('[data-testid="wt-wrap-next"]'));
     // Counters: due tomorrow. Plus her own line, on the list's day (Thursday).
     const item = q('[data-testid="wt-cg-item"]');
@@ -105,7 +107,7 @@ describe("walkthrough wrap-up: Summary, caregiver list, plan before submit, prin
     expect(wtId).toBe("wt-1");
     expect(plan).toEqual([
       { item_id: "i-clean", resident_label: null, fix_by: "caregiver", due_date: tomorrow },
-      { item_id: "i-file", resident_label: null, fix_by: "leadership", due_date: null },
+      { item_id: "i-file", resident_label: null, fix_by: "self", due_date: null },
     ]);
     expect(extras).toEqual([{ text: "Wipe patio table", due_date: defaultDue(today) }]);
 

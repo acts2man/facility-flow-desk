@@ -1,9 +1,10 @@
 import React from "react";
 import { C, MapFooter } from "../walkthroughMap/MapTheme";
-import { FIX_CHOICES, whereLabel } from "@/lib/walkthroughWrap";
+import { choicesFor, whereLabel } from "@/lib/walkthroughWrap";
 
 /**
  * After the last section (owner decision 2026-12-18): every finding with who fixes it. Caregiver items go on the caregiver list.
+ * A repair offers Caregiver / I'll fix it / Leadership (Leadership = Maintenance); anything else only Caregiver / I'll fix it.
  * Props: resolved (findings with fixBy), counts (wrapCounts), homeName, onPick(key, fixBy), onNext(), onBack(), mobile
  */
 export default function WrapSummary({ resolved, counts, homeName, onPick, onNext, onBack, mobile }) {
@@ -21,8 +22,9 @@ export default function WrapSummary({ resolved, counts, homeName, onPick, onNext
       </div>
       <div className="p-3 space-y-2.5">
         <div className="bg-white rounded-xl border px-3 py-2.5 text-sm leading-snug" style={{ borderColor: C.line, color: C.slate }}>
-          Who fixes each one? <b>Caregiver</b> items go on the caregiver list you print and hand them. <b>I'll fix it</b> stays on your
-          Tasks. <b>Leadership</b> sends it to leadership.
+          Who fixes each one? <b>Caregiver</b> items go on the caregiver list you print and hand them. <b>I'll fix it</b> is yours.
+          Both stay on your Tasks: you check they are done. On a repair, <b>Leadership</b> sends it to Maintenance, and you can follow
+          it and message them on the home's Maintenance tab.
         </div>
         {resolved.length === 0 && <p className="text-sm px-1">Nothing needs fixing. Everything you checked was met or N/A.</p>}
         {resolved.map((f) => (
@@ -38,7 +40,7 @@ export default function WrapSummary({ resolved, counts, homeName, onPick, onNext
             <div className="text-base font-bold leading-snug">{f.label}</div>
             {f.note && <div className="text-sm italic text-slate-600">"{f.note}"</div>}
             <div className="flex gap-1.5" role="radiogroup" aria-label={`Who fixes: ${f.label}`}>
-              {FIX_CHOICES.map((c) => {
+              {choicesFor(f).map((c) => {
                 const on = f.fixBy === c.value;
                 return (
                   <button key={c.value} type="button" role="radio" aria-checked={on} data-fix={c.value}
