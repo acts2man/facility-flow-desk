@@ -138,7 +138,7 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
         )}
       </div>
 
-      {atStep && (
+      {(atStep || groups.length > 0) && (
         <div className="flex flex-wrap items-center gap-2">
           <input ref={fileRef} type="file" className="hidden" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" onChange={onPick} />
           <Button

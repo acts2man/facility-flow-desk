@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -263,6 +263,12 @@ export default function LeadDetail() {
     mutationFn: () => base44.entities.Lead.delete(id),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["leads"] }); navigate("/pipeline"); },
   });
+
+  // Arriving from the board after a move to Placed: open the conversion, which leads into the activation wizard.
+  useEffect(() => {
+    if (!lead || lead.status !== "placed" || lead.converted_resident_id || !canConvert) return;
+    if (new URLSearchParams(window.location.search).get("convert") === "1") setConvertOpen(true);
+  }, [lead?.id, lead?.status, lead?.converted_resident_id, canConvert]);
 
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;

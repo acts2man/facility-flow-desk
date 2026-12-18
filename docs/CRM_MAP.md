@@ -279,6 +279,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216064500`) and in
    `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
+   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment, Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
    the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button

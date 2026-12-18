@@ -28,6 +28,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { canSkipToPlaced } from "@/lib/permissions";
+import { checkStageMove } from "@/lib/stageMoveGate";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
 import { useAuth } from "@/lib/AuthContext";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
@@ -190,10 +191,12 @@ export default function Pipeline() {
         occurred_at: now,
       });
     },
-    onSuccess: (_, { toStage }) => {
+    onSuccess: (_, { lead, toStage }) => {
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
       toast({ title: `Moved to ${STAGE_MAP[toStage]?.label}` });
+      // Placed opens the conversion and activation wizard on the lead page.
+      if (toStage === "placed") navigate(`/leads/${lead.id}?convert=1`);
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -263,8 +266,18 @@ export default function Pipeline() {
 
   // ----- Move handlers (shared by drag-drop and the Move-to menu) ------------
 
-  const handleMoveStage = (lead, toStage) => {
+  const handleMoveStage = async (lead, toStage) => {
     if (normalizeStatus(lead.status) === toStage) return;
+    try {
+      const block = await checkStageMove(lead, toStage);
+      if (block) {
+        toast({ title: "Can't move this lead yet", description: block, variant: "destructive" });
+        return;
+      }
+    } catch (err) {
+      toast({ title: "Couldn't check this move", description: err.message, variant: "destructive" });
+      return;
+    }
     stageMoveMutation.mutate({ lead, toStage });
   };
   const handleMoveLane = (lead, laneKey) => {
