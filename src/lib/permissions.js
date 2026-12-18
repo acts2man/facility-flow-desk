@@ -17,6 +17,7 @@ import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
 import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
+import { heldInFull, getDualRoles } from "@/lib/dualRoles";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -1021,7 +1022,7 @@ export const WEEKLY_INSURANCE_CHECK_ROLES = new Set([
 
 /** Whether this seat may open the Weekly Insurance Check and record checks. */
 export function canRecordWeeklyInsuranceCheck(functionalRole) {
-  return WEEKLY_INSURANCE_CHECK_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, WEEKLY_INSURANCE_CHECK_ROLES);
 }
 
 /** True when `path` is the Weekly Insurance Check route (case-insensitive, trailing slash ignored). */
@@ -1060,7 +1061,7 @@ export const ROOM_TYPE_CHANGE_ROLES = new Set([
 
 /** Whether this seat sees the Vacancy Tracker's "Change type" button. */
 export function canChangeRoomType(functionalRole) {
-  return ROOM_TYPE_CHANGE_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, ROOM_TYPE_CHANGE_ROLES);
 }
 
 // Care-home licensing (the OLDER tables: facility_license and
@@ -1097,7 +1098,7 @@ export const FACILITY_LEASE_READ_ROLES = new Set([
 
 /** Whether this seat may see lease records and the Reserve Planning section (get_reserve_targets loses homes without lease access). Twin of public.can_read_facility_lease(). */
 export function canViewFacilityLease(functionalRole) {
-  return FACILITY_LEASE_READ_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, FACILITY_LEASE_READ_ROLES);
 }
 
 /** Whether this seat may add or edit a lease. Twin of public.can_write_facility_lease(). */
@@ -1131,7 +1132,7 @@ export const INCOME_PATHWAY_ROLES = new Set([
   "resident_services_coordinator", "accounting_manager", "executive_director", "app_manager", "office_manager",
 ]);
 export function canViewIncidentReports(functionalRole) { return INCIDENT_REPORT_ROLES.has(functionalRole); }
-export function canManageIncomePathways(functionalRole) { return INCOME_PATHWAY_ROLES.has(functionalRole); }
+export function canManageIncomePathways(functionalRole) { return heldInFull(functionalRole, INCOME_PATHWAY_ROLES); }
 
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
@@ -2140,6 +2141,8 @@ export function canDecideApproval({ task, functionalRole, userId } = {}) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
+  // A dual-role holder (src/lib/dualRoles.js) holds that role in full, so its route list counts like a primary role's.
+  additionalRoles = [...(Array.isArray(additionalRoles) ? additionalRoles : []), ...getDualRoles()];
   // AI Developer is a platform-administrator-only tool. Do not allow full-nav
   // functional roles, tab_access tokens, or blanket role grants to widen it.
   if (path === "/ai-developer") return platformRole === "admin";

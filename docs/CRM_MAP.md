@@ -1056,6 +1056,16 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    LLC annual fee tasks, collector of the weekly summary) use `public.role_holder_ids(role)` = primary holders, else
    backups as a fallback. **Follow-up (not built):** "shared role tasks" - everyone in the role (backups too) gets a copy
    of those single-person tasks and the first to finish clears it for all.
+   **Dual-role holders (owner decision 2026-12-18):** a person who is half one job and half another holds the second role
+   IN FULL, not as a backup. Table `public.functional_dual_role` (RLS on, no client grant, changed only by a migration;
+   seeded: Julie Vunimatana, Team Lead, holds `resident_services_coordinator`). `public.dual_role_holder(roles[])` /
+   `public.my_dual_roles()` answer for the signed-in login. Database gates that read the primary role for RSC (`batch_c_seat`,
+   weekly insurance check, MC-LT track, room type, income pathways, lease read, reserve records, inbox grants in
+   `email_recipient_access()`) also say yes to her. Client twin: `src/lib/dualRoles.js` (set by AuthContext, cleared during
+   "view as"), used by `canAccess`, the gates in `permissions.js`, `mcLongTermTrack.js`, `getAccessibleDepartments`, the
+   Team Lead trimmed alert view and three RSC banners. **Not covered (follow-up):** single-person RSC tasks (the weekly
+   insurance PCP tasks go to one RSC, Sophia, see `weekly_insurance_rsc_assignee()`), role dashboards and mobile home, which stay
+   on her primary (Team Lead) layout. To give someone else the same, add a row by migration.
 9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
 10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
     inactive) and are turned on by the owner.
