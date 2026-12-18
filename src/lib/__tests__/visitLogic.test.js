@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   allowedMinutes, stepGuides, parseVisit, parsePractice, resumeStepIndex, reasonNeeded, activeMinutes, practiceActiveMinutes, clockOffsetMs,
   serverNowMs, formatClock, visitState, stepState, reasonRequired, nextStepIndex, hintFor, minutesLabel, evidenceProblem, evidenceArgs,
-  interruptProblem, isLaterPacificDay, STEPS, STEP_COUNT, PAUSE_CAP_MS,
+  interruptProblem, isLaterPacificDay, STEPS, STEP_COUNT, PAUSE_CAP_MS, durationLabel, visitPlan,
 } from "@/lib/visitLogic";
 
 const T = Date.UTC(2026, 11, 8, 17, 0, 0);
@@ -15,7 +15,7 @@ const raw = (extra = {}) => ({
 
 describe("allowed time and guides", () => {
   it("360 divided by the number of homes", () => {
-    expect(allowedMinutes(3)).toBe(120); expect(allowedMinutes(4)).toBe(90); expect(allowedMinutes(1)).toBe(360); expect(allowedMinutes(0)).toBe(360);
+    expect(allowedMinutes(3)).toBe(120); expect(allowedMinutes(4)).toBe(90); expect(allowedMinutes(5)).toBe(72); expect(allowedMinutes(1)).toBe(120); expect(allowedMinutes(2)).toBe(120); expect(allowedMinutes(0)).toBe(120);
     expect(allowedMinutes(null)).toBeNull(); expect(allowedMinutes("x")).toBeNull();
   });
   it("120 and 90 minute guides are Troy's tables", () => {
@@ -150,4 +150,24 @@ describe("evidence and interruption rules", () => {
     expect(interruptProblem({ ...good, evidence: {} })).toMatch(/photo/);
   });
   it("a second stop is refused", () => { expect(interruptProblem({ ...good, kind: "stop", stopUsed: true })).toMatch(/already been stopped/); });
+});
+
+describe("the visit plan (owner decision 2026-12-18)", () => {
+  it("says the allowed time in hours and minutes", () => {
+    expect(durationLabel(120)).toBe("2 hours"); expect(durationLabel(90)).toBe("1 hour 30 minutes"); expect(durationLabel(72)).toBe("1 hour 12 minutes");
+    expect(durationLabel(45)).toBe("45 minutes"); expect(durationLabel(null)).toBe(""); expect(durationLabel("x")).toBe("");
+  });
+  it("lists the five parts with their guide minutes, and no minutes when the allowed time is unknown", () => {
+    expect(visitPlan(120).map((p) => p.minutes)).toEqual([10, 45, 30, 20, 15]);
+    expect(visitPlan(90).map((p) => p.minutes)).toEqual([8, 34, 22, 15, 11]);
+    expect(visitPlan(null).map((p) => p.minutes)).toEqual([null, null, null, null, null]);
+    expect(visitPlan(120).map((p) => p.label)).toEqual(STEPS.map((s) => s.label));
+    for (const p of visitPlan(120)) expect(p.text.length).toBeGreaterThan(20);
+  });
+  it("the database counts at least 3 homes too (migration 20261218171500), so the screen and the server agree", async () => {
+    const fs = await import("node:fs");
+    const sql = fs.readFileSync("supabase/migrations/20261218171500_visit_two_hour_cap_practice_for_overseers.sql", "utf8");
+    expect(sql.match(/greatest\(count\(\*\), 3\)/g)).toHaveLength(2);
+    expect(sql).not.toMatch(/greatest\(count\(\*\), 1\)/);
+  });
 });
