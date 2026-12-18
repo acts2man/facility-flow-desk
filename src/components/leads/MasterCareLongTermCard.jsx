@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Check, ChevronRight, Phone, Mail, User, Clock, AlertTriangle, Loader2, PlusCircle,
@@ -440,6 +440,16 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
   const attemptM = useMutationFor((note) => logAttempt(leadId, note), { onDone: refresh, setActionError });
   const decisionM = useMutationFor((kind) => recordDecision(leadId, kind), { onDone: refresh, setActionError });
   const previewM = useMutationFor((toStage) => previewAdvance(leadId, toStage), { setActionError: () => {} });
+
+  // Owner rule 2026-12-18: a finished pre-assessment starts the track by itself (the start RPC is idempotent).
+  // Tried once per page load; a refusal shows in the card's normal error line and the manual Start button stays.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!enabled || isLoading || error || exists || !preAssessmentDone || autoStarted.current) return;
+    autoStarted.current = true;
+    startM.mutate();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, isLoading, error, exists, preAssessmentDone]);
 
   if (!enabled) return null;
 
