@@ -12,7 +12,7 @@ import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 // handed tabs for another department's work):
 //   caregiver                                  -> Caregiver tabs (sections of /)
 //   home_overseer (Administrator Overseer)     -> Overseer tabs
-//   placement_agent                            -> Placement: Home, Leads, Occupancy, Tasks
+//   placement_agent                            -> Placement: Home, Leads, Inbox, Tasks
 //   resident_services_coordinator              -> Resident services: Home, Residents, Leads, Tasks
 //   accounting_manager                         -> Accounting: Home, Tasks, Collections, Inbox
 //   app_manager, executive_director,
@@ -50,7 +50,7 @@ const CAREGIVER_TABS = [
 ];
 
 const ADMINISTRATOR_TABS = [HOME, RESIDENTS, TASKS, OCCUPANCY, DRAWER_TAB];
-const PLACEMENT_TABS = [HOME, LEADS, OCCUPANCY, TASKS, DRAWER_TAB];
+const PLACEMENT_TABS = [HOME, LEADS, INBOX, TASKS, DRAWER_TAB];
 const RESIDENT_SERVICES_TABS = [HOME, RESIDENTS, LEADS, TASKS, DRAWER_TAB];
 const ACCOUNTING_TABS = [HOME, TASKS, COLLECTIONS, INBOX, DRAWER_TAB];
 const EXECUTIVE_TABS = [HOME, TASKS, INBOX, RESIDENTS, DRAWER_TAB];

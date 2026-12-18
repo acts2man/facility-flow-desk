@@ -150,7 +150,7 @@ page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `Mob
 History of the earlier build: `MOBILE_CHANGELOG.md`.
 
 - **Tab bar by primary role** (`tabsForRole` / `visibleTabs` in `MobileBottomTabBar.jsx`): executives and office_manager
-  Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Occupancy,
+  Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Inbox,
   Tasks; resident_services_coordinator Home, Residents, Leads, Tasks; home_director, home_admin, compliance_manager and
   unknown roles Home, Residents, Tasks, Occupancy; caregiver and home_overseer have their own sets. Every set ends with
   More. A tab the person's `canAccess` refuses is swapped for one they can open (Tasks, Alerts, Residents, Occupancy,
