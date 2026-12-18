@@ -1,0 +1,7 @@
+# Local PG16 throwaway database, 2026-12-18 (run_local.sh). Stubs: room, facility, user_profile, auth.uid(), maintenance_review_scope_ok (one home allowed). Migrations 20261217080000, 20261217103000, then 20261218140500 applied TWICE (re-apply is safe). 6 checks, 0 failures. Not run on live.
+NOTICE:  PASS 1: 1=hospice/non_ambulatory 2=-/ambulatory 3=bedridden/non_ambulatory 
+NOTICE:  PASS 2: 1=hospice/non_ambulatory 2=-/ambulatory 3=-/non_ambulatory 
+NOTICE:  PASS 3: cleared
+NOTICE:  PASS 4: other home refused
+NOTICE:  PASS 5: bad value stored as not set
+NOTICE:  PASS 6: anon has no execute
