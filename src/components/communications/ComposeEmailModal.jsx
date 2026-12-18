@@ -607,7 +607,11 @@ export default function ComposeEmailModal({
               }}
             >
               {fromOptions.map(opt => (
-                <option key={opt.email} value={opt.email}>
+                <option
+                  key={opt.email}
+                  value={opt.email}
+                  style={{ color: "hsl(var(--foreground))", background: "hsl(var(--background))" }}
+                >
                   {opt.name} {opt.email ? `<${opt.email}>` : ""}
                 </option>
               ))}
