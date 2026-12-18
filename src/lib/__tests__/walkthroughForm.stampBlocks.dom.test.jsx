@@ -43,7 +43,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
     visitGet: (...a) => api.portalVisitGet(...a),
     visitSetOverReason: (...a) => api.setReason(...a),
     saveAnswers: vi.fn(async () => ({ ok: true })),
-    submitWalkthrough: vi.fn(async () => ({ ok: true })),
+    setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: vi.fn(async () => ({ ok: true })),
     newClientKey: () => "client-key-1",
     photoUrl: vi.fn(async () => ({ ok: false })),
     uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "wt-1/photo-1.jpg" })),

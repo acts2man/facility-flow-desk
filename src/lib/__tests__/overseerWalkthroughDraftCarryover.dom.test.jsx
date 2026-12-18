@@ -45,7 +45,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
     stampArrival: async () => ({ ok: true, arrival_at: "2026-12-03T17:00:00Z" }),
     stampDeparture: async () => ({ ok: true, departure_at: "2026-12-03T18:00:00Z" }),
     saveAnswers: async (id, patch) => { state.saveCalls.push({ id, patch }); return { ok: true }; },
-    submitWalkthrough: async (id) => { state.submitCalls.push(id); return { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
+    setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async (id) => { state.submitCalls.push(id); return { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
     uploadWalkthroughPhoto: async (walkthroughId, file) => {
       state.uploadCalls.push({ walkthroughId, file });
       return state.uploadResults.shift() || { ok: false, error: "Network error" };

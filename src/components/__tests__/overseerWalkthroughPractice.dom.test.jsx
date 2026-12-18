@@ -19,7 +19,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   walkthroughStart: vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", arrival_at: "2026-12-07T16:00:00Z" } })),
   stampArrival: vi.fn(async () => ({ ok: true })),
   stampDeparture: vi.fn(async () => ({ ok: true })),
-  submitWalkthrough: vi.fn(async () => ({ ok: true })),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: vi.fn(async () => ({ ok: true })),
   newClientKey: () => "ck-practice",
   saveAnswers: vi.fn(async () => ({ ok: true })),
 }));

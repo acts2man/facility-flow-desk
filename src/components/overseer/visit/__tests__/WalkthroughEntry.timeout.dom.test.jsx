@@ -42,7 +42,7 @@ vi.mock("@/hooks/useOverseerRules", async () => {
 vi.mock("@/lib/overseerPortalApi", async (orig) => ({
   ...(await orig()),
   newClientKey: () => "ck", walkthroughItemsList: async () => ({ ok: true, items: [] }), walkthroughStart: async () => ({ ok: false, error: "x" }),
-  saveAnswers: async () => ({ ok: true }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
+  saveAnswers: async () => ({ ok: true }), setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
 }));
 vi.mock("@/components/overseer/visit/GuidedVisit", () => ({ default: () => <div data-testid="guided" /> }));
 
