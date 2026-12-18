@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabaseClient';
 // would create a circular dependency. permissions.js has no such back-edge.
 import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
+import { setDualRoles } from '@/lib/dualRoles';
 import { clearAllDrafts } from '@/lib/assessmentDraft';
 
 const AuthContext = createContext();
@@ -103,6 +104,8 @@ export const AuthProvider = ({ children }) => {
   // instead of empty data.
   const [isRoleResolved, setIsRoleResolved] = useState(false);
   const [isFacilityAccessResolved, setIsFacilityAccessResolved] = useState(false);
+  // Roles this login holds in full besides its primary one (public.my_dual_roles()). See src/lib/dualRoles.js.
+  const [actualDualRoles, setActualDualRoles] = useState([]);
   const [authLoadError, setAuthLoadError] = useState(null);
 
   // The user being impersonated (or null when not impersonating).
@@ -273,6 +276,15 @@ export const AuthProvider = ({ children }) => {
           setIsLoadingAuth(false);
           return;
         }
+      }
+
+      // Dual roles (best effort: a failed lookup leaves the primary role only - never widens access).
+      try {
+        const { data: dualData } = await supabase.rpc('my_dual_roles');
+        setActualDualRoles(Array.isArray(dualData) ? dualData : []);
+      } catch (dualErr) {
+        console.warn('[AuthContext] my_dual_roles lookup failed:', dualErr);
+        setActualDualRoles([]);
       }
 
       setActualFunctionalRole(resolvedFunctionalRole);
@@ -472,6 +484,8 @@ export const AuthProvider = ({ children }) => {
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
   setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
+  setDualRoles(isImpersonating ? [] : actualDualRoles);
   // Adjustment AMOUNTS ride a separate flag: an expense against a worker is not
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.

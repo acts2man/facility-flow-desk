@@ -3,6 +3,8 @@
  * These determine what CommunicationThread records a user may see or act on.
  */
 
+import { getDualRoles } from "@/lib/dualRoles";
+
 const SUPERVISOR_FUNCTIONAL_ROLES = new Set([
   "executive_director", "app_manager", "executive", "director",
 ]);
@@ -66,6 +68,8 @@ export function getAccessibleDepartments(user, functionalRole) {
   }
   const set = new Set(getUserDepartments(user));
   for (const d of (ROLE_INBOX_GRANTS[functionalRole] || [])) set.add(d);
+  // A dual-role holder (src/lib/dualRoles.js) also gets that role's grants (twin: email_recipient_access()).
+  for (const r of getDualRoles()) for (const d of (ROLE_INBOX_GRANTS[r] || [])) set.add(d);
   if (!ADMIN_INBOX_ROLES.has(functionalRole)) set.delete(ADMIN_DEPARTMENT_KEY);
   return [...set];
 }

@@ -1,3 +1,4 @@
+import { getDualRoles } from "@/lib/dualRoles";
 import React from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -64,7 +65,7 @@ export default function VerifyNewResidentBanner({
 
   const role = (functionalRole || user?.role || "").toLowerCase();
   const isAdmin = user?.role === "admin";
-  const canSee = isAdmin || cfg.roles.has(role);
+  const canSee = isAdmin || cfg.roles.has(role) || getDualRoles().some((r) => cfg.roles.has(r));
 
   const { data: alert } = useQuery({
     queryKey: [cfg.queryKey, residentId],

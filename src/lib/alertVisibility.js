@@ -15,6 +15,8 @@
 //
 // Every other functional role keeps its exact prior behavior.
 
+import { getDualRoles } from "@/lib/dualRoles";
+
 // The two roles subject to the trimmed view.
 export const RESTRICTED_ALERT_ROLES = new Set([
   "home_director",
@@ -33,6 +35,8 @@ export const RESTRICTED_HIDDEN_CATEGORIES = new Set([
 ]);
 
 export function isRestrictedAlertRole(functionalRole) {
+  // A dual-role holder (src/lib/dualRoles.js) with a role outside the trimmed set gets that role's full view too.
+  if (getDualRoles().some((r) => !RESTRICTED_ALERT_ROLES.has(r))) return false;
   return RESTRICTED_ALERT_ROLES.has(functionalRole);
 }
 
