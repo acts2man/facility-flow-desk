@@ -31,8 +31,11 @@ export default function CaregiverPrint({ homeLabel, walkDateText, groups }) {
           {g.rows.map((r) => (
             <div key={r.key} className="flex items-center gap-4 py-2.5 border-b border-slate-300" style={{ breakInside: "avoid" }}>
               <span className="flex-none w-7 h-7 border-[2.5px] border-slate-900 rounded" />
-              <span className="flex-none w-28 text-sm font-bold text-slate-600">{r.where}</span>
-              <span className="flex-1 text-base font-semibold leading-snug">{r.task}{r.note ? <span className="block text-sm font-normal italic text-slate-600">{r.note}</span> : null}</span>
+              <span className="flex-1 min-w-0 text-base font-semibold leading-snug">
+                <span className="block text-xs font-bold uppercase tracking-wide text-slate-600">{r.where}</span>
+                {r.task}
+                {r.note ? <span className="block text-sm font-normal italic text-slate-600">{r.note}</span> : null}
+              </span>
             </div>
           ))}
         </div>
