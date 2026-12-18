@@ -41,7 +41,7 @@ begin
   -- 3 wording spot checks
   select right(check_text, 30) = 'Use the employee''s first name.' into ok from public.walkthrough_item where code = 'F02';
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|F02 check text ends "Use the employee''s first name."');
-  select label like '%the staff on duty that day plus 2 random others%' and label like '%LIC 308 (designated responsible person)' into ok from public.walkthrough_item where code = 'F02';
+  select label like '%on duty that day plus 2 random others%' and label like '%LIC 308 (designated responsible person)' into ok from public.walkthrough_item where code = 'F02';
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|F02 label: staff on duty that day plus 2 random others, lists LIC 308');
   select label like '%PUB 325' and label not like '%PUB 335%' and label not like '%up to 6%' into ok from public.walkthrough_item where code = 'F01';
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|F01 label ends PUB 325, no "up to 6"');

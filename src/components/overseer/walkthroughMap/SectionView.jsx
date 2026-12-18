@@ -1,0 +1,174 @@
+import React, { useEffect, useRef, useState } from "react";
+import { ChevronLeft } from "lucide-react";
+import WalkthroughItemRow from "../WalkthroughItemRow";
+import QuestionCard from "./QuestionCard";
+import ResidentGroup from "./ResidentGroup";
+import TickSheet from "./TickSheet";
+import { C, MapFooter, TickBox, NUDGE_CLASS } from "./MapTheme";
+import { visibleRows, itemDone, sectionProgress } from "@/lib/walkthroughAnswers";
+import { isResidentSection, residentNames, residentState, rowItemsOf, findPersonRow, nextNudge } from "@/lib/walkthroughResidents";
+
+const SEG = { met: "#4ADE80", needs_attention: "#FBBF24", not_met: "#F87171", na: "#CBD5E1" };
+
+/**
+ * One section at a time (Option B, owner decision 2026-12-18).
+ * Props: section ({ section, label, items }), number, answers, walkthroughId, api (the answer hook), next ({ n, label } or null),
+ *   onBack() (to the map), onNext() (to the next section, or the map after the last one), mobile.
+ * Pressing Next on a section that was started but not finished flashes "Everything else is met" once; a second press moves on.
+ */
+export default function SectionView({ section, number, answers, walkthroughId, api, next, onBack, onNext, mobile = false }) {
+  const items = section.items;
+  const residents = isResidentSection(items);
+  const [nudge, setNudge] = useState(null);
+  const [nudgedOnce, setNudgedOnce] = useState(false);
+  const [openName, setOpenName] = useState(null);
+  const [tick, setTick] = useState(null); // { item, name|null }
+  const boxRef = useRef(null);
+  const p = sectionProgress(items, answers);
+  const ordinary = items.filter((it) => !it.per_resident);
+  const rowItems = rowItemsOf(items);
+  const firstOpenId = ordinary.find((it) => !answers[it.id]?.status)?.id;
+  const sectionDone = p.total > 0 && p.done === p.total;
+
+  useEffect(() => {
+    if (nudge === "section" && boxRef.current && typeof boxRef.current.scrollIntoView === "function") boxRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [nudge]);
+
+  const pressNext = () => {
+    const n = nextNudge(items, answers);
+    if (n && !nudgedOnce) {
+      setNudgedOnce(true);
+      setNudge(n);
+      if (n && typeof n === "object" && n.resident) setOpenName(n.resident);
+      return;
+    }
+    onNext();
+  };
+
+  // Header progress: one segment per resident in a resident section, one per question otherwise.
+  const names = residents ? residentNames(items, answers) : [];
+  const segs = residents
+    ? names.map((nm) => { const st = residentState(items, answers, nm); return st.done ? "#4ADE80" : st.started ? C.yellow : "rgba(255,255,255,.22)"; })
+    : items.map((it) => (it.per_resident ? (itemDone(it, answers) ? "#4ADE80" : "rgba(255,255,255,.22)") : SEG[answers[it.id]?.status] || "rgba(255,255,255,.22)"));
+  const doneRes = names.filter((nm) => residentState(items, answers, nm).done).length;
+  const subline = residents ? `${doneRes} of ${names.length} residents checked` : `${p.done} of ${p.total} answered`;
+
+  const tickAnswer = tick ? (tick.name ? findPersonRow(answers, tick.item.id, tick.name) || {} : answers[tick.item.id] || {}) : null;
+  const tickPatch = (patch) => {
+    if (!tick) return;
+    if (tick.name) api.residentAnswer(tick.item.id, tick.name, patch);
+    else api.change(tick.item.id, patch);
+  };
+
+  return (
+    <div className="space-y-3" data-testid="wt-section" data-section={section.section}>
+      <header className="rounded-2xl px-4 py-[14px] flex flex-col gap-[10px] text-white" style={{ background: C.navy }}>
+        <button type="button" data-testid="wt-all-sections" onClick={onBack} className="self-start min-h-8 flex items-center gap-1 text-sm font-bold" style={{ color: C.navyText }}>
+          <ChevronLeft className="h-[18px] w-[18px]" aria-hidden="true" />All sections
+        </button>
+        <div className="flex items-center gap-3">
+          <span className="flex-none w-12 h-12 rounded-xl flex items-center justify-center text-[22px] font-extrabold" style={{ background: C.yellow, color: "#451A03" }}>{number}</span>
+          <div className="flex-1 flex flex-col gap-0.5">
+            <h2 className="m-0 text-[21px] leading-tight font-extrabold">{section.label}</h2>
+            <span className="text-[13px]" style={{ color: C.navyText }}>{subline}</span>
+          </div>
+        </div>
+        {segs.length > 0 && (
+          <div className="flex gap-[3px]" aria-hidden="true">
+            {segs.map((bg, i) => <span key={i} className="flex-1 h-2 rounded-[3px]" style={{ background: bg }} />)}
+          </div>
+        )}
+      </header>
+
+      {residents ? (
+        <ResidentGroup
+          items={items}
+          answers={answers}
+          walkthroughId={walkthroughId}
+          api={api}
+          onTick={setTick}
+          nudge={nudge === "section" ? null : nudge}
+          openName={openName}
+          setOpenName={setOpenName}
+        />
+      ) : (
+        <div className="flex flex-col gap-3">
+          {ordinary.length > 0 && (
+            <div ref={boxRef} className="rounded-[14px] overflow-hidden" style={{ border: "1.5px solid #86EFAC" }}>
+              <button
+                type="button"
+                data-testid="section-all-met"
+                aria-pressed={sectionDone}
+                onClick={() => { if (!sectionDone) api.markSectionMet(items); }}
+                className={`flex items-center gap-3 w-full min-h-[58px] px-3 py-2 text-left text-[17px] font-extrabold ${nudge === "section" && !sectionDone ? NUDGE_CLASS : ""}`}
+                style={{ background: C.greenBg, color: C.greenDark }}
+              >
+                <TickBox tone={sectionDone ? "met" : null} />
+                <span className="flex-1 flex flex-col gap-0.5">
+                  <span>{p.done > 0 ? "Everything else is met" : "All met"}</span>
+                  <span className="text-[13px] font-semibold" style={{ color: nudge === "section" && !sectionDone ? "#92400E" : "#166534" }}>
+                    {nudge === "section" && !sectionDone ? "Still needed: tick this if the rest is fine" : sectionDone ? "Every question here is answered" : "Answers every open question below as Met"}
+                  </span>
+                </span>
+              </button>
+            </div>
+          )}
+          {ordinary.map((it, i) => (
+            <QuestionCard
+              key={it.id}
+              item={it}
+              answer={answers[it.id]}
+              index={i + 1}
+              total={ordinary.length}
+              walkthroughId={walkthroughId}
+              isNext={it.id === firstOpenId}
+              onChange={(patch) => api.change(it.id, patch)}
+            />
+          ))}
+        </div>
+      )}
+
+      {rowItems.map((it) => (
+        <WalkthroughItemRow
+          key={it.id}
+          item={it}
+          rows={visibleRows(answers, it.id)}
+          walkthroughId={walkthroughId}
+          onChangeRow={api.changeRowAnswer}
+          onChangeName={api.changeName}
+          onCommitName={api.commitRowName}
+          onAddRow={() => api.addRow(it.id)}
+          onRemoveRow={api.removeRowAt}
+        />
+      ))}
+
+      <MapFooter mobile={mobile}>
+        <button type="button" onClick={onBack} className="flex-1 min-h-[54px] rounded-xl border-2 font-extrabold text-[15px] flex items-center justify-center bg-white" style={{ borderColor: C.navySoft, color: C.navySoft }}>
+          All sections
+        </button>
+        <button
+          type="button"
+          data-testid="wt-next"
+          onClick={pressNext}
+          className="flex-[1.5] min-h-[54px] rounded-xl text-white font-extrabold text-[15px] flex flex-col items-center justify-center leading-tight px-2"
+          style={{ background: sectionDone ? C.green : C.navy }}
+        >
+          <span className="text-xs font-semibold" style={{ color: C.navyText }}>{next ? "Next" : "Last section"}</span>
+          <span className="truncate max-w-full">{next ? `${next.n} · ${next.label}` : "Back to all sections"}</span>
+        </button>
+      </MapFooter>
+
+      {tick && (
+        <TickSheet
+          who={tick.name || "Whole home"}
+          item={tick.item}
+          answer={tickAnswer}
+          walkthroughId={walkthroughId}
+          resident={!!tick.name}
+          onPatch={tickPatch}
+          onClose={() => setTick(null)}
+        />
+      )}
+    </div>
+  );
+}

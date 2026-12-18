@@ -17,6 +17,10 @@ import BlockerList from "./BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "./OverseerActionBar";
+import SectionMap from "./walkthroughMap/SectionMap";
+import SectionView from "./walkthroughMap/SectionView";
+import { C as MAP_COLORS, MapStyles } from "./walkthroughMap/MapTheme";
+import { mapRows, continueTarget, residentNames } from "@/lib/walkthroughResidents";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
@@ -45,7 +49,9 @@ const NOT_SENT_YET = "Not sent yet. Your answers are on this phone and will be s
 
 /**
  * Props: facilityId (string|null), isPractice, careHome?, onDone?()
- *   sectionsStartOpen? false/absent = every section bar starts closed (phone default). true opens them all (used by tests).
+ *   sectionsStartOpen? false/absent = the Option B layout (owner decision 2026-12-18): the numbered section map, one section at a
+ *                  time, resident sections grouped by person. true = the older layout, every section bar listed and open (kept for the
+ *                  tests written against it, and as a one-prop way back).
  *   guided?        false or absent = the arrival and departure steps exactly as before. true adds the skip control and the location line (StampPanel).
  *   onStateChange? ({ arrival, departure }) => void, each { at, photo, location } (the same value StampPanel takes). Fires when it changes.
  */
@@ -75,6 +81,10 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [wt, setWt] = useState(null);
   const [hasSaved, setHasSaved] = useState(() => !!restored?.wtId);
   const [open, setOpen] = useState({});
+  const mapMode = !sectionsStartOpen;
+  // Option B: which section is on screen (null = the map).
+  const [current, setCurrent] = useState(null);
+  useEffect(() => { if (mapMode && typeof window !== "undefined" && typeof window.scrollTo === "function") { try { window.scrollTo(0, 0); } catch { /* jsdom */ } } }, [current, mapMode]);
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -105,6 +115,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // the request key, the walkthrough id and the stamp photos in it), so the hook is given the restored answers and a callback instead of its own key.
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: knownItems ? knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
@@ -164,6 +175,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const [jumpTo, setJumpTo] = useState(null);
   const jumpToBlocker = (b) => {
     setOpen((o) => ({ ...o, [b.item.section]: true }));
+    if (mapMode) setCurrent(b.item.section);
     if (step !== "items") setStep("items");
     setJumpTo(b);
   };
@@ -312,7 +324,30 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     commitPendingNames(); // settle names still being typed on the person rows
     setStep(wt.departure_at ? "review" : "departure");
   }
-  const showBar = isMobile && !!wt && (step === "items" || step === "departure" || step === "review");
+  // In the Option B layout the items step has its own bottom bar (All sections / Next, Continue / Finish).
+  const showBar = isMobile && !!wt && ((step === "items" && !mapMode) || step === "departure" || step === "review");
+  const padBottom = showBar || (isMobile && !!wt && step === "items" && mapMode);
+  const mapApi = {
+    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
+  };
+  const rowsForMap = useMemo(() => mapRows(sections, answers), [sections, answers]);
+  const residentCount = useMemo(() => {
+    const rc = sections.find((s) => s.section === "resident_check") || sections.find((s) => s.items.some((it) => it.per_resident));
+    return rc ? residentNames(rc.items, answers).length : 0;
+  }, [sections, answers]);
+  const setupText = [
+    Number.isFinite(bedrooms) ? `${bedrooms} ${bedrooms === 1 ? "bedroom" : "bedrooms"}` : null,
+    sections.some((s) => s.section === "living_room") ? `${livingRoom2 ? 2 : 1} living ${livingRoom2 ? "rooms" : "room"}` : null,
+    residentCount ? `${residentCount} ${residentCount === 1 ? "resident" : "residents"}` : null,
+  ].filter(Boolean).join(" · ");
+  /** Finish on the map: go to the departure step, or to the first thing that is stopping Submit. */
+  function finishItems() {
+    commitPendingNames();
+    if (blocker) { jumpToBlocker(blocker); return; }
+    setCurrent(null);
+    setStep("departure");
+  }
 
   const banner = isPractice ? <PracticeBanner /> : null;
   const homeName = careHome?.name ? `${careHome.home_number ? `#${careHome.home_number} ` : ""}${careHome.name}` : isPractice ? "Practice Home" : "This home";
@@ -333,7 +368,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   }
 
   return (
-    <div className={`space-y-4 p-1${showBar ? ` ${OVERSEER_ACTION_BAR_PAGE_PADDING}` : ""}`}>
+    <div className={`space-y-4 p-1${padBottom ? ` ${OVERSEER_ACTION_BAR_PAGE_PADDING}` : ""}`}>
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -368,7 +403,57 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         </div>
       )}
 
-      {step === "items" && (
+      {step === "items" && mapMode && (
+        <div className="rounded-2xl p-2 space-y-3" style={{ background: MAP_COLORS.page }} data-testid="wt-map-layout">
+          <MapStyles />
+          {(() => {
+            const idx = current ? sections.findIndex((s) => s.section === current) : -1;
+            if (idx < 0) {
+              return (
+                <SectionMap
+                  rows={rowsForMap}
+                  homeName={homeName}
+                  setupText={setupText}
+                  onOpen={setCurrent}
+                  continueRow={continueTarget(rowsForMap)}
+                  onFinish={finishItems}
+                  mobile={isMobile}
+                >
+                  {!livingRoom2 && rawItems.some((i) => i.section === "living_room_2") && (
+                    <Button type="button" variant="outline" className="w-full h-12 text-base rounded-2xl" onClick={() => setLivingRoom2(true)}>+ Add a second living room</Button>
+                  )}
+                  {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
+                  <p className="text-xs text-muted-foreground">{saveState}</p>
+                  <BlockerList blockers={blockers} onJump={jumpToBlocker} />
+                  {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
+                </SectionMap>
+              );
+            }
+            const s = sections[idx];
+            const nx = rowsForMap[idx + 1] || null;
+            return (
+              <>
+                <SectionView
+                  key={s.section}
+                  section={s}
+                  number={idx + 1}
+                  answers={answers}
+                  walkthroughId={wt.id}
+                  api={mapApi}
+                  next={nx}
+                  onBack={() => { commitPendingNames(); setCurrent(null); }}
+                  onNext={() => { commitPendingNames(); setCurrent(nx ? nx.section : null); }}
+                  mobile={isMobile}
+                />
+                {rowNote && <p role="status" className="text-xs text-amber-700">{rowNote}</p>}
+                <p className="text-xs text-muted-foreground">{saveState}</p>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {step === "items" && !mapMode && (
         <div className="space-y-3">
           <p className="text-xs text-muted-foreground">Tap a bar to open it. Do the sections in any order. A bar turns green when every item in it is answered.</p>
           {sections.map((s) => {
