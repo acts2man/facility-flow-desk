@@ -301,7 +301,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const coaLlcId = isDepositMatch ? llcId : currentLlcId;
   const { data: coaCodes = [] } = useQuery({
     queryKey: ["chart-of-accounts", coaLlcId],
-    queryFn: () => coaLlcId ? base44.entities.ChartOfAccounts.filter({ llc_id: coaLlcId, active: true }) : Promise.resolve([]),
+    // The chart of accounts (expense_category) is shared by every company: it has no llc_id column.
+    // Filtering on llc_id made every read fail, so the GL Code list was always empty.
+    queryFn: () => filterAll("ChartOfAccounts", { active: true }, "code"),
     enabled: !!coaLlcId,
   });
 
