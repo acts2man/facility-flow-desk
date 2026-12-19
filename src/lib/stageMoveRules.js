@@ -20,7 +20,7 @@ export function stageMoveBlock({ fromStage, toStage, preDone, fullDone, approved
     return "Go back and complete the Full Assessment first. A lead cannot move to Decision or Placed without it.";
   }
   if (to === RANK.placed && !approved) {
-    return "This placement has not been approved yet. Submit it for approval at the Decision stage and wait for approval before moving to Placed.";
+    return "This placement has not been approved yet. Open the lead, move it to Decision, press Submit for approval on the Placement review card, and wait for a Home Director or Executive Director to approve it. Then Placed unlocks.";
   }
   return null;
 }

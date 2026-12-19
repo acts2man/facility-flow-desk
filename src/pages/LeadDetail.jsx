@@ -14,6 +14,7 @@ import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
+import PlacementStepsGuide from "@/components/leads/PlacementStepsGuide";
 import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import PreScreen from "@/components/assessment/PreScreen";
@@ -374,6 +375,8 @@ export default function LeadDetail() {
           />
         </div>
       )}
+
+      {!isTerminal && lead.status !== "lead" && <PlacementStepsGuide lead={lead} />}
 
       {/* Placement review — shown once pre-assessment screening is done */}
       {lead.screening_result && (

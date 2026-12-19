@@ -89,3 +89,26 @@ export function pacificLocalToIso(value) {
   }
   return null;
 }
+
+/** Lead document type for the approved SBA (not part of the emailed packet; see wrapApprovalChecklist). */
+export const APPROVED_SBA_DOC_TYPE = "approved_sba";
+
+/**
+ * What is left between "packet ready" and "Approved + SBA on file", in the order it must happen.
+ * Each row: { key, label, done, hint } where hint says what to do when it is not done.
+ */
+export function wrapApprovalChecklist(track, documents) {
+  const sba = wrapDocsOfType(documents, APPROVED_SBA_DOC_TYPE);
+  return [
+    { key: "submitted", label: "Wrap packet submitted to MasterCare", done: !!track?.wrap_submitted_at,
+      hint: "Send the packet below, or press 'Wrap packet submitted' if it went out another way." },
+    { key: "navigator", label: "MasterCare Navigator entered", done: !!track?.navigator_known_at,
+      hint: "Enter the Navigator name above. 'Wrap approved' stays grey until you do." },
+    { key: "approved", label: "Wrap approved by MasterCare", done: !!track?.wrap_approved_at,
+      hint: "When MasterCare approves, press 'Wrap approved'." },
+    { key: "stage", label: "Track moved to Approved", done: track?.stage === "approved",
+      hint: "Press 'Move to Approved' once the approval is recorded." },
+    { key: "sba", label: "Approved SBA uploaded", done: sba.length > 0,
+      hint: "Upload the approved SBA here once MasterCare has approved the wrap." },
+  ];
+}

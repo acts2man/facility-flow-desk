@@ -11,7 +11,7 @@ import { recordMcScore } from "@/lib/mcLongTermTrackApi";
 import { mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { canOfferReferralTestMode, groupSends, lastRealSend, sendsOfKind } from "@/lib/mcReferralSend";
 import {
-  isWrapStep, missingWrapDocs, pacificLocalInputNow, pacificLocalToIso, wrapBlockVisible, wrapSlots,
+  APPROVED_SBA_DOC_TYPE, isWrapStep, missingWrapDocs, wrapApprovalChecklist, wrapDocsOfType, pacificLocalInputNow, pacificLocalToIso, wrapBlockVisible, wrapSlots,
 } from "@/lib/leadWrapPacket";
 import { explainTrackError, formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
 import ReferralSendDialog from "@/components/leads/ReferralSendDialog";
@@ -119,6 +119,43 @@ export function McScoreCheckOff({ track, names, editable, pending, error, onReco
   );
 }
 
+function ApprovalChecklist({ track, documents, uploading, onUpload }) {
+  const ref = useRef(null);
+  const rows = wrapApprovalChecklist(track, documents);
+  const sbaDocs = wrapDocsOfType(documents, APPROVED_SBA_DOC_TYPE);
+  const approvedRecorded = !!track?.wrap_approved_at;
+  return (
+    <div className="space-y-1.5 rounded-md bg-teal-50 px-3 py-2">
+      <p className="text-xs font-semibold uppercase tracking-wide text-teal-900">What is left</p>
+      <ul className="space-y-1">
+        {rows.map((r) => (
+          <li key={r.key} className="text-sm">
+            <span className={r.done ? "text-emerald-700" : "text-foreground"}>
+              {r.done ? <Check className="mr-1 inline h-3.5 w-3.5" /> : <span className="mr-1 inline-block w-3.5 text-center">&bull;</span>}
+              {r.label}
+            </span>
+            {!r.done && <span className="block pl-5 text-xs text-muted-foreground">{r.hint}</span>}
+          </li>
+        ))}
+      </ul>
+      <input
+        ref={ref} type="file" className="hidden" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onUpload(f); }}
+      />
+      <Button size="sm" variant="outline" disabled={!approvedRecorded || uploading} onClick={() => ref.current?.click()}>
+        {uploading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Upload className="mr-1 h-3 w-3" />}
+        {sbaDocs.length ? "Replace approved SBA" : "Upload approved SBA"}
+      </Button>
+      {!approvedRecorded && <p className="text-xs text-muted-foreground">Turns on once 'Wrap approved' is recorded.</p>}
+      {sbaDocs.map((d) => (
+        <p key={d.id} className="text-xs"><FileText className="mr-1 inline h-3 w-3" />
+          <StorageLink value={d.file_url} className="text-teal-800 underline underline-offset-2">{d.document_name}</StorageLink>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 export default function MasterCareWrapBlock({ leadId, track, names }) {
   const qc = useQueryClient();
   const { documents, uploadMutation, deleteMutation } = useLeadDocuments(leadId);
@@ -198,6 +235,12 @@ export default function MasterCareWrapBlock({ leadId, track, names }) {
           {missing.length > 0 && <span className="text-xs text-muted-foreground">Upload first: {missing.join(", ")}.</span>}
         </div>
       )}
+
+      <ApprovalChecklist
+        track={track} documents={documents}
+        uploading={uploadingType === APPROVED_SBA_DOC_TYPE}
+        onUpload={(file) => onPick({ type: APPROVED_SBA_DOC_TYPE }, [file])}
+      />
 
       {groups.length > 0 && (
         <div>
