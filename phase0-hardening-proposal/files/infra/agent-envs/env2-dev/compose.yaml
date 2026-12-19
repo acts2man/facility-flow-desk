@@ -1,0 +1,46 @@
+name: agent-env2-dev
+# Writable clone inside the container; the only credential for GitHub is a short-lived, one-repository App token
+# minted on the HOST by mint-installation-token.mjs and mounted read-only from tmpfs. No Supabase, Netlify or mail
+# credentials exist here and their hosts are not on the egress allowlist.
+services:
+  egress-proxy:
+    image: REPLACE_SQUID_IMAGE_BY_DIGEST
+    volumes: ["./squid.conf:/etc/squid/squid.conf:ro"]
+    networks: [isolated, outbound]
+    read_only: true
+    tmpfs: ["/var/run", "/var/spool/squid", "/var/log/squid"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  dev:
+    image: REPLACE_AGENT_IMAGE_BY_DIGEST
+    depends_on: [egress-proxy]
+    networks: [isolated]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=512m", "/home/agent:size=256m", "/work:size=4g,uid=10001"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 6g
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+      GIT_TERMINAL_PROMPT: "0"
+    secrets: [anthropic_api_key, github_app_token]
+    volumes:
+      - "./managed-settings.json:/etc/claude-code/managed-settings.json:ro"
+      - "${PROMPT_FILE}:/input/prompt.md:ro"
+    working_dir: /work
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        git clone --depth 50 "https://x-access-token:$$(cat /run/secrets/github_app_token)@github.com/acts2man/facility-flow-desk.git" repo
+        && cd repo && git checkout -b "agent/$${RUN_ID:?}" origin/main
+        && ANTHROPIC_API_KEY="$$(cat /run/secrets/anthropic_api_key)" exec claude -p "$$(cat /input/prompt.md)"
+        --bare --strict-mcp-config --setting-sources "" --no-session-persistence --permission-mode dontAsk --max-turns 80
+networks:
+  isolated: { internal: true }
+  outbound: {}
+secrets:
+  anthropic_api_key: { file: /etc/agent/secrets/anthropic_api_key }
+  github_app_token: { file: /run/agent-token/token }

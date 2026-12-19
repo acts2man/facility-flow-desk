@@ -1,0 +1,161 @@
+--- a/scripts/lib/protectedPaths.mjs
++++ b/scripts/lib/protectedPaths.mjs
+@@ -5,6 +5,14 @@
+ //   - .claude/hooks/guard.mjs             (local Claude Code PreToolUse guards)
+ //
+ // Rules live in docs/agent/protected-paths.json. Policy: docs/agent/AUTONOMOUS_WORKFLOW.md.
++//
++// TRUST MODEL (hardening increment). Two kinds of function live here:
++//   - CLASSIFICATION (globToRegExp .. evaluateChange): used by the server-side gate in CI. It decides
++//     which tier a pull request needs. It never decides WHO may approve: approval is GitHub-native
++//     (code-owner review + the tier3-billing environment), by a different identity than the agent.
++//   - LOCAL GUARDS (checkWritePath .. checkReadonlySql): used by Claude Code hooks. These are
++//     WARNINGS and convenience checks, NOT a security boundary. They are textual and deny-biased and
++//     have known bypasses (see phase0-hardening-proposal/PLAN.md section 2). Never rely on them.
+ 
+ /** Convert a glob (`**`, `*`, `?`) to an anchored RegExp. `**` crosses `/`, `*` and `?` do not. */
+ export function globToRegExp(glob) {
+@@ -16,9 +24,9 @@
+         i++;
+         if (glob[i + 1] === "/") {
+           i++;
+-          re += "(?:.*/)?"; // `**/` also matches zero directories
++          re += "(?:[\\s\\S]*/)?"; // `**/` also matches zero directories
+         } else {
+-          re += ".*";
++          re += "[\\s\\S]*"; // NOT ".*": "." skips \n \r U+2028 U+2029, which would let a path hide from a directory glob
+         }
+       } else {
+         re += "[^/]*";
+@@ -59,6 +67,24 @@
+   return hits;
+ }
+ 
++/**
++ * Why a path cannot be classified safely, or null when it is ordinary.
++ * Anything with a control character, a Unicode line/paragraph separator, a bidi override, a
++ * replacement character (non-UTF-8 bytes), a NUL, or a path segment of ".." / "." is "unusual".
++ * Unusual paths are never silently classified: evaluateChange reports them as tier 3.
++ */
++export function unusualPathReason(path) {
++  const p = String(path ?? "");
++  if (p === "") return "empty path";
++  if (/[\u0000-\u001f\u007f\u0080-\u009f]/.test(p)) return "control character in path";
++  if (/[\u2028\u2029]/.test(p)) return "Unicode line/paragraph separator in path";
++  if (/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/.test(p)) return "bidi/zero-width character in path";
++  if (p.includes("\ufffd")) return "invalid UTF-8 bytes in path";
++  if (p.split("/").some((s) => s === ".." || s === ".")) return "dot segment in path";
++  if (p.startsWith("/") || p.includes("//")) return "non-canonical path";
++  return null;
++}
++
+ /** Added lines of a unified-diff patch, without the leading "+". */
+ export function addedLines(patch) {
+   if (!patch) return [];
+@@ -68,9 +94,20 @@
+     .map((l) => l.slice(1));
+ }
+ 
++/** First locked name that `text` (already lower-cased) mentions as an identifier prefix, or null. */
++export function mentionedName(text, names) {
++  for (const n of names) {
++    const esc = n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++    const re = new RegExp(`(?<![a-z0-9_])${esc}`);
++    if (re.test(text)) return n;
++  }
++  return null;
++}
++
+ /**
+  * Evaluate a set of changed files against the rules.
+- * files: [{ filename, status, patch?, previous_filename? }]  (GitHub "pulls/files" shape)
++ * files: [{ filename, status, patch?, previous_filename?, mode?, old_mode? }]  (GitHub "pulls/files" shape;
++ *   mode/old_mode are git file modes as strings, e.g. "100644", "120000" for a symlink)
+  * Returns { findings, requiredTier, needsAlsoChanged }.
+  * A rename counts for BOTH the old and the new path. A missing patch on a file that a content
+  * rule could apply to fails closed (treated as a match: "cannot scan").
+@@ -86,6 +123,14 @@
+   for (const f of files) {
+     const paths = [f.filename, f.previous_filename].filter(Boolean);
+     for (const path of paths) {
++      const odd = unusualPathReason(path);
++      if (odd) findings.push({ ruleId: "unusual-path", tier: 3, file: JSON.stringify(path), why: odd, reason: "A path that cannot be classified safely is never waved through; a human must look at it." });
++    }
++    // Symlinks (120000) and submodules (160000) can point a protected path somewhere else.
++    if ([f.mode, f.old_mode].some((m) => m === "120000" || m === "160000")) {
++      findings.push({ ruleId: "link-or-submodule", tier: 3, file: JSON.stringify(f.filename), why: "symlink or submodule added, changed or removed", reason: "A link can alias a protected path; review by a human." });
++    }
++    for (const path of paths) {
+       for (const { rule, pattern } of matchPath(rules, path)) {
+         findings.push({ ruleId: rule.id, tier: rule.tier, file: path, why: `matches ${pattern}`, reason: rule.reason });
+       }
+@@ -103,6 +148,24 @@
+           findings.push({ ruleId: rule.id, tier: rule.tier, file: f.filename, why: cp.label, reason: rule.reason });
+         }
+       }
++      // contentTokens: tier by MENTION, not by shape. Any added text that mentions a locked name
++      // (as a prefix of an identifier, case-insensitive) in an applicable file is a finding, whatever
++      // surrounds it: line-split, quoted, comment-split, _2 copies, drop/alter/grant/comment-on.
++      for (const ct of rule.contentTokens || []) {
++        if (!paths.some((p) => ct.appliesTo.some((g) => matchesGlob(g, p)))) continue;
++        if (f.status === "removed") continue;
++        if (f.patch == null) {
++          findings.push({ ruleId: rule.id, tier: rule.tier, file: f.filename, why: `diff not available, cannot scan for: ${ct.label}`, reason: rule.reason });
++          continue;
++        }
++        const text = addedLines(f.patch).join("\n").toLowerCase();
++        const hit = mentionedName(text, ct.names);
++        if (hit) findings.push({ ruleId: rule.id, tier: rule.tier, file: f.filename, why: `${ct.label}: mentions "${hit}"`, reason: rule.reason });
++        // Unicode-escaped identifiers (U&"claim\\005finvoice_number") hide a name from any text match.
++        if (ct.flagUnicodeEscapes && /u&\s*["']/.test(text)) {
++          findings.push({ ruleId: rule.id, tier: rule.tier, file: f.filename, why: "Unicode-escaped SQL identifier (U&\"...\") can hide a locked name", reason: rule.reason });
++        }
++      }
+     }
+   }
+ 
+@@ -110,43 +173,12 @@
+   const needsAlsoChanged = [];
+   for (const ruleId of new Set(findings.map((f) => f.ruleId))) {
+     const rule = rules.rules.find((r) => r.id === ruleId);
++    if (!rule) continue; // synthetic findings (unusual-path, link-or-submodule) have no rule entry
+     for (const must of rule.requiresAlsoChanged || []) {
+       if (!changed.has(normalizePath(must))) needsAlsoChanged.push({ ruleId, file: must });
+     }
+   }
+   return { findings, requiredTier, needsAlsoChanged };
+-}
+-
+-/**
+- * Decide whether a PR is authorized for `requiredTier`.
+- * Evidence is bound to the head SHA, so any later push invalidates it.
+- *   comments: [{ user: {login}, body, author_association }]
+- *   reviews:  [{ user: {login}, state, commit_id }]
+- */
+-export function evaluateAuthorization({ rules, requiredTier, headSha, comments = [], reviews = [] }) {
+-  if (requiredTier === 0) return { ok: true, via: "no protected paths touched" };
+-  const authorizers = new Set((rules.authorizers || []).map((s) => s.toLowerCase()));
+-  const sha = String(headSha || "").toLowerCase();
+-  if (!/^[0-9a-f]{40}$/.test(sha)) return { ok: false, via: "head sha unavailable" };
+-
+-  const tierRank = (t) => (t === "tier3" ? 3 : 2);
+-  for (const c of comments) {
+-    if (!authorizers.has(String(c.user?.login || "").toLowerCase())) continue;
+-    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(c.author_association)) continue;
+-    const m = String(c.body || "").match(/^\s*\/authorize-protected\s+(tier2|tier3)\s+([0-9a-f]{40})\s*$/im);
+-    if (!m || m[2].toLowerCase() !== sha) continue;
+-    if (tierRank(m[1]) < requiredTier) continue;
+-    if (requiredTier === 3 && !/I authorize modification to\s+\S.*\s+for\s+\S/i.test(c.body)) continue;
+-    return { ok: true, via: `comment by ${c.user.login} (${m[1]})` };
+-  }
+-  if (requiredTier === 2) {
+-    for (const r of reviews) {
+-      if (r.state === "APPROVED" && String(r.commit_id || "").toLowerCase() === sha && authorizers.has(String(r.user?.login || "").toLowerCase())) {
+-        return { ok: true, via: `approving review by ${r.user.login}` };
+-      }
+-    }
+-  }
+-  return { ok: false, via: "no valid authorization for the current head commit" };
+ }
+ 
+ // ───────────────────────────── local guards (Claude Code hooks) ─────────────────────────────

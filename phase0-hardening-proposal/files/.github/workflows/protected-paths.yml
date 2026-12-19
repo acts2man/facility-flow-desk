@@ -1,0 +1,91 @@
+name: protected-paths (pre-merge)
+
+# CLASSIFIES a pull request (which protected tier does it touch?) and enforces the extra tier-3
+# approval. It does not and cannot authorize by comment, label or PR text.
+#
+# WHO APPROVES (all of it outside the agent's environment, by a different identity than the agent):
+#   every PR   : the ruleset on `main` requires an approving review from a CODE OWNER on the LATEST push
+#                (require_code_owner_review + require_last_push_approval + dismiss_stale_reviews).
+#   tier 3 only: the job `tier3-approval` below runs in the `tier3-billing` GitHub Environment, whose
+#                required reviewer is the owner. The approval is a click in the GitHub UI on this exact run
+#                (which is for one head sha); a new push cancels the run and needs a new approval.
+#
+# SECURITY DESIGN. `pull_request_target` reads this workflow, the script and the rules from the BASE branch,
+# so a PR cannot edit its own check. The job checks out the BASE commit only. The PR head is fetched as DATA
+# (`git fetch`, then `git diff`): nothing from the PR is checked out, installed, built or executed. Token is
+# read-only. The agent's GitHub App has no `workflows` permission, so it cannot change this file either.
+#
+# Required status check (ruleset): `protected-paths-gate`, pinned to the GitHub Actions app (integration_id
+# 15368) so another app or a commit status of the same name cannot satisfy it.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: protected-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: protected-paths-classify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tier: ${{ steps.gate.outputs.tier }}
+      companion_ok: ${{ steps.gate.outputs.companion_ok }}
+    steps:
+      - name: Check out the BASE commit (trusted code and rules only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Classify (git diff of the fetched PR head; fails closed)
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/check-protected-paths.mjs --ci
+
+  tier3-approval:
+    name: protected-paths-tier3-approval
+    needs: classify
+    if: ${{ needs.classify.outputs.tier == '3' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1440
+    # Required reviewer on this environment: the owner (a human). "Prevent self-review" on. The agent's
+    # GitHub App cannot be a reviewer and has no deployments/actions write permission.
+    environment: tier3-billing
+    steps:
+      - run: echo "Tier-3 change approved by an environment reviewer for ${{ github.event.pull_request.head.sha }}"
+
+  gate:
+    name: protected-paths-gate
+    needs: [classify, tier3-approval]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Decide
+        env:
+          CLASSIFY: ${{ needs.classify.result }}
+          TIER: ${{ needs.classify.outputs.tier }}
+          COMPANION: ${{ needs.classify.outputs.companion_ok }}
+          T3: ${{ needs.tier3-approval.result }}
+        run: |
+          echo "classify=$CLASSIFY tier=$TIER companion_ok=$COMPANION tier3-approval=$T3"
+          [ "$CLASSIFY" = "success" ] || { echo "Could not classify: blocked (fail closed)."; exit 1; }
+          case "$TIER" in 0|1|2|3) ;; *) echo "Unknown tier: blocked."; exit 1;; esac
+          [ "$COMPANION" = "true" ] || { echo "A required companion change is missing (see the classify summary)."; exit 1; }
+          if [ "$TIER" = "3" ]; then [ "$T3" = "success" ] || { echo "Tier 3 needs the tier3-billing environment approval."; exit 1; }; fi
+          echo "OK"
