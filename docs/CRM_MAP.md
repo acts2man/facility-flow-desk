@@ -402,6 +402,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    box (the only thing that blocks Next); how it was paid (card, check + number, ACH, Zelle, cash, other, note) is
    optional and, when filled, is saved at activation as one Billing note on the resident. It records no payment.
    Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
+   **"Activation incomplete" alert:** pressing "Exit to Pipeline" in the wizard raises one open `system_alert`
+   (`activation_incomplete`, Placement, Resident Services Coordinator) via `fire_activation_incomplete_alert`.
+   A later successful activation closes it (`resolved_by 'System'`, since 2026-12-19; before that it stayed open after
+   the resident was fully activated). Still-open ones mean the wizard was never finished (no billing profile).
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
    **Who is paid (Troy, 2026-12-15; migration `20261216075000`):** move-in through 2026-12-31, every placement is a
