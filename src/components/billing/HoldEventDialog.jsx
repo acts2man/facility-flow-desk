@@ -1,3 +1,4 @@
+import { isHoldNotesEdit } from "@/lib/holdNotesEdit";
 import React, { useState, useEffect, useMemo } from "react";
 import DischargeOverrideDialog from "./DischargeOverrideDialog";
 import { useAuth } from "@/lib/AuthContext";
@@ -280,7 +281,7 @@ export default function HoldEventDialog({
   // This chain is the ER -> Hospital -> SNF path, so it shows reason entries only;
   // corrections are rendered in full by HoldHistory.
   const reasonHistoryEntries = (activeHoldEvent?.hold_reason_history || []).filter(
-    (h) => !isHoldFieldCorrection(h)
+    (h) => !isHoldFieldCorrection(h) && !isHoldNotesEdit(h)
   );
 
   const handleUpdate = async () => {
