@@ -78,9 +78,7 @@ begin
     end if;
 
     -- 3. Alerts and tasks the fake placement created.
-    delete from task where id = any (v_tasks)
-      and task_type = 'mc_lt_followup' and description ilike '%/leads/2b6e49bd%'
-       or id = any (v_tasks) and task_type = 'mc_lt_followup' and description ilike '%john%doe%';
+    delete from task where id = any (v_tasks) and task_type = 'mc_lt_followup';
     delete from system_alert where resident_id = v_res or id = v_alert;
 
     -- 4. Placement payout owed for the fake move-in.
