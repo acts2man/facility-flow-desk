@@ -120,7 +120,7 @@ including the 83 tables no migration creates).
 |---|---|---|
 | Top level | `/` Dashboard (role dashboards: caregiver, home director, home admin, overseer), `/team-hub`, `/support`, `/tasks`, `/links`, `/licensing` | Home screen, knowledge base, help desk, tasks, licensing items |
 | Alerts | `/alerts?category=...` | `system_alert` feed by category; many alerts are promoted to tasks |
-| Placement | `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill` | Lead pipeline (Kanban + Work list), lead detail, vacancies and room types |
+| Placement | `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill`, `/outside-placements` | Lead pipeline (Kanban + Work list), lead detail, vacancies and room types; one-time placement fees billed to outside facilities (6.1a) |
 
 **Steps to Placed and the Wrap packet checklist (added 2026-12-19).** The lead page shows a "Steps to Placed" strip (`PlacementStepsGuide`, rules in `src/lib/placementSteps.js`): Pre-Assessment, Full Assessment, Submit for approval (Decision stage, Placement review card), approval by a Home Director or Executive Director, then Placed. On a MasterCare Long-Term lead the Wrap packet block shows "What is left" (`wrapApprovalChecklist`): packet submitted, Navigator entered, Wrap approved, moved to Approved, approved SBA uploaded. The SBA upload (lead document type `approved_sba`) turns on once the Wrap approval is recorded.
 
@@ -424,6 +424,41 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).
    Edited under "Edit saved terms"; shown read-only in the Pay dialog with the paying company first. Reference only:
    it never records or changes a payment. Rules: `src/lib/placementPaymentMethods.js`.
+
+### 6.1a Outside placements (one-time placement fees; added 2026-12-19)
+
+Placement places a resident at a facility that is NOT one of our homes; **Sacramento Senior Placement LLC (`LLC-0014`)**
+bills that facility a one-time fee. We do not track the resident after the fee is paid. Page `/outside-placements`
+(Placement sidebar; `src/pages/OutsidePlacements.jsx`, rules `src/lib/outsidePlacements.js`, calls
+`src/lib/outsidePlacementsApi.js`, PDFs `src/lib/outsidePlacementPdf.js`). Migration `20261219170500_outside_placements.sql`,
+local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.sh`.
+
+- **Separate from resident billing on purpose.** Tables `outside_placement_partner` (the outside facility or company,
+  contacts, contract status + signed copy), `outside_placement` (resident name, move-in, monthly rate, fee, plan,
+  resident agreement), `outside_placement_bill` (numbered `SSP-YYYY-NNNN`, due date, late date, balance),
+  `outside_placement_payment`, `outside_placement_event` (append-only history). None of them touches
+  `accounting_invoice`, `accounting_payment`, `collection_case` or any billing engine object (a test pins that):
+  every resident invoice has a resident and an A/R / collections path that assumes one.
+- **Fee plans** (`outside_placement_plan_schedule()`, twin `FEE_PLANS`; from the master agreement): Pay in full (100% due
+  day 30, late after 40), 70/30 (70% day 30/40, 30% day 60/70), Hospice 30/50/20 (days 30/40, 60/70, 90/100), all
+  counted from move-in. Saving a placement makes every bill at once; the last bill takes the leftover cents. Fee
+  defaults to 100% of the monthly rate. **Left in the first 30 days:** the facility owes 30% of the fee; unpaid bills are
+  voided, a part-paid bill closes at what was paid, and one new bill covers the rest.
+- **Contract gate:** a placement can be added only for a partner whose contract is `signed` with an uploaded copy.
+  PandaDoc is not integrated: "Sent for signature" is a marker, the signed PDF is uploaded by hand.
+- **No card pay link:** LLC-0014 has no Stripe account (`stripe_connect_account_id` null, read 2026-12-19), so the
+  bill PDF prints the company's remit-to check instructions. Bills are downloaded and sent outside the CRM, then
+  marked sent.
+- **Late = the collections chase.** Cron `outside-placement-late-daily` (15:25 UTC) runs
+  `outside_placement_late_sweep(false)`: one `outside_placement_late` task (department accounting, high) per bill past
+  its late date, to the oldest active primary `accounting_manager`; paying, voiding or an early departure closes it;
+  a task closed by hand without payment comes back 7 days later.
+- **Access:** view and add partners / placements: `can_view_outside_placements()` (primary or backup role
+  `placement_agent`, `accounting_manager`, `office_manager`, `executive_director`, `app_manager`; twin
+  `canViewOutsidePlacements`). Payments, voids, fee changes, early departure, cancel:
+  `can_manage_outside_placement_money()` (the same list without `placement_agent`). All tables RLS on with no client
+  grant; every write is a SECURITY DEFINER function; files in private bucket `outside-placement-docs`
+  (`<partner>/contract|agreement/<uuid>.ext`).
 
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every
@@ -1041,6 +1076,8 @@ The care-home **Taxes** tab (`taxes`, `TaxesTab.jsx`) stores tax returns, paymen
 rows with `entity_type 'tax'` (types `tax_return`, `tax_payment`, `tax_notice`); read and write only for
 `can_use_facility_ops_records()` seats (restrictive policy on the table and on the `<facility_id>/tax/` storage folder);
 overseers and every other role neither see the tab nor get a row.
+
+`outside-placement-late-daily` (15:25, added 2026-12-19): late outside-placement bills -> accountant task (6.1a).
 
 Cron jobs that call edge functions send `cron_token` read from Vault at run time (CLAUDE.md §11). Refresh this list with
 `select jobname, schedule, active from cron.job order by jobname`.
