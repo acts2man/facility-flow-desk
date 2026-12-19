@@ -209,7 +209,7 @@ function BillPreview({ bills }) {
   );
 }
 
-function PlacementDialog({ open, onClose, partners, run, busy }) {
+function PlacementDialog({ open, onClose, partners, run, busy, canMoney }) {
   const signed = partners.filter((p) => p.contract_status === "signed" && p.is_active);
   const [f, setF] = useState({});
   const [file, setFile] = useState(null);
@@ -218,12 +218,13 @@ function PlacementDialog({ open, onClose, partners, run, busy }) {
   }, [open]);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const rate = parseAmount(f.monthly_rate);
-  const fee = parseAmount(f.fee_amount) ?? rate;
+  const fee = canMoney ? (parseAmount(f.fee_amount) ?? rate) : rate;
   const preview = previewBills(fee, f.fee_plan, f.move_in_date);
   const ready = f.partner_id && String(f.resident_name || "").trim() && f.move_in_date && rate && fee && f.fee_plan;
   const save = async () => {
     const r = await run(async () => {
       const payload = { ...f, monthly_rate: rate, fee_amount: fee };
+      if (!canMoney) delete payload.fee_amount;
       await createPlacement(payload, true); // the database's own checks first; nothing is written
       if (file) {
         payload.agreement_document_path = await uploadDoc(f.partner_id, "agreement", file);
@@ -251,9 +252,15 @@ function PlacementDialog({ open, onClose, partners, run, busy }) {
           <Field label="Monthly rate at move-in" hint="Include levels of care and add-ons.">
             <Input inputMode="decimal" placeholder="$0.00" value={f.monthly_rate || ""} onChange={set("monthly_rate")} />
           </Field>
-          <Field label="Placement fee" hint="Leave blank to use 100% of the monthly rate (the standard agreement).">
-            <Input inputMode="decimal" placeholder={rate ? money(rate) : "$0.00"} value={f.fee_amount || ""} onChange={set("fee_amount")} />
-          </Field>
+          {canMoney ? (
+            <Field label="Placement fee" hint="Leave blank to use 100% of the monthly rate (the standard agreement).">
+              <Input inputMode="decimal" placeholder={rate ? money(rate) : "$0.00"} value={f.fee_amount || ""} onChange={set("fee_amount")} />
+            </Field>
+          ) : (
+            <Field label="Placement fee" hint="100% of the monthly rate (the standard agreement). Accounting can change it.">
+              <Input disabled value={rate ? money(rate) : ""} />
+            </Field>
+          )}
         </div>
         <Field label="How the fee is paid">
           <div className="space-y-2">
@@ -588,6 +595,9 @@ export default function OutsidePlacements() {
                   {pl.departure_date ? `  ·  left ${fmtDate(pl.departure_date)}` : ""}
                 </p>
                 {pl.status_note ? <p className="text-xs text-slate-500">{pl.status_note}</p> : null}
+                {Number(pl.early_departure_overpaid) > 0 ? (
+                  <p className="text-xs text-amber-700">Paid {money(pl.early_departure_overpaid)} more than the 30% owed after the early departure. Refund it outside the CRM.</p>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   {pl.agreement_document_path ? (
                     <Button size="sm" variant="outline" onClick={() => doOpen(pl.agreement_document_path)}><FileText className="w-4 h-4 mr-1" /> Resident agreement</Button>
@@ -683,7 +693,7 @@ export default function OutsidePlacements() {
 
       <PartnerDialog open={dlg?.kind === "partner"} partner={dlg?.row} onClose={close} run={run} busy={busy} />
       <ContractDialog open={dlg?.kind === "contract"} partner={dlg?.row} onClose={close} run={run} busy={busy} />
-      <PlacementDialog open={dlg?.kind === "placement"} partners={d.partners} onClose={close} run={run} busy={busy} />
+      <PlacementDialog open={dlg?.kind === "placement"} partners={d.partners} canMoney={canMoney} onClose={close} run={run} busy={busy} />
       <PaymentDialog open={dlg?.kind === "payment"} bill={dlg?.row ? billById[dlg.row.id] : null} onClose={close} run={run} busy={busy}
         onReceipt={async (id) => { const fresh = await qc.fetchQuery({ queryKey: ["outside-placements", "overview"], queryFn: fetchOverview }); downloadReceipt(id, fresh); }} />
       <EarlyDepartureDialog open={dlg?.kind === "early"} placement={dlg?.row} onClose={close} run={run} busy={busy} />

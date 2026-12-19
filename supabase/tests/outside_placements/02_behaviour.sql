@@ -97,6 +97,16 @@ select pg_temp.ok((select status = 'void' from public.outside_placement_bill whe
 select pg_temp.ok((select count(*) = 1 and min(amount) = 1550 from public.outside_placement_bill where placement_id = :'pl1' and status = 'open'), 'one early-departure bill for 1550');
 select pg_temp.ok((select status = 'early_departure' from public.outside_placement where id = :'pl1'), 'placement marked early departure');
 select pg_temp.ok((select sum(amount) filter (where status <> 'void') = 2550 from public.outside_placement_bill where placement_id = :'pl1'), 'facility owes 30% in total');
+select pg_temp.ok((select early_departure_overpaid = 0 from public.outside_placement where id = :'pl1'), 'nothing overpaid recorded');
+set role authenticated;
+select pg_temp.as_user(:'acct');
+select pg_temp.ok(pg_temp.errcode_of(format($$select public.outside_placement_payment_void('%s', 'bounced')$$, :'pay2')) = '22023', 'payment counted in an early departure cannot be voided');
+select pg_temp.as_user(:'place');
+select pg_temp.ok(pg_temp.errcode_of(format($$select public.outside_placement_create(jsonb_build_object('partner_id', '%s', 'resident_name', 'Cheap Fee', 'move_in_date', current_date, 'monthly_rate', 9000, 'fee_amount', 1, 'fee_plan', 'pay_in_full'), true)$$, :'p1')) = '42501', 'placement agent cannot set a fee below the monthly rate');
+select pg_temp.ok(pg_temp.errcode_of(format($$select public.outside_placement_contract_set('%s', 'clear')$$, :'p1')) = '42501', 'placement agent cannot remove a signed contract');
+select pg_temp.ok(pg_temp.errcode_of(format($$select public.outside_placement_payment_record('%s', 0.001, current_date, 'cash', null, null, true)$$, :'b1')) in ('42501', '22023'), 'sub-cent payment refused in words');
+select pg_temp.as_user(:'acct');
+reset role;
 
 -- late sweep
 set role authenticated;

@@ -17,8 +17,8 @@ T=supabase/tests/outside_placements
 cd "$REPO"
 run -f $T/01_fixture.sql >/dev/null
 echo "→ migration (twice: must be re-runnable)"
-run -f supabase/migrations/20261219170500_outside_placements.sql 2>&1 | grep -iv '^$' | grep -i 'error' || true
-run -f supabase/migrations/20261219170500_outside_placements.sql 2>&1 | grep -i 'error' || true
+run -f supabase/migrations/20261219170500_outside_placements.sql >/dev/null
+run -f supabase/migrations/20261219170500_outside_placements.sql >/dev/null
 echo "→ behaviour"
 out="$(run -f $T/02_behaviour.sql 2>&1 || true)"
 echo "$out"

@@ -163,6 +163,7 @@ create table if not exists public.outside_placement (
   fee_plan text not null check (fee_plan in ('pay_in_full', 'split_70_30', 'hospice')),
   status text not null default 'active' check (status in ('active', 'early_departure', 'cancelled')),
   departure_date date,
+  early_departure_overpaid numeric(12,2) not null default 0 check (early_departure_overpaid >= 0),
   status_note text,
   agreement_document_path text,
   agreement_signed_on date,
@@ -175,6 +176,9 @@ create table if not exists public.outside_placement (
   updated_at timestamptz not null default now()
 );
 create index if not exists ix_outside_placement_partner on public.outside_placement (partner_id);
+-- One live placement per resident, partner and move-in date (the create function says so in words first).
+create unique index if not exists uq_outside_placement_once
+  on public.outside_placement (partner_id, lower(btrim(resident_name)), move_in_date) where status <> 'cancelled';
 
 create sequence if not exists public.outside_placement_bill_seq;
 
@@ -251,7 +255,7 @@ revoke truncate, references, trigger on public.outside_placement_payment from au
 revoke truncate, references, trigger on public.outside_placement_event from authenticated;
 revoke all on sequence public.outside_placement_bill_seq from public, anon, authenticated;
 
--- The history is append-only for everyone but the table owner.
+-- The history is append-only: no UPDATE or DELETE, for anyone (the trigger refuses even the table owner).
 create or replace function public.outside_placement_event_append_only()
 returns trigger
 language plpgsql
@@ -333,7 +337,7 @@ begin
        set status = p_status, closed_at = now(), review_note = p_note, last_activity_at = now(), updated_at = now()
      where id = t.id;
     insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
-    values (t.id, 'status_changed', t.status, p_status, public.effective_actor_uuid(auth.uid()), p_note);
+    values (t.id, p_status, t.status, p_status, public.effective_actor_uuid(auth.uid()), p_note);
   end loop;
 end;
 $$;
@@ -397,7 +401,7 @@ begin
     insert into public.outside_placement_bill (placement_id, number, installment_no, label, pct, amount, bill_date,
                                                due_date, late_after, balance, created_by)
     values (p_placement,
-            'SSP-' || to_char(v_today, 'YYYY') || '-' || lpad(nextval('public.outside_placement_bill_seq')::text, 4, '0'),
+            'SSP-' || to_char(v_today, 'YYYY') || '-' || (select lpad(v::text, greatest(4, length(v::text)), '0') from (select nextval('public.outside_placement_bill_seq') as v) q),
             least(v_next, 9), 'Early departure (30% of placement fee)', public.outside_placement_early_departure_pct(),
             p_early_amount, v_today, v_due, v_late, p_early_amount, public.effective_actor_uuid(auth.uid()));
     return 1;
@@ -415,7 +419,7 @@ begin
     insert into public.outside_placement_bill (placement_id, number, installment_no, label, pct, amount, bill_date,
                                                due_date, late_after, balance, created_by)
     values (p_placement,
-            'SSP-' || to_char(v_today, 'YYYY') || '-' || lpad(nextval('public.outside_placement_bill_seq')::text, 4, '0'),
+            'SSP-' || to_char(v_today, 'YYYY') || '-' || (select lpad(v::text, greatest(4, length(v::text)), '0') from (select nextval('public.outside_placement_bill_seq') as v) q),
             least(v_next + s.installment_no, 9),
             case when v_count = 1 then 'Placement fee (100%)'
                  else 'Placement fee installment ' || s.installment_no || ' of ' || v_count || ' (' || trim(to_char(s.pct, 'FM999')) || '%)' end,
@@ -536,6 +540,7 @@ set search_path = public, pg_temp
 as $$
 declare
   v_actor uuid := public.effective_actor_uuid(auth.uid());
+  v_prev jsonb;
 begin
   if auth.uid() is null or not public.can_view_outside_placements() then
     raise exception 'Only placement, accounting, the office manager or executives can change a partner contract.'
@@ -544,6 +549,14 @@ begin
   if not exists (select 1 from public.outside_placement_partner where id = p_partner) then
     raise exception 'That placement partner no longer exists.' using errcode = 'P0002';
   end if;
+  if (p_action = 'clear' or (p_action = 'signed' and exists (select 1 from public.outside_placement_partner
+                                                              where id = p_partner and contract_status = 'signed')))
+     and not public.can_manage_outside_placement_money() then
+    raise exception 'Only accounting, the office manager or executives can remove or replace a signed contract.'
+      using errcode = '42501';
+  end if;
+  select jsonb_build_object('status', contract_status, 'signed_on', contract_signed_on, 'document_path', contract_document_path)
+    into v_prev from public.outside_placement_partner where id = p_partner;
   if p_action = 'sent' then
     update public.outside_placement_partner
        set contract_status = case when contract_status = 'signed' then contract_status else 'sent' end,
@@ -575,7 +588,8 @@ begin
     raise exception 'Unknown contract action %.', p_action using errcode = '22023';
   end if;
   perform public.outside_placement_log('partner', p_partner, null, p_partner, 'contract_' || p_action,
-                                       jsonb_build_object('signed_on', p_signed_on, 'reference', p_reference));
+                                       jsonb_build_object('signed_on', p_signed_on, 'reference', p_reference,
+                                                          'document_path', p_document_path, 'previous', v_prev));
 end;
 $$;
 revoke all on function public.outside_placement_contract_set(uuid, text, date, text, text) from public, anon;
@@ -628,6 +642,10 @@ begin
   end if;
   if v_rate is null or v_rate <= 0 then raise exception 'Enter the monthly rate at move-in.' using errcode = '22023'; end if;
   if v_fee is null or v_fee <= 0 then raise exception 'Enter the placement fee.' using errcode = '22023'; end if;
+  if v_fee <> v_rate and not public.can_manage_outside_placement_money() then
+    raise exception 'Only accounting, the office manager or executives can set a fee other than 100%% of the monthly rate.'
+      using errcode = '42501';
+  end if;
   if v_plan is null or not exists (select 1 from public.outside_placement_plan_schedule(v_plan)) then
     raise exception 'Choose how the fee is paid.' using errcode = '22023';
   end if;
@@ -693,6 +711,8 @@ begin
   end if;
   select * into pl from public.outside_placement where id = p_id for update;
   if not found then raise exception 'That placement no longer exists.' using errcode = 'P0002'; end if;
+  -- lock order everywhere: placement, then its bills (payment_record / payment_void take the same order)
+  perform 1 from public.outside_placement_bill where placement_id = p_id order by id for update;
   if v_doc is not null and v_doc !~ ('^' || pl.partner_id::text || '/agreement/[0-9a-f-]{36}\.(pdf|png|jpg|jpeg|webp)$') then
     raise exception 'The agreement file is not stored under this partner.' using errcode = '22023';
   end if;
@@ -732,6 +752,8 @@ begin
   if nullif(btrim(p_reason), '') is null then raise exception 'Say why the fee is changing.' using errcode = '22023'; end if;
   select * into pl from public.outside_placement where id = p_id for update;
   if not found then raise exception 'That placement no longer exists.' using errcode = 'P0002'; end if;
+  -- lock order everywhere: placement, then its bills (payment_record / payment_void take the same order)
+  perform 1 from public.outside_placement_bill where placement_id = p_id order by id for update;
   if pl.status <> 'active' then raise exception 'Only an active placement can be re-planned.' using errcode = '22023'; end if;
   if exists (select 1 from public.outside_placement_payment pay join public.outside_placement_bill b on b.id = pay.bill_id
               where b.placement_id = p_id and pay.voided_at is null) then
@@ -741,6 +763,9 @@ begin
   if p_move_in is null or p_monthly_rate is null or p_monthly_rate <= 0 or p_fee is null or p_fee <= 0
      or not exists (select 1 from public.outside_placement_plan_schedule(p_plan)) then
     raise exception 'Enter the move-in date, monthly rate, fee and payment plan.' using errcode = '22023';
+  end if;
+  if p_move_in > public.outside_placement_today() + 60 or p_move_in < public.outside_placement_today() - 730 then
+    raise exception 'Check the move-in date.' using errcode = '22023';
   end if;
   if p_dry_run then
     return jsonb_build_object('dry_run', true, 'would_void',
@@ -785,6 +810,8 @@ begin
   end if;
   select * into pl from public.outside_placement where id = p_id for update;
   if not found then raise exception 'That placement no longer exists.' using errcode = 'P0002'; end if;
+  -- lock order everywhere: placement, then its bills (payment_record / payment_void take the same order)
+  perform 1 from public.outside_placement_bill where placement_id = p_id order by id for update;
   if pl.status <> 'active' then raise exception 'This placement is not active.' using errcode = '22023'; end if;
   if p_departure is null or p_departure < pl.move_in_date then
     raise exception 'Enter the departure date (on or after the move-in date).' using errcode = '22023';
@@ -820,6 +847,7 @@ begin
   end loop;
   update public.outside_placement
      set status = 'early_departure', departure_date = p_departure, status_note = nullif(btrim(p_note), ''),
+         early_departure_overpaid = greatest(v_paid - v_target, 0),
          updated_by = public.effective_actor_uuid(auth.uid()), updated_at = now()
    where id = p_id;
   if v_owed > 0 then
@@ -851,6 +879,8 @@ begin
   if nullif(btrim(p_reason), '') is null then raise exception 'Say why the placement is cancelled.' using errcode = '22023'; end if;
   select * into pl from public.outside_placement where id = p_id for update;
   if not found then raise exception 'That placement no longer exists.' using errcode = 'P0002'; end if;
+  -- lock order everywhere: placement, then its bills (payment_record / payment_void take the same order)
+  perform 1 from public.outside_placement_bill where placement_id = p_id order by id for update;
   if pl.status = 'cancelled' then return; end if;
   if exists (select 1 from public.outside_placement_payment pay join public.outside_placement_bill b on b.id = pay.bill_id
               where b.placement_id = p_id and pay.voided_at is null) then
@@ -908,10 +938,12 @@ begin
   if auth.uid() is null or not public.can_manage_outside_placement_money() then
     raise exception 'Only accounting, the office manager or executives can record a payment.' using errcode = '42501';
   end if;
+  perform 1 from public.outside_placement
+   where id = (select placement_id from public.outside_placement_bill where id = p_bill) for update;
   select * into b from public.outside_placement_bill where id = p_bill for update;
   if not found then raise exception 'That bill no longer exists.' using errcode = 'P0002'; end if;
   if b.status <> 'open' then raise exception 'This bill is % - nothing is owed on it.', b.status using errcode = '22023'; end if;
-  if p_amount is null or p_amount <= 0 then raise exception 'Enter the amount received.' using errcode = '22023'; end if;
+  if p_amount is null or round(p_amount, 2) <= 0 then raise exception 'Enter the amount received.' using errcode = '22023'; end if;
   if round(p_amount, 2) > b.balance then
     raise exception 'The amount is more than this bill''s balance (%).', to_char(b.balance, 'FM$999,999,990.00')
       using errcode = '22023';
@@ -951,6 +983,7 @@ as $$
 declare
   pay record;
   b record;
+  pl record;
 begin
   if auth.uid() is null or not public.can_manage_outside_placement_money() then
     raise exception 'Only accounting, the office manager or executives can void a payment.' using errcode = '42501';
@@ -959,8 +992,18 @@ begin
   select * into pay from public.outside_placement_payment where id = p_payment for update;
   if not found then raise exception 'That payment no longer exists.' using errcode = 'P0002'; end if;
   if pay.voided_at is not null then return; end if;
+  select * into pl from public.outside_placement
+   where id = (select placement_id from public.outside_placement_bill where id = pay.bill_id) for update;
   select * into b from public.outside_placement_bill where id = pay.bill_id for update;
   if b.status = 'void' then raise exception 'The bill is void.' using errcode = '22023'; end if;
+  -- A bill an early departure closed at what was paid holds money counted toward the 30%. Re-opening it would bill
+  -- more than the agreement allows, so it is refused; the early-departure bill itself can still be voided normally.
+  if pl.status = 'early_departure' and exists (
+       select 1 from public.outside_placement_event e
+        where e.entity = 'bill' and e.entity_id = b.id and e.action = 'reduced_for_early_departure') then
+    raise exception 'This payment was counted when the early departure was settled. Ask an executive to correct it by hand.'
+      using errcode = '22023';
+  end if;
   update public.outside_placement_payment
      set voided_at = now(), voided_by = public.effective_actor_uuid(auth.uid()), void_reason = btrim(p_reason)
    where id = p_payment;
@@ -1088,6 +1131,7 @@ begin
   if auth.uid() is not null and not public.can_manage_outside_placement_money() then
     raise exception 'Only accounting, the office manager or executives can run this.' using errcode = '42501';
   end if;
+  perform pg_advisory_xact_lock(hashtext('outside_placement_late_sweep'));
   v_assignee := public.outside_placement_late_assignee();
 
   -- close tasks for bills that are no longer late
@@ -1111,7 +1155,11 @@ begin
      where b.status = 'open' and b.balance > 0 and v_today > b.late_after
        and not exists (select 1 from public.task t
                         where t.task_type = 'outside_placement_late' and t.source_entity_id = b.id
-                          and (t.status not in ('approved', 'cancelled') or t.closed_at > now() - interval '7 days'))
+                          and (t.status not in ('approved', 'cancelled')
+                               -- closed by hand without payment: wait 7 days before asking again; a task the CRM
+                               -- closed itself (the bill was paid, then the payment bounced) does not hold it back
+                               or (t.closed_at > now() - interval '7 days'
+                                   and coalesce(t.review_note, '') not like 'Closed automatically%')))
   loop
     bill_id := r.id;
     action := case when v_assignee is null then 'no_accountant' else 'create' end;

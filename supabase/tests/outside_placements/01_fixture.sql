@@ -20,7 +20,12 @@ insert into public.llc values ('LLC-0014', 'Sacramento Senior Placement LLC', '7
 create table public.task (id uuid primary key default gen_random_uuid(), title text, description text, acceptance_criteria text,
   due_date date, priority text, source text, task_type text, assigned_to uuid, assigned_by uuid, reviewer_id uuid,
   status text, source_entity_type text, source_entity_id uuid, department text, last_activity_at timestamptz,
-  closed_at timestamptz, reviewed_at timestamptz, review_note text, updated_at timestamptz);
+  closed_at timestamptz, reviewed_at timestamptz, review_note text, updated_at timestamptz,
+  -- the live CHECKs on task (read from supabase/migrations + db-baseline)
+  constraint task_status_check check (status in ('pending', 'submitted', 'approved', 'rework', 'cancelled')),
+  constraint task_priority_check check (priority in ('low', 'normal', 'high')),
+  constraint task_source_check check (source in ('manual', 'auto', 'timecard_reject', 'system_alert')),
+  constraint task_department_check check (department is null or department in ('resident_services', 'accounting', 'office')));
 create table public.task_event (id bigserial primary key, task_id uuid, event text, from_status text, to_status text,
   actor_id uuid, detail text);
 -- people

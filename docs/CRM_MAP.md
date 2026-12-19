@@ -456,7 +456,10 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
 - **Access:** view and add partners / placements: `can_view_outside_placements()` (primary or backup role
   `placement_agent`, `accounting_manager`, `office_manager`, `executive_director`, `app_manager`; twin
   `canViewOutsidePlacements`). Payments, voids, fee changes, early departure, cancel:
-  `can_manage_outside_placement_money()` (the same list without `placement_agent`). All tables RLS on with no client
+  `can_manage_outside_placement_money()` (the same list without `placement_agent`). A placement agent can add a placement only at the standard fee (100% of the monthly rate) and cannot remove or
+  replace a signed contract. Every money action locks the placement, then its bills, so a payment and an early departure
+  cannot cross. A payment counted in an early-departure settlement cannot be voided (that would re-bill past 30%);
+  any overpayment is kept on `outside_placement.early_departure_overpaid`. All tables RLS on with no client
   grant; every write is a SECURITY DEFINER function; files in private bucket `outside-placement-docs`
   (`<partner>/contract|agreement/<uuid>.ext`).
 
