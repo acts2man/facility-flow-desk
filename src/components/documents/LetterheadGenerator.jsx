@@ -303,18 +303,30 @@ export default function LetterheadGenerator({ onBack, editingDocument, onSave })
         title="Letterhead / Letter" onBack={onBack} onCopy={handleCopy} onDownload={handleDownload}
         onPrint={handlePrint} onSave={() => handleSave(formData)} copyMessage={copyMessage} />
 
-      {/* Print: US Letter with 0.75in margins, letter only — no app chrome,
-          no form, no buttons. Same visibility technique as the Face Sheet. */}
+      {/* Print: US Letter, letter only — no app chrome, no form, no buttons.
+          Same visibility technique as the Face Sheet.
+          The browser prints its own date/time, page title, web address and
+          page number in the PAGE MARGIN. Setting the @page margin to 0 leaves
+          it no room to print them, so they never appear. The 0.75in margin
+          is instead built into the letter itself: side padding on the sheet,
+          plus a top and bottom spacer row that repeats on every page. */}
       <style>{`
-        @page { size: letter portrait; margin: 0.75in; }
+        @page { size: letter portrait; margin: 0; }
+        .lh-page-table { width: 100%; border-collapse: collapse; }
+        .lh-page-table td { padding: 0; }
+        .lh-page-spacer { height: 0; }
         @media print {
+          .lh-page-table thead { display: table-header-group; }
+          .lh-page-table tfoot { display: table-footer-group; }
+          .lh-page-spacer { height: 0.75in; }
           html, body { background: #fff !important; }
           body * { visibility: hidden !important; }
           #letterhead-root, #letterhead-root * { visibility: visible !important; }
           #letterhead-root {
             position: absolute; left: 0; top: 0;
             width: 100%; max-width: none; min-height: 0;
-            margin: 0; padding: 0; border: 0; box-shadow: none;
+            margin: 0; padding: 0 0.75in !important; border: 0; box-shadow: none;
+            box-sizing: border-box;
           }
           /* Belt-and-braces on top of the visibility rule: anything marked
              .lh-no-print (and the resident sticky bar, which carries
@@ -461,7 +473,10 @@ export default function LetterheadGenerator({ onBack, editingDocument, onSave })
                   }}
                 >
                   {facility ? (
-                    <>
+                    <table className="lh-page-table">
+                      <thead><tr><td><div className="lh-page-spacer" /></td></tr></thead>
+                      <tfoot><tr><td><div className="lh-page-spacer" /></td></tr></tfoot>
+                      <tbody><tr><td>
                       <LetterheadBlock style={style} home={home} />
 
                       <div style={{ textAlign: style.dateAlign || "right", fontSize: "12.5px", marginBottom: "26px" }}>
@@ -491,7 +506,8 @@ export default function LetterheadGenerator({ onBack, editingDocument, onSave })
                           </div>
                         </div>
                       )}
-                    </>
+                      </td></tr></tbody>
+                    </table>
                   ) : (
                     <div className="flex flex-col items-center justify-center text-center py-24 text-gray-400">
                       <Building2 className="w-8 h-8 mb-3" />
