@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { buildAkaDisambiguator } from "@/lib/staffAka";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 const EMPTY = { staff_id: "", facility_id: "", shift_date: "", start_time: "", end_time: "", status: "scheduled" };
 
@@ -53,7 +54,7 @@ export default function ShiftFormDialog({ open, onOpenChange, shift, preselected
             <Select value={form.facility_id} onValueChange={v => setForm(p => ({ ...p, facility_id: v, staff_id: "" }))}>
               <SelectTrigger><SelectValue placeholder="Select facility" /></SelectTrigger>
               <SelectContent>
-                {facilities.map(fac => <SelectItem key={fac.id} value={fac.id}>{fac.name}</SelectItem>)}
+                {pickableFacilities(facilities, [form.facility_id]).map(fac => <SelectItem key={fac.id} value={fac.id}>{fac.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

@@ -187,7 +187,7 @@ describe("nav visibility (buildNavGroups)", () => {
   it("Facilities child grant lights only that child", () => {
     const groups = buildNavGroups("caregiver", "user", [], ["Facilities:bed-lease"]);
     const labels = labelsFor(groups, "Facilities");
-    expect(labels).toContain("Bed Lease");
+    expect(labels).toContain("Room & Board");
     expect(labels).not.toContain("Care Homes");
     expect(labels).not.toContain("Partner Facilities");
   });

@@ -14,6 +14,7 @@ import EmptyState from "@/components/EmptyState";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import { formatDateOnly, formatHHMM } from "@/lib/timezone";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 const SHIFT_COLORS = {
   scheduled: "bg-blue-100 text-blue-700",
@@ -78,7 +79,7 @@ export default function Scheduling() {
           <SelectTrigger className="w-48"><SelectValue placeholder="All Facilities" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Facilities</SelectItem>
-            {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+            {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>

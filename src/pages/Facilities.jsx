@@ -97,8 +97,22 @@ export default function Facilities() {
   // === 'main') so this page and the My Homes sidebar switcher can never drift
   // apart. Behavior is unchanged — this page already tested facility_type === 'main'.
   const mainFacilities     = useMemo(() => sortedFacilities.filter(isCareHomeFacility), [sortedFacilities]);
-  const bedLeaseFacilities = useMemo(() => sortedFacilities.filter(f => f.facility_type === "bed_lease"), [sortedFacilities]);
-  const displayedFacilities = activeTab === "bed_lease" ? bedLeaseFacilities : mainFacilities;
+  // Second tab = outside homes still in use: room and board (and any bed lease
+  // home still marked active). The bed lease program ended 11/30/2026; its
+  // homes are marked inactive and listed under "Closed bed lease" as history.
+  const isOutsideHome = (f) => f.facility_type === "bed_lease" || f.facility_type === "room_and_board";
+  const bedLeaseFacilities = useMemo(
+    () => sortedFacilities.filter(f => isOutsideHome(f) && (f.status ?? "active") === "active"),
+    [sortedFacilities],
+  );
+  const closedBedLeaseFacilities = useMemo(
+    () => sortedFacilities.filter(f => f.facility_type === "bed_lease" && (f.status ?? "active") !== "active"),
+    [sortedFacilities],
+  );
+  const displayedFacilities =
+    activeTab === "bed_lease" ? bedLeaseFacilities :
+    activeTab === "closed_bed_lease" ? closedBedLeaseFacilities :
+    mainFacilities;
 
   const occupancyByFacility = useMemo(() => {
     const map = {};
@@ -194,8 +208,16 @@ export default function Facilities() {
           onClick={() => setActiveTab("bed_lease")}
           className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "bed_lease" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
         >
-          Bed Lease ({bedLeaseFacilities.length})
+          Room &amp; Board ({bedLeaseFacilities.length})
         </button>
+        {closedBedLeaseFacilities.length > 0 && (
+          <button
+            onClick={() => setActiveTab("closed_bed_lease")}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "closed_bed_lease" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+          >
+            Closed bed lease ({closedBedLeaseFacilities.length})
+          </button>
+        )}
       </div>
 
       <Card>
@@ -205,8 +227,8 @@ export default function Facilities() {
           ) : displayedFacilities.length === 0 ? (
             <EmptyState
               icon={Building2}
-              title={activeTab === "bed_lease" ? "No bed-lease facilities" : "No care homes yet"}
-              description={activeTab === "bed_lease" ? "Outside homes we rent beds in will appear here." : "Add your first care home to get started."}
+              title={activeTab === "main" ? "No care homes yet" : "No homes here"}
+              description={activeTab === "main" ? "Add your first care home to get started." : "Outside room and board homes will appear here."}
             />
           ) : (
             <Table>

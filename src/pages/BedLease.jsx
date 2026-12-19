@@ -31,6 +31,7 @@ const STATUS_COLORS = {
   declined:                  "bg-red-100 text-red-700",
   rejected:                  "bg-red-200 text-red-800",
   on_hold:                   "bg-orange-100 text-orange-700",
+  program_closed:            "bg-gray-200 text-gray-600",
 };
 
 const PRIORITY_COLORS = { low: "bg-gray-100 text-gray-600", medium: "bg-blue-100 text-blue-700", high: "bg-orange-100 text-orange-700", urgent: "bg-red-100 text-red-700" };
@@ -49,10 +50,18 @@ const STATUS_LABEL = {
   declined: "Declined",
   rejected: "Rejected",
   on_hold: "On Hold",
+  program_closed: "Closed (bed lease ended)",
 };
 const statusLabel = (s) => STATUS_LABEL[s] || (s || "").replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
 
 const LANGUAGES = ["English","Spanish","Tagalog","Vietnamese","Chinese","Korean","Armenian","Russian","Farsi","Arabic","Hindi","Punjabi","Other"];
+
+// The bed lease program ended on 2026-11-30. Its homes are kept as history
+// (payouts, balances, 1099-MISC) under the "Closed bed lease (history)" pill
+// and are left out of everything else on this page. Room and board homes
+// (arrangement_type "room_and_board") are the live work here now.
+export const CLOSED_STATUS = "program_closed";
+export const isClosedHome = (f) => f?.outreach_status === CLOSED_STATUS;
 
 const IN_DISCUSSION_STATUSES = ["in_discussion","meeting_scheduled","site_assessment_scheduled","site_assessment_completed","vendor_meeting_scheduled","agreement_reached"];
 
@@ -120,7 +129,7 @@ function AddDialog({ onClose }) {
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-w-2xl">
-        <DialogHeader><DialogTitle>Add Bed Lease Facility</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>Add Facility</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-4 py-2 max-h-[70vh] overflow-y-auto">
           <div className="col-span-2"><BedLeaseField name="name" label="Facility Name *" {...fieldProps} /></div>
           <div className="col-span-2"><BedLeaseField name="address" label="Address *" {...fieldProps} /></div>
@@ -242,10 +251,14 @@ export default function BedLease() {
   const [addOpen, setAddOpen] = useState(false);
   const [delFacility, setDelFacility] = useState(null);
 
-  const { data: facilities = [], isLoading } = useQuery({
+  const { data: allFacilities = [], isLoading } = useQuery({
     queryKey: ["bed-lease"],
     queryFn: () => base44.entities.BedLeaseFacility.list("-created_date"),
   });
+  // Open homes drive every count and pill; closed bed lease homes only show
+  // under their own history pill.
+  const facilities = useMemo(() => allFacilities.filter(f => !isClosedHome(f)), [allFacilities]);
+  const closedHomes = useMemo(() => allFacilities.filter(isClosedHome), [allFacilities]);
 
   // One query for all residents → count active residents per assigned_facility_id,
   // then map onto each card via its bed_lease_facility.facility_id (no per-card query).
@@ -313,7 +326,7 @@ export default function BedLease() {
     }
     // Other statuses: known ones first (declaration order), then any unexpected values.
     const ordered = [
-      ...Object.keys(STATUS_COLORS).filter(s => s !== "active_lease"),
+      ...Object.keys(STATUS_COLORS).filter(s => s !== "active_lease" && s !== CLOSED_STATUS),
       ...Object.keys(statusCounts).filter(s => s !== "active_lease" && !(s in STATUS_COLORS)),
     ];
     for (const s of ordered) {
@@ -321,12 +334,15 @@ export default function BedLease() {
         pills.push({ key: s, label: statusLabel(s), count: statusCounts[s] });
       }
     }
+    if (closedHomes.length > 0) {
+      pills.push({ key: CLOSED_STATUS, label: "Closed bed lease (history)", count: closedHomes.length });
+    }
     return pills;
-  }, [facilities.length, statusCounts, homesWithResidents.length]);
+  }, [facilities.length, statusCounts, homesWithResidents.length, closedHomes.length]);
 
   const statCards = [
     { label: "Total Facilities", value: facilities.length, color: "text-blue-600" },
-    { label: "Vendorized Homes", value: vendorized.length, color: "text-green-600" },
+    { label: "Active Homes", value: vendorized.length, color: "text-green-600" },
     { label: "Not Contacted", value: facilities.filter(f => f.outreach_status === "not_contacted").length, color: "text-yellow-600" },
     { label: "In Discussion", value: facilities.filter(f => IN_DISCUSSION_STATUSES.includes(f.outreach_status)).length, color: "text-purple-600" },
     { label: "Available Beds", value: facilities.reduce((s, f) => s + (f.beds_available || 0), 0), color: "text-cyan-600" },
@@ -335,6 +351,7 @@ export default function BedLease() {
   const source =
     statusTab === "all" ? facilities :
     statusTab === "__with_residents" ? homesWithResidents :
+    statusTab === CLOSED_STATUS ? closedHomes :
     facilities.filter(f => f.outreach_status === statusTab);
   const filtered = useMemo(() => {
     const matched = source.filter(f => {
@@ -356,7 +373,7 @@ export default function BedLease() {
 
   return (
     <div>
-      <PageHeader title="Bed Lease" description="Manage outreach pipeline with outside facilities offering bed leases">
+      <PageHeader title="Room & Board" description="Outside homes that house our room and board residents. The bed lease program ended 11/30/2026; its homes are under Closed bed lease (history).">
         <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease/payouts")}>
           <LayoutDashboard className="w-3.5 h-3.5 mr-1.5" />Payout Dashboard
         </Button>
@@ -366,7 +383,7 @@ export default function BedLease() {
       {/* Owed-to-homes summary banner */}
       <Card className="mb-4">
         <CardContent className="p-4">
-          <p className="text-xs text-muted-foreground uppercase tracking-wide">Owed to bed-lease homes</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wide">Owed to room &amp; board homes</p>
           <p className="text-2xl font-bold mt-1">
             Due this month — {monthLabel(currentMonthStart)}: {hasOwedData ? usd.format(dueThisMonth) : "—"}
           </p>
@@ -409,7 +426,7 @@ export default function BedLease() {
           <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
-            {Object.keys(STATUS_COLORS).map(s => <SelectItem key={s} value={s}>{s.replace(/_/g," ")}</SelectItem>)}
+            {Object.keys(STATUS_COLORS).filter(s => s !== CLOSED_STATUS).map(s => <SelectItem key={s} value={s}>{s.replace(/_/g," ")}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={priorityFilter} onValueChange={setPriorityFilter}>

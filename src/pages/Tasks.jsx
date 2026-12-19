@@ -81,6 +81,7 @@ import {
   statusLabelFor,
   residentDisplayName,
 } from "@/lib/taskDisplay";
+import { pickableFacilities } from "@/lib/facilityPicker";
 import {
   postTaskComment,
   editTaskComment,
@@ -5919,8 +5920,8 @@ export function TaskFormFields({
   }, [residents, form.resident_id]);
 
   const facilityOptions = useMemo(
-    () => [...facilities].sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b))),
-    [facilities],
+    () => [...pickableFacilities(facilities, [form.facility_id])].sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b))),
+    [facilities, form.facility_id],
   );
 
   // Picking a resident fills in the home from their CURRENT placement

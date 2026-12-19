@@ -90,7 +90,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Residents", label: "Transfers",          path: "/transfers",   icon: ArrowLeftRight },
 
   { group: "Facilities", label: "Care Homes",         path: "/facilities",         icon: Building2 },
-  { group: "Facilities", label: "Bed Lease",          path: "/bed-lease",          icon: Briefcase },
+  { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },

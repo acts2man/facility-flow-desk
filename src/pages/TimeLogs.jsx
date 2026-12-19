@@ -11,6 +11,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { formatDateTimePT, formatDateOnly } from "@/lib/timezone";
 import { buildAkaDisambiguator } from "@/lib/staffAka";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 function calcHours(log) {
   if (!log.clock_out_time) return null;
@@ -93,7 +94,7 @@ export default function TimeLogs() {
           <SelectTrigger className="w-44"><SelectValue placeholder="All Facilities" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Facilities</SelectItem>
-            {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+            {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={staffFilter} onValueChange={setStaffFilter}>

@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { MapPin, X, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 function ResidentRow({ resident, room, assignment }) {
   const isHospice = resident.health_flags?.includes?.("hospice");
@@ -146,7 +147,7 @@ export default function WhoIsWhereReport() {
                 <SelectTrigger className="h-8 text-sm w-44"><SelectValue placeholder="All Facilities" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Facilities</SelectItem>
-                  {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                  {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
