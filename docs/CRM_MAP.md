@@ -697,6 +697,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
   Balance.
 
+Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
+
 ### 6.5 Staff time to payout
 Staff profile photo (2026-12-17): the camera button on `/staff/:id` uploads to `care-home-files` at `<staff id>/<ms>-<name>`
 (the staff-files lock covers that folder) and saves the link on `staff.profile_image_url`; the profile header and the
