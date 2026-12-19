@@ -5,7 +5,7 @@
 // caller-role check inside that function — this IS the trusted scheduled path),
 // then reads open accounting_exception rows whose first_seen_at is since
 // yesterday (Pacific) OR are still open from before, groups by severity, and
-// emails a summary to ninaj1984@gmail.com ONLY. Sends nothing when there are
+// emails a summary to ONE configured recipient (secret ACCOUNTING_EXCEPTIONS_DIGEST_TO). Sends nothing when there are
 // zero open items. Mirrors send-payout-check-list's structure: same sandbox
 // guard, same cron-token / JWT auth split, same dry_run preview mode.
 //
@@ -16,13 +16,16 @@
 //   • MANUAL — a Leadership-role JWT posts { mode:'manual', dry_run? }. dry_run
 //     returns the rendered subject/html/counts WITHOUT sending or persisting.
 //
-// RECIPIENT — hardcoded to ninaj1984@gmail.com. Nobody else, by design (per the
-// build spec). The sandbox guard still applies on top of that: while
-// app_config.email_sandbox is not 'off', the send is redirected to the sandbox
-// inbox list and the subject is tagged [SANDBOX], same as every other
-// sandbox-guarded sender in this codebase.
+// RECIPIENT — NOT in this file. Where the mail goes is decided by _shared/digestRouting.ts from two
+// function secrets and app_config.email_sandbox (read only here, never written):
+//   • sandbox armed (anything but 'off'; the default)  → ONLY SANDBOX_REDIRECT_EMAIL, subject tagged [SANDBOX];
+//   • sandbox 'off'                                    → ONLY ACCOUNTING_EXCEPTIONS_DIGEST_TO.
+// A missing or invalid address FAILS CLOSED (503, nothing scanned, nothing sent) and never falls back to the other one.
+// The request body cannot change any of this: the old `force_real` flag is gone and is ignored if sent.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { cronTokenMatches } from "../_shared/cronToken.ts";
+import { maskAddress, resolveDigestRouting } from "../_shared/digestRouting.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -35,8 +38,6 @@ const json = (b: unknown, s = 200) =>
 const FROM_ADDRESS = "billing@sacseniorcarecrm.com";
 const FROM_NAME = "Sacramento Senior Care — Accounting Exceptions";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
-const SANDBOX_INBOX = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
-const RECIPIENT = "ninaj1984@gmail.com";
 const LEADERSHIP_ROLES = ["executive_director", "app_manager", "it_department", "compliance_manager"];
 
 function laDate(d: Date): string {
@@ -65,7 +66,7 @@ Deno.serve(async (req) => {
 
   // ── AUTH ───────────────────────────────────────────────────────────────────
   const CRON_TOKEN = Deno.env.get("CRON_TOKEN") ?? Deno.env.get("TIMESHEET_CRON_TOKEN") ?? "";
-  const cronAuthed = typeof body?.cron_token === "string" && CRON_TOKEN && body.cron_token === CRON_TOKEN;
+  const cronAuthed = cronTokenMatches(body?.cron_token, CRON_TOKEN);
 
   if (!cronAuthed) {
     const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
@@ -83,6 +84,17 @@ Deno.serve(async (req) => {
     if (!has) return json({ ok: false, error: "forbidden: leadership access required" }, 403);
     if (mode === "scheduled") return json({ ok: false, error: "scheduled mode requires the cron token" }, 401);
   }
+
+  // ── ROUTING, decided before anything is written. app_config.email_sandbox is only READ.
+  const { data: sbCfg } = await supa.from("app_config").select("value").eq("key", "email_sandbox").maybeSingle();
+  const routing = resolveDigestRouting({
+    sandboxConfigValue: sbCfg?.value,
+    digestTo: Deno.env.get("ACCOUNTING_EXCEPTIONS_DIGEST_TO"),
+    sandboxRedirect: Deno.env.get("SANDBOX_REDIRECT_EMAIL"),
+  });
+  // A real run with nowhere safe to send stops here: it does not scan, persist or send. A dry run reports the problem and goes on.
+  if (!routing.ok && !dryRun) return json({ ok: false, error: routing.error }, 503);
+  const forceRealIgnored = body?.force_real !== undefined; // never honoured; reported so a caller knows
 
   // ── Run the scan and persist findings (service role bypasses the RPC's own
   //    leadership check — this scheduled/authorised path is the trusted writer).
@@ -118,11 +130,8 @@ Deno.serve(async (req) => {
   const bySeverity: Record<string, any[]> = { high: [], medium: [], low: [] };
   for (const r of items) (bySeverity[r.severity] ?? (bySeverity[r.severity] = [])).push(r);
 
-  const { data: sbCfg } = await supa.from("app_config").select("value").eq("key", "email_sandbox").maybeSingle();
-  const sandbox = (sbCfg?.value ?? "on") !== "off";
-  const forceReal = body?.force_real === true;
-  const effectiveSandbox = sandbox && !forceReal;
-  const actualTo = effectiveSandbox ? SANDBOX_INBOX : [RECIPIENT];
+  const effectiveSandbox = routing.sandbox;
+  const actualTo = routing.ok ? routing.to : [];
   const subject = (effectiveSandbox ? "[SANDBOX] " : "") + subjectBase;
 
   const section = (label: string, rows: any[]) => {
@@ -140,18 +149,21 @@ Deno.serve(async (req) => {
     section("Medium", bySeverity.medium ?? []),
     section("Low", bySeverity.low ?? []),
     `<hr><p style="color:#888">Review and resolve at /accounting-exceptions (Leadership only). Marking an item "Resolved" or "Not an error" stops it from reappearing in this digest.</p>`,
-    effectiveSandbox ? `<p style="color:#888">SANDBOX — in production this would go to: ${esc(RECIPIENT)}</p>` : "",
+    effectiveSandbox ? `<p style="color:#888">SANDBOX — in production this goes to the configured digest recipient.</p>` : "",
   ].filter(Boolean).join("\n");
   const text = html.replace(/<[^>]+>/g, "");
 
   if (dryRun) {
     return json({
       ok: true, mode, dry_run: true, scanned: scanCount, would_send: true,
-      to: actualTo, subject, counts: { high: (bySeverity.high ?? []).length, medium: (bySeverity.medium ?? []).length, low: (bySeverity.low ?? []).length, total: items.length },
+      routing: routing.ok ? { ok: true, sandbox: routing.sandbox, to: actualTo.map(maskAddress) } : { ok: false, sandbox: routing.sandbox, error: routing.error },
+      force_real_ignored: forceRealIgnored || undefined,
+      subject, counts: { high: (bySeverity.high ?? []).length, medium: (bySeverity.medium ?? []).length, low: (bySeverity.low ?? []).length, total: items.length },
       html_preview: html,
     });
   }
 
+  if (!routing.ok) return json({ ok: false, error: routing.error }, 503); // unreachable on a real run (stopped above); belt and braces
   if (!RESEND) return json({ ok: false, error: "resend_key_missing" }, 500);
 
   let resendId: string | null = null;
@@ -170,5 +182,5 @@ Deno.serve(async (req) => {
     return json({ ok: false, error: `send_failed: ${String(e)}` }, 500);
   }
 
-  return json({ ok: true, mode, dry_run: false, scanned: scanCount, sent: true, to: actualTo, subject, resend_id: resendId, total: items.length });
+  return json({ ok: true, mode, dry_run: false, scanned: scanCount, sent: true, to: actualTo.map(maskAddress), force_real_ignored: forceRealIgnored || undefined, subject, resend_id: resendId, total: items.length });
 });
