@@ -483,7 +483,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 | Role | Access Level |
 |---|---|
-| App Manager (Troy Johnson) | Full access, always active, cannot be deactivated |
+| App Manager (Leadership) | Full access, always active, cannot be deactivated |
 | Executive Director | Full system access + communications supervisor view |
 | Accounting Manager | Full billing + finance |
 | Home Director | Full facility-level management |
@@ -1043,7 +1043,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### Audit / stamp attribution (`effective_actor_uuid`)
 
-> **Added 2026-11-10.** `public.effective_actor_uuid(p_uid default null)` maps Troy Johnson's user id to Nina Johnson's (Executive Director seat) and passes every other id, and NULL (system), through unchanged. Attribution code must call it instead of a raw `auth.uid()`: `record_audit_event`, `payout_run_discard`, `record_face_sheet_access`, `set_room_type`, `log_schedule_timecard_change`, `admin_reset_sensitive_doc_pin`, `vendor_1099_auto_flag`, `extend_timesheet_links`, `lead_tentative_hold_audit`, `sync_ach_enrollment_to_task`, `legal_stamp_actor`, `legal_case_set_strategy` (migration `20261110013500_audit_attribution_via_effective_actor.sql`). **Authorization checks keep the real `auth.uid()`** (`is_exec()`, `is_legal_exec()`, ...). New audit/stamp code: use the mapping for "who", the real id for "may they".
+> **Added 2026-11-10.** `public.effective_actor_uuid(p_uid default null)` maps Leadership's user id to Nina Johnson's (Executive Director seat) and passes every other id, and NULL (system), through unchanged. Attribution code must call it instead of a raw `auth.uid()`: `record_audit_event`, `payout_run_discard`, `record_face_sheet_access`, `set_room_type`, `log_schedule_timecard_change`, `admin_reset_sensitive_doc_pin`, `vendor_1099_auto_flag`, `extend_timesheet_links`, `lead_tentative_hold_audit`, `sync_ach_enrollment_to_task`, `legal_stamp_actor`, `legal_case_set_strategy` (migration `20261110013500_audit_attribution_via_effective_actor.sql`). **Authorization checks keep the real `auth.uid()`** (`is_exec()`, `is_legal_exec()`, ...). New audit/stamp code: use the mapping for "who", the real id for "may they".
 >
 > - `audit_log` is append-only (`audit_log_block_mutation`): rows written before this stay as written. Only future rows change.
 > - `start_impersonation` writes `actor_email` by design and is left alone: impersonation must record the real actor.
@@ -1285,7 +1285,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### is_active Flag
 - All new users default to `is_active = false` (Under Construction screen)
-- Troy Johnson is always `is_active = true` and cannot be changed
+- Leadership is always `is_active = true` and cannot be changed
 - Only admins can toggle `is_active` via `/user-management`
 
 > **Leaver-lock (added 2026-11-24, pending owner approval; not live until merged).** Deactivating a person in `/user-management` now also locks their **Supabase Auth login**: `is_active` false + `ban_duration` `876000h` + sessions and refresh tokens ended. Before this, `is_active` only gated the React shell and the SECURITY DEFINER role checks, so a deactivated login could still sign in and call PostgREST (118 tables carry an open `authenticated_all` policy). The owner accepted the up-to-1-hour access-token window: **no shorter JWT lifetime and no RLS `is_active` check**. Migration `20261123232500_auth_lock_request.sql`, edge function `supabase/functions/set-user-lock` (`verify_jwt = true`, declared in `config.toml`, so a merge deploys it), pure logic and its failure orders in `supabase/functions/_shared/userLock.ts`, client `src/lib/userLockClient.js`.
@@ -1747,7 +1747,7 @@ facility.name.replace(/^#\d+\s*/, '').trim()
 7. **Invoice number uniqueness** — Always use `claimInvoiceNumber()`, never generate manually
 8. **IVR call routing** — Do not change `telnyxVoiceWebhook` auth or client initialization
 9. **Department access control** — Placement agents must never see billing threads and vice versa
-10. **is_active gate** — Troy Johnson must always have access regardless of any flags
+10. **is_active gate** — Leadership must always have access regardless of any flags
 
 ---
 
