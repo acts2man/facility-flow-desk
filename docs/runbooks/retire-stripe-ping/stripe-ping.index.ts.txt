@@ -1,0 +1,23 @@
+// stripe-ping — read-only. Reports whether the stored key authenticates and
+// whether it is LIVE or TEST. Touches no money, creates nothing.
+
+Deno.serve(async () => {
+  const key = Deno.env.get("STRIPE_SECRET_KEY");
+  if (!key) {
+    return new Response(JSON.stringify({ ok: false, error: "STRIPE_SECRET_KEY not found" }, null, 2),
+      { headers: { "Content-Type": "application/json" } });
+  }
+  const res = await fetch("https://api.stripe.com/v1/balance", {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    return new Response(JSON.stringify({ ok: false, error: d?.error?.message || d }, null, 2),
+      { headers: { "Content-Type": "application/json" } });
+  }
+  return new Response(JSON.stringify({
+    ok: true,
+    livemode: d.livemode,
+    meaning: d.livemode ? "LIVE key — real money." : "TEST key — sandbox.",
+  }, null, 2), { headers: { "Content-Type": "application/json" } });
+});
