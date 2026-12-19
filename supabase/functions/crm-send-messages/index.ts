@@ -1,5 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
+import { resolveCrmSendAuthMode } from "../_shared/crmSendMode.ts";
+import { decideBypass } from "../_shared/crmSendBypass.ts";
 import {
   resolveSmsProvider,
   resolveSmsDestination,
@@ -30,12 +32,13 @@ Deno.serve(async (req) => {
   try {
     const p = await req.json();
 
-    // ── Caller check (LOG-ONLY until CRM_SEND_AUTH_MODE=enforce) ─────────────────────────────────────────
+    // ── Caller check (ENFORCED by default) ───────────────────────────────────────────────────────────────
     // Accepts a signed-in user with an active, non-banned profile, the service key, or the scheduler token; refuses the
-    // anon key and everything else. In "log" mode (the default, including when the secret is unset) it only RECORDS what it
-    // would refuse and sends anyway, so the callers can be watched before anything is locked. See _shared/crmSendAuth.ts.
-    // bypass_sandbox is deliberately NOT touched here. Tokens and addresses are never logged.
-    const AUTH_ENFORCE = (Deno.env.get("CRM_SEND_AUTH_MODE") ?? "log").toLowerCase() === "enforce";
+    // anon key and everything else. The code default is now "enforce": an unset, empty or misspelled CRM_SEND_AUTH_MODE
+    // enforces. Only the exact value "log" turns the lock off (break-glass; it logs loudly). See _shared/crmSendMode.ts.
+    // Tokens and addresses are never logged.
+    const AUTH_MODE = resolveCrmSendAuthMode(Deno.env.get("CRM_SEND_AUTH_MODE"));
+    const AUTH_ENFORCE = AUTH_MODE === "enforce";
     const SB_URL = Deno.env.get("SUPABASE_URL")!;
     const SB_ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const SB_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -60,8 +63,9 @@ Deno.serve(async (req) => {
       },
     });
     // Yes/no only: whether each header was present. Never a value.
+    if (!AUTH_ENFORCE) console.warn("CRM_SEND_AUTH_LOG_ONLY: the caller check is NOT enforcing (CRM_SEND_AUTH_MODE=log)");
     console.log("CRM_SEND_AUTH", JSON.stringify({
-      mode: AUTH_ENFORCE ? "enforce" : "log",
+      mode: AUTH_MODE,
       ...authDecision,
       hdr: { authorization: !!req.headers.get("Authorization"), apikey: !!req.headers.get("apikey") },
     }));
@@ -77,16 +81,39 @@ Deno.serve(async (req) => {
     const SANDBOX_ENV = (Deno.env.get("SANDBOX_MODE") ?? "true").toLowerCase() === "true";
     const REDIRECT = Deno.env.get("SANDBOX_REDIRECT_EMAIL") ?? "";
 
-    // ── Per-message sandbox opt-out ────────────────────────────────────────
-    // Internal, staff-only notifications (task alerts, task reminders) must
-    // deliver to the real recipient even while the BILLING sandbox is armed.
-    // Sandbox exists to stop external PAYERS receiving test invoices; it was
-    // never meant to intercept internal CRM mail.
+    // ── Per-message sandbox opt-out: decided HERE, never by the request ─────────────────────────────────
+    // Internal, staff-only notifications (task alerts, coverage alerts, task reminders) must deliver to the real
+    // recipient even while the BILLING sandbox is armed. Sandbox exists to stop external PAYERS receiving test invoices;
+    // it was never meant to intercept internal CRM mail.
     //
-    // Callers opt out explicitly with bypass_sandbox: true. Default is
-    // UNCHANGED (sandbox still applies), so every invoice / MasterCare /
-    // payer-facing sender keeps its current behavior with no code change.
-    const BYPASS = p.bypass_sandbox === true;
+    // This used to be a client flag (`bypass_sandbox: true`), so any login could unredirect any mail. The server now
+    // grants it only for a named purpose from a server-known sender to active CRM logins (see _shared/crmSendBypass.ts).
+    // The legacy flag is ignored for browser logins. Anything not granted is sandboxed exactly as before.
+    // SMS never bypasses.
+    const supabase = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+    );
+    const bypassDecision = p.type === "sms"
+      ? ({ bypass: false, reason: "sms_never_bypasses" } as const)
+      : await decideBypass({
+          via: authDecision.ok ? authDecision.via : null,
+          purpose: p.purpose,
+          legacyFlag: p.bypass_sandbox,
+          from: p.from_email,
+          to: p.to_email,
+          cc: p.cc,
+          bcc: p.bcc,
+          allInternal: async (emails: string[]) => {
+            // Active logins are a handful of rows; read them all and compare in code, so no caller-supplied address
+            // is ever interpolated into a PostgREST filter.
+            const { data, error } = await supabase.from("user_profile").select("email").eq("is_active", true).limit(1000);
+            if (error || !Array.isArray(data)) return false;
+            const active = new Set(data.map((r: { email: string | null }) => String(r.email ?? "").trim().toLowerCase()).filter(Boolean));
+            return emails.every((e) => active.has(e));
+          },
+        });
+    const BYPASS = bypassDecision.bypass === true;
     const SANDBOX = SANDBOX_ENV && !BYPASS;
 
     console.log("COMPOSE payload:", JSON.stringify({
@@ -94,13 +121,10 @@ Deno.serve(async (req) => {
       attachment_urls: p.attachment_urls,
       sandbox_env: SANDBOX_ENV,
       bypass_sandbox: BYPASS,
+      bypass_purpose: bypassDecision.bypass ? bypassDecision.purpose : null,
+      bypass_denied: bypassDecision.bypass ? null : bypassDecision.reason,
       sandbox_applied: SANDBOX,
     }));
-
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-    );
 
     // ── SMS ────────────────────────────────────────────────────────────────
     // Built for TKT-01060 (text an invoice's pay link) and INERT until a
@@ -279,7 +303,12 @@ Deno.serve(async (req) => {
         .eq("id", threadId);
     }
 
-    return json({ ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS, attachments: attachmentUrls.length });
+    return json({
+      ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS,
+      // Why a requested bypass was not granted (null when granted or never requested). The mail was sandboxed, not lost.
+      bypass_denied: bypassDecision.bypass || bypassDecision.reason === "not_requested" ? null : bypassDecision.reason,
+      attachments: attachmentUrls.length,
+    });
   } catch (e) {
     return json({ error: "exception", detail: String(e) });
   }
