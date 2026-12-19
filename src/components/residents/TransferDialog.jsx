@@ -12,6 +12,7 @@ import { format, parseISO } from "date-fns";
 import { useAuth } from "@/lib/AuthContext";
 import { canTransferOrDischargeResident } from "@/lib/permissions";
 import { describeFinalInvoice } from "@/lib/transferFinalInvoice";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 /**
  * TransferDialog — CLEAN ARCHITECTURE (April 2026 rewrite)
@@ -51,7 +52,7 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
   const { data: activeAssignments = [] } = useQuery({ queryKey: ["active-assignments"], queryFn: () => base44.entities.Assignment.filter({ status: "active" }), enabled: open });
   const { data: activeHolds = [] } = useQuery({ queryKey: ["resident-active-holds", resident?.id], queryFn: () => base44.entities.ResidentHoldEvent.filter({ resident_id: resident.id, status: "active" }), enabled: open && !!resident?.id });
 
-  const facilitiesWithLLC = useMemo(() => facilities.filter(f => f.llc_id), [facilities]);
+  const facilitiesWithLLC = useMemo(() => pickableFacilities(facilities).filter(f => f.llc_id), [facilities]);
   const hasActiveHold = activeHolds.length > 0;
   const occupiedBedIds = useMemo(() => new Set(activeAssignments.map(a => a.bed_id)), [activeAssignments]);
   const filteredRooms = useMemo(() => rooms.filter(r => r.facility_id === facilityId), [rooms, facilityId]);

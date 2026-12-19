@@ -43,3 +43,22 @@ export function getOperatingFacilities(facilities = [], { includeInactive = fals
       return String(a?.name || "").localeCompare(String(b?.name || ""), "en");
     });
 }
+
+/**
+ * Homes a person may pick for NEW work: every facility whose status is active
+ * (a row with no status counts as active), plus any ids passed in keepIds so a
+ * record that already points at a retired home still shows its value.
+ * Retired homes (status "inactive", e.g. the bed lease homes closed in
+ * December 2026) are left out. Finance and report pickers that must reach old
+ * history do not use this.
+ *
+ * @param {object[]} facilities
+ * @param {Array<string|null|undefined>} [keepIds]
+ * @returns {object[]}  same order as given
+ */
+export function pickableFacilities(facilities = [], keepIds = []) {
+  const keep = new Set((keepIds || []).filter(Boolean));
+  return (facilities || []).filter(
+    (f) => f && ((f.status ?? "active") === "active" || keep.has(f.id)),
+  );
+}

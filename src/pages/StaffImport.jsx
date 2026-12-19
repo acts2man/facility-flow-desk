@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PageHeader from "@/components/PageHeader";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -631,7 +632,7 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="skip" className="text-xs text-muted-foreground">(Skip facility for this row)</SelectItem>
-                            {facilities.map(f => (
+                            {pickableFacilities(facilities).map(f => (
                               <SelectItem key={f.id} value={f.id} className="text-xs">{f.name}</SelectItem>
                             ))}
                           </SelectContent>

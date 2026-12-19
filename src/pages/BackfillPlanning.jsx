@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { toast } from "@/components/ui/use-toast";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -295,7 +296,7 @@ function AddPotentialDialog({ open, onOpenChange, facilities, onSaved }) {
             <Select value={form.facility_target_id} onValueChange={fs("facility_target_id")}>
               <SelectTrigger><SelectValue placeholder="Select facility" /></SelectTrigger>
               <SelectContent>
-                {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -478,7 +479,7 @@ export default function BackfillPlanning() {
           <SelectTrigger className="w-44 text-sm"><SelectValue placeholder="All Facilities" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Facilities</SelectItem>
-            {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+            {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <div className="flex items-center gap-2">

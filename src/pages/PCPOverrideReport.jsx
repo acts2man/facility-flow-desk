@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { PCP_STATUS_LABELS } from "@/lib/pcpStatus";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 export default function PCPOverrideReport() {
   const [facilityFilter, setFacilityFilter] = useState("all");
@@ -75,7 +76,7 @@ export default function PCPOverrideReport() {
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Facilities</SelectItem>
-                  {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                  {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
