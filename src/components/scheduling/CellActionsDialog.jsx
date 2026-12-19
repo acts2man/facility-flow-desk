@@ -29,6 +29,8 @@ import {
 import { breakCollisions } from "@/lib/breakStagger";
 import { evaluateShiftHours, siblingCoverage, isCancelledShift } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
+// ackBadge lives in attendanceMenu.js so the board chip and this box share one definition.
+import { ackBadge } from "@/lib/attendanceMenu";
 
 // Returned by a writer that deliberately wrote nothing — today, one whose
 // approved-unavailability override the user declined. onWrite treats it as "no
@@ -43,30 +45,11 @@ const fmtBreak = (v) => { const [h, m] = String(v).split(":"); return `${Number(
 // Compact "Jul 25, 3:12 PM" for the override audit line.
 const fmtWhen = (ts) => { if (!ts) return ""; const s = String(ts).endsWith("Z") || String(ts).includes("+") ? ts : ts + "Z"; const d = new Date(s); return isNaN(d) ? "" : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 
-// Current attendance state of a cell, as a small badge.
-function ackBadge(row) {
-  if (row.exception_type === "no_call_no_show")
-    return { cls: "bg-red-600 text-white", label: "No-call-no-show (office)" };
-  switch (row.ack_status) {
-    case "confirmed":
-      return { cls: "bg-emerald-100 text-emerald-800", label: "Confirmed" };
-    case "late":
-      return {
-        cls: "bg-yellow-100 text-yellow-800",
-        label: `Late${row.expected_arrival ? ` — expected ${toTimeInput(row.expected_arrival)}` : ""}`,
-      };
-    case "absent":
-      return { cls: "bg-amber-100 text-amber-800", label: `Absent${row.absence_reason ? ` — ${row.absence_reason}` : ""}` };
-    default:
-      return { cls: "bg-slate-100 text-slate-600", label: "No response yet" };
-  }
-}
-
 // Office attendance recorder (BUILD 2). Writes the SAME ack fields a caregiver's
 // emailed link writes, via setCellAck. Late needs an expected arrival; Absent /
 // No-show take an optional reason. All writes go through the parent onWrite so
 // errors toast and the grid refreshes.
-function AttendancePanel({ row, editable, busy, onWrite }) {
+export function AttendancePanel({ row, editable, busy, onWrite }) {
   const [mode, setMode] = useState(null); // null | 'late' | 'absent' | 'no_show'
   const [arrival, setArrival] = useState(toTimeInput(row.expected_arrival) || "07:00");
   const [reason, setReason] = useState("");

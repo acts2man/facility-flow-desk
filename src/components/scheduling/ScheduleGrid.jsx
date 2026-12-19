@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from "react";
 import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin, SlidersHorizontal } from "lucide-react";
 import { topSeverity, evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
+import { ackChipBadge, attendanceEditable } from "@/lib/attendanceMenu";
+import ChipAttendanceMenu from "@/components/scheduling/ChipAttendanceMenu";
 
 // A chip carries several tiny affordances (break icon, remove ×) packed side by
 // side. Any of them that has its own behaviour MUST swallow the event fully so
@@ -188,7 +190,7 @@ function BreakBadge({ brkWins, manual, manualReason, manualAt }) {
   );
 }
 
-function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, cancelled, noTimesheet, onUnavailableDay, overriderNames, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, cancelled, noTimesheet, onUnavailableDay, overriderNames, onChipClick, onChipRemove, onDragStartRow, canAttendance, onChipAttendance }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   // DO NOT REHIRE — an EXISTING shift for a flagged staff member is never
@@ -275,6 +277,21 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
           Cancelled
         </span>
       )}
+      {(() => {
+        // Recorded attendance (Late / Absent / No-call-no-show / Confirmed). Text is
+        // short for the chip; colour and the full wording come from ackBadge() so the
+        // board and the cell dialog's Attendance box read the same.
+        const ack = cancelled ? null : ackChipBadge(row);
+        return ack ? (
+          <span
+            title={ack.title}
+            aria-label={ack.title}
+            className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase leading-none ${ack.cls}`}
+          >
+            {ack.text}
+          </span>
+        ) : null;
+      })()}
       {row.is_trainee && (
         // Trainee marker — a solid amber/orange pill, deliberately distinct from
         // the severity status dot (small round) and the "14d" tenure badge (plain
@@ -365,6 +382,13 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
         {row.locked && <Lock className="h-3 w-3" />}
+        {canAttendance && onChipAttendance && (
+          <ChipAttendanceMenu
+            row={row}
+            name={staffLabel(row, staffById)}
+            onWrite={(payload, message) => onChipAttendance(row, payload, message)}
+          />
+        )}
         {canRemove && (
           <button
             type="button"
@@ -463,8 +487,12 @@ export default function ScheduleGrid({
   onChipClick,
   onOrphanClick,
   onChipRemove,
+  // (row, payload, message) => Promise<boolean>. Writes through setCellAck, toasts
+  // and refreshes the board; supplied by the page. Absent → no attendance menu.
+  onChipAttendance,
   onCellDrop,
   canManage = false,
+  isAdmin = false,
   cellIssues,
   loading,
   todayISO,
@@ -646,6 +674,8 @@ export default function ScheduleGrid({
                                 draggable={canManage && !row.locked}
                                 onChipClick={onChipClick}
                                 onChipRemove={canManage ? onChipRemove : undefined}
+                                canAttendance={attendanceEditable(row, { canManage, isAdmin })}
+                                onChipAttendance={onChipAttendance}
                                 onDragStartRow={onDragStartRow}
                               />
                               {/* THE NOTE. A cancelled shift's note records who
