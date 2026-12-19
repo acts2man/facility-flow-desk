@@ -62,7 +62,9 @@ jobs:
       - name: AI Developer assignment regression (no live DB)
         run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts supabase/functions/_shared/__tests__/githubHandoffHandlers.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
       - name: Manual billing implementation and release policy regression
-        run: node --test scripts/agent/tests/manualBillingDraft.test.mjs scripts/agent/tests/reviewedDraft.test.mjs scripts/agent/tests/ghApiAllowance.test.mjs
+        run: node --test scripts/agent/tests/manualBillingDraft.test.mjs scripts/agent/tests/reviewedDraft.test.mjs scripts/agent/tests/ghApiAllowance.test.mjs scripts/agent/tests/dbBaseline.test.mjs
+      - name: Agent schema snapshot proof (scratch database, no live access)
+        run: bash scripts/verify-ai-dev-schema-snapshot-sql.sh
       - name: Discharge comment authorization and audit rollback (scratch DB)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
