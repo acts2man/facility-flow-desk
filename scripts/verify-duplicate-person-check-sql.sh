@@ -6,7 +6,7 @@
 #   ./scripts/verify-duplicate-person-check-sql.sh
 #
 # Order: fixture (table shapes + rows) → the migration (twice, to prove it
-# re-runs cleanly) → behaviour.
+# re-runs cleanly) → behaviour; then the convert_to_resident fix the same way.
 set -euo pipefail
 
 if [ "$(id -u)" = "0" ] && command -v runuser >/dev/null; then
@@ -23,6 +23,7 @@ export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/duplicate_person_check"
 MIGRATION="$REPO/supabase/migrations/20261029132630_duplicate_person_check.sql"
+MIGRATION2="$REPO/supabase/migrations/20261030180617_convert_to_resident_source_lead.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55443}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -42,3 +43,11 @@ PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION" >/dev/null
 echo "→ behaviour"
 run -q -f "$T/02_behaviour.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p'
+echo "→ convert_to_resident fixture (live text before the fix)"
+run -q -f "$T/03_convert_fixture.sql" >/dev/null
+run -q -f "$T/04_convert_before.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p'
+echo "→ $(basename "$MIGRATION2") (applied twice)"
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION2" >/dev/null
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION2" >/dev/null
+echo "→ convert_to_resident behaviour"
+run -q -f "$T/05_convert_after.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p'
