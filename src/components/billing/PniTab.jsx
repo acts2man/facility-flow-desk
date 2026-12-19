@@ -10,7 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
 import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2, Landmark, Clock } from "lucide-react";
-import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
+import { resolvePniRecipient, pniRecipientStatus } from "@/lib/pniRecipient";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import { fetchPniPayLinkForStatement } from "@/lib/pniPayLink";
 import GetPniPayLinkButton from "./GetPniPayLinkButton";
@@ -195,13 +195,14 @@ export default function PniTab({ residentId, resident }) {
   }, [transactions]);
 
   // Private-pay billing contact (recipient of the reimbursement statement).
-  const recipient = useMemo(() => {
-    const active = (profiles || []).filter(p => p && p.status === "active");
-    const pp = active.find(p => isPrivatePay(aliasForProfile(p, payerAliases))) || null;
-    const email = pp?.billing_contact_email || pp?.payer_email || null;
-    const name = pp?.billing_contact_name || pp?.payer_name || null;
-    return { profile: pp, email, name };
-  }, [profiles, payerAliases]);
+  // ONLY an active private-pay profile, never MasterCare / charity / any other
+  // payer: valid email first, then primary, then oldest. Same rule as
+  // public.pni_recipient_email, which feeds the PNI report. See src/lib/pniRecipient.js.
+  const recipient = useMemo(
+    () => resolvePniRecipient(profiles, payerAliases),
+    [profiles, payerAliases]
+  );
+  const recipientStatus = pniRecipientStatus(recipient);
 
   const readyStatement = useMemo(
     () => statements.find(s => s.status === "ready_to_send") || null,
@@ -473,7 +474,13 @@ export default function PniTab({ residentId, resident }) {
           <div className="flex-1">
             <p className="text-sm font-semibold text-amber-800">
               PNI statement ready to send — resident owes {USD.format(readyStatement.owed_amount ?? owed)} to{" "}
-              {readyStatement.recipient_email || recipient.email || "the private-pay contact (no payer email on file)"}
+              {recipientStatus.state === "ok"
+                ? recipientStatus.email
+                : recipientStatus.state === "invalid"
+                  ? `the private-pay contact ("${recipientStatus.email}" on the billing profile is not an email address)`
+                  : recipientStatus.state === "no_profile"
+                    ? "the private-pay contact (Not sent — no billing profile: this resident has no active private-pay billing profile)"
+                    : "the private-pay contact (No email on the private-pay billing profile)"}
             </p>
             <p className="text-xs text-amber-700 mt-0.5">Email delivery is not enabled yet — review the statement and send manually.</p>
           </div>
