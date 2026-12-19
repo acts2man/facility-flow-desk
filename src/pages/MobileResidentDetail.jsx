@@ -16,6 +16,7 @@ import CareNoteComposer from "@/components/mobile/residents/CareNoteComposer";
 import IncidentReportWizard from "@/components/mobile/residents/IncidentReportWizard";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import CustomRateBanner from "@/components/residents/CustomRateBanner";
+import SignedImage from "@/components/ui/SignedImage";
 import ZoomablePhoto from "@/components/residents/ZoomablePhoto";
 
 // Mobile resident detail page.
@@ -111,11 +112,13 @@ export default function MobileResidentDetail() {
             <ArrowLeft className="w-5 h-5" />
           </button>
           {resident.profile_image_url ? (
-            <ZoomablePhoto
-              src={resident.profile_image_url}
-              alt={fullName}
-              className="w-14 h-14 rounded-full object-cover shrink-0"
-            />
+            <ZoomablePhoto src={resident.profile_image_url} alt={fullName}>
+              <SignedImage
+                src={resident.profile_image_url}
+                alt={fullName}
+                className="w-14 h-14 rounded-full object-cover shrink-0"
+              />
+            </ZoomablePhoto>
           ) : (
             <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center text-base font-bold text-primary shrink-0">
               {initials || <UserIcon className="w-6 h-6" />}

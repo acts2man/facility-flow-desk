@@ -5,10 +5,10 @@ import SignedImage from "@/components/ui/SignedImage";
 /**
  * A resident photo that opens larger when clicked or tapped.
  * Tap outside, press Escape or use the X to close. The small photo keeps the
- * caller's own className; the enlarged one is sized to the screen and allows
+ * caller's own <SignedImage> (passed as children); the enlarged one is sized to the screen and allows
  * the browser's pinch zoom on phones.
  */
-export default function ZoomablePhoto({ src, alt = "", className = "" }) {
+export default function ZoomablePhoto({ src, alt = "", children }) {
   const [open, setOpen] = useState(false);
   if (!src) return null;
   const close = () => setOpen(false);
@@ -20,7 +20,7 @@ export default function ZoomablePhoto({ src, alt = "", className = "" }) {
         aria-label={alt ? `Enlarge photo of ${alt}` : "Enlarge photo"}
         className="rounded-full cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <SignedImage src={src} alt={alt} className={className} />
+        {children}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent

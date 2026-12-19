@@ -26,7 +26,7 @@ describe("ZoomablePhoto", () => {
     expect(host.firstChild).toBeNull();
   });
   it("opens a larger copy on click and closes with the X", async () => {
-    const host = await mount(<ZoomablePhoto src="https://x/p.jpg" alt="Jane Doe" />);
+    const host = await mount(<ZoomablePhoto src="https://x/p.jpg" alt="Jane Doe"><img src="https://x/p.jpg" alt="Jane Doe" /></ZoomablePhoto>);
     expect(document.querySelectorAll("img")).toHaveLength(1);
     await act(async () => { host.querySelector("button").click(); });
     expect(document.querySelectorAll("img").length).toBe(2);

@@ -3,6 +3,7 @@ import { User, Pencil, ArrowRightLeft, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
 import { calcAge } from "@/lib/residentStatus";
+import SignedImage from "@/components/ui/SignedImage";
 import ZoomablePhoto from "@/components/residents/ZoomablePhoto";
 
 /**
@@ -73,11 +74,13 @@ export default function ResidentStickyHeader({
         {/* Avatar — same image + same placeholder treatment as the full header. */}
         <div className="shrink-0">
           {resident.profile_image_url ? (
-            <ZoomablePhoto
-              src={resident.profile_image_url}
-              alt={fullName}
-              className="w-9 h-9 rounded-full object-cover border border-border"
-            />
+            <ZoomablePhoto src={resident.profile_image_url} alt={fullName}>
+              <SignedImage
+                src={resident.profile_image_url}
+                alt={fullName}
+                className="w-9 h-9 rounded-full object-cover border border-border"
+              />
+            </ZoomablePhoto>
           ) : (
             <div className="w-9 h-9 rounded-full bg-primary/20 flex items-center justify-center">
               <User className="w-4 h-4 text-primary" />
