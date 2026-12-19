@@ -1,0 +1,190 @@
+PROOF RESULT for 20261213161200_admin_cert_file_kinds_and_remove.sql (NOT applied; nothing kept)
+
+HOW IT WAS RUN (2026-12-13, live project, through the Supabase SQL tool)
+  1. counts.sql (read-only)                                              -> BEFORE below
+  2. python3 -I supabase/tests/admin_cert_file_kinds/assemble.py --compact -> one batch: BEGIN; DO block; ROLLBACK.
+     The DO block applies the committed migration text, probes it, and always ends in RAISE EXCEPTION, so the
+     whole transaction is rolled back. The output is the exception text, copied verbatim below.
+  3. counts.sql again                                                    -> AFTER below
+
+SHA256
+  sha256sum of the committed file:                     ba94c5549f46a31adac5587222eecd199caac3701174044a281230b8d79efe77
+  sha256 of the text the server executed (in batch):   ba94c5549f46a31adac5587222eecd199caac3701174044a281230b8d79efe77
+  identical=true
+
+BEFORE and AFTER (counts.sql) - the two outputs were identical, line for line:
+ledger: newest version / rows                              20261213063000 / 632
+admin_cert_file: columns (count / md5)                     10 / 0fb4e003d2922350844d4253da22ef75
+admin_cert_file: has kind / removed_at column              false / false
+admin_cert_file: constraints (count / md5)                 8 / 871a7653c69998b8d511b58fcbbeea06
+admin_cert_file: indexes (count / md5)                     4 / bcae2ad7db42c0f536bec6a5de720e19
+admin_cert_file: policies (count / md5)                    3 / 0d0b5093b8662edf8dacbc83e4abfa77
+admin_cert_file: rows / md5 of every row                   2 / 831aaf8d68b8d9a4706fa7fb29608294
+admin_cert_file: rows (current, type, size)                false image/jpeg 479969; true application/pdf 42231
+functions admin_cert_file_* (name:md5)                     admin_cert_file_replace_only():b496e5ae50682289401e53d48667e7ed admin_cert_file_stamp():53e212c6de692674a364303e0e4644f2
+gates is_admin_cert_access / is_exec_projects_access md5   ede3283f7a917479b61418aaaef4c2d2 / 3af179f9a45fab5cdca35188ee31a99d
+storage.objects in admin-certificate-files (count / md5)   2 / c52f78d2c7c9ba9d13db7264ef253dcc
+storage.objects policies (count / md5)                     62 / aa2d83faf922e3129a41e9d230b5c40a
+admin_cert_file grants (authenticated / anon)              authenticated:INSERT,authenticated:SELECT
+
+LIVE ROLLED-BACK BATCH OUTPUT (verbatim; seats are labelled by role only)
+DRY RUN (rolled back, nothing persisted)
+migration text run on this server sha256=ba94c5549f46a31adac5587222eecd199caac3701174044a281230b8d79efe77
+committed file                    sha256=ba94c5549f46a31adac5587222eecd199caac3701174044a281230b8d79efe77
+identical=true
+checks: 58 PASS, 0 FAIL
+running as: postgres
+
+=== (a) admin_cert_file after the migration ===
+col id uuid NOT NULL DEFAULT gen_random_uuid()
+col certificate_id uuid NOT NULL
+col storage_path text NOT NULL
+col file_name text NOT NULL
+col mime_type text NOT NULL
+col size_bytes bigint NOT NULL
+col uploaded_by uuid
+col uploaded_at timestamp with time zone NOT NULL DEFAULT now()
+col is_current boolean NOT NULL DEFAULT true
+col replaced_at timestamp with time zone
+col kind text NOT NULL DEFAULT 'certificate'::text
+col note text
+col removed_at timestamp with time zone
+col removed_by uuid
+col removed_reason text
+con admin_cert_file_current_or_replaced CHECK ((is_current = ((replaced_at IS NULL) AND (removed_at IS NULL))))
+con admin_cert_file_file_name_check CHECK ((length(btrim(file_name)) > 0))
+con admin_cert_file_kind_check CHECK ((kind = ANY (ARRAY['certificate'::text, 'approval_email'::text, 'exam_results'::text, 'mailing_receipt'::text, 'other'::text])))
+con admin_cert_file_mime_type_check CHECK ((mime_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text])))
+con admin_cert_file_note_check CHECK (((note IS NULL) OR ((length(note) <= 200) AND (length(btrim(note)) > 0))))
+con admin_cert_file_path_in_certificate_folder CHECK (((length(storage_path) > 37) AND ("left"(storage_path, 37) = ((certificate_id)::text || '/'::text))))
+con admin_cert_file_removed_reason_check CHECK (((removed_reason IS NULL) OR (((length(removed_reason) >= 5) AND (length(removed_reason) <= 200)) AND (removed_reason = btrim(removed_reason)))))
+con admin_cert_file_removed_together CHECK ((((removed_at IS NULL) = (removed_reason IS NULL)) AND ((removed_by IS NULL) OR (removed_at IS NOT NULL))))
+con admin_cert_file_size_bytes_check CHECK (((size_bytes > 0) AND (size_bytes <= 10485760)))
+idx CREATE INDEX admin_cert_file_certificate_idx ON public.admin_cert_file USING btree (certificate_id, uploaded_at DESC)
+idx CREATE UNIQUE INDEX admin_cert_file_one_current_per_certificate ON public.admin_cert_file USING btree (certificate_id) WHERE (is_current AND (kind = 'certificate'::text))
+idx CREATE UNIQUE INDEX admin_cert_file_pkey ON public.admin_cert_file USING btree (id)
+idx CREATE UNIQUE INDEX admin_cert_file_storage_path_uniq ON public.admin_cert_file USING btree (storage_path)
+pol admin_cert_file_insert INSERT using=- check=( SELECT is_admin_cert_access() AS is_admin_cert_access)
+pol admin_cert_file_select SELECT using=(( SELECT is_admin_cert_access() AS is_admin_cert_access) AND ((removed_at IS NULL) OR ( SELECT is_exec_projects_access() AS is_exec_projects_access))) check=-
+pol admin_cert_file_update UPDATE using=( SELECT is_admin_cert_access() AS is_admin_cert_access) check=( SELECT is_admin_cert_access() AS is_admin_cert_access)
+PASS  kind is NOT NULL with default certificate
+PASS  existing rows (2) all read kind = certificate, no note, not removed
+PASS  existing rows: every original column value is unchanged (md5 before = after)
+anon=[] authenticated=[INSERT,SELECT] authenticated column UPDATE=[is_current,replaced_at] PUBLIC=[]
+PASS  grants unchanged: anon / PUBLIC nothing; authenticated SELECT, INSERT, UPDATE of is_current / replaced_at only (kind, note, removed_* not updatable)
+PASS  admin_cert_file_remove: SECURITY DEFINER, executable by authenticated, not by anon or PUBLIC
+PASS  public functions added: exactly admin_cert_file_remove
+PASS  public functions changed: exactly the two trigger functions (is_admin_cert_access, is_exec_projects_access and every other function unchanged)
+PASS  storage.objects policies: none added, changed or removed
+PASS  the bucket still has only SELECT and INSERT policies (no change, no removal)
+PASS  no policy added or removed in public; none changed outside admin_cert_file
+PASS  admin_cert_file INSERT and UPDATE policies unchanged (only SELECT changed)
+PASS  no column added, changed or removed on any other public table; no admin_cert_file column removed
+PASS  no table grant added or removed in public
+PASS  no trigger added, changed or removed in public
+PASS  row counts of the 7 other admin_cert tables unchanged: admin_cert_home=31 admin_cert_packet_item=0 admin_cert_person=28 admin_cert_session=5 admin_cert_settings=1 admin_cert_update=0 admin_certificate=26
+PASS  storage.objects unchanged by the migration (count and md5 of every row)
+
+=== (c0) seats found ===
+PASS  an active login with primary role executive_director exists to probe
+PASS  an active login with primary role app_manager exists to probe
+PASS  an active login with primary role home_director exists to probe
+PASS  an active login with primary role compliance_manager exists to probe
+PASS  an active login with primary role office_manager exists to probe
+PASS  an active login with primary role accounting_manager exists to probe
+PASS  an active login with primary role home_overseer exists to probe
+
+=== (c) per seat (every attempt undone) ===
+legend: sees N = rows visible; ok N = ran and touched N rows; xSQLSTATE = refused (42501 not allowed, P0002 already removed)
+columns: 1 read seeds | 2 add approval_email | 3 add certificate (empty cert) | 4 Remove (function) | 5 set removed_* directly
+         6 see removed row | 7 un-remove directly | 8 Remove again (already removed) | 9 change kind
+         10 read stored objects | 11 change stored object | 12 remove stored object (Supabase guard on) | 13 remove stored object (guard lifted)
+
+--- seat: app_manager
+  sees 3 | ok 1 | ok 1 | ok 1 | x42501 | sees 1 | x42501 | xP0002 | x42501 | sees 2 | ok 0 | x42501 | ok 0
+PASS  app_manager: reads (removed rows too) and adds; CAN remove with a reason; cannot set removed_* directly, un-remove, remove twice, change kind, or change / remove a stored object
+
+--- seat: executive_director
+  sees 3 | ok 1 | ok 1 | ok 1 | x42501 | sees 1 | x42501 | xP0002 | x42501 | sees 2 | ok 0 | x42501 | ok 0
+PASS  executive_director: reads (removed rows too) and adds; CAN remove with a reason; cannot set removed_* directly, un-remove, remove twice, change kind, or change / remove a stored object
+
+--- seat: compliance_manager
+  sees 2 | ok 1 | ok 1 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 2 | ok 0 | x42501 | ok 0
+PASS  compliance_manager: reads (not removed rows) and adds; is REFUSED Remove, direct removed_*, un-remove and kind change; cannot change / remove a stored object
+
+--- seat: home_director
+  sees 2 | ok 1 | ok 1 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 2 | ok 0 | x42501 | ok 0
+PASS  home_director: reads (not removed rows) and adds; is REFUSED Remove, direct removed_*, un-remove and kind change; cannot change / remove a stored object
+
+--- seat: office_manager
+  sees 2 | ok 1 | ok 1 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 2 | ok 0 | x42501 | ok 0
+PASS  office_manager: reads (not removed rows) and adds; is REFUSED Remove, direct removed_*, un-remove and kind change; cannot change / remove a stored object
+
+--- seat: accounting_manager
+  sees 0 | x42501 | x42501 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 0 | ok 0 | x42501 | ok 0
+PASS  accounting_manager: reads nothing; every write and Remove refused
+
+--- seat: home_overseer
+  sees 0 | x42501 | x42501 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 0 | ok 0 | x42501 | ok 0
+PASS  home_overseer: reads nothing; every write and Remove refused
+
+--- seat: signed-in, user id with no profile and no role
+  sees 0 | x42501 | x42501 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 0 | ok 0 | x42501 | ok 0
+PASS  signed-in, user id with no profile and no role: reads nothing; every write and Remove refused
+
+--- seat: anon (not signed in)
+  x42501 | x42501 | x42501 | x42501 | x42501 | x42501 | x42501 | x42501 | x42501 | sees 0 | ok 0 | x42501 | ok 0
+PASS  anon (not signed in): no table privilege, no Remove, nothing in storage
+
+--- seat: signed-in role, no user id in the token
+  sees 0 | x42501 | x42501 | x42501 | x42501 | sees 0 | x42501 | x42501 | x42501 | sees 0 | ok 0 | x42501 | ok 0
+PASS  signed-in role, no user id in the token: reads nothing; every write and Remove refused
+PASS  after all seat probes: the three seed rows and two seed objects are exactly as seeded (every probe was undone)
+
+=== (d) rules (all undone) ===
+PASS  the rules block ran to its end
+PASS  a second current certificate-kind file on one certificate is refused: 23505
+PASS  many approval_email files (and other kinds) on one certificate, all current, are allowed: 3 approval_email current / 5 rows
+PASS  insert: forged removed_at / removed_by / removed_reason / is_current are reset by the database; note is trimmed: true
+PASS  an unknown kind is refused: 23514
+PASS  a note over 200 characters is refused: 23514
+PASS  Remove with a reason under 5 characters (after trimming) is refused: 22023
+PASS  Remove with a reason over 200 characters is refused: 22023
+PASS  executive_director removes the current certificate file: removed_at / removed_by stamped by the database, reason trimmed, no longer current, replaced_at untouched: true
+PASS  after that removal the certificate has no current certificate-kind file: 0
+PASS  a new certificate-kind file is then accepted; the removed row stays: 1 current certificate / 1 removed certificate kept
+PASS  un-remove from the browser (clear removed_*) is refused: 42501
+PASS  bringing a removed file back as current is refused: 42501
+PASS  rewording a removal from the browser is refused, even with the flag set in the session: 42501
+PASS  the replace flow for certificate kind still works after a removal: 1 current / 1 replaced / 1 removed
+PASS  an approval_email can be removed and is no longer current: true
+PASS  a real delete of a file row is refused: 42501
+PASS  removed rows on certificate A: executive sees 3 (seed + 2 removed in this block), office_manager sees 0
+PASS  trigger layer: owner role with an executive token but WITHOUT the remove function's flag is refused: 42501
+PASS  trigger layer: owner role with the flag but a home_director token is refused: 42501
+PASS  trigger layer: owner role, executive token and flag cannot un-remove: 42501
+PASS  trigger layer alone (column grant lifted in this block): executive token + flag, running as authenticated, is refused: 42501
+PASS  home_director calling Remove directly is refused: 42501
+
+=== (e) the rows that existed before ===
+PASS  the 2 rows that existed before are unchanged after every probe
+
+WHAT THIS DOES NOT SHOW
+  * The Storage API's own behaviour (signed links, upload size / type limits). The storage.objects rows here are
+    metadata rows written in SQL; no bytes moved.
+  * A real signed-in login with no functional role: none is active on live. The local run below has one and gives the
+    same line as the "user id with no profile and no role" seat.
+  * Two removals of one file at the same instant (concurrency). The row lock of the UPDATE and "removed_at is null" in
+    its WHERE decide; not exercised.
+  * The rollback file on live. It was run only on the throwaway cluster (run_local.sh step 3).
+  * Anything after a merge: the migration was not applied, so no object from it exists on live.
+  * PostgREST: the probes call SQL as the authenticated / anon roles with a JWT claim set, the way PostgREST does, but
+    no HTTP request was made.
+
+LOCAL RUNS (throwaway PostgreSQL 16, not live)
+  bash supabase/tests/admin_cert_file_kinds/run_local.sh     identical=true, checks: 59 PASS, 0 FAIL; nothing persisted
+                                                             after the batch; a second apply stops; the rollback file
+                                                             refuses while a non-certificate row exists, then returns the
+                                                             table byte-for-byte to its earlier shape; re-apply.
+  bash supabase/tests/admin_cert_file_kinds/mutate_local.sh  16 deliberately wrong copies of the migration; every one
+                                                             produced at least one FAIL (or stopped the batch).

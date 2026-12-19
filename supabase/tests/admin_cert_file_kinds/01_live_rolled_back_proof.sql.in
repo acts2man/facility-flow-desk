@@ -1,0 +1,336 @@
+-- ROLLED-BACK PROOF for 20261213161200_admin_cert_file_kinds_and_remove.sql. NOT a migration.
+-- assemble.py replaces the marker line below with the COMMITTED migration text, so what is proven is the file as committed.
+-- The batch is BEGIN; one DO block; ROLLBACK. The DO block applies the migration, probes it, and ALWAYS ends in RAISE EXCEPTION,
+-- so nothing persists whatever client runs it and the migration ledger is untouched. The result is the exception text.
+-- Seats are REAL active logins picked at run time and labelled by ROLE ONLY (no names, emails or ids are printed or stored).
+-- The only rows written are placeholder rows named 'zz dry run ...' inside the rolled-back block. No file bytes are written:
+-- the storage.objects rows are metadata rows only.
+begin;
+do $dry$
+declare
+  v_out text := '';
+  v_bucket constant text := 'admin-certificate-files';
+  v_exec text[] := array['executive_director','app_manager'];
+  v_five text[] := array['executive_director','app_manager','home_director','compliance_manager','office_manager'];
+  v_other text[] := array['accounting_manager','home_overseer','(login with no functional role)'];
+  v_tabs text[] := array['admin_cert_person','admin_certificate','admin_cert_home','admin_cert_session','admin_cert_packet_item','admin_cert_update','admin_cert_settings'];
+  v_seat record; v_t text; v_n int; v_msg text; v_state text; v_sql text; v_line text; v_stage text; v_cls text;
+  v_person uuid; v_a uuid; v_b uuid; v_f_cert uuid; v_f_appr uuid; v_f_rem uuid; v_id uuid; v_id2 uuid; v_uid uuid; v_uid_hd uuid; v_uid_om uuid;
+  v_res text[]; v_exp text[]; v_i int; v_err text;
+  v_old_md5 text; v_old_n int; v_counts_before text; v_counts_after text; v_obj_n bigint; v_obj_md5 text;
+  v_r text[] := array_fill(null::text, array[30]);
+  v_s1 text; v_s2 text; v_s3 text; v_s4 text; v_s5 text; v_s6 text; v_mig_sha text; v_shaline text;
+  v_from text; v_to text; v_pass int; v_fail int;
+begin
+  set local lock_timeout = '3s';
+  set local statement_timeout = '30s';
+  create function pg_temp.chk(p_ok boolean, p_label text) returns text language sql immutable as
+    $f$ select case when coalesce(p_ok, false) then 'PASS  ' else 'FAIL  ' end || p_label || E'\n' $f$;
+
+  -- ── BEFORE: fingerprints ──
+  create temp table pre_spol on commit drop as select policyname::text c, cmd::text d, permissive::text p, array_to_string(roles, ',') r, coalesce(qual,'') q, coalesce(with_check,'') w from pg_policies where schemaname = 'storage' and tablename = 'objects';
+  create temp table pre_pol  on commit drop as select tablename::text t, policyname::text c, cmd::text d, array_to_string(roles, ',') r, coalesce(qual,'') q, coalesce(with_check,'') w from pg_policies where schemaname = 'public';
+  create temp table pre_cols on commit drop as select table_name::text t, column_name::text c, data_type::text d, is_nullable::text n, column_default::text df from information_schema.columns where table_schema = 'public';
+  create temp table pre_grant on commit drop as select grantee::text g, table_name::text t, privilege_type::text p from information_schema.table_privileges where table_schema = 'public';
+  create temp table pre_trg  on commit drop as select tgrelid::regclass::text t, tgname::text c, pg_get_triggerdef(oid) d from pg_trigger where not tgisinternal and tgrelid in (select oid from pg_class where relnamespace = 'public'::regnamespace);
+  create temp table pre_fn   on commit drop as select p.oid::regprocedure::text f, md5(p.prosrc) h from pg_proc p where p.pronamespace = 'public'::regnamespace;
+  select md5(coalesce(string_agg(concat_ws(':', id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at), '|' order by id), '')), count(*)
+    into v_old_md5, v_old_n from public.admin_cert_file;
+  select string_agg(t || '=' || (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', t), false, true, '')))[1]::text, ' ' order by t) into v_counts_before from unnest(v_tabs) t;
+  select count(*), md5(coalesce(string_agg(bucket_id || ':' || name || ':' || coalesce(updated_at::text, '') || ':' || coalesce(metadata::text, ''), '|' order by bucket_id, name), '')) into v_obj_n, v_obj_md5 from storage.objects;
+
+  -- ── APPLY THE MIGRATION (committed text) ──
+  begin
+-- @@MIGRATION@@
+  exception when lock_not_available then
+    raise exception 'LOCK TIMEOUT (3s) while applying migration section %. Nothing was applied; the whole block rolled back.', v_stage;
+  end;
+
+  v_out := v_out || 'running as: ' || current_user || E'\n';
+
+  -- ══════ (a) SHAPE ══════
+  v_out := v_out || E'\n=== (a) admin_cert_file after the migration ===\n';
+  for v_line in select format('col %s %s%s%s', column_name, data_type, case when is_nullable = 'NO' then ' NOT NULL' else '' end, coalesce(' DEFAULT ' || column_default, '')) from information_schema.columns where table_schema = 'public' and table_name = 'admin_cert_file' order by ordinal_position loop v_out := v_out || v_line || E'\n'; end loop;
+  for v_line in select format('con %s %s', conname, pg_get_constraintdef(oid)) from pg_constraint where conrelid = 'public.admin_cert_file'::regclass and contype = 'c' order by conname loop v_out := v_out || v_line || E'\n'; end loop;
+  for v_line in select 'idx ' || indexdef from pg_indexes where schemaname = 'public' and tablename = 'admin_cert_file' order by indexname loop v_out := v_out || v_line || E'\n'; end loop;
+  for v_line in select format('pol %s %s using=%s check=%s', policyname, cmd, coalesce(qual, '-'), coalesce(with_check, '-')) from pg_policies where schemaname = 'public' and tablename = 'admin_cert_file' order by cmd, policyname loop v_out := v_out || v_line || E'\n'; end loop;
+  v_out := v_out || pg_temp.chk(exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'admin_cert_file' and column_name = 'kind' and is_nullable = 'NO' and column_default like '''certificate''%'), 'kind is NOT NULL with default certificate');
+  v_out := v_out || pg_temp.chk((select count(*) = v_old_n from public.admin_cert_file) and (select coalesce(bool_and(kind = 'certificate' and note is null and removed_at is null and removed_by is null and removed_reason is null), true) from public.admin_cert_file),
+    format('existing rows (%s) all read kind = certificate, no note, not removed', v_old_n));
+  v_out := v_out || pg_temp.chk((select md5(coalesce(string_agg(concat_ws(':', id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at), '|' order by id), '')) = v_old_md5 from public.admin_cert_file),
+    'existing rows: every original column value is unchanged (md5 before = after)');
+  select format('anon=[%s] authenticated=[%s] authenticated column UPDATE=[%s] PUBLIC=[%s]',
+      coalesce((select string_agg(p, ',' order by p) from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p where has_table_privilege('anon', c.oid, p) or (p in ('SELECT','INSERT','UPDATE','REFERENCES') and has_any_column_privilege('anon', c.oid, p))), ''),
+      coalesce((select string_agg(p, ',' order by p) from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p where has_table_privilege('authenticated', c.oid, p)), ''),
+      coalesce((select string_agg(a.attname, ',' order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and has_column_privilege('authenticated', c.oid, a.attnum, 'UPDATE')), ''),
+      coalesce((select string_agg(distinct privilege_type, ',' order by privilege_type) from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) where grantee = 0), ''))
+    into v_line from pg_class c where c.oid = 'public.admin_cert_file'::regclass;
+  v_out := v_out || v_line || E'\n';
+  v_out := v_out || pg_temp.chk(v_line = 'anon=[] authenticated=[INSERT,SELECT] authenticated column UPDATE=[is_current,replaced_at] PUBLIC=[]', 'grants unchanged: anon / PUBLIC nothing; authenticated SELECT, INSERT, UPDATE of is_current / replaced_at only (kind, note, removed_* not updatable)');
+  v_out := v_out || pg_temp.chk((select p.prosecdef and not has_function_privilege('anon', p.oid, 'execute') and has_function_privilege('authenticated', p.oid, 'execute')
+                                        and not exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) where grantee = 0 and privilege_type = 'EXECUTE')
+                                   from pg_proc p where p.oid = 'public.admin_cert_file_remove(uuid,text)'::regprocedure), 'admin_cert_file_remove: SECURITY DEFINER, executable by authenticated, not by anon or PUBLIC');
+  v_out := v_out || pg_temp.chk((select array_agg(g.proname::text order by g.proname::text) = array['admin_cert_file_remove'] from pg_proc g where g.pronamespace = 'public'::regnamespace and not exists (select 1 from pre_fn p where p.f = g.oid::regprocedure::text)), 'public functions added: exactly admin_cert_file_remove');
+  v_out := v_out || pg_temp.chk((select coalesce(array_agg(split_part(p.f, '(', 1) order by p.f), '{}') = array['admin_cert_file_replace_only','admin_cert_file_stamp'] from pre_fn p where not exists (select 1 from pg_proc g where g.pronamespace = 'public'::regnamespace and g.oid::regprocedure::text = p.f and md5(g.prosrc) = p.h)), 'public functions changed: exactly the two trigger functions (is_admin_cert_access, is_exec_projects_access and every other function unchanged)');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from pre_spol p where not exists (select 1 from pg_policies g where g.schemaname = 'storage' and g.tablename = 'objects' and g.policyname = p.c and g.cmd = p.d and g.permissive = p.p and array_to_string(g.roles, ',') = p.r and coalesce(g.qual,'') = p.q and coalesce(g.with_check,'') = p.w))
+                                and (select count(*) = (select count(*) from pre_spol) from pg_policies where schemaname = 'storage' and tablename = 'objects'), 'storage.objects policies: none added, changed or removed');
+  v_out := v_out || pg_temp.chk((select coalesce(array_agg(cmd::text order by cmd::text), '{}') = array['INSERT','SELECT'] from pg_policies where schemaname = 'storage' and tablename = 'objects' and (coalesce(qual,'') || coalesce(with_check,'')) like '%' || v_bucket || '%'), 'the bucket still has only SELECT and INSERT policies (no change, no removal)');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from pre_pol p where p.t <> 'admin_cert_file' and not exists (select 1 from pg_policies g where g.schemaname = 'public' and g.tablename = p.t and g.policyname = p.c and g.cmd = p.d and array_to_string(g.roles, ',') = p.r and coalesce(g.qual,'') = p.q and coalesce(g.with_check,'') = p.w))
+                                and (select count(*) = (select count(*) from pre_pol) from pg_policies where schemaname = 'public'), 'no policy added or removed in public; none changed outside admin_cert_file');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from pre_pol p where p.t = 'admin_cert_file' and p.c <> 'admin_cert_file_select' and not exists (select 1 from pg_policies g where g.schemaname = 'public' and g.tablename = p.t and g.policyname = p.c and g.cmd = p.d and coalesce(g.qual,'') = p.q and coalesce(g.with_check,'') = p.w)), 'admin_cert_file INSERT and UPDATE policies unchanged (only SELECT changed)');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from information_schema.columns c where c.table_schema = 'public' and c.table_name <> 'admin_cert_file' and not exists (select 1 from pre_cols p where p.t = c.table_name and p.c = c.column_name and p.d = c.data_type and p.n = c.is_nullable and p.df is not distinct from c.column_default))
+                                and (select count(*) = 0 from pre_cols p where not exists (select 1 from information_schema.columns c where c.table_schema = 'public' and c.table_name = p.t and c.column_name = p.c)), 'no column added, changed or removed on any other public table; no admin_cert_file column removed');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from pre_grant p where not exists (select 1 from information_schema.table_privileges g where g.table_schema = 'public' and g.grantee = p.g and g.table_name = p.t and g.privilege_type = p.p))
+                                and (select count(*) = (select count(*) from pre_grant) from information_schema.table_privileges where table_schema = 'public'), 'no table grant added or removed in public');
+  v_out := v_out || pg_temp.chk((select count(*) = 0 from pre_trg p where not exists (select 1 from pg_trigger g where not g.tgisinternal and g.tgrelid::regclass::text = p.t and g.tgname = p.c and pg_get_triggerdef(g.oid) = p.d))
+                                and (select count(*) = (select count(*) from pre_trg) from pg_trigger where not tgisinternal and tgrelid in (select oid from pg_class where relnamespace = 'public'::regnamespace)), 'no trigger added, changed or removed in public');
+  select string_agg(t || '=' || (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', t), false, true, '')))[1]::text, ' ' order by t) into v_counts_after from unnest(v_tabs) t;
+  v_out := v_out || pg_temp.chk(v_counts_after = v_counts_before, 'row counts of the 7 other admin_cert tables unchanged: ' || v_counts_after);
+  v_out := v_out || pg_temp.chk((select count(*) = v_obj_n and md5(coalesce(string_agg(bucket_id || ':' || name || ':' || coalesce(updated_at::text, '') || ':' || coalesce(metadata::text, ''), '|' order by bucket_id, name), '')) = v_obj_md5 from storage.objects), 'storage.objects unchanged by the migration (count and md5 of every row)');
+
+  -- ══════ (b) SEEDS (as the migration role; undone with everything else) ══════
+  insert into public.admin_cert_person(legal_name) values ('zz dry run person') returning id into v_person;
+  insert into public.admin_certificate(person_id) values (v_person) returning id into v_a;
+  insert into public.admin_certificate(person_id) values (v_person) returning id into v_b;
+  insert into storage.objects(bucket_id, name) values (v_bucket, v_a::text || '/1700000000000-zz_cert.pdf'), (v_bucket, v_a::text || '/1700000000001-zz_email.pdf');
+  insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes) values (v_a, v_a::text || '/1700000000000-zz_cert.pdf', 'zz cert.pdf', 'application/pdf', 100) returning id into v_f_cert;
+  insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind) values (v_a, v_a::text || '/1700000000001-zz_email.pdf', 'zz email.pdf', 'application/pdf', 100, 'approval_email') returning id into v_f_appr;
+  insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind, is_current, removed_at, removed_reason)
+    values (v_a, v_a::text || '/1700000000002-zz_gone.pdf', 'zz gone.pdf', 'application/pdf', 100, 'other', false, now(), 'zz seed removal') returning id into v_f_rem;
+
+  -- ══════ (c) SEATS ══════
+  create temp table proof_seats(lbl text, uid uuid, kind text) on commit drop;
+  insert into proof_seats
+    select distinct on (lbl) lbl, uid, 'login' from (
+      select coalesce(fa.assigned_role, '(login with no functional role)') lbl, up.id uid
+        from public.user_profile up left join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+       where up.is_active) s
+     where lbl = any(v_five || v_other)
+     order by lbl, uid;
+  v_out := v_out || E'\n=== (c0) seats found ===\n';
+  foreach v_t in array v_five || array['accounting_manager','home_overseer'] loop
+    v_out := v_out || pg_temp.chk(exists (select 1 from proof_seats where lbl = v_t), 'an active login with primary role ' || v_t || ' exists to probe');
+  end loop;
+  insert into proof_seats values ('signed-in, user id with no profile and no role', gen_random_uuid(), 'login'),
+                                 ('signed-in role, no user id in the token', null, 'nosub'), ('anon (not signed in)', null, 'anon');
+
+  v_out := v_out || E'\n=== (c) per seat (every attempt undone) ===\n';
+  v_out := v_out || E'legend: sees N = rows visible; ok N = ran and touched N rows; xSQLSTATE = refused (42501 not allowed, P0002 already removed)\n';
+  v_out := v_out || E'columns: 1 read seeds | 2 add approval_email | 3 add certificate (empty cert) | 4 Remove (function) | 5 set removed_* directly\n'
+                 || E'         6 see removed row | 7 un-remove directly | 8 Remove again (already removed) | 9 change kind\n'
+                 || E'         10 read stored objects | 11 change stored object | 12 remove stored object (Supabase guard on) | 13 remove stored object (guard lifted)\n';
+  for v_seat in select * from proof_seats order by (lbl = any(v_exec)) desc, (lbl = any(v_five)) desc, (kind = 'login') desc, lbl loop
+    v_cls := case when v_seat.lbl = any(v_exec) then 'exec' when v_seat.lbl = any(v_five) then 'five' when v_seat.kind = 'anon' then 'anon' else 'out' end;
+    perform set_config('request.jwt.claims', case when v_seat.kind = 'login' then json_build_object('sub', v_seat.uid, 'role', 'authenticated')::text when v_seat.kind = 'nosub' then '{"role":"authenticated"}' else '{"role":"anon"}' end, true);
+    perform set_config('request.jwt.claim.sub', coalesce(v_seat.uid::text, ''), true);
+    execute case when v_seat.kind = 'anon' then 'set local role anon' else 'set local role authenticated' end;
+    v_res := array_fill(''::text, array[13]);
+    for v_i in 1..13 loop
+      v_sql := case v_i
+        when 1 then format('select count(*) from public.admin_cert_file where certificate_id in (%L, %L)', v_a, v_b)
+        when 2 then format('insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind, note) values (%L, %L, ''zz probe email.pdf'', ''application/pdf'', 10, ''approval_email'', ''zz probe'')', v_a, v_a::text || '/1700000000101-zz_probe_email.pdf')
+        when 3 then format('insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes) values (%L, %L, ''zz probe.pdf'', ''application/pdf'', 10)', v_b, v_b::text || '/1700000000102-zz_probe.pdf')
+        when 4 then format('select count(*) from (select public.admin_cert_file_remove(%L, ''zz dry run reason'')) s', v_f_appr)
+        when 5 then format('update public.admin_cert_file set removed_reason = ''zz forged reason'', removed_at = now() where id = %L', v_f_appr)
+        when 6 then format('select count(*) from public.admin_cert_file where id = %L', v_f_rem)
+        when 7 then format('update public.admin_cert_file set removed_at = null, removed_reason = null, removed_by = null where id = %L', v_f_rem)
+        when 8 then format('select count(*) from (select public.admin_cert_file_remove(%L, ''zz dry run reason'')) s', v_f_rem)
+        when 9 then format('update public.admin_cert_file set kind = ''other'' where id = %L', v_f_appr)
+        when 10 then format('select count(*) from storage.objects where bucket_id = %L and name like %L', v_bucket, v_a::text || '/%')
+        when 11 then format('update storage.objects set metadata = ''{"zz":1}''::jsonb where bucket_id = %L and name like %L', v_bucket, v_a::text || '/%')
+        else format('delete from storage.objects where bucket_id = %L and name like %L', v_bucket, v_a::text || '/%') end;
+      begin
+        if v_i = 13 then execute 'set local storage.allow_delete_query = ''true'''; end if;
+        if v_i in (1, 4, 6, 8, 10) then execute v_sql into v_n; else execute v_sql; get diagnostics v_n = row_count; end if;
+        raise exception 'UNDO:%', v_n;
+      exception when others then
+        get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
+        v_res[v_i] := case when v_msg like 'UNDO:%' then (case when v_i in (1, 6, 10) then 'sees ' else 'ok ' end) || split_part(v_msg, ':', 2) else 'x' || v_state end;
+      end;
+    end loop;
+    execute 'reset role';
+    v_exp := case v_cls
+      when 'exec' then array['sees 3','ok 1','ok 1','ok 1','x42501','sees 1','x42501','xP0002','x42501','sees 2','ok 0','x42501','ok 0']
+      when 'five' then array['sees 2','ok 1','ok 1','x42501','x42501','sees 0','x42501','x42501','x42501','sees 2','ok 0','x42501','ok 0']
+      when 'out'  then array['sees 0','x42501','x42501','x42501','x42501','sees 0','x42501','x42501','x42501','sees 0','ok 0','x42501','ok 0']
+      else             array['x42501','x42501','x42501','x42501','x42501','x42501','x42501','x42501','x42501','sees 0','ok 0','x42501','ok 0'] end;
+    v_out := v_out || E'\n--- seat: ' || v_seat.lbl || E'\n  ' || array_to_string(v_res, ' | ') || E'\n';
+    v_out := v_out || pg_temp.chk(v_res = v_exp, v_seat.lbl || ': ' || case v_cls
+      when 'exec' then 'reads (removed rows too) and adds; CAN remove with a reason; cannot set removed_* directly, un-remove, remove twice, change kind, or change / remove a stored object'
+      when 'five' then 'reads (not removed rows) and adds; is REFUSED Remove, direct removed_*, un-remove and kind change; cannot change / remove a stored object'
+      when 'out'  then 'reads nothing; every write and Remove refused'
+      else 'no table privilege, no Remove, nothing in storage' end);
+  end loop;
+  perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
+  v_out := v_out || pg_temp.chk((select count(*) = 3 from public.admin_cert_file where certificate_id in (v_a, v_b))
+                                and (select removed_at is null and is_current from public.admin_cert_file where id = v_f_appr)
+                                and (select count(*) = 2 and bool_and(metadata is null) from storage.objects where bucket_id = v_bucket and name like v_a::text || '/%'),
+    'after all seat probes: the three seed rows and two seed objects are exactly as seeded (every probe was undone)');
+
+  -- ══════ (d) THE RULES ══════
+  select uid into v_uid    from proof_seats where lbl = 'executive_director' limit 1;
+  select uid into v_uid_hd from proof_seats where lbl = 'home_director' limit 1;
+  select uid into v_uid_om from proof_seats where lbl = 'office_manager' limit 1;
+  begin
+    -- as office_manager (one of the five, not an executive)
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid_om, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid_om::text, true);
+    execute 'set local role authenticated';
+    -- r1: a second CURRENT certificate-kind file on certificate A
+    begin
+      insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind) values (v_a, v_a::text || '/1700000000201-zz_second.pdf', 'zz second.pdf', 'application/pdf', 10, 'certificate');
+      v_r[1] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[1] := v_state; end;
+    -- r2: three approval_email files on certificate B, all current, plus one exam_results and one mailing_receipt
+    insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind)
+      select v_b, v_b::text || '/170000000030' || g || '-zz_email.pdf', 'zz email ' || g || '.pdf', 'application/pdf', 10, 'approval_email' from generate_series(1, 3) g;
+    insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind) values
+      (v_b, v_b::text || '/1700000000304-zz_exam.png', 'zz exam.png', 'image/png', 10, 'exam_results'),
+      (v_b, v_b::text || '/1700000000305-zz_mail.jpg', 'zz mail.jpg', 'image/jpeg', 10, 'mailing_receipt');
+    select count(*) filter (where kind = 'approval_email' and is_current)::text || ' approval_email current / ' || count(*)::text || ' rows' into v_state from public.admin_cert_file where certificate_id = v_b; v_r[2] := v_state;
+    -- r3: forged removed_* on insert, note trimmed
+    insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind, note, removed_at, removed_by, removed_reason, is_current)
+      values (v_b, v_b::text || '/1700000000306-zz_forged.pdf', 'zz forged.pdf', 'application/pdf', 10, 'other', '   state email copy   ', now(), gen_random_uuid(), 'zz forged reason', false) returning id into v_id;
+    select (removed_at is null and removed_by is null and removed_reason is null and is_current and note = 'state email copy')::text into v_state from public.admin_cert_file where id = v_id; v_r[3] := v_state;
+    -- r4 / r5: unknown kind, note over 200 characters
+    begin insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind) values (v_b, v_b::text || '/1700000000307-zz.pdf', 'zz.pdf', 'application/pdf', 10, 'bogus'); v_r[4] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[4] := v_state; end;
+    begin insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes, kind, note) values (v_b, v_b::text || '/1700000000308-zz.pdf', 'zz.pdf', 'application/pdf', 10, 'other', repeat('n', 201)); v_r[5] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[5] := v_state; end;
+    execute 'reset role';
+
+    -- as executive_director
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid::text, true);
+    execute 'set local role authenticated';
+    -- r7 / r8: reason too short (after trim) and too long
+    begin perform public.admin_cert_file_remove(v_f_cert, '   abc   '); v_r[7] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[7] := v_state; end;
+    begin perform public.admin_cert_file_remove(v_f_cert, repeat('r', 201)); v_r[8] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[8] := v_state; end;
+    -- r9: remove the CURRENT certificate-kind file of A
+    perform public.admin_cert_file_remove(v_f_cert, '   Uploaded to the wrong person   ');
+    select (removed_at = now() and removed_by = public.effective_actor_uuid(auth.uid()) and removed_reason = 'Uploaded to the wrong person' and not is_current and replaced_at is null)::text
+      into v_state from public.admin_cert_file where id = v_f_cert; v_r[9] := v_state;
+    -- r10: A now has no current certificate-kind file; a new one is accepted
+    select count(*)::text into v_state from public.admin_cert_file where certificate_id = v_a and kind = 'certificate' and is_current; v_r[10] := v_state;
+    insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes) values (v_a, v_a::text || '/1700000000401-zz_new_cert.pdf', 'zz new cert.pdf', 'application/pdf', 10) returning id into v_id2;
+    select count(*) filter (where is_current)::text || ' current certificate / ' || count(*) filter (where removed_at is not null)::text || ' removed certificate kept' into v_state
+      from public.admin_cert_file where certificate_id = v_a and kind = 'certificate' and (is_current or removed_at is not null); v_r[11] := v_state;
+    -- r12: un-remove from the browser, every way
+    begin update public.admin_cert_file set removed_at = null, removed_reason = null where id = v_f_cert; v_r[12] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[12] := v_state; end;
+    begin update public.admin_cert_file set is_current = true where id = v_f_cert; v_r[13] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[13] := v_state; end;
+    begin perform set_config('app.admin_cert_file_remove', 'on', true); update public.admin_cert_file set removed_reason = 'zz reworded reason' where id = v_f_cert; v_r[14] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[14] := v_state; end;
+    perform set_config('app.admin_cert_file_remove', '', true);
+    -- r15: the replace flow for certificate kind still works after a removal
+    update public.admin_cert_file set is_current = false where id = v_id2;
+    insert into public.admin_cert_file(certificate_id, storage_path, file_name, mime_type, size_bytes) values (v_a, v_a::text || '/1700000000402-zz_newer_cert.pdf', 'zz newer cert.pdf', 'application/pdf', 10);
+    select count(*) filter (where is_current)::text || ' current / ' || count(*) filter (where replaced_at is not null)::text || ' replaced / ' || count(*) filter (where removed_at is not null)::text || ' removed'
+      into v_state from public.admin_cert_file where certificate_id = v_a and kind = 'certificate'; v_r[15] := v_state;
+    -- r16: an approval_email may be removed too, and stays out of every "current" list
+    perform public.admin_cert_file_remove(v_f_appr, 'Wrong certificate');
+    select (not is_current and removed_at is not null)::text into v_state from public.admin_cert_file where id = v_f_appr; v_r[16] := v_state;
+    -- r17: a removed row cannot be deleted either
+    begin delete from public.admin_cert_file where id = v_f_cert; v_r[17] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[17] := v_state; end;
+    -- r18: executive sees the removed rows of A; the five-seat (office_manager) does not
+    select count(*)::text into v_state from public.admin_cert_file where certificate_id = v_a and removed_at is not null; v_r[18] := v_state;
+    execute 'reset role';
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid_om, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid_om::text, true);
+    execute 'set local role authenticated';
+    select count(*)::text into v_state from public.admin_cert_file where certificate_id = v_a and removed_at is not null; v_r[19] := v_state;
+    execute 'reset role';
+
+    -- TRIGGER LAYER (b), tested on its own: the statement runs as the table owner (as inside the remove function), so the
+    -- column grant does not apply and only the trigger decides.
+    -- r20: owner role + executive token, flag OFF -> refused
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid::text, true);
+    begin update public.admin_cert_file set removed_reason = 'zz no flag here', removed_at = now() where id = v_id; v_r[20] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[20] := v_state; end;
+    -- r21: owner role + home_director token, flag ON -> refused (not an executive)
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid_hd, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid_hd::text, true);
+    perform set_config('app.admin_cert_file_remove', 'on', true);
+    begin update public.admin_cert_file set removed_reason = 'zz not an exec', removed_at = now() where id = v_id; v_r[21] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[21] := v_state; end;
+    -- r22: owner role + executive token, flag ON, un-remove -> refused
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid::text, true);
+    begin update public.admin_cert_file set removed_at = null, removed_reason = null, removed_by = null, is_current = false where id = v_f_cert; v_r[22] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[22] := v_state; end;
+    perform set_config('app.admin_cert_file_remove', '', true);
+    -- r23: home_director (one of the five) calling Remove directly -> refused
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid_hd, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid_hd::text, true);
+    execute 'set local role authenticated';
+    begin perform public.admin_cert_file_remove(v_id, 'zz home director try'); v_r[23] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[23] := v_state; end;
+    execute 'reset role';
+    -- r24: LAYER (a) LIFTED on purpose (inside this undone block): authenticated is granted UPDATE of removed_reason /
+    -- removed_at, then an executive token with the flag set updates directly as the authenticated role. The trigger alone
+    -- must refuse it, because the statement is not running inside the owner-rights remove function.
+    grant update (removed_reason, removed_at) on public.admin_cert_file to authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claim.sub', v_uid::text, true);
+    execute 'set local role authenticated';
+    perform set_config('app.admin_cert_file_remove', 'on', true);
+    begin update public.admin_cert_file set removed_reason = 'zz direct with grant', removed_at = now() where id = v_id; v_r[24] := 'accepted';
+    exception when others then get stacked diagnostics v_state = returned_sqlstate; v_r[24] := v_state; end;
+    perform set_config('app.admin_cert_file_remove', '', true);
+    execute 'reset role';
+    revoke update (removed_reason, removed_at) on public.admin_cert_file from authenticated;
+    raise exception 'UNDO';
+  exception when others then
+    get stacked diagnostics v_msg = message_text;
+    if v_msg <> 'UNDO' then v_err := v_msg; end if;
+  end;
+  execute 'reset role';
+  perform set_config('request.jwt.claims', '', true); perform set_config('request.jwt.claim.sub', '', true);
+  v_out := v_out || E'\n=== (d) rules (all undone) ===\n';
+  v_out := v_out || pg_temp.chk(v_err is null, 'the rules block ran to its end' || coalesce(' (stopped: ' || v_err || ')', ''));
+  v_out := v_out || pg_temp.chk(v_r[1] = '23505', 'a second current certificate-kind file on one certificate is refused: ' || coalesce(v_r[1], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[2] = '3 approval_email current / 5 rows', 'many approval_email files (and other kinds) on one certificate, all current, are allowed: ' || coalesce(v_r[2], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[3] = 'true', 'insert: forged removed_at / removed_by / removed_reason / is_current are reset by the database; note is trimmed: ' || coalesce(v_r[3], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[4] = '23514', 'an unknown kind is refused: ' || coalesce(v_r[4], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[5] = '23514', 'a note over 200 characters is refused: ' || coalesce(v_r[5], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[7] = '22023', 'Remove with a reason under 5 characters (after trimming) is refused: ' || coalesce(v_r[7], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[8] = '22023', 'Remove with a reason over 200 characters is refused: ' || coalesce(v_r[8], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[9] = 'true', 'executive_director removes the current certificate file: removed_at / removed_by stamped by the database, reason trimmed, no longer current, replaced_at untouched: ' || coalesce(v_r[9], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[10] = '0', 'after that removal the certificate has no current certificate-kind file: ' || coalesce(v_r[10], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[11] = '1 current certificate / 1 removed certificate kept', 'a new certificate-kind file is then accepted; the removed row stays: ' || coalesce(v_r[11], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[12] = '42501', 'un-remove from the browser (clear removed_*) is refused: ' || coalesce(v_r[12], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[13] = '42501', 'bringing a removed file back as current is refused: ' || coalesce(v_r[13], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[14] = '42501', 'rewording a removal from the browser is refused, even with the flag set in the session: ' || coalesce(v_r[14], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[15] = '1 current / 1 replaced / 1 removed', 'the replace flow for certificate kind still works after a removal: ' || coalesce(v_r[15], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[16] = 'true', 'an approval_email can be removed and is no longer current: ' || coalesce(v_r[16], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[17] = '42501', 'a real delete of a file row is refused: ' || coalesce(v_r[17], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[18] = '3' and v_r[19] = '0', format('removed rows on certificate A: executive sees %s (seed + 2 removed in this block), office_manager sees %s', coalesce(v_r[18], '?'), coalesce(v_r[19], '?')));
+  v_out := v_out || pg_temp.chk(v_r[20] = '42501', 'trigger layer: owner role with an executive token but WITHOUT the remove function''s flag is refused: ' || coalesce(v_r[20], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[21] = '42501', 'trigger layer: owner role with the flag but a home_director token is refused: ' || coalesce(v_r[21], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[22] = '42501', 'trigger layer: owner role, executive token and flag cannot un-remove: ' || coalesce(v_r[22], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[24] = '42501', 'trigger layer alone (column grant lifted in this block): executive token + flag, running as authenticated, is refused: ' || coalesce(v_r[24], 'not run'));
+  v_out := v_out || pg_temp.chk(v_r[23] = '42501', 'home_director calling Remove directly is refused: ' || coalesce(v_r[23], 'not run'));
+
+  -- ══════ (e) the live rows, after everything above ══════
+  v_out := v_out || E'\n=== (e) the rows that existed before ===\n';
+  v_out := v_out || pg_temp.chk((select count(*) = v_old_n and md5(coalesce(string_agg(concat_ws(':', id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at), '|' order by id), '')) = v_old_md5
+                                   from public.admin_cert_file where certificate_id not in (v_a, v_b)), format('the %s rows that existed before are unchanged after every probe', v_old_n));
+
+  -- READ-OUT. The batch always rolls back; this only chooses what to print.
+  v_pass := (length(v_out) - length(replace(v_out, E'\nPASS  ', ''))) / 7;
+  v_fail := (length(v_out) - length(replace(v_out, E'\nFAIL  ', ''))) / 7;
+  v_shaline := 'migration text run on this server sha256=' || v_mig_sha || E'\ncommitted file                    sha256=@@SHA256@@\nidentical=' || (v_mig_sha = '@@SHA256@@')::text;
+  v_from := '@@FROM@@'; v_to := '@@TO@@';
+  if v_from <> '' then
+    v_out := substring(v_out from position(v_from in v_out));
+    if v_to <> '' and position(v_to in v_out) > 0 then v_out := left(v_out, position(v_to in v_out) - 1); end if;
+  end if;
+  raise exception E'DRY RUN (rolled back, nothing persisted)\n%\nchecks: % PASS, % FAIL\n%', v_shaline, v_pass, v_fail, v_out;
+end
+$dry$;
+rollback;
