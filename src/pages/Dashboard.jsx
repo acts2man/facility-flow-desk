@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { summarizeMainHomes } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { BILLING_PROFILE_OPERATIONAL_KEY } from "@/lib/billingProfileOperational";
 import { fetchOperationalBillingProfiles } from "@/lib/billingProfileOperationalApi";
@@ -129,6 +130,7 @@ export default function Dashboard() {
   // (with pay columns) for a caregiver's home screen. `enabled: !RoleDashboard` keeps the hook order unchanged.
 
   const { data: facilities = [], isLoading: facilitiesLoading }   = useQuery({ queryKey: ["facilities"],           queryFn: () => base44.entities.Facility.list(),                    staleTime: FIVE_MIN, enabled: !RoleDashboard });
+  const { data: rooms = [] }                                      = useQuery({ queryKey: ["all-rooms"],            queryFn: () => base44.entities.Room.list(),                        staleTime: FIVE_MIN, enabled: !RoleDashboard });
   const { data: beds = [], isLoading: bedsLoading }               = useQuery({ queryKey: ["all-beds"],             queryFn: () => base44.entities.Bed.list(),                         staleTime: FIVE_MIN, enabled: !RoleDashboard });
   const { data: assignments = [], isLoading: assignmentsLoading } = useQuery({ queryKey: ["assignments"],          queryFn: () => base44.entities.Assignment.list(),                  staleTime: FIVE_MIN, enabled: !RoleDashboard });
   const { data: residents = [], isLoading: residentsLoading }     = useQuery({ queryKey: ["residents", "all"],     queryFn: () => base44.entities.Resident.list(),                    staleTime: FIVE_MIN, enabled: !RoleDashboard });
@@ -149,11 +151,13 @@ export default function Dashboard() {
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f.name])), [facilities]);
 
   // ── Occupancy ──────────────────────────────────────────────────────────────
-  const activeBedIds = useMemo(() => new Set(assignments.filter(a => a.status === "active").map(a => a.bed_id)), [assignments]);
-  const totalBeds    = beds.length;
-  const occupiedBeds = beds.filter(b => activeBedIds.has(b.id)).length;
-  const vacantBeds   = totalBeds - occupiedBeds;
-  const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+  // One shared rule (src/lib/occupancyCounts.js): main homes only, occupied =
+  // active assignment, vacant = bookable openings. Same as the Vacancy Tracker.
+  const bedCounts    = useMemo(() => summarizeMainHomes(facilities, rooms, beds, assignments), [facilities, rooms, beds, assignments]);
+  const totalBeds    = bedCounts.total;
+  const occupiedBeds = bedCounts.occupied;
+  const vacantBeds   = bedCounts.vacant;
+  const occupancyPct = bedCounts.pct;
 
   // ── Residents ─────────────────────────────────────────────────────────────
   // Active Residents = count of residents with active assignments

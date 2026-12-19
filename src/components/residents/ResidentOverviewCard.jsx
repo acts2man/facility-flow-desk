@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useQueryClient } from "@tanstack/react-query";
 import SignedImage from "@/components/ui/SignedImage";
+import ZoomablePhoto from "@/components/residents/ZoomablePhoto";
 
 const RP_RELATIONSHIPS = [
   { value: "conservator", label: "Conservator" },
@@ -124,7 +125,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
           {/* Photo or avatar */}
           <div className="shrink-0">
             {resident.profile_image_url ? (
-              <SignedImage src={resident.profile_image_url} alt={fullName} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow" />
+              <ZoomablePhoto src={resident.profile_image_url} alt={fullName}><SignedImage src={resident.profile_image_url} alt={fullName} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow" /></ZoomablePhoto>
             ) : (
               <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center border-2 border-white shadow">
                 <User className="w-7 h-7 text-primary" />

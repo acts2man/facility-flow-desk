@@ -123,6 +123,8 @@ including the 83 tables no migration creates).
 | Placement | `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill` | Lead pipeline (Kanban + Work list), lead detail, vacancies and room types |
 
 **Steps to Placed and the Wrap packet checklist (added 2026-12-19).** The lead page shows a "Steps to Placed" strip (`PlacementStepsGuide`, rules in `src/lib/placementSteps.js`): Pre-Assessment, Full Assessment, Submit for approval (Decision stage, Placement review card), approval by a Home Director or Executive Director, then Placed. On a MasterCare Long-Term lead the Wrap packet block shows "What is left" (`wrapApprovalChecklist`): packet submitted, Navigator entered, Wrap approved, moved to Approved, approved SBA uploaded. The SBA upload (lead document type `approved_sba`) turns on once the Wrap approval is recorded.
+
+**Bed counts: one rule everywhere (added 2026-12-18, owner rule).** Every screen that shows Total / Occupied / Vacant beds (main Dashboard, Executive, Placement, Home Admin, Home Director and Caregiver dashboards, mobile home via `useOccupancyData`, the Vacancy Tracker) uses `src/lib/occupancyCounts.js`: main care homes only (`facility_type 'main'`; bed-lease and room-and-board beds are left out), occupied = bed with an ACTIVE assignment, vacant = bookable opening (no active assignment, `bed.status 'vacant'`, active resident-type room), total = every bed in scope. Do not write a new `beds.length - occupied` anywhere. On the Vacancy Tracker card, On Hold (orange) now wins over Needs Billing Review (grey); the card lists the billing-review reason as a pill.
 | Residents | `/residents`, `/residents/:id`, `/residents-on-hold`, `/assignments`, `/roster`, `/transfers`, `/activation/:residentId` | Resident record (tabs: profile, billing, care, MAR, insurance, transportation, documents, notes), placement, holds |
 | Facilities | `/facilities`, `/facilities/:id`, `/care-home`, `/bed-lease`, `/partner-facilities` | Care homes (rooms, beds, leases, licensing, staff, reports tabs), bed-lease program Operations records (utility accounts, insurance, service contracts, maintenance log, associations) and Partner Facilities are limited to accounting_manager, executive tier, home_director, compliance_manager by `can_use_facility_ops_records()` (2026-12-17); resident_services_coordinator keeps database READ on utilities, insurance and partner facilities only so Reserve Planning stays correct. |
 | Workforce | `/staff`, `/scheduling`, `/scheduling/board`, `/timelogs`, `/timesheets`, `/timecard-approval`, `/unavailability`, `/time-off`, `/training-dashboard`, attendance pages | Staff records, schedule board, time cards |
@@ -402,6 +404,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    box (the only thing that blocks Next); how it was paid (card, check + number, ACH, Zelle, cash, other, note) is
    optional and, when filled, is saved at activation as one Billing note on the resident. It records no payment.
    Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
+   **"Activation incomplete" alert:** pressing "Exit to Pipeline" in the wizard raises one open `system_alert`
+   (`activation_incomplete`, Placement, Resident Services Coordinator) via `fire_activation_incomplete_alert`.
+   A later successful activation closes it (`resolved_by 'System'`, since 2026-12-19; before that it stayed open after
+   the resident was fully activated). Still-open ones mean the wizard was never finished (no billing profile).
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
    **Who is paid (Troy, 2026-12-15; migration `20261216075000`):** move-in through 2026-12-31, every placement is a
@@ -696,6 +702,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
   (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
   zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
   Balance.
+
+Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
 
 ### 6.5 Staff time to payout
 Staff profile photo (2026-12-17): the camera button on `/staff/:id` uploads to `care-home-files` at `<staff id>/<ms>-<name>`

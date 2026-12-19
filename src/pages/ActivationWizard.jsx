@@ -903,6 +903,28 @@ function ActivationWizardBody() {
         }
       }
 
+      // ─── Clear the "Activation incomplete" alert ─────────────────────────
+      // "Exit to Pipeline" raises it (fire_activation_incomplete_alert). When
+      // the wizard is later finished, nothing used to close it, so the alert
+      // stayed open after the resident was fully activated (Farkas, Schmidt,
+      // Nov 2026). Non-blocking: a failure here never stops activation.
+      try {
+        const openIncomplete = await base44.entities.SystemAlert.filter({
+          alert_type: 'activation_incomplete',
+          resident_id: effectiveResidentId,
+          resolved_at: null,
+        });
+        for (const a of openIncomplete || []) {
+          if (a.task_id) continue; // task-linked alerts are closed by their task
+          await base44.entities.SystemAlert.update(a.id, {
+            resolved_at: new Date().toISOString(),
+            resolved_by: 'System',
+          });
+        }
+      } catch (clearErr) {
+        console.warn("[ActivationWizard] Clearing activation_incomplete alert failed (non-blocking):", clearErr);
+      }
+
       // ─── Fire verify-new-resident alerts (accounting + RSC) ──────────────
       // Inline trigger: BillingProfile has been created/updated for this
       // resident via the wizard. Fires for BOTH activation_mode values

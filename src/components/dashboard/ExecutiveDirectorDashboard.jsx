@@ -1,4 +1,5 @@
 import React, { useMemo, useEffect } from "react";
+import { summarizeMainHomes } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -47,6 +48,7 @@ export default function ExecutiveDirectorDashboard({ user }) {
   const qc = useQueryClient();
 
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],        queryFn: () => base44.entities.Facility.list() });
+  const { data: rooms = [] }           = useQuery({ queryKey: ["all-rooms"],         queryFn: () => base44.entities.Room.list() });
   const { data: beds = [] }            = useQuery({ queryKey: ["all-beds"],          queryFn: () => base44.entities.Bed.list() });
   const { data: assignments = [] }     = useQuery({ queryKey: ["assignments"],       queryFn: () => base44.entities.Assignment.list() });
   const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],         queryFn: () => base44.entities.Resident.list() });
@@ -65,10 +67,11 @@ export default function ExecutiveDirectorDashboard({ user }) {
   }, [qc]);
 
   const activeAssignments = useMemo(() => assignments.filter(a => a.status === "active"), [assignments]);
-  const activeBedIds = useMemo(() => new Set(activeAssignments.map(a => a.bed_id)), [activeAssignments]);
-  const totalBeds = beds.length;
-  const occupiedBeds = beds.filter(b => activeBedIds.has(b.id)).length;
-  const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+  // Shared rule (src/lib/occupancyCounts.js): main homes only, same as the Vacancy Tracker.
+  const bedCounts = useMemo(() => summarizeMainHomes(facilities, rooms, beds, assignments), [facilities, rooms, beds, assignments]);
+  const totalBeds = bedCounts.total;
+  const occupiedBeds = bedCounts.occupied;
+  const occupancyPct = bedCounts.pct;
 
   const nowPT = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
   const monthStart = nowPT.slice(0, 7) + "-01";
