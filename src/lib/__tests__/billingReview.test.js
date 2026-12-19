@@ -76,8 +76,9 @@ describe("bed colour (shared helper, desktop + mobile)", () => {
     expect(getBedStatusColor({ ...occupiedBed, billingReview: "no_profile" }).label).toBe("No Billing Profile");
   });
 
-  it("hold + billing review = grey (grey wins); still an occupied, resident card", () => {
-    expect(getBedStatus({ ...occupiedBed, isOnHold: true, billingReview: "recup_ended" })).toBe("billing_review");
+  it("hold + billing review = orange (on hold wins); still an occupied, resident card", () => {
+    expect(getBedStatus({ ...occupiedBed, isOnHold: true, billingReview: "recup_ended" })).toBe("on_hold");
+    expect(getBedStatus({ ...occupiedBed, billingReview: "recup_ended" })).toBe("billing_review");
     expect(getBedStatus({ ...occupiedBed, isOnHold: true })).toBe("on_hold");
     expect(OCCUPIED_STATUSES.has("billing_review")).toBe(true);
   });
@@ -118,8 +119,8 @@ describe("pages", () => {
     expect(occ).toMatch(/\.\.\.\(hasNotInUseBed \? \[\{ label: "NOT IN USE"/);
   });
 
-  it("desktop card shows the On Hold pill on a grey card", () => {
-    expect(occ).toMatch(/\{review && isOnHold && \(/);
+  it("desktop hold card lists the billing review reason", () => {
+    expect(occ).toMatch(/\{isOnHold && billingReview && \(/);
   });
 
   it("Occupied / Vacant / Occupancy % lines never read billing review", () => {

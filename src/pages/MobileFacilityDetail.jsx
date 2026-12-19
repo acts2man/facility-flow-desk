@@ -267,7 +267,7 @@ export default function MobileFacilityDetail() {
                         ) : null}
                         {status === "billing_review" ? (
                           <span className="text-[9px] font-bold uppercase">
-                            {statusLabel}{isOnHold ? " · On Hold" : ""}
+                            {statusLabel}
                           </span>
                         ) : null}
                       </div>
