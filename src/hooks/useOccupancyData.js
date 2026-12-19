@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
+import { isMainFacility } from "@/lib/occupancyCounts";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -67,9 +68,12 @@ export function useOccupancyData(opts = {}) {
   const assignments = assignmentsQ.data || [];
 
   const filteredFacilities = useMemo(() => {
-    if (!facilityIdFilter || facilityIdFilter.length === 0) return facilities;
+    // Main care homes only (src/lib/occupancyCounts.js): the same scope as the
+    // Vacancy Tracker, so no screen counts bed-lease / room-and-board beds.
+    const mainOnly = facilities.filter(isMainFacility);
+    if (!facilityIdFilter || facilityIdFilter.length === 0) return mainOnly;
     const allowed = new Set(facilityIdFilter);
-    return facilities.filter(f => allowed.has(f.id));
+    return mainOnly.filter(f => allowed.has(f.id));
   }, [facilities, facilityIdFilter]);
 
   const filteredFacilityIds = useMemo(
@@ -78,7 +82,6 @@ export function useOccupancyData(opts = {}) {
   );
 
   const filteredRooms = useMemo(() => {
-    if (!facilityIdFilter || facilityIdFilter.length === 0) return rooms;
     return rooms.filter(r => filteredFacilityIds.has(r.facility_id));
   }, [rooms, facilityIdFilter, filteredFacilityIds]);
 
@@ -88,9 +91,8 @@ export function useOccupancyData(opts = {}) {
   );
 
   const filteredBeds = useMemo(() => {
-    if (!facilityIdFilter || facilityIdFilter.length === 0) return beds;
     return beds.filter(b => filteredRoomIds.has(b.room_id));
-  }, [beds, facilityIdFilter, filteredRoomIds]);
+  }, [beds, filteredRoomIds]);
 
   const activeAssignments = useMemo(
     () => assignments.filter(a => a.status === "active"),

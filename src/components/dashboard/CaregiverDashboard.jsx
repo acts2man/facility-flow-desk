@@ -1,4 +1,5 @@
 import React, { useMemo, useEffect } from "react";
+import { summarizeBeds } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -72,9 +73,10 @@ export default function CaregiverDashboard({ user }) {
     [allResidents, activeResidentIds]
   );
 
-  const occupiedCount = myAssignments.length;
-  const totalBeds = myBeds.length;
-  const vacantBeds = totalBeds - occupiedCount;
+  const homeCounts = summarizeBeds(myBeds, myRooms, myAssignments);
+  const occupiedCount = homeCounts.occupied;
+  const totalBeds = homeCounts.total;
+  const vacantBeds = homeCounts.vacant;
 
   const nowPT = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
   const todayShifts = shifts.filter(s => s.shift_date === nowPT);

@@ -11,7 +11,7 @@ import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_META, isNotInUseBed } from "@/lib/bedStatusColor";
-import { buildBillingReviewMap } from "@/lib/billingReview";
+import { buildBillingReviewMap, BILLING_REVIEW_REASONS } from "@/lib/billingReview";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
 import { roomTypeLabel, roomMismatches } from "@/lib/roomType";
 import { canChangeRoomType } from "@/lib/permissions";
@@ -165,9 +165,9 @@ export function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, 
                 {review ? label : isOnHold ? "On Hold" : isRecuperative ? "Recuperative" : "Occupied"}
               </span>
             </div>
-            {review && isOnHold && (
-              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-orange-500 text-white">
-                On Hold
+            {isOnHold && billingReview && (
+              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-white/90 text-gray-800">
+                {BILLING_REVIEW_REASONS[billingReview] || "Billing review"}
               </span>
             )}
             {healthFlags && healthFlags.length > 0 && (
