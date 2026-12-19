@@ -36,6 +36,7 @@ import {
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
   canUseCheckDeposits, CHECK_DEPOSITS_PATH,
+  canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -79,6 +80,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Placement", label: "Vacancy Tracker",     path: "/vacancy-tracker",   icon: Bed },
   { group: "Placement", label: "Facility Matching",  path: "/facility-matching", icon: Home },
   { group: "Placement", label: "Backfill Planning",  path: "/backfill",          icon: CalendarCheck2 },
+  // Outside Placements — canViewOutsidePlacements, the client twin of public.can_view_outside_placements().
+  { group: "Placement", label: "Outside Placements", path: OUTSIDE_PLACEMENTS_PATH, icon: Receipt },
 
   { group: "Residents", label: "Resident Directory", path: "/residents",   icon: Users },
   { group: "Residents", label: "Residents on Hold",  path: "/residents-on-hold", icon: PauseCircle },
@@ -519,6 +522,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
     // Check Deposits — same hard, both-directions filter, by primary or backup (additional) role.
     if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
+    // Outside Placements — same hard, both-directions filter, by primary or backup (additional) role.
+    if (item.path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

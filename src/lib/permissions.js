@@ -1051,6 +1051,27 @@ export function isCheckDepositsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
+// Outside Placements (/outside-placements): one-time placement fees Sacramento Senior Placement LLC bills to facilities
+// that are not ours. By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do
+// not widen it. Client twin of public.can_view_outside_placements() (migration 20261219170500), which every RPC and the
+// private bucket enforce; outsidePlacements.test.js checks this list matches the migration's array. Money actions
+// (payments, voids, fee changes) are narrower: public.can_manage_outside_placement_money(), told to the page by the server.
+export const OUTSIDE_PLACEMENTS_PATH = "/outside-placements";
+export const OUTSIDE_PLACEMENTS_ROLES = new Set([
+  "placement_agent", "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Outside Placements. */
+export function canViewOutsidePlacements(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => OUTSIDE_PLACEMENTS_ROLES.has(r));
+}
+
+/** True when `path` is the Outside Placements route (case-insensitive, trailing slash ignored). */
+export function isOutsidePlacementsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === OUTSIDE_PLACEMENTS_PATH;
+}
+
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
 // (additional_roles do not count). Client twin of public.can_change_room_type(),
 // which public.set_room_type() enforces — hiding the button is not the gate.
@@ -2200,6 +2221,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
   if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  // Outside Placements — same shape, its own rule (canViewOutsidePlacements).
+  if (isOutsidePlacementsPath(path)) return canViewOutsidePlacements(functionalRole, additionalRoles);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
