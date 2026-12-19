@@ -36,6 +36,7 @@
 // recipients and all, without sending anything or stamping notified_at.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { cronTokenMatches } from "../_shared/cronToken.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -107,7 +108,7 @@ Deno.serve(async (req) => {
 
   const CRON_TOKEN = Deno.env.get("CRON_TOKEN");
   if (!CRON_TOKEN) return json({ ok: false, error: "server_misconfigured_no_cron_token" }, 500);
-  if (opts?.cron_token !== CRON_TOKEN) return json({ ok: false, error: "unauthorized" }, 401);
+  if (!cronTokenMatches(opts?.cron_token, CRON_TOKEN)) return json({ ok: false, error: "unauthorized" }, 401);
 
   const dryRun = opts?.dry_run === true;
   const supabase = createClient(

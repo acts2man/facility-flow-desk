@@ -64,6 +64,19 @@
 // turned on.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// Scheduler-token compare. INLINED (not imported) on purpose: this function is hand-deployed as ONE file and a test loads it
+// from a temp folder. It must stay byte-for-byte the same function as _shared/cronToken.ts (a test compares the two bodies).
+function cronTokenMatches(presented: unknown, secret: string | undefined | null): boolean {
+  if (typeof secret !== "string" || secret === "") return false;
+  if (typeof presented !== "string" || presented === "") return false;
+  const n = Math.max(presented.length, secret.length);
+  let diff = presented.length ^ secret.length;
+  for (let i = 0; i < n; i++) {
+    diff |= (presented.charCodeAt(i) || 0) ^ (secret.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
@@ -184,7 +197,7 @@ Deno.serve(async (req) => {
 
   const CRON_TOKEN = Deno.env.get("CRON_TOKEN");
   if (!CRON_TOKEN) return json({ ok: false, error: "server_misconfigured_no_cron_token" }, 500);
-  if (opts?.cron_token !== CRON_TOKEN) return json({ ok: false, error: "unauthorized" }, 401);
+  if (!cronTokenMatches(opts?.cron_token, CRON_TOKEN)) return json({ ok: false, error: "unauthorized" }, 401);
   const dryRun = opts?.dry_run === true;
   // A dry run may ask "what would a later day send?". A real run never honours as_of.
   const asOf = dryRun && typeof opts?.as_of === "string" && /^\d{4}-\d{2}-\d{2}$/.test(opts.as_of) ? opts.as_of : null;
