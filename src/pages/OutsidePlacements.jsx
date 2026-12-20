@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import {
   AlertTriangle, Building2, CheckCircle2, Download, FileSignature, FileText, History, Loader2, Plus, RefreshCw,
@@ -22,7 +22,7 @@ import {
 } from "@/lib/outsidePlacements";
 import {
   fetchOverview, fetchHistory, uploadDoc, openDoc, savePartner, setContract, createPlacement, updatePlacement,
-  replanPlacement, earlyDeparture, cancelPlacement, markBillSent, recordPayment, voidPayment, voidBill,
+  replanPlacement, earlyDeparture, cancelPlacement, markBillSent, recordPayment, voidPayment, voidBill, setLegacy, fetchForLead,
 } from "@/lib/outsidePlacementsApi";
 import { buildBillPdf, buildReceiptPdf } from "@/lib/outsidePlacementPdf";
 
@@ -209,13 +209,20 @@ function BillPreview({ bills }) {
   );
 }
 
-function PlacementDialog({ open, onClose, partners, run, busy, canMoney }) {
-  const signed = partners.filter((p) => p.contract_status === "signed" && p.is_active);
+function PlacementDialog({ open, onClose, partners, run, busy, canMoney, fromLead, onSaved }) {
+  // A partner can take a placement with a signed contract, or when it is marked a legacy partnership.
+  const signed = partners.filter((p) => (p.contract_status === "signed" || p.legacy_agreement) && p.is_active);
   const [f, setF] = useState({});
   const [file, setFile] = useState(null);
   React.useEffect(() => {
-    if (open) { setF({ fee_plan: "split_70_30", partner_id: signed.length === 1 ? signed[0].id : "" }); setFile(null); }
-  }, [open]);
+    if (open) {
+      setF({
+        fee_plan: "split_70_30", partner_id: signed.length === 1 ? signed[0].id : "",
+        ...(fromLead ? { lead_id: fromLead.id, resident_name: fromLead.name || "", move_in_date: fromLead.expected_move_in_date || "" } : {}),
+      });
+      setFile(null);
+    }
+  }, [open, fromLead]);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const rate = parseAmount(f.monthly_rate);
   const fee = canMoney ? (parseAmount(f.fee_amount) ?? rate) : rate;
@@ -230,20 +237,26 @@ function PlacementDialog({ open, onClose, partners, run, busy, canMoney }) {
         payload.agreement_document_path = await uploadDoc(f.partner_id, "agreement", file);
       }
       return createPlacement(payload, false);
-    }, "Placement added and bills created");
-    if (r) onClose();
+    }, fromLead ? "Placement added, bills created and the lead moved to Placed" : "Placement added and bills created");
+    if (r) { onSaved?.(f.lead_id); onClose(); }
   };
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>New one-time placement</DialogTitle></DialogHeader>
-        {signed.length === 0 ? (
-          <p className="text-sm text-amber-700">No partner has a signed contract yet. Add the partner and upload the signed contract first.</p>
+        {fromLead ? (
+          <p className="text-sm rounded-md bg-sky-50 border border-sky-200 p-2">
+            From the lead card of <b>{fromLead.name}</b>{fromLead.assigned_agent ? <> (Senior Advisor: {fromLead.assigned_agent})</> : null}.
+            Saving moves the lead to Placed. No agent payout is created for outside placements yet.
+          </p>
         ) : null}
-        <Field label="Placement partner (signed contract on file)">
+        {signed.length === 0 ? (
+          <p className="text-sm text-amber-700">No partner has a signed contract or is marked a legacy partnership yet. Add the partner first.</p>
+        ) : null}
+        <Field label="Placement partner (signed contract or legacy partnership)">
           <select className="w-full h-9 rounded-md border px-2 text-sm" value={f.partner_id || ""} onChange={set("partner_id")}>
             <option value="">Choose...</option>
-            {signed.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {signed.map((p) => <option key={p.id} value={p.id}>{p.name}{p.contract_status !== "signed" ? " (legacy partnership)" : ""}</option>)}
           </select>
         </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -488,6 +501,14 @@ export default function OutsidePlacements() {
   const billById = useMemo(() => Object.fromEntries((d?.bills || []).map((b) => [b.id, b])), [d]);
   const focusBill = params.get("bill");
   const canMoney = !!d?.me?.can_money;
+  // Arriving from a lead card (?lead=<id>): open the new placement form filled in from the lead.
+  const leadParam = params.get("lead");
+  const leadQ = useQuery({ queryKey: ["outside-placements", "lead", leadParam], queryFn: () => fetchForLead(leadParam), enabled: !!leadParam });
+  const fromLead = leadQ.data?.lead && !leadQ.data.placement && !leadQ.data.lead.converted && leadQ.data.lead.status !== "closed_lost" ? leadQ.data.lead : null;
+  React.useEffect(() => {
+    if (fromLead && d) setDlg({ kind: "placement", row: null });
+  }, [fromLead?.id, !!d]);
+  const clearLead = () => { const p = new URLSearchParams(params); p.delete("lead"); setParams(p, { replace: true }); };
 
   const downloadBill = (bill) => {
     const placement = placementById[bill.placement_id];
@@ -504,7 +525,7 @@ export default function OutsidePlacements() {
     buildReceiptPdf({ payment, bill, placement, partner, company: data.company }).save(`Receipt ${bill?.number || ""}.pdf`);
   };
   const open = (kind, row = null) => setDlg({ kind, row });
-  const close = () => setDlg(null);
+  const close = () => { if (dlg?.kind === "placement" && leadParam) clearLead(); setDlg(null); };
   const doOpen = (path) => openDoc(path).catch((e) => toast({ title: "Could not open the file", description: explainError(e), variant: "destructive" }));
 
   if (q.isLoading) return <div className="p-8"><Loader2 className="w-6 h-6 animate-spin" /></div>;
@@ -540,6 +561,24 @@ export default function OutsidePlacements() {
         ))}
       </div>
 
+      {leadParam && leadQ.data?.placement ? (
+        <p className="text-sm rounded-md bg-sky-50 border border-sky-200 p-2">
+          This lead is already placed at {leadQ.data.placement.partner_name}.{" "}
+          <button className="underline" onClick={clearLead}>Close</button>
+        </p>
+      ) : null}
+      {leadParam && leadQ.data?.lead?.converted ? (
+        <p className="text-sm rounded-md bg-amber-50 border border-amber-200 p-2">
+          This lead was converted to a resident in one of our homes, so it cannot be placed outside.{" "}
+          <button className="underline" onClick={clearLead}>Close</button>
+        </p>
+      ) : null}
+      {leadParam && !leadQ.data?.lead?.converted && leadQ.data?.lead?.status === "closed_lost" ? (
+        <p className="text-sm rounded-md bg-amber-50 border border-amber-200 p-2">
+          This lead is Closed – Lost. Reopen it on the pipeline first.{" "}
+          <button className="underline" onClick={clearLead}>Close</button>
+        </p>
+      ) : null}
       <Tabs value={tab} onValueChange={(v) => { const p = new URLSearchParams(params); p.set("tab", v); p.delete("bill"); setParams(p, { replace: true }); }}>
         <TabsList>
           <TabsTrigger value="placements">Placements ({d.placements.length})</TabsTrigger>
@@ -557,8 +596,10 @@ export default function OutsidePlacements() {
                 <Badge className={p.contract_status === "signed" ? "bg-emerald-100 text-emerald-800" : p.contract_status === "sent" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}>
                   {CONTRACT_STATUS_LABEL[p.contract_status]}{p.contract_signed_on ? ` ${fmtDate(p.contract_signed_on)}` : ""}
                 </Badge>
+                {p.legacy_agreement ? <Badge className="bg-violet-100 text-violet-800">Legacy partnership</Badge> : null}
                 {!p.is_active ? <Badge variant="outline">Inactive</Badge> : null}
               </div>
+              {p.legacy_agreement && p.legacy_note ? <p className="text-xs text-slate-500">Legacy: {p.legacy_note}</p> : null}
               <p className="text-sm text-slate-600">{[partnerAddress(p), p.phone, p.billing_email || p.email].filter(Boolean).join("  ·  ")}</p>
               {p.contact_name ? <p className="text-sm text-slate-600">Contact: {[p.contact_name, p.contact_title, p.contact_phone, p.contact_email].filter(Boolean).join(", ")}</p> : null}
               <div className="flex flex-wrap gap-2">
@@ -566,6 +607,12 @@ export default function OutsidePlacements() {
                 <Button size="sm" variant="outline" onClick={() => open("contract", p)}><FileSignature className="w-4 h-4 mr-1" /> Contract</Button>
                 {p.contract_document_path ? (
                   <Button size="sm" variant="outline" onClick={() => doOpen(p.contract_document_path)}><FileText className="w-4 h-4 mr-1" /> View signed contract</Button>
+                ) : null}
+                {canMoney && !p.legacy_agreement && p.contract_status !== "signed" ? (
+                  <Button size="sm" variant="outline" onClick={() => open("legacyOn", p)}>Legacy partnership (no contract)</Button>
+                ) : null}
+                {canMoney && p.legacy_agreement ? (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => setLegacy(p.id, false, null), "No longer a legacy partnership")}>Remove legacy</Button>
                 ) : null}
                 <Button size="sm" variant="ghost" onClick={() => setHistoryId(p.id)}><History className="w-4 h-4" /></Button>
               </div>
@@ -586,6 +633,7 @@ export default function OutsidePlacements() {
                   <span className="text-sm text-slate-600">at {partner?.name}</span>
                   <Badge variant="outline">{PLACEMENT_STATUS_LABEL[pl.status]}</Badge>
                   <Badge variant="outline">{FEE_PLANS[pl.fee_plan]?.label}</Badge>
+                  {pl.lead_id ? <Link to={`/leads/${pl.lead_id}`} className="text-xs underline text-sky-700">Lead card</Link> : null}
                   {t.lateCount ? <Badge className="bg-red-100 text-red-800"><AlertTriangle className="w-3 h-3 mr-1" /> Late</Badge> : null}
                   {t.billed > 0 && t.open === 0 ? <Badge className="bg-emerald-100 text-emerald-800"><CheckCircle2 className="w-3 h-3 mr-1" /> Fee paid</Badge> : null}
                 </div>
@@ -693,7 +741,11 @@ export default function OutsidePlacements() {
 
       <PartnerDialog open={dlg?.kind === "partner"} partner={dlg?.row} onClose={close} run={run} busy={busy} />
       <ContractDialog open={dlg?.kind === "contract"} partner={dlg?.row} onClose={close} run={run} busy={busy} />
-      <PlacementDialog open={dlg?.kind === "placement"} partners={d.partners} canMoney={canMoney} onClose={close} run={run} busy={busy} />
+      <PlacementDialog open={dlg?.kind === "placement"} partners={d.partners} canMoney={canMoney} onClose={close} run={run} busy={busy} fromLead={fromLead}
+        onSaved={(leadId) => { if (leadId) { qc.invalidateQueries({ queryKey: ["lead", leadId] }); qc.invalidateQueries({ queryKey: ["leads"] }); qc.invalidateQueries({ queryKey: ["lead-events"] }); qc.invalidateQueries({ queryKey: ["outside-placements", "lead"] }); } }} />
+      <ReasonDialog open={dlg?.kind === "legacyOn"} title={`Legacy partnership - ${dlg?.row?.name || ""}`}
+        help="An older partner whose agreement is not on file. Placements can be added without a signed contract. Say briefly why (for example: old arrangement, terms unknown)."
+        action={(r) => setLegacy(dlg.row.id, true, r)} onClose={close} run={run} busy={busy} />
       <PaymentDialog open={dlg?.kind === "payment"} bill={dlg?.row ? billById[dlg.row.id] : null} onClose={close} run={run} busy={busy}
         onReceipt={async (id) => { const fresh = await qc.fetchQuery({ queryKey: ["outside-placements", "overview"], queryFn: fetchOverview }); downloadReceipt(id, fresh); }} />
       <EarlyDepartureDialog open={dlg?.kind === "early"} placement={dlg?.row} onClose={close} run={run} busy={busy} />

@@ -466,6 +466,22 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   any overpayment is kept on `outside_placement.early_departure_overpaid`. All tables RLS on with no client
   grant; every write is a SECURITY DEFINER function; files in private bucket `outside-placement-docs`
   (`<partner>/contract|agreement/<uuid>.ext`).
+- **From a lead card (added 2026-12-20, migration `20261220060000`).** `/leads/:id` shows "Place at outside facility"
+  (seats of `can_view_outside_placements()`; hidden once converted or closed-lost), which opens
+  `/outside-placements?lead=<id>` with the name and expected move-in filled in (`outside_placement_for_lead()`).
+  Saving links `outside_placement.lead_id` (FK, one live placement per lead, unique index), copies the lead's
+  `assigned_agent` to `lead_agent_snapshot`, moves the lead to `placed` and writes one `lead_event`. The lead's Convert
+  button is hidden while it has an outside placement. A converted, closed-lost or already-placed-outside lead is refused.
+  Cancelling the placement does not move the lead back. **No agent payout is created for an outside placement** (rule
+  pending the owners): converting a lead with a live outside placement is refused in the database (BEFORE INSERT on
+  `resident` with `source_lead_id`, BEFORE UPDATE of `lead.converted_resident_id`; trigger
+  `outside_placement_block_conversion`, 23514), so the in-house payout trigger never sees it. The pipeline's Placed
+  column and `placement_payout_overview_at()` leave outside-placed leads out (`outside_placement_lead_ids()`, ids only,
+  pipeline or Outside Placements seats). Deleting the lead keeps the placement and its bills (`on delete set null`).
+  The mobile lead page has no button yet.
+- **Legacy partnership.** `outside_placement_partner.legacy_agreement` (+ note, who, when), set or cleared only through
+  `outside_placement_partner_set_legacy()` by `can_manage_outside_placement_money()` seats, with a reason. A legacy
+  partner can take placements with no contract on file; the created event records it.
 
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every

@@ -113,3 +113,44 @@ describe("outside placements: helpers", () => {
     expect(parseAmount("0")).toBeNull();
   });
 });
+
+describe("outside placements: lead link and legacy partners (20261220060000)", () => {
+  const mig2 = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261220060000_outside_placement_lead_link_legacy.sql"), "utf8");
+  const leadDetail = fs.readFileSync(path.join(process.cwd(), "src/pages/LeadDetail.jsx"), "utf8");
+  it("a placement needs a signed contract OR a legacy partnership", () => {
+    expect(mig2).toMatch(/pr\.contract_status <> 'signed' and not pr\.legacy_agreement/);
+  });
+  it("only money seats can mark a legacy partnership", () => {
+    const fn = mig2.slice(mig2.indexOf("function public.outside_placement_partner_set_legacy"), mig2.indexOf("-- ── 3."));
+    expect(fn).toMatch(/can_manage_outside_placement_money\(\)/);
+    expect(fn).not.toMatch(/can_view_outside_placements\(\)/);
+  });
+  it("creates no agent payout and touches no billing table", () => {
+    expect(mig2).not.toMatch(/insert into public\.placement_payout/i);
+    expect(mig2).not.toMatch(/\b(accounting_invoice|accounting_payment|billing_profile|payer_alias|invoice_line_item)\b/);
+  });
+  it("one live outside placement per lead, and the agent is kept", () => {
+    expect(mig2).toMatch(/uq_outside_placement_lead[\s\S]*where lead_id is not null and status <> 'cancelled'/);
+    expect(mig2).toMatch(/lead_agent_snapshot/);
+  });
+  it("the lead card hides Convert to Resident once placed outside", () => {
+    expect(leadDetail).toMatch(/isPlaced && canConvert && !placedOutside/);
+    expect(leadDetail).toMatch(/enabled: !!id && canOutside/);
+  });
+});
+
+describe("20261220060000 review fixes", () => {
+  const mig = fs.readFileSync(path.join(process.cwd(), "supabase/migrations/20261220060000_outside_placement_lead_link_legacy.sql"), "utf8");
+  it("refuses converting an outside-placed lead in the database, by both routes", () => {
+    expect(mig).toMatch(/before insert on public\.resident[\s\S]*outside_placement_block_conversion/);
+    expect(mig).toMatch(/before update of converted_resident_id on public\.lead[\s\S]*outside_placement_block_conversion/);
+  });
+  it("keeps the placement when a lead is deleted", () => {
+    expect(mig).toMatch(/references public\.lead\(id\) on delete set null/);
+  });
+  it("pipeline leaves outside-placed leads out of the Placed list", () => {
+    const pipe = fs.readFileSync(path.join(process.cwd(), "src/pages/Pipeline.jsx"), "utf8");
+    expect(pipe).toMatch(/stageLeads\.filter\(awaitsConversion\)/);
+    expect(pipe).toMatch(/outsideLeadIds\?\.has\(l\.id\)/);
+  });
+});

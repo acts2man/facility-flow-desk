@@ -34,6 +34,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
+import { fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 // The three pipeline views. Work list is the default; Board is the original
@@ -121,6 +122,14 @@ export default function Pipeline() {
   // result is handed to the Board, the Work list and Focus. Filtering and
   // sorting happen downstream of it, so they never cause a second request.
   const { functionalRole: mcLtFunctionalRole } = useAuth();
+  // Leads placed at an outside facility (Outside Placements) are never converted to a resident here, so they are left
+  // out of the Placed column's "waiting to convert" list.
+  const { data: outsideLeadIds } = useQuery({
+    queryKey: ["outside-placements", "lead-ids"],
+    queryFn: fetchOutsideLeadIds,
+    staleTime: 60_000,
+  });
+  const awaitsConversion = (l) => !l.converted_resident_id && !outsideLeadIds?.has(l.id);
   const mcLtRoleOk = canUseMcLtTrack(mcLtFunctionalRole);
 
   const { data: payerAliases = [] } = useQuery({
@@ -468,7 +477,7 @@ export default function Pipeline() {
                 ...MAIN_STAGES.map((st) => ({
                   stage: st,
                   count: st.key === "placed"
-                    ? (leadsByStage[st.key] || []).filter((l) => !l.converted_resident_id).length
+                    ? (leadsByStage[st.key] || []).filter(awaitsConversion).length
                     : (leadsByStage[st.key] || []).length,
                 })),
                 { stage: { key: "__pending_activation__", label: "Pending Activation" }, count: pendingActivationResidents.length },
@@ -497,7 +506,7 @@ export default function Pipeline() {
             {MAIN_STAGES.map((stage) => {
               const stageLeads = leadsByStage[stage.key] || [];
               if (stage.key === "placed") {
-                const placedWithoutAssignment = stageLeads.filter((l) => !l.converted_resident_id);
+                const placedWithoutAssignment = stageLeads.filter(awaitsConversion);
                 return (
                   <Column key={stage.key} stage={stage} count={placedWithoutAssignment.length}>
                     {placedWithoutAssignment.map((lead) => (
