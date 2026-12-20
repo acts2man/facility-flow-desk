@@ -33,6 +33,11 @@ verify_jwt = true
 [functions.mc-referral-send]
 verify_jwt = true
 
+# fill-mc-ecm-referral: fills the blank MasterCare ECM referral PDF for the Document Generator and the lead card.
+# Declared 2026-12-20 so a merge deploys it (it was hand-deployed and could not find its template).
+[functions.fill-mc-ecm-referral]
+verify_jwt = true
+
 # ai-dev-github: the CRM's bridge to GitHub. It builds the assignment brief the
 # engineering run reads (supabase/functions/_shared/githubHandoff.ts), so a
 # change to that brief only takes effect once this function is deployed.
