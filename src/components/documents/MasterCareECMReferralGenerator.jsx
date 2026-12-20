@@ -81,7 +81,7 @@ function blankState() {
   return s;
 }
 
-export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
+export default function MasterCareECMReferralGenerator({ onBack, onSave, initialLeadId = null }) {
   const { user } = useActor();
   const { toast } = useToast();
 
@@ -110,6 +110,19 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
     queryFn: () => base44.entities.Facility.list(),
   });
   const sortedFacilities = useMemo(() => sortFacilities(facilities), [facilities]);
+
+  // Opened from a lead card: pick that lead and fill the form straight away (once its name has loaded).
+  const autoPicked = React.useRef(false);
+  React.useEffect(() => {
+    if (!initialLeadId || autoPicked.current) return;
+    const lead = (leads || []).find((x) => x.id === initialLeadId);
+    if (!lead) return;
+    autoPicked.current = true;
+    handlePickResident({
+      id: lead.id, kind: "Lead",
+      name: [lead.first_name, lead.last_name].filter(Boolean).join(" ").trim() || "(unnamed)",
+    });
+  }, [initialLeadId, leads]);
 
   const pickList = useMemo(() => {
     const r = (residents || []).map((x) => ({
@@ -199,8 +212,24 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
       const safe = docName.replace(/[^a-zA-Z0-9]+/g, "_");
       const file = base64ToFile(data.pdf_base64, `${safe}.pdf`);
 
-      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: selected.id });
+      // A lead that has not become a resident keeps the form on the LEAD card (document type mc_referral, the one the
+      // "Send to MasterCare" button reads). Anyone else is saved to the resident as before.
+      const isLeadOnly = selected.kind === "Lead" && !source?.saveResidentId;
+      const up = isLeadOnly
+        ? await uploadFileToSupabase(file, "uploadLeadDocument", { lead_id: selected.id })
+        : await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: selected.id });
       if (!up.success || !up.file_url) throw new Error(up.error || "Upload returned no URL");
+      if (isLeadOnly) {
+        await base44.entities.LeadDocument.create({
+          lead_id: selected.id,
+          document_type: "mc_referral",
+          document_name: `${safe}.pdf`,
+          file_url: up.file_url,
+          storage_path: up.storage_path,
+          uploaded_at: new Date().toISOString(),
+          uploaded_by: user?.full_name || user?.email || null,
+        });
+      }
 
       // Durable resident_document row — only when we have a real resident id (the
       // FK needs one). A pure pre-conversion lead is stored in the bucket + local
@@ -229,10 +258,10 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
         metadata: { resident_id: selected.id, save_resident_id: saveResidentId, file_url: up.file_url, subject_kind: selected.kind },
       });
 
-      setResult({ file_url: up.file_url, linked });
+      setResult({ file_url: up.file_url, linked: linked || isLeadOnly });
       toast({
         title: "MasterCare ECM Referral saved",
-        description: linked ? "Saved to the resident's Documents tab." : "Stored in resident-documents (not yet linked to a resident — pre-conversion lead).",
+        description: isLeadOnly ? "Saved on the lead card as the referral document. Open the lead to preview and send it." : linked ? "Saved to the resident's Documents tab." : "Stored in resident-documents.",
       });
     } catch (err) {
       console.error("[MCReferral] generate/save failed:", err);

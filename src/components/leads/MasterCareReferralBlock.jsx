@@ -150,6 +150,13 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
               : <Upload className="mr-1.5 h-3.5 w-3.5" />}
             {current ? "Replace referral document" : "Upload referral document"}
           </Button>
+          {atStep && (
+            <Button size="sm" variant="outline" asChild>
+              <a href={`/documents?generator=mc_ecm_referral&lead=${leadId}`} target="_blank" rel="noreferrer">
+                <FileText className="mr-1.5 h-3.5 w-3.5" />Fill out the referral form
+              </a>
+            </Button>
+          )}
           <Button size="sm" disabled={!current} onClick={() => setDialogOpen(true)}>
             <Send className="mr-1.5 h-3.5 w-3.5" />
             {sent || unfinished ? "Preview and resend" : "Preview and send"}
