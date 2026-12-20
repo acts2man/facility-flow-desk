@@ -1,5 +1,7 @@
 -- Behaviour checks for 20261219170500_outside_placements.sql. Prints PASS / FAIL lines. Local throwaway cluster only.
 \set ON_ERROR_STOP 1
+-- current_date in Pacific time, like the functions (otherwise the checks fail between 4 PM and midnight PT).
+set timezone = 'America/Los_Angeles';
 create or replace function pg_temp.ok(c boolean, label text) returns void language plpgsql as $$
 begin raise notice '% %', case when c then 'PASS' else 'FAIL' end, label; end $$;
 create or replace function pg_temp.as_user(u text) returns void language plpgsql as $$

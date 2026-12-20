@@ -31,7 +31,9 @@ import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
+import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
@@ -122,6 +124,19 @@ export default function LeadDetail() {
   // A user who can't reach the wizard must never start a conversion.
   const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
   const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
+  // Outside Placements: a lead placed at a facility that is not ours. Only seats that can open that page ask.
+  const canOutside = canViewOutsidePlacements(authFunctionalRole, authAdditionalRoles);
+  const { data: outsideLink } = useQuery({
+    queryKey: ["outside-placements", "lead", id],
+    queryFn: () => fetchForLead(id),
+    enabled: !!id && canOutside,
+  });
+  const { data: outsideLeadIds } = useQuery({
+    queryKey: ["outside-placements", "lead-ids"],
+    queryFn: fetchOutsideLeadIds,
+    enabled: !!id,
+  });
+  const placedOutside = !!outsideLink?.placement || !!outsideLeadIds?.has(id);
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
@@ -267,9 +282,9 @@ export default function LeadDetail() {
 
   // Arriving from the board after a move to Placed: open the conversion, which leads into the activation wizard.
   useEffect(() => {
-    if (!lead || lead.status !== "placed" || lead.converted_resident_id || !canConvert) return;
+    if (!lead || lead.status !== "placed" || lead.converted_resident_id || !canConvert || placedOutside) return;
     if (new URLSearchParams(window.location.search).get("convert") === "1") setConvertOpen(true);
-  }, [lead?.id, lead?.status, lead?.converted_resident_id, canConvert]);
+  }, [lead?.id, lead?.status, lead?.converted_resident_id, canConvert, placedOutside]);
 
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
@@ -340,7 +355,8 @@ export default function LeadDetail() {
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
             <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
           </Button>
-          {isPlaced && canConvert && (
+          {canOutside && <OutsidePlacementLeadAction lead={lead} link={outsideLink} />}
+          {isPlaced && canConvert && !placedOutside && (
             <Button size="sm" onClick={() => setConvertOpen(true)}>
               <UserCheck className="w-3.5 h-3.5 mr-1.5" />Convert to Resident
             </Button>

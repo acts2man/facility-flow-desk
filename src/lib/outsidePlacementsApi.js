@@ -89,3 +89,25 @@ export const voidPayment = async (id, reason) =>
 
 export const voidBill = async (id, reason) =>
   unwrap(await supabase.rpc("outside_placement_bill_void", { p_bill: id, p_reason: reason }));
+
+/** Mark a partner a legacy partnership (no contract on file) or take it off. Accounting / office manager / executives. */
+export async function setLegacy(partnerId, on, note) {
+  return unwrap(await supabase.rpc("outside_placement_partner_set_legacy", { p_partner: partnerId, p_on: on, p_note: note || null }));
+}
+
+/** For a lead card: the lead's details to prefill, and its live outside placement (or null). */
+export async function fetchForLead(leadId) {
+  const d = unwrap(await supabase.rpc("outside_placement_for_lead", { p_lead: leadId }));
+  return { lead: d?.lead || null, placement: d?.placement || null };
+}
+
+/**
+ * Ids of leads placed at an outside facility (live placements only). Used by the pipeline and the lead page to keep
+ * those leads out of "waiting to convert". Seats that may not ask get an empty set: the database refuses the
+ * conversion anyway.
+ */
+export async function fetchOutsideLeadIds() {
+  const { data, error } = await supabase.rpc("outside_placement_lead_ids");
+  if (error) return new Set();
+  return new Set((data || []).map((r) => r.lead_id));
+}

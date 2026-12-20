@@ -19,8 +19,16 @@ run -f $T/01_fixture.sql >/dev/null
 echo "→ migration (twice: must be re-runnable)"
 run -f supabase/migrations/20261219170500_outside_placements.sql >/dev/null
 run -f supabase/migrations/20261219170500_outside_placements.sql >/dev/null
+run -f $T/03_fixture_lead.sql >/dev/null
+echo "→ lead link + legacy migration (twice)"
+run -f supabase/migrations/20261220060000_outside_placement_lead_link_legacy.sql >/dev/null
+run -f supabase/migrations/20261220060000_outside_placement_lead_link_legacy.sql >/dev/null
 echo "→ behaviour"
 out="$(run -f $T/02_behaviour.sql 2>&1 || true)"
+echo "$out"
+if echo "$out" | grep -qE "FAIL|ERROR"; then echo "SOME CHECKS FAILED"; exit 1; fi
+echo "→ lead link + legacy behaviour"
+out="$(run -f $T/04_lead_legacy.sql 2>&1 || true)"
 echo "$out"
 if echo "$out" | grep -qE "FAIL|ERROR"; then echo "SOME CHECKS FAILED"; exit 1; fi
 echo "ALL CHECKS PASSED"
