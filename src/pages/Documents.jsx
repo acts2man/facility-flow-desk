@@ -149,6 +149,10 @@ export default function Documents() {
      if (category) {
        setSelectedType(category);
      }
+     // Lead card button: /documents?generator=mc_ecm_referral&lead=<lead id> opens the referral form already filled for that lead.
+     if (params.get("generator") === "mc_ecm_referral" && params.get("lead")) {
+       setView("mc_ecm_referral_generator");
+     }
    }, [location.search]);
 
   const saveDocument = (data) => {
@@ -258,7 +262,7 @@ export default function Documents() {
       preplacement_appraisal_generator: <PreplacementAppraisalGenerator {...genProps} />,
       admission_agreement_generator: <AdmissionAgreement604Generator {...genProps} />,
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
-      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
+      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} initialLeadId={new URLSearchParams(location.search).get("lead")} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
       ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
       autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
