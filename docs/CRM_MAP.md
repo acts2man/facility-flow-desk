@@ -1125,6 +1125,10 @@ agreement, CDSS application / submission) as `facility_document` rows with `enti
 restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
 per home, so a company with several homes keeps its filings on each home it should appear under.
 
+Care-home **Operations > Insurance** (added 2026-12-21): the Add / Edit policy form has an "Insurance documents" file picker; files upload
+when the policy is saved as `facility_document` rows (`entity_type 'insurance_policy'`, `entity_id` = the policy). Each policy card's
+"Documents" section is open by default. A failed upload still saves the policy and says so.
+
 `outside-placement-late-daily` (15:25, added 2026-12-19): late outside-placement bills -> accountant task (6.1a).
 
 Cron jobs that call edge functions send `cron_token` read from Vault at run time (CLAUDE.md §11). Refresh this list with

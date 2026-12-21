@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { Pencil, ShieldCheck, Trash2 } from "lucide-react";
+import { Paperclip, Pencil, ShieldCheck, Trash2, X } from "lucide-react";
+import { uploadFacilityDocuments } from "@/lib/facilityDocumentsData";
 import { todayLA } from "@/lib/dateLA";
 import {
   createRow, deleteRow, facilityLabel, humanize, listFacilitiesForPicker,
@@ -59,14 +60,30 @@ export default function InsuranceTab({ facilityId, focusId = null }) {
   const facilityById = useMemo(() => new Map(facilities.map(f => [f.id, f])), [facilities]);
 
   const saveMutation = useMutation({
-    mutationFn: ({ id, values }) =>
-      id
-        ? updateRow("facility_insurance_policy", id, values)
-        : createRow("facility_insurance_policy", { ...values, facility_id: facilityId }),
-    onSuccess: (_d, vars) => {
+    mutationFn: async ({ id, values, files }) => {
+      let policyId = id;
+      if (id) await updateRow("facility_insurance_policy", id, values);
+      else policyId = (await createRow("facility_insurance_policy", { ...values, facility_id: facilityId })).id;
+      let uploadError = null;
+      if (files?.length) {
+        try {
+          await uploadFacilityDocuments({
+            facilityId, entityType: "insurance_policy", entityId: policyId, files,
+            documentType: "insurance_policy", title: values.carrier || null,
+          });
+        } catch (e) { uploadError = e; }
+      }
+      return { policyId, uploadError };
+    },
+    onSuccess: ({ uploadError }, vars) => {
       qc.invalidateQueries({ queryKey });
+      qc.invalidateQueries({ queryKey: ["facility-documents"] });
       setEditing(null);
-      toast({ title: vars.id ? "Policy updated" : "Policy added" });
+      if (uploadError) {
+        toast({ title: vars.id ? "Policy updated" : "Policy added", description: `The documents did not upload (${uploadError.message}). Open the policy's Documents section to try again.`, variant: "destructive" });
+      } else {
+        toast({ title: vars.id ? "Policy updated" : "Policy added", description: vars.files?.length ? `${vars.files.length} document(s) uploaded.` : undefined });
+      }
     },
     onError: (err) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
   });
@@ -191,7 +208,7 @@ export default function InsuranceTab({ facilityId, focusId = null }) {
                     entityId={row.id}
                     title="Policy documents"
                     label="Documents (COI, declarations)"
-                    defaultOpen={focusId === row.id}
+                    defaultOpen
                   />
                 </CardContent>
               </Card>
@@ -205,7 +222,7 @@ export default function InsuranceTab({ facilityId, focusId = null }) {
         facilities={facilities}
         currentFacilityId={facilityId}
         onClose={() => setEditing(null)}
-        onSave={(values) => saveMutation.mutate({ id: editing?.id, values })}
+        onSave={(values, files) => saveMutation.mutate({ id: editing?.id, values, files })}
         saving={saveMutation.isPending}
       />
 
@@ -225,8 +242,9 @@ function PolicyDialog({ row, facilities, currentFacilityId, onClose, onSave, sav
   const open = !!row;
   const isNew = open && !row.id;
   const [form, setForm] = useState(BLANK);
+  const [files, setFiles] = useState([]);
 
-  useEffect(() => { if (open) setForm({ ...BLANK, ...row }); }, [open, row]);
+  useEffect(() => { if (open) { setForm({ ...BLANK, ...row }); setFiles([]); } }, [open, row]);
 
   const set = (field) => (value) => setForm(f => ({ ...f, [field]: value }));
 
@@ -285,11 +303,32 @@ function PolicyDialog({ row, facilities, currentFacilityId, onClose, onSave, sav
           </div>
 
           <TextAreaField label="Notes" className="sm:col-span-2" value={form.notes} onChange={set("notes")} />
+
+          <div className="sm:col-span-2 space-y-2 border-t border-border pt-3">
+            <p className="text-sm font-medium">Insurance documents</p>
+            <p className="text-xs text-muted-foreground">
+              Attach the policy, certificate of insurance or declarations pages. They upload when you save and show under this
+              policy&apos;s Documents section.
+            </p>
+            <label className="inline-flex items-center gap-2 text-sm cursor-pointer rounded-md border border-input px-3 py-1.5 hover:bg-muted">
+              <Paperclip className="w-4 h-4" /> Choose files
+              <input type="file" multiple className="hidden"
+                     onChange={(e) => { setFiles(f => [...f, ...Array.from(e.target.files || [])]); e.target.value = ""; }} />
+            </label>
+            {files.map((f, i) => (
+              <div key={`${f.name}-${i}`} className="flex items-center justify-between text-xs rounded bg-muted px-2 py-1">
+                <span className="truncate">{f.name}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles(list => list.filter((_, j) => j !== i))}>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={() => onSave(form)} disabled={saving || !form.coverage_type}>
+          <Button onClick={() => onSave(form, files)} disabled={saving || !form.coverage_type}>
             {saving ? "Saving…" : isNew ? "Add policy" : "Save changes"}
           </Button>
         </DialogFooter>
