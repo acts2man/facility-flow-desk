@@ -14,7 +14,9 @@ import {
   UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
   Eye, Shuffle, Building2, ClipboardCheck, Wrench,
 } from "lucide-react";
-import { maintenanceTabUrl } from "@/lib/repairReviewLink";
+import { maintenanceTabUrl, repairReviewUrl } from "@/lib/repairReviewLink";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { canSeeRepairQueue } from "@/lib/overseerAccess";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -3691,6 +3693,10 @@ function AutoChip({ task }) {
 function TaskLinkChips({ task }) {
   const { residentNameFor, facilityNameFor, canOpenResident, canOpenFacility } =
     React.useContext(TaskLinkNames);
+  // Maintenance members and leadership pick who fixes a walkthrough repair (and make vendor work orders)
+  // in the Repairs list on the care-home Today tab; this chip takes them straight to this repair there.
+  const isWalkthroughRepairLink = !!(task?.facility_id && task?.task_type === "walkthrough_item");
+  const { access: repairAccess } = useOverseerAccess({ enabled: isWalkthroughRepairLink });
   if (!task?.resident_id && !task?.facility_id) return null;
   // A link whose record hasn't loaded (or was deleted) still renders — the chip
   // is the evidence the task IS linked, so it never silently disappears.
@@ -3721,6 +3727,11 @@ function TaskLinkChips({ task }) {
       {task.facility_id && task.task_type === "walkthrough_item" && (
         <LinkChip to={maintenanceTabUrl(task.facility_id)} tone="bg-amber-100 text-amber-800" hoverTone="hover:bg-amber-200" title="Open this home's Maintenance tab">
           <Wrench className="w-3 h-3" /> Maintenance tab
+        </LinkChip>
+      )}
+      {isWalkthroughRepairLink && canSeeRepairQueue(repairAccess) && (
+        <LinkChip to={repairReviewUrl(task.facility_id, task.id)} tone="bg-orange-100 text-orange-800" hoverTone="hover:bg-orange-200" title="Pick who fixes this repair, or add it to a vendor work order">
+          <Wrench className="w-3 h-3" /> Who's fixing this?
         </LinkChip>
       )}
     </>
