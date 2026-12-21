@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabaseClient";
+import { overseerVendorLine } from "@/lib/vendorRouting";
 
 // Read-only list of this home's repairs for the overseer: what is open, who is on it, the latest message, and a link to the task
 // where she can write back. Data from home_repairs_read() (database refuses any home that is not hers).
@@ -104,6 +105,10 @@ export default function OverseerRepairsReadOnly({ facilityId }) {
                 {r.plan ? (r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix") : ""}
               </p>
             )}
+            {overseerVendorLine(r) && (
+              <p className="text-xs mt-1 font-medium text-sky-800" data-testid="vendor-line">{overseerVendorLine(r)}</p>
+            )}
+            {r.fixed_by === "self" && <p className="text-xs mt-1 text-muted-foreground">Maintenance is fixing this in house.</p>}
             {r.last_message && (
               <p className="text-xs mt-1"><span className="font-semibold">{r.last_message_by || "Message"}:</span> {r.last_message}</p>
             )}
