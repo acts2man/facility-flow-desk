@@ -239,6 +239,7 @@ import {
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import MaintenanceProofPanel from "@/components/overseer/MaintenanceProofPanel";
+import WalkthroughTaskPhotos from "@/components/tasks/WalkthroughTaskPhotos";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
@@ -4362,6 +4363,7 @@ function StandardQueueCard({
             {task.description && (
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
+            <WalkthroughTaskPhotos task={task} />
             {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
               <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
             )}
@@ -7166,6 +7168,7 @@ function TaskDetailDialog({
           {task.description && (
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
+          <WalkthroughTaskPhotos task={task} auto />
           {legal && (
             <p className="text-xs text-muted-foreground">
               Shared executive review — any one update moves it for everyone.{" "}

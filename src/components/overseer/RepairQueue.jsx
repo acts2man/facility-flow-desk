@@ -18,8 +18,9 @@ import {
 } from "@/components/ui/select";
 import {
   listRepairs, markOnIt, takeOver, closeRepair, setRepairPlan, getClosePhotoSetting, uploadClosingPhoto,
-  listMembers, reassignRepair, askQuestion,
+  listMembers, reassignRepair, askQuestion, listVendors, signPhotoPaths,
 } from "@/lib/overseerMaintenanceApi";
+import { FixedByChip, FixedByRow, RepairPhotoStrip, VendorWorkOrders } from "@/components/overseer/VendorRouting";
 import {
   closeBlockedReason, normalisePhotoSetting, onItChip, photoLabel, sortRepairs,
   reassignCandidates, canAskQuestion, questionChip, askBlockedReason,
@@ -283,6 +284,10 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
   const [waiting, setWaiting] = useState([]);
   const [proofLoaded, setProofLoaded] = useState(false);
   const [focusMissing, setFocusMissing] = useState(false);
+  // Vendor routing (who fixes it, work orders) and the walkthrough photos shown on each repair.
+  const [vendors, setVendors] = useState([]);
+  const [photoUrls, setPhotoUrls] = useState({});
+  const [vendorRefresh, setVendorRefresh] = useState(0);
 
   const loadProof = useCallback(async () => {
     const en = await proofEnabled();
@@ -300,6 +305,11 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
     if (res.ok) { setRepairs(sortRepairs(res.repairs)); setError(""); }
     else { setRepairs([]); setError(res.error); }
     setLoading(false);
+    setVendorRefresh((n) => n + 1);
+    if (res.ok) {
+      const paths = (res.repairs || []).flatMap((r) => [...(r.photo_paths || []), ...(r.closed_photo_path ? [r.closed_photo_path] : [])]);
+      signPhotoPaths(paths).then(setPhotoUrls);
+    }
   }, [status]);
 
   useEffect(() => { load(); loadProof(); }, [load, loadProof]);
@@ -316,6 +326,13 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
     if (!canAct) return;
     let alive = true;
     getClosePhotoSetting().then((r) => { if (alive && r.ok) setSetting(r.setting); });
+    return () => { alive = false; };
+  }, [canAct]);
+
+  useEffect(() => {
+    if (!canAct) return;
+    let alive = true;
+    listVendors().then((r) => { if (alive && r.ok) setVendors(r.vendors || []); });
     return () => { alive = false; };
   }, [canAct]);
 
@@ -375,6 +392,7 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
           </ul>
         </div>
       )}
+      {canAct && status === "open" && <VendorWorkOrders refreshKey={vendorRefresh} onChanged={load} />}
       <ul className="space-y-2">
         {repairs.map((r) => {
           const chip = onItChip(r, fmtTime);
@@ -400,9 +418,11 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
                       {chip.label}
                     </Badge>
                   )}
+                  <FixedByChip repair={r} />
                 </div>
               </div>
               {r.note && <p className="text-sm text-muted-foreground">{r.note}</p>}
+              <RepairPhotoStrip paths={r.photo_paths} closedPath={r.closed_photo_path} urls={photoUrls} />
               <div className="text-xs text-muted-foreground flex gap-3 flex-wrap">
                 <span>Due {fmtDate(r.due_date)}</span>
                 <span>Assigned to {r.assigned_name || "nobody yet"}</span>
@@ -410,6 +430,9 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
                 {r.large_item && <span className="font-medium text-amber-800" data-testid="large-chip">Large item, due {fmtDate(r.large_due)}</span>}
                 {r.plan && <span className="font-medium" data-testid="plan-chip">{r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix"}</span>}
               </div>
+              {canAct && status === "open" && r.status !== "submitted" && (
+                <FixedByRow repair={r} vendors={vendors} onChanged={load} />
+              )}
               {canAct && status === "open" && (
                 <div className="flex gap-2 flex-wrap items-center" data-testid="plan-row">
                   <Button size="sm" variant={r.large_item ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id}

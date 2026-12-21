@@ -100,3 +100,42 @@ export async function listPickableUsers(base44) {
     return normaliseError(e);
   }
 }
+
+/* ---- Vendor routing (migration 20261221201500): who fixes a repair, vendor work orders, pay-the-vendor ---- */
+export const listVendors = (includeInactive = false) =>
+  rpc("maintenance_vendor_list", { p_include_inactive: !!includeInactive });
+export const saveVendor = ({ id = null, name, specialty = null, paymentNote = null, email = null, phone = null, active = true }) =>
+  rpc("maintenance_vendor_save", {
+    p_id: id, p_name: name, p_specialty: specialty, p_payment_note: paymentNote, p_email: email, p_phone: phone, p_active: active,
+  });
+/** fixedBy: "self" | "vendor" | null (clear). For a vendor pass vendorId, or otherName for a write-in. */
+export const setFixedBy = (taskId, fixedBy, vendorId = null, otherName = null) =>
+  rpc("maintenance_set_fixed_by", { p_task_id: taskId, p_fixed_by: fixedBy, p_vendor_id: vendorId, p_other_name: otherName });
+export const vendorQueue = () => rpc("maintenance_vendor_queue");
+export const vendorJobs = (vendorId, otherName = null) =>
+  rpc("maintenance_vendor_jobs", { p_vendor_id: vendorId || null, p_other_name: vendorId ? null : otherName });
+export const recordWorkOrder = (vendorId, otherName, taskIds, sentVia) =>
+  rpc("maintenance_work_order_record", {
+    p_vendor_id: vendorId || null, p_other_name: vendorId ? null : otherName, p_task_ids: taskIds, p_sent_via: sentVia,
+  });
+export const listWorkOrders = () => rpc("maintenance_work_order_list");
+/** lines: [{ facility_id, amount }] */
+export const recordVendorBill = (workOrderId, lines, note = null) =>
+  rpc("maintenance_vendor_bill_record", { p_work_order_id: workOrderId, p_lines: lines, p_note: note });
+/** Walkthrough photo paths behind any walkthrough task the caller can see. */
+export const taskPhotos = (taskId) => rpc("walkthrough_task_photos", { p_task_id: taskId });
+
+/** Sign walkthrough photo paths for viewing (5 minutes). -> { path: url } (failed paths are left out). */
+export async function signPhotoPaths(paths, seconds = 300) {
+  const list = (paths || []).filter(Boolean);
+  if (!list.length) return {};
+  try {
+    const { data, error } = await supabase.storage.from(PHOTO_BUCKET).createSignedUrls(list, seconds);
+    if (error || !Array.isArray(data)) return {};
+    const out = {};
+    data.forEach((d) => { if (d?.signedUrl && d?.path) out[d.path] = d.signedUrl; });
+    return out;
+  } catch {
+    return {};
+  }
+}
