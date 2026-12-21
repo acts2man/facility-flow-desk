@@ -52,3 +52,31 @@ export default function UpdatesLog({ certificateId }) {
     </div>
   );
 }
+
+/** The three newest dated notes, shown on the certificate card so nobody has to open the Updates tab to see them. */
+export function LatestUpdates({ certificateId }) {
+  const { data: rows = [] } = useQuery({ queryKey: [ADMIN_CERT_KEY, "updates", certificateId], queryFn: () => listUpdates(certificateId) });
+  const ids = [...new Set(rows.slice(0, 3).map((r) => r.created_by).filter(Boolean))].sort();
+  const { data: dir } = useQuery({
+    queryKey: [ADMIN_CERT_KEY, "authors", ids.join(",")],
+    queryFn: () => listAuthorDirectory(ids),
+    enabled: ids.length > 0,
+    staleTime: 10 * 60 * 1000,
+  });
+  const authorLabel = makeLicensingAuthorLabel(dir?.userById || {}, dir?.roleRows || []);
+  if (rows.length === 0) return null;
+  return (
+    <div className="rounded-md border p-3 text-sm" data-testid="latest-updates">
+      <div className="font-medium mb-1">Latest notes</div>
+      <ul className="space-y-1">
+        {rows.slice(0, 3).map((r) => (
+          <li key={r.id}>
+            <span className="text-xs text-muted-foreground">{formatDateTimePT(r.created_at)} PT · {authorLabel(r.created_by)}: </span>
+            <span className="whitespace-pre-wrap">{r.note}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted-foreground mt-1">All notes, and a box to add one, are in the Updates tab below.</p>
+    </div>
+  );
+}

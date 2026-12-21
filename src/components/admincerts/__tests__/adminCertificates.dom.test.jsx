@@ -348,6 +348,7 @@ describe("a person's detail", () => {
   it("homes: the on-record toggle writes, and a second 'on record' for the same home is reported in plain words", async () => {
     await mount(<AdministratorCertificates />);
     await open();
+    await press(byText('[role="tab"]', "Homes"));
     db.failHome = true;
     await press(document.querySelector('[aria-label="On record for this home"]'));
     expect(calls("updateHome")[0][1]).toBe("h1");
