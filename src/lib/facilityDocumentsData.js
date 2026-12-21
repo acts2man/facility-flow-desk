@@ -210,6 +210,11 @@ const COLUMNS = [
   "uploaded_at", "is_archived", "notes", "created_at", "updated_at",
 ].join(", ");
 
+// staff_id (migration 20261221183700) is read when it exists. Until that migration is applied the read retries without it,
+// so a frontend that ships first never breaks the document lists.
+const COLUMNS_WITH_STAFF = `${COLUMNS}, staff_id`;
+const isMissingColumn = (error) => error && (error.code === "42703" || /staff_id/.test(error.message || ""));
+
 /**
  * The React Query key for every documents read in the app.
  *
@@ -237,20 +242,49 @@ export function documentsQueryKey(facilityId, extra = []) {
 export async function listFacilityDocuments(facilityId, {
   entityType, entityId, includeArchived = false,
 } = {}) {
-  let q = supabase
-    .from("facility_document")
-    .select(COLUMNS)
-    .eq("facility_id", facilityId);
+  const run = (columns) => {
+    let q = supabase
+      .from("facility_document")
+      .select(columns)
+      .eq("facility_id", facilityId);
 
-  if (entityType) q = q.eq("entity_type", entityType);
-  if (entityId) q = q.eq("entity_id", entityId);
-  if (!includeArchived) q = q.eq("is_archived", false);
+    if (entityType) q = q.eq("entity_type", entityType);
+    if (entityId) q = q.eq("entity_id", entityId);
+    if (!includeArchived) q = q.eq("is_archived", false);
 
-  const { data, error } = await q
-    .order("uploaded_at", { ascending: false })
-    .limit(ROW_LIMIT);
+    return q.order("uploaded_at", { ascending: false }).limit(ROW_LIMIT);
+  };
+  let { data, error } = await run(COLUMNS_WITH_STAFF);
+  if (isMissingColumn(error)) ({ data, error } = await run(COLUMNS));
   if (error) throw error;
   return data || [];
+}
+
+/**
+ * Staff association / LIC 500 documents linked to one worker, across every home, newest first.
+ * Returns [] until the staff_id column exists.
+ */
+export async function listDocumentsForStaff(staffId) {
+  if (!staffId) return [];
+  const { data, error } = await supabase
+    .from("facility_document")
+    .select(COLUMNS_WITH_STAFF)
+    .eq("staff_id", staffId)
+    .eq("is_archived", false)
+    .order("uploaded_at", { ascending: false })
+    .limit(ROW_LIMIT);
+  if (isMissingColumn(error)) return [];
+  if (error) throw error;
+  return data || [];
+}
+
+/** Link (or, with null, unlink) one document to a worker. */
+export async function setDocumentStaff(documentId, staffId) {
+  const { error } = await supabase
+    .from("facility_document")
+    .update({ staff_id: staffId || null })
+    .eq("id", documentId);
+  if (error) throw error;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +390,7 @@ async function currentUploader() {
 export async function uploadFacilityDocuments({
   facilityId, entityType = "general", entityId = null, files,
   documentType = null, title = null, documentDate = null, expirationDate = null, notes = null,
+  staffId = null,
 }) {
   const list = Array.from(files || []);
   if (!list.length) return [];
@@ -396,8 +431,9 @@ export async function uploadFacilityDocuments({
         uploaded_by_email: uploader.email,
         is_archived: false,
         notes: notes || null,
+        ...(staffId ? { staff_id: staffId } : {}),
       })
-      .select(COLUMNS)
+      .select(staffId ? COLUMNS_WITH_STAFF : COLUMNS)
       .single();
 
     if (insertError) {

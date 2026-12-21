@@ -22,6 +22,11 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { Link } from "react-router-dom";
+import { base44 } from "@/api/base44Client";
+import {
+  WORKER_REQUIRED_MESSAGE, staffFullName, staffHref, workerOptions, workerRequiredForType,
+} from "@/lib/staffAssociationDocs";
 import {
   AlertTriangle, ChevronDown, ChevronRight, Expand, FileText, Loader2, Paperclip,
   Trash2, Upload,
@@ -30,7 +35,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   DOCUMENT_TYPES_BY_ENTITY, EXPIRING_SOON_DAYS, documentExpiryStatus,
   documentTypeLabel, documentTypeOptions, documentsQueryKey, formatFileSize,
-  listFacilityDocuments, removeFacilityDocument, uploadFacilityDocuments,
+  listFacilityDocuments, removeFacilityDocument, setDocumentStaff, uploadFacilityDocuments,
 } from "@/lib/facilityDocumentsData";
 import FacilityDocumentPreview from "@/components/carehome/operations/FacilityDocumentPreview";
 import {
@@ -57,6 +62,8 @@ export default function FacilityDocuments({
   onlyTypes = null,
   readOnly = false,
   emptyText = "No documents attached to this record yet.",
+  workerPicker = false,
+  careHomeId = null,
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -64,6 +71,16 @@ export default function FacilityDocuments({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [previewing, setPreviewing] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const [linking, setLinking] = useState(null);
+
+  // workerPicker (Staff Association tab): each document names the worker it is about.
+  const { data: allStaff = [] } = useQuery({
+    queryKey: ["all-staff"],
+    queryFn: () => base44.entities.Staff.list(),
+    enabled: workerPicker,
+  });
+  const staffById = new Map(allStaff.map(s => [s.id, s]));
+  const pickerOptions = workerPicker ? workerOptions(allStaff, { facilityId, careHomeId }) : [];
 
   const scoped = entityType === "general" || entityType === "tax" || !!entityId;
 
@@ -83,6 +100,12 @@ export default function FacilityDocuments({
     mutationFn: (doc) => removeFacilityDocument(doc),
     onSuccess: () => { invalidate(); setDeleting(null); toast({ title: "Document deleted" }); },
     onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const linkMutation = useMutation({
+    mutationFn: ({ doc, staffId }) => setDocumentStaff(doc.id, staffId),
+    onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ["staff-linked-documents"] }); setLinking(null); toast({ title: "Worker linked" }); },
+    onError: (err) => toast({ title: "Could not link the worker", description: err.message, variant: "destructive" }),
   });
 
   const expiringCount = rows.filter(r => {
@@ -139,6 +162,8 @@ export default function FacilityDocuments({
               key={doc.id}
               doc={doc}
               today={today}
+              worker={workerPicker ? { staff: staffById.get(doc.staff_id) || null, linked: !!doc.staff_id } : null}
+              onLinkWorker={workerPicker && !readOnly ? () => setLinking(doc) : null}
               onExpand={() => setPreviewing(doc)}
               onDelete={readOnly ? null : () => setDeleting(doc)}
             />
@@ -153,7 +178,16 @@ export default function FacilityDocuments({
         entityType={entityType}
         entityId={entityId}
         documentTypes={documentTypes || DOCUMENT_TYPES_BY_ENTITY[entityType]}
-        onUploaded={invalidate}
+        onUploaded={() => { invalidate(); qc.invalidateQueries({ queryKey: ["staff-linked-documents"] }); }}
+        workerOptions={workerPicker ? pickerOptions : null}
+      />
+
+      <LinkWorkerDialog
+        doc={linking}
+        options={pickerOptions}
+        busy={linkMutation.isPending}
+        onClose={() => setLinking(null)}
+        onSave={(staffId) => linkMutation.mutate({ doc: linking, staffId })}
       />
 
       <FacilityDocumentPreview doc={previewing} onClose={() => setPreviewing(null)} />
@@ -171,7 +205,7 @@ export default function FacilityDocuments({
 }
 
 /** One compact row: name, type, dates, who uploaded it, expand and delete. */
-function DocumentRow({ doc, today, onExpand, onDelete }) {
+function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWorker = null }) {
   const expiry = documentExpiryStatus(doc.expiration_date, today);
   const tone = expiry?.status === "expired"
     ? "bg-red-50 dark:bg-red-950/20"
@@ -189,6 +223,30 @@ function DocumentRow({ doc, today, onExpand, onDelete }) {
         >
           {doc.file_name}
         </button>
+        {worker && (
+          <p className="text-xs mt-0.5">
+            <span className="text-muted-foreground">Worker: </span>
+            {worker.linked ? (
+              staffHref(doc.staff_id) && worker.staff ? (
+                <Link to={staffHref(doc.staff_id)} className="font-medium text-primary hover:underline">
+                  {staffFullName(worker.staff)}
+                </Link>
+              ) : (
+                <Link to={staffHref(doc.staff_id)} className="font-medium text-primary hover:underline">Open worker record</Link>
+              )
+            ) : (
+              <>
+                <span className="text-amber-700 font-medium">No worker linked</span>
+                {onLinkWorker && (
+                  <button type="button" onClick={onLinkWorker} className="ml-2 text-primary hover:underline">Link worker</button>
+                )}
+              </>
+            )}
+            {worker.linked && onLinkWorker && (
+              <button type="button" onClick={onLinkWorker} className="ml-2 text-muted-foreground hover:underline">Change</button>
+            )}
+          </p>
+        )}
         {doc.title && <p className="text-xs text-muted-foreground break-words">{doc.title}</p>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground">
           <span>{documentTypeLabel(doc.document_type)}</span>
@@ -258,16 +316,21 @@ const BLANK_UPLOAD = {
  */
 export function FacilityDocumentUploadDialog({
   open, onOpenChange, facilityId, entityType, entityId = null, documentTypes,
-  onUploaded, heading,
+  onUploaded, heading, workerOptions: workerChoices = null,
 }) {
   const { toast } = useToast();
   const [form, setForm] = useState(BLANK_UPLOAD);
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [staffId, setStaffId] = useState("");
 
   useEffect(() => {
-    if (open) { setForm(BLANK_UPLOAD); setFiles([]); }
+    if (open) { setForm(BLANK_UPLOAD); setFiles([]); setStaffId(""); }
   }, [open]);
+
+  // With a worker list (Staff Association tab) the worker is required for staff association / LIC 500 documents.
+  const showWorker = !!workerChoices;
+  const workerMissing = showWorker && workerRequiredForType(form.document_type) && !staffId;
 
   const set = (field) => (value) => setForm(f => ({ ...f, [field]: value }));
 
@@ -277,6 +340,7 @@ export function FacilityDocumentUploadDialog({
 
   const submit = async () => {
     if (!files.length) return;
+    if (workerMissing) { toast({ title: WORKER_REQUIRED_MESSAGE, variant: "destructive" }); return; }
     setBusy(true);
     try {
       const rows = await uploadFacilityDocuments({
@@ -289,6 +353,7 @@ export function FacilityDocumentUploadDialog({
         documentDate: form.document_date,
         expirationDate: form.expiration_date,
         notes: form.notes,
+        staffId: showWorker ? staffId || null : null,
       });
       toast({ title: rows.length === 1 ? "Document uploaded" : `${rows.length} documents uploaded` });
       onUploaded?.(rows);
@@ -340,6 +405,18 @@ export function FacilityDocumentUploadDialog({
               allowEmpty
               placeholder="Uncategorised"
             />
+            {showWorker && (
+              <SelectField
+                label="Worker this document is about"
+                className="sm:col-span-2"
+                value={staffId}
+                onChange={setStaffId}
+                options={workerChoices.map(o => ({ value: o.value, label: o.group === "home" ? o.label : `${o.label} (other home)` }))}
+                allowEmpty
+                placeholder="Choose a worker…"
+                hint={workerMissing ? "Required for staff association and LIC 500 documents." : "People at this home are listed first."}
+              />
+            )}
             <TextField
               label="Title (optional)"
               value={form.title}
@@ -360,9 +437,30 @@ export function FacilityDocumentUploadDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} disabled={busy || !files.length}>
+          <Button onClick={submit} disabled={busy || !files.length || workerMissing}>
             {busy && <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />}
             {busy ? "Uploading…" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Pick (or change) the worker an existing document is about. */
+function LinkWorkerDialog({ doc, options, busy, onClose, onSave }) {
+  const [staffId, setStaffId] = useState("");
+  useEffect(() => { setStaffId(doc?.staff_id || ""); }, [doc]);
+  return (
+    <Dialog open={!!doc} onOpenChange={(v) => !v && !busy && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>Link this document to a worker</DialogTitle></DialogHeader>
+        <p className="text-xs text-muted-foreground break-all">{doc?.file_name}</p>
+        <SelectField label="Worker" value={staffId} onChange={setStaffId} options={options.map(o => ({ value: o.value, label: o.group === "home" ? o.label : `${o.label} (other home)` }))} placeholder="Choose a worker…" />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button onClick={() => onSave(staffId)} disabled={busy || !staffId}>
+            {busy && <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />} Save
           </Button>
         </DialogFooter>
       </DialogContent>
