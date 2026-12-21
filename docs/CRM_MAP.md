@@ -1132,6 +1132,12 @@ agreement, CDSS application / submission) as `facility_document` rows with `enti
 restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
 per home, so a company with several homes keeps its filings on each home it should appear under.
 
+Document lists on every care-home tab (`FacilityDocuments.jsx`, changed 2026-12-21): each row's big heading is the document TYPE (for
+example "Articles of Organization"), the file name is the small line under it. A dated document is shown grey as "Replaced by a newer
+one" when another document on the same record has the same type (and same worker) and a later expiration date, so it no longer reads
+red and is not counted as expiring (`replacedByNewer`). An expiring or expired, not-replaced row has a "Renew / upload new" button that
+opens the upload dialog with that type and title filled in.
+
 Care-home **Operations > Insurance** (added 2026-12-21): the Add / Edit policy form has an "Insurance documents" file picker; files upload
 when the policy is saved as `facility_document` rows (`entity_type 'insurance_policy'`, `entity_id` = the policy). Each policy card's
 "Documents" section is open by default. A failed upload still saves the policy and says so.
