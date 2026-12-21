@@ -208,6 +208,25 @@ export function documentExpiryStatus(expirationDate, todayISO) {
   return { status: "ok", days };
 }
 
+/**
+ * The newer document of the same kind that makes `doc` obsolete, or null. A document is replaced when another document
+ * on the same record has the same document_type (and the same worker, when one is linked) and a later expiration date.
+ * Only documents with an expiration date can be replaced; the caller decides whether to show it.
+ */
+export function replacedByNewer(doc, rows) {
+  if (!doc?.expiration_date || !doc.document_type) return null;
+  let best = null;
+  for (const r of rows || []) {
+    if (r.id === doc.id || r.is_archived) continue;
+    if (r.document_type !== doc.document_type) continue;
+    if ((r.entity_id || null) !== (doc.entity_id || null)) continue;
+    if ((r.staff_id || null) !== (doc.staff_id || null)) continue;
+    if (!r.expiration_date || r.expiration_date <= doc.expiration_date) continue;
+    if (!best || r.expiration_date > best.expiration_date) best = r;
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------
 // Reads.
 // ---------------------------------------------------------------------------

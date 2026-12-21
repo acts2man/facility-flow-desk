@@ -28,13 +28,13 @@ import {
   WORKER_REQUIRED_MESSAGE, staffFullName, staffHref, workerOptions, workerRequiredForType,
 } from "@/lib/staffAssociationDocs";
 import {
-  AlertTriangle, ChevronDown, ChevronRight, Expand, FileText, Loader2, Paperclip,
+  AlertTriangle, RefreshCw, ChevronDown, ChevronRight, Expand, FileText, Loader2, Paperclip,
   Trash2, Upload,
 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import {
   DOCUMENT_TYPES_BY_ENTITY, EXPIRING_SOON_DAYS, documentExpiryStatus,
-  documentTypeLabel, documentTypeOptions, documentsQueryKey, formatFileSize,
+  documentTypeLabel, documentTypeOptions, documentsQueryKey, formatFileSize, replacedByNewer,
   listFacilityDocuments, removeFacilityDocument, setDocumentStaff, uploadFacilityDocuments,
 } from "@/lib/facilityDocumentsData";
 import FacilityDocumentPreview from "@/components/carehome/operations/FacilityDocumentPreview";
@@ -69,6 +69,7 @@ export default function FacilityDocuments({
   const { toast } = useToast();
   const today = todayLA();
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [renewing, setRenewing] = useState(null);
   const [previewing, setPreviewing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [linking, setLinking] = useState(null);
@@ -110,7 +111,7 @@ export default function FacilityDocuments({
 
   const expiringCount = rows.filter(r => {
     const s = documentExpiryStatus(r.expiration_date, today);
-    return s && s.status !== "ok";
+    return s && s.status !== "ok" && !replacedByNewer(r, rows);
   }).length;
 
   if (!scoped) {
@@ -162,6 +163,8 @@ export default function FacilityDocuments({
               key={doc.id}
               doc={doc}
               today={today}
+              replacedBy={replacedByNewer(doc, rows)}
+              onRenew={readOnly ? null : () => { setRenewing(doc); setUploadOpen(true); }}
               worker={workerPicker ? { staff: staffById.get(doc.staff_id) || null, linked: !!doc.staff_id } : null}
               onLinkWorker={workerPicker && !readOnly ? () => setLinking(doc) : null}
               onExpand={() => setPreviewing(doc)}
@@ -173,7 +176,9 @@ export default function FacilityDocuments({
 
       <FacilityDocumentUploadDialog
         open={uploadOpen}
-        onOpenChange={setUploadOpen}
+        onOpenChange={(v) => { setUploadOpen(v); if (!v) setRenewing(null); }}
+        initial={renewing ? { document_type: renewing.document_type || "", title: renewing.title || "" } : null}
+        heading={renewing ? `Upload the new ${documentTypeLabel(renewing.document_type)}` : undefined}
         facilityId={facilityId}
         entityType={entityType}
         entityId={entityId}
@@ -205,9 +210,11 @@ export default function FacilityDocuments({
 }
 
 /** One compact row: name, type, dates, who uploaded it, expand and delete. */
-function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWorker = null }) {
+function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWorker = null, replacedBy = null, onRenew = null }) {
   const expiry = documentExpiryStatus(doc.expiration_date, today);
-  const tone = expiry?.status === "expired"
+  const needsRenewal = !!expiry && expiry.status !== "ok" && !replacedBy;
+  const heading = doc.document_type ? documentTypeLabel(doc.document_type) : (doc.title || doc.file_name);
+  const tone = replacedBy ? "" : expiry?.status === "expired"
     ? "bg-red-50 dark:bg-red-950/20"
     : expiry?.status === "expiring" ? "bg-amber-50 dark:bg-amber-950/20" : "";
 
@@ -221,8 +228,9 @@ function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWork
           onClick={onExpand}
           className="text-sm font-medium text-left hover:text-primary hover:underline break-all"
         >
-          {doc.file_name}
+          {heading}
         </button>
+        <p className="text-xs text-muted-foreground break-all">{doc.file_name}</p>
         {worker && (
           <p className="text-xs mt-0.5">
             <span className="text-muted-foreground">Worker: </span>
@@ -247,9 +255,8 @@ function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWork
             )}
           </p>
         )}
-        {doc.title && <p className="text-xs text-muted-foreground break-words">{doc.title}</p>}
+        {doc.title && doc.document_type && <p className="text-xs text-muted-foreground break-words">{doc.title}</p>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground">
-          <span>{documentTypeLabel(doc.document_type)}</span>
           {doc.document_date && <span>Dated {fmtDate(doc.document_date)}</span>}
           {doc.expiration_date && <span>Expires {fmtDate(doc.expiration_date)}</span>}
           <span>{formatFileSize(doc.file_size_bytes)}</span>
@@ -258,10 +265,19 @@ function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWork
             {doc.uploaded_by_email ? ` · ${doc.uploaded_by_email}` : ""}
           </span>
         </div>
-        <div className="mt-1"><ExpiryBadge expirationDate={doc.expiration_date} today={today} /></div>
+        <div className="mt-1">
+          {replacedBy
+            ? <ToneBadge tone="grey">Replaced by a newer one (expires {fmtDate(replacedBy.expiration_date)})</ToneBadge>
+            : <ExpiryBadge expirationDate={doc.expiration_date} today={today} />}
+        </div>
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {needsRenewal && onRenew && (
+          <Button variant="outline" size="sm" className="h-7 text-xs" onClick={onRenew}>
+            <RefreshCw className="w-3 h-3 mr-1" /> Renew / upload new
+          </Button>
+        )}
         <Button variant="ghost" size="icon" className="h-7 w-7" title="Expand" onClick={onExpand}>
           <Expand className="w-3.5 h-3.5" />
         </Button>
@@ -316,7 +332,7 @@ const BLANK_UPLOAD = {
  */
 export function FacilityDocumentUploadDialog({
   open, onOpenChange, facilityId, entityType, entityId = null, documentTypes,
-  onUploaded, heading, workerOptions: workerChoices = null,
+  onUploaded, heading, workerOptions: workerChoices = null, initial = null,
 }) {
   const { toast } = useToast();
   const [form, setForm] = useState(BLANK_UPLOAD);
@@ -325,7 +341,7 @@ export function FacilityDocumentUploadDialog({
   const [staffId, setStaffId] = useState("");
 
   useEffect(() => {
-    if (open) { setForm(BLANK_UPLOAD); setFiles([]); setStaffId(""); }
+    if (open) { setForm({ ...BLANK_UPLOAD, ...(initial || {}) }); setFiles([]); setStaffId(""); }
   }, [open]);
 
   // With a worker list (Staff Association tab) the worker is required for staff association / LIC 500 documents.
