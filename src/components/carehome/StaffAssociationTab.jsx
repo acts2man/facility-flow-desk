@@ -3,7 +3,8 @@ import FacilityDocuments from "@/components/carehome/operations/FacilityDocument
 
 // Staff Association: this home's staff association confirmations and LIC 500 personnel reports
 // (facility_document, entity_type 'general'). It used to read the retired ComplianceTask table and always
-// showed nothing. The people working at the home are on the Staff tab.
+// showed nothing. Each document names the worker it is about (facility_document.staff_id): required on upload, shown on the
+// row with a link to the staff record, and listed in that worker's profile documents. The people working at the home are on the Staff tab.
 export const STAFF_ASSOCIATION_DOCUMENT_TYPES = ["staff_association", "lic500"];
 
 export default function StaffAssociationTab({ careHome }) {
@@ -18,6 +19,8 @@ export default function StaffAssociationTab({ careHome }) {
       documentTypes={STAFF_ASSOCIATION_DOCUMENT_TYPES}
       onlyTypes={STAFF_ASSOCIATION_DOCUMENT_TYPES}
       title="Staff association documents"
+      workerPicker
+      careHomeId={careHome?.id || null}
       emptyText="No staff association documents uploaded for this home yet."
     />
   );

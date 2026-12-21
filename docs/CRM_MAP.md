@@ -962,6 +962,13 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
   (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
   nothing was deleted.
+- **Staff Association documents name their worker (2026-12-21, migration `20261221183700`).** `facility_document.staff_id`
+  (nullable FK to `staff`, set null on delete). The care-home Staff Association tab's upload asks "Worker this document is about"
+  and requires it for types `staff_association` / `lic500` (screen rule, `src/lib/staffAssociationDocs.js`; older rows stay
+  NULL so there is no database CHECK). Each row shows the worker's name linked to `/staff/:id`, or "No worker linked" with a
+  "Link worker" action, and the same file is listed on that worker's profile (`StaffLinkedDocuments`). The migration linked the
+  2026-12-21 Golden Legacy upload and the Trello-imported confirmations whose notes name a worker, only where exactly one staff
+  record has that full name. Reads fall back to the old column list until the column exists. No policy or grant changed.
 - **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
   Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
   `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with

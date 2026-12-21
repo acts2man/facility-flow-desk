@@ -24,6 +24,7 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import StaffLinkedDocuments from "@/components/workforce/StaffLinkedDocuments";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
@@ -779,6 +780,7 @@ export default function StaffDetail() {
         staffName={staff.full_name || `${staff.first_name || ""} ${staff.last_name || ""}`.trim()}
         careHomeSlug="abounding-peace-elderly-care"
       />
+      <StaffLinkedDocuments staffId={staff.id} />
 
       <StaffFormDialog open={editOpen} onOpenChange={setEditOpen} staff={staff} />
       <ShiftFormDialog open={shiftOpen} onOpenChange={setShiftOpen} preselectedStaffId={staff.id} />
