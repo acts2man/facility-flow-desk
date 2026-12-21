@@ -1,0 +1,207 @@
+NOTICE:  database "d" does not exist, skipping
+===== normal
+-- BEFORE
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018    | 3031.05 |     3031.05 |       0 | paid
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232    |    2027 |        2027 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(4 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 781543c9-d8a4-4491-8fc9-b1f1d8ecaffb | 155018    | 3031.05 | 2025-05-06
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ 5021de7f-d062-4422-9854-8187777cd553 | 155232    |    2027 | 2025-12-17
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(4 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+ line_items 
+------------
+          2
+(1 row)
+
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+-- AFTER
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(2 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(2 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    2027
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    2027
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+ line_items 
+------------
+          0
+(1 row)
+
+===== guard
+-- BEFORE
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018    | 3031.05 |     3031.05 |       0 | paid
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232    |    2027 |        2027 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(4 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 781543c9-d8a4-4491-8fc9-b1f1d8ecaffb | 155018    | 3031.05 | 2025-05-06
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ 5021de7f-d062-4422-9854-8187777cd553 | 155232    |    2027 | 2025-12-17
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(4 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+ line_items 
+------------
+          2
+(1 row)
+
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): something is attached to the duplicate payment
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+-- AFTER
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232    |    2027 |        2027 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(3 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ 5021de7f-d062-4422-9854-8187777cd553 | 155232    |    2027 | 2025-12-17
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(3 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+ line_items 
+------------
+          1
+(1 row)
+
+===== rerun
+-- BEFORE
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018    | 3031.05 |     3031.05 |       0 | paid
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232    |    2027 |        2027 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(4 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 781543c9-d8a4-4491-8fc9-b1f1d8ecaffb | 155018    | 3031.05 | 2025-05-06
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ 5021de7f-d062-4422-9854-8187777cd553 | 155232    |    2027 | 2025-12-17
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(4 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    4054
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 6062.10
+(2 rows)
+
+ line_items 
+------------
+          2
+(1 row)
+
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+-- second apply
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): duplicate invoice missing or changed
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155018 (kept 155018-JF): duplicate invoice missing or changed
+-- AFTER
+  number   |  total  | amount_paid | balance | status 
+-----------+---------+-------------+---------+--------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid
+ 155232-WJ |    2027 |        2027 |       0 | paid
+(2 rows)
+
+                  id                  |  number   | amount  | payment_date 
+--------------------------------------+-----------+---------+--------------
+ 21dd9e59-6095-4a94-9636-73268acc8b6e | 155018-JF | 3031.05 | 2025-05-06
+ ecb683da-44d1-463a-a303-1b750158aa88 | 155232-WJ |    2027 | 2025-12-17
+(2 rows)
+
+             resident_id              | billed  
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    2027
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+             resident_id              |  paid   
+--------------------------------------+---------
+ ee841d85-000a-470b-a90b-761648fb7c85 |    2027
+ 7fec5f37-4f04-4667-bc9a-c270a7609c0d | 3031.05
+(2 rows)
+
+ line_items 
+------------
+          0
+(1 row)
+

@@ -1,0 +1,14 @@
+create table accounting_invoice(id uuid primary key, number text, resident_id uuid, total numeric, amount_paid numeric, balance numeric, status text, period_start date, period_end date, is_legacy_import bool, legacy_qb_invoice_number text, is_soft_deleted bool default false, applied_to_invoice_id uuid references accounting_invoice(id));
+create table accounting_payment(id uuid primary key, invoice_id uuid references accounting_invoice(id), resident_id uuid, amount numeric, payment_date date, bank_transaction_id uuid, applied_to_invoice_id uuid, cascaded_from_payment_id uuid references accounting_payment(id), cascade_reduced bool, is_soft_deleted bool);
+create table invoice_line_item(id uuid primary key, invoice_id uuid references accounting_invoice(id) on delete cascade, amount numeric);
+create table payment_allocation(payment_id uuid references accounting_payment(id) on delete cascade);
+create table bank_payment_match(payment_id uuid references accounting_payment(id) on delete cascade);
+create table resident_cash_refund_part(payment_id uuid, leftover_payment_id uuid);
+create table returned_payment_event(payment_id uuid, invoice_id uuid);
+create table collection_effort(invoice_id uuid);
+create table invoice_delivery_log(invoice_id uuid);
+create table mastercare_remittance(matched_invoice_id uuid);
+create table invoice_pay_link(invoice_id uuid);
+create table invoice_pending_payment(invoice_id uuid);
+create table collections_worklist_item(invoice_id uuid);
+create table collections_reminder_log(invoice_id uuid);
