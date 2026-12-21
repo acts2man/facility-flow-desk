@@ -17,6 +17,30 @@ export const WEDNESDAY_HEADING = "Wednesday";
 export const MAR_LINE = "MAR checks";
 export const WEDNESDAY_EMPTY = "No homes on Wednesday.";
 export const PLAIN_LIST_HEADING = "All your homes";
+export const MONDAY_HEADING = "Today - Monday";
+export const MONDAY_LINE = "Walkthroughs are due today";
+export const MONDAY_DONE = "All walkthroughs are in. Nice work.";
+export const TODAY_PREFIX = "Today - ";
+
+/**
+ * Pacific weekday of a 'YYYY-MM-DD' date (0 = Sunday ... 6 = Saturday), or null when it cannot be read.
+ * Pass todayLA() (never a UTC ISO slice), so 5 PM on a Monday is still Monday.
+ */
+export function weekdayOf(ymd) {
+  const m = typeof ymd === "string" ? ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return Number.isNaN(d.getTime()) ? null : d.getUTCDay();
+}
+
+/**
+ * Which part of the week today is, for the Today tab (owner request 2026-12-21: on Monday she should see TODAY's
+ * schedule first, not Tuesday's): "monday" | "tuesday" | "wednesday" | null (any other day, or an unreadable date).
+ */
+export function rhythmDay(ymd) {
+  const w = weekdayOf(ymd);
+  return w === 1 ? "monday" : w === 2 ? "tuesday" : w === 3 ? "wednesday" : null;
+}
 
 const isHome = (h) => !!h && typeof h === "object" && typeof h.facility_id === "string" && h.facility_id.length > 0;
 const count = (n) => (Number.isFinite(Number(n)) && Number(n) >= 0 ? Number(n) : 0);
