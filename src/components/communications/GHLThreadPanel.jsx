@@ -14,6 +14,7 @@ import { useLlcSenders, findLlcSender, isWorkforceThread } from "@/lib/llcSender
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import { stripThemeForegroundColor } from "@/lib/emailHtmlColors";
+import { openEmailLinksInNewTab } from "@/lib/emailLinks";
 
 // Signature accent shared across the comms workspace (Pass 1 / Pass 2).
 const GOLD = "#d4a23b";
@@ -472,7 +473,7 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
                   [&_table]:max-w-full [&_th]:text-[#1a1a1a] [&_td]:text-[#1a1a1a]
                   [&_h1]:text-[#1a1a1a] [&_h2]:text-[#1a1a1a] [&_h3]:text-[#1a1a1a] [&_li]:text-[#1a1a1a]"
                 style={{ background: "#ffffff", color: "#1a1a1a", padding: "0.85rem 1rem" }}
-                dangerouslySetInnerHTML={{ __html: stripThemeForegroundColor(msg.body_html) }}
+                dangerouslySetInnerHTML={{ __html: openEmailLinksInNewTab(stripThemeForegroundColor(msg.body_html)) }}
               />
             ) : body ? (
               <div className="max-w-[68ch] text-sm leading-relaxed whitespace-pre-wrap">{body}</div>
@@ -586,7 +587,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
           wordBreak: "break-word",
         }}>
           {hasRichBody
-            ? <div dangerouslySetInnerHTML={{ __html: stripThemeForegroundColor(msg.body_html) }} />
+            ? <div dangerouslySetInnerHTML={{ __html: openEmailLinksInNewTab(stripThemeForegroundColor(msg.body_html)) }} />
             : body}
         </div>
         {(msg.attachment_count > 0 || msg.attachment_count == null) && (
