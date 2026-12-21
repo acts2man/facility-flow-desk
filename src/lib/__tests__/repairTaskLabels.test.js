@@ -38,7 +38,7 @@ describe("walkthrough repairs vs follow-ups", () => {
   });
 
   it("the migration answers repair ids as the caller and never for anon", () => {
-    const sql = fs.readFileSync("supabase/migrations/20261221220500_maintenance_request_vendor_routing.sql", "utf8");
+    const sql = fs.readFileSync("supabase/migrations/20261221223100_maintenance_request_vendor_routing.sql", "utf8");
     expect(sql).toMatch(/function public\.maintenance_repair_task_ids\(p_task_ids uuid\[\]\)[\s\S]*security invoker/);
     expect(sql).toContain("revoke all on function public.maintenance_repair_task_ids(uuid[]) from public, anon;");
   });
