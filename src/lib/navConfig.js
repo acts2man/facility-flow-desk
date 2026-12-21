@@ -441,6 +441,43 @@ function itemHasTabAccess(item, tabAccess) {
   );
 }
 
+/**
+ * The per-page rules that decide a nav item BEFORE the group / tab-grant logic.
+ * Returns true or false when a rule decides the page (in BOTH directions, whatever tab grants a seat holds),
+ * false when a REMOVE-only rule refuses it, and undefined when the normal group rules apply.
+ *
+ * Shared by buildNavGroups (sidebar) and the global search (useGlobalSearch), so a page the sidebar hides for a seat
+ * can never be offered by the search bar, and a page the sidebar shows is never missing from it.
+ */
+export function navHardGate(path, functionalRole, platformRole, additionalRoles = []) {
+  // Match the hard route restriction, regardless of group or tab grants.
+  if (path === "/ai-developer") return platformRole === "admin";
+  // Administrative Personnel is decided ENTIRELY by the platform role, exactly
+  // as the route gate decides it. Returning early in both directions matters:
+  // it stops a tab_access token from lighting an item whose records hold SSN,
+  // banking and compensation data, AND it stops the default-deny group logic
+  // from hiding the item from an exec who also holds a functional role
+  // with a restrictive allow-list (compliance_manager, accounting_manager, ...).
+  if (path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
+  // ACH Setups: exec-only, decided by the platform role, same reasoning.
+  if (path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
+  // Lawsuits / Permits & Projects / Licensing / Administrator Certificates: decided by the primary functional role alone.
+  if (path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
+  if (path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+  if (path === LICENSING_PATH) return canViewLicensing(functionalRole);
+  if (path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
+  // Weekly Birthday Report: REMOVE-only (seats it allows follow the normal group rules; Team Lead stays default-deny).
+  if (path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+  // Care Home Reports: shown only to a seat that can open at least one report in it.
+  if (path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
+  // Weekly Insurance Check (the launch switch is applied in Layout).
+  if (path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Check Deposits / Outside Placements: by primary or backup (additional) role.
+  if (path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
+  if (path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
+  return undefined;
+}
+
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   // it_department gets a security-focused sidebar + their own Communications group.
   if (functionalRole === "it_department") {
@@ -482,48 +519,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
-    // Match the hard route restriction, regardless of group or tab grants.
-    if (item.path === "/ai-developer") return platformRole === "admin";
-    // Administrative Personnel is decided ENTIRELY by the platform role, exactly
-    // as the route gate decides it. Returning early in both directions matters:
-    // it stops a tab_access token from lighting an item whose records hold SSN,
-    // banking and compensation data, AND it stops the default-deny group logic
-    // below from hiding the item from an exec who also holds a functional role
-    // with a restrictive allow-list (compliance_manager, accounting_manager, …).
-    if (item.path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
-    // ACH Setups — same hard, both-directions filter, same reasoning. It
-    // lives in the Payroll group, so without this early return a Payroll
-    // tab_access token would light it for a non-exec, and the group-gating
-    // below would hide it from an exec whose functional role carries a
-    // restrictive allow-list.
-    if (item.path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
-    // Lawsuits — same hard, both-directions filter. Decided by the primary
-    // functional role alone (canViewLawsuits), so neither a tab_access token
-    // nor the default-deny group logic below can move it either way.
-    if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
-    // Permits & Projects — same hard, both-directions filter, its own rule.
-    if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
-    // Licensing — same hard, both-directions filter, its own rule.
-    if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
-    // Administrator Certificates — same hard, both-directions filter, its own rule. It sits in the Workforce group, but a
-    // "Workforce" tab grant neither shows nor opens it, and the seats that may open it need no grant.
-    if (item.path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
-    // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
-    // never sees it. Seats it allows go through the normal group rules below
-    // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab
-    // grant), so Team Lead's tab_access-only sidebar stays default-deny
-    // (navGroupGating.test.js). Team Leads open the report from their task.
-    if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
-    // Care Home Reports — same hard, both-directions filter: shown only to a seat that can open
-    // at least one report in it (canViewCareHomeReports); no tab_access token or group rule moves it.
-    if (item.path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
-    // Weekly Insurance Check — same hard, both-directions filter, decided by the
-    // primary functional role alone (the launch switch is applied in Layout).
-    if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
-    // Check Deposits — same hard, both-directions filter, by primary or backup (additional) role.
-    if (item.path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
-    // Outside Placements — same hard, both-directions filter, by primary or backup (additional) role.
-    if (item.path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
+    // Hard, per-page rules (decided in navHardGate, shared with the global search).
+    const hard = navHardGate(item.path, functionalRole, platformRole, additionalRoles);
+    if (hard !== undefined) return hard;
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
