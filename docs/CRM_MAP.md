@@ -935,6 +935,12 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   (`UpcomingDutiesSection`, wording in `src/lib/overseerUpcomingDuties.js`); a failed call draws nothing. The duty engine is
   unchanged: its due-day reminder and the Team Lead / Home Director late alerts still count from the DUE date. Note: the engine's
   alerts are `system_alert` rows, and the overseer's route list has no Alert Center, so she does not see those alerts herself.
+- **Today tab day sections (`TodayRhythmSection`, switch `page_open.today_rhythm`).** Above the plain home list it draws the
+  order `overseer_tuesday_ranking()` computed. Which day it is comes from `todayLA()` (Pacific), rules in
+  `src/lib/overseerTodayRhythm.js` (`rhythmDay`): on Monday a "Today - Monday" block comes first and lists the homes whose
+  walkthrough is still not submitted ("Walkthroughs are due today"; "All walkthroughs are in" when none), and the Tuesday block
+  then does not repeat them; on Tuesday / Wednesday that day's heading reads "Today - Tuesday" / "Today - Wednesday". Thursday
+  to Sunday: Tuesday and Wednesday headings as before. Front end only; the ranking function is unchanged.
 - **Switches turned on 2026-12-15 (owner):** `page_open.my_reports`, `duty_alerts_enabled` + cron `overseer-duty-engine-daily`,
   `walkthrough_escalation_enabled` + cron `walkthrough-task-escalation-daily` (in-app alerts only). Still off:
   `document_requirements_enabled` (every requirement row is an unreviewed proposal) and `page_open.verify` (not built).
