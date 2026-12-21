@@ -27,6 +27,7 @@ import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
 import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { invoiceDeleteBlockedMessage } from "@/lib/invoiceDelete";
 import { openBalanceOf, isOpenInvoice } from "@/lib/openBalance";
 import { Switch } from "@/components/ui/switch";
 import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "@/lib/reportLogic";
@@ -240,7 +241,23 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
 
   const deleteMutation = useMutation({
     mutationFn: async (invoice) => {
+      // An invoice with a payment row (voided ones included) cannot be deleted:
+      // the database refuses it (accounting_payment_invoice_id_fkey). Say so in
+      // plain words before trying, and write the audit row only once the delete
+      // has actually happened.
+      const linkedPayments = (await base44.entities.AccountingPayment.filter({ invoice_id: invoice.id })) || [];
+      if (linkedPayments.length > 0) {
+        throw new Error(invoiceDeleteBlockedMessage(invoice, linkedPayments.length));
+      }
       const user = await resolveCurrentActor(base44);
+      try {
+        await base44.entities.AccountingInvoice.delete(invoice.id);
+      } catch (err) {
+        if (/accounting_payment_invoice_id_fkey/.test(err?.message || "")) {
+          throw new Error(invoiceDeleteBlockedMessage(invoice, 1));
+        }
+        throw err;
+      }
       await logBillingAudit({
         resident_id: residentId,
         entity_type: "Invoice",
@@ -249,7 +266,6 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
         notes: `Invoice #${invoice.number || "Draft"} deleted`,
         performed_by: displayActor(user),
       });
-      await base44.entities.AccountingInvoice.delete(invoice.id);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });

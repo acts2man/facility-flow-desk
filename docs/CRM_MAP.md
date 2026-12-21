@@ -749,6 +749,12 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
+  it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
+  so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
+  invoice that carries its own copy of a payment is the usual cause (2026-12-18 legacy re-entries 155232 / 155018 were
+  removed with their duplicate payments by guarded migration `20261221231000`). Never move the payment onto the kept
+  invoice: that pays it twice.
 - Cash on account = a resident's `accounting_payment` rows with `invoice_id` null, not soft-deleted, status not
   `reversed`; `apply_held_cash_to_invoice` draws it onto new invoices oldest first. **Refund Cash on Account**
   (TKT-01057, resident billing tab, finance seats = `has_finance_access()`): `refund_cash_on_account(...)` (dry run by
