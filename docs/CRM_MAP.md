@@ -1117,6 +1117,12 @@ rows with `entity_type 'tax'` (types `tax_return`, `tax_payment`, `tax_notice`);
 `can_use_facility_ops_records()` seats (restrictive policy on the table and on the `<facility_id>/tax/` storage folder);
 overseers and every other role neither see the tab nor get a row.
 
+The care-home **Company Filings** tab (`company-filings`, `CompanyFilingsTab.jsx`, added 2026-12-21, migration `20261221223000`)
+holds the company's formation and state paperwork (Articles of Organization, Statement of Information, EIN letter, operating
+agreement, CDSS application / submission) as `facility_document` rows with `entity_type 'company_filing'`. Same gate and same
+restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
+per home, so a company with several homes keeps its filings on each home it should appear under.
+
 `outside-placement-late-daily` (15:25, added 2026-12-19): late outside-placement bills -> accountant task (6.1a).
 
 Cron jobs that call edge functions send `cron_token` read from Vault at run time (CLAUDE.md §11). Refresh this list with
