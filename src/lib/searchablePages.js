@@ -1,18 +1,24 @@
+import { ALL_NAV_ITEMS, SECURITY_NAV_ITEMS, IT_COMMUNICATIONS_NAV_ITEMS } from "@/lib/navConfig";
+
 /**
- * Static index of all CRM pages searchable from the global search bar.
+ * Index of all CRM pages searchable from the global search bar.
  *
- * Per-page RBAC is enforced at search-time using canAccess() from permissions.js,
- * which is the single source of truth for which roles can reach which paths.
+ * It is two lists joined (SEARCHABLE_PAGES, at the bottom of this section):
+ *   1. CURATED_PAGES (below): hand-written entries whose keywords/aliases cover what staff actually type
+ *      (e.g. "bank rec" for Bank Reconciliation). Optional.
+ *   2. Every item of the sidebar config (navConfig.js) that is not in the curated list, added automatically with its
+ *      sidebar group as the section. A page added to the sidebar is therefore searchable with no edit here.
+ *      Add a curated entry only to give a page extra keywords.
  *
- * Add new pages here when a route is added. Keywords/aliases should cover what
- * staff would actually type (e.g. "bank rec" for Bank Reconciliation).
+ * Per-page RBAC is enforced at search-time (useGlobalSearch): canAccess() from permissions.js plus the same
+ * navHardGate() rules the sidebar uses.
  */
-export const SEARCHABLE_PAGES = [
+export const CURATED_PAGES = [
   // ── Dashboard / Alerts ─────────────────────────────────────────────────────
   { label: "Dashboard", path: "/", section: "Dashboard", keywords: ["home", "main", "overview"] },
   { label: "All Alerts", path: "/alerts", section: "Alerts", keywords: ["alerts", "notifications"] },
   { label: "Billing Alerts", path: "/alerts?category=billing", section: "Alerts", keywords: ["billing alerts"] },
-  { label: "Finance Alerts", path: "/finance-alerts", section: "Alerts", keywords: ["finance alerts"] },
+  { label: "Finance Alerts", path: "/alerts?category=finance", section: "Alerts", keywords: ["finance alerts"] },
   { label: "Compliance Alerts", path: "/alerts?category=compliance", section: "Alerts", keywords: ["compliance alerts"] },
   { label: "Insurance Alerts", path: "/alerts?category=insurance", section: "Alerts", keywords: ["insurance alerts"] },
   { label: "Placement Alerts", path: "/alerts?category=placement", section: "Alerts", keywords: ["placement alerts"] },
@@ -21,7 +27,8 @@ export const SEARCHABLE_PAGES = [
   // ── Placement ──────────────────────────────────────────────────────────────
   { label: "Placement Pipeline", path: "/pipeline", section: "Placement", keywords: ["leads", "kanban", "pipeline"] },
   { label: "Pending Activations", path: "/pending-activations", section: "Placement", keywords: ["activations", "wrap packet", "wrappacket"] },
-  { label: "Vacancy Tracker", path: "/occupancy", section: "Placement", keywords: ["occupancy", "beds", "vacancy", "who is where"] },
+  { label: "Vacancy Tracker", path: "/vacancy-tracker", section: "Placement", keywords: ["occupancy", "beds", "vacancy", "who is where"] },
+  { label: "Occupancy", path: "/occupancy", section: "Placement", keywords: ["occupancy", "beds", "vacancy", "occupancy dashboard"] },
   { label: "Facility Matching", path: "/facility-matching", section: "Placement", keywords: ["matching engine", "match"] },
   { label: "Backfill Planning", path: "/backfill", section: "Placement", keywords: ["backfill", "vacancy planning"] },
 
@@ -42,7 +49,8 @@ export const SEARCHABLE_PAGES = [
   { label: "Time Clock", path: "/timelogs", section: "Workforce", keywords: ["clock in", "clock out", "timelogs", "timesheet"] },
   { label: "Timecard Approval", path: "/timecard-approval", section: "Workforce", keywords: ["timecards", "approve timecard"] },
   { label: "Unavailability", path: "/unavailability", section: "Workforce", keywords: ["unavailable", "unavailability", "can't work", "days off", "coverage"] },
-  { label: "Contractors", path: "/contractor-portal", section: "Workforce", keywords: ["1099", "contractors"] },
+  { label: "Contractor Portal", path: "/contractor-portal", section: "Workforce", keywords: ["1099", "contractors", "contractor portal"] },
+  { label: "Contractors", path: "/contractors", section: "Payroll", keywords: ["1099", "contractors", "vendors paid for labor", "caregiver contractors"] },
   { label: "Training", path: "/training-dashboard", section: "Workforce", keywords: ["training", "certifications"] },
   { label: "Attendance Exceptions", path: "/attendance-exceptions", section: "Workforce", keywords: ["attendance", "exceptions", "missed"] },
   { label: "Attendance Alerts", path: "/attendance-alerts", section: "Workforce", keywords: ["attendance", "alerts", "no-show", "ncns", "absent", "late", "caregiver"] },
@@ -91,6 +99,8 @@ export const SEARCHABLE_PAGES = [
   { label: "Expense Categories", path: "/expense-categories", section: "Setup", keywords: ["categories", "expense categories"] },
   { label: "Billing Flags", path: "/settings/billing-flags", section: "Setup", keywords: ["billing flags", "flags", "chips", "payment method", "who pays"] },
   { label: "Income Pathways", path: "/settings/income-pathways", section: "Setup", keywords: ["income pathways", "income establishment", "ceps", "ssi", "rep payee"] },
+  { label: "Check Deposits", path: "/check-deposits", section: "Billing", keywords: ["check deposit", "deposit checks", "mobile deposit", "deposit receipt", "wrong account", "check audit", "checks to deposit"] },
+  { label: "Outside Placements", path: "/outside-placements", section: "Placement", keywords: ["outside placement", "placement fee", "placement fees", "facility fee", "one-time fee"] },
   { label: "Collections Cadence", path: "/settings/collections-cadence", section: "Billing", keywords: ["collections cadence", "cadence", "dunning schedule", "pre-due", "post-due", "reminder ladder", "chase schedule", "auto-send"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Setup", keywords: ["vendors", "rules"] },
   { label: "Vendors", path: "/vendors", section: "Setup", keywords: ["vendor", "payee", "1099", "contractor"] },
@@ -186,6 +196,24 @@ export const SEARCHABLE_PAGES = [
   { label: "HIPAA", path: "/hipaa", section: "Security", keywords: ["hipaa", "phi"] },
   { label: "Policies", path: "/security-policies", section: "Security", keywords: ["policies", "policy", "security policies"] },
 ];
+
+const pageKey = (path) => String(path || "").toLowerCase();
+
+// Sidebar items the search adds on its own (anything the curated list does not already cover, by path).
+function navDerivedPages() {
+  const paths = new Set(CURATED_PAGES.map((p) => pageKey(p.path)));
+  const out = [];
+  for (const item of [...ALL_NAV_ITEMS, ...SECURITY_NAV_ITEMS, ...IT_COMMUNICATIONS_NAV_ITEMS]) {
+    if (!item.path || !item.label) continue;
+    const key = pageKey(item.path);
+    if (paths.has(key)) continue;
+    paths.add(key);
+    out.push({ label: item.label, path: item.path, section: item.group || "General", keywords: [] });
+  }
+  return out;
+}
+
+export const SEARCHABLE_PAGES = [...CURATED_PAGES, ...navDerivedPages()];
 
 /**
  * Build a fuzzy-match score between a user query and a candidate text.

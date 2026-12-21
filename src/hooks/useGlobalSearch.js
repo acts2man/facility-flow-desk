@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { canAccess } from "@/lib/permissions";
+import { navHardGate } from "@/lib/navConfig";
 import { listAll } from "@/lib/paginatedFetch";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { SEARCHABLE_PAGES, fuzzyScore, bestScore } from "@/lib/searchablePages";
@@ -315,6 +316,8 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     for (const p of SEARCHABLE_PAGES) {
       const basePath = p.path.split("?")[0];
       if (!canAccess(functionalRole, platformRole, basePath, additionalRoles, tabAccess)) continue;
+      // Same per-page rules as the sidebar (Check Deposits, Lawsuits, Licensing, ...): a refusal there is a refusal here.
+      if (navHardGate(basePath, functionalRole, platformRole, additionalRoles) === false) continue;
       const candidates = [p.label, p.section, ...(p.keywords || [])];
       const score = bestScore(q, candidates);
       if (score > 0) pageMatches.push({ page: p, score });

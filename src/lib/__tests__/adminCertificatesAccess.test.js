@@ -132,7 +132,7 @@ describe("the three places that decide Workforce access", () => {
   });
   it("navConfig: the hard role filter runs in buildNavGroups", () => {
     const src = read("src/lib/navConfig.js");
-    expect(src).toMatch(/item\.path === ADMIN_CERT_PATH\) return canViewAdminCertificates\(functionalRole\)/);
+    expect(src).toMatch(/path === ADMIN_CERT_PATH\) return canViewAdminCertificates\(functionalRole\)/);
   });
   it("permissions: the route gate resolves the path from the role before any tab grant or allow-list is read", () => {
     const src = read("src/lib/permissions.js");
