@@ -42,6 +42,7 @@ vi.mock("@/lib/supabaseClient", () => ({
     },
   },
 }));
+vi.mock("@/lib/repairTaskIds", () => ({ repairTaskIdSet: async () => new Set(["11111111-1111-1111-1111-111111111111"]) }));
 vi.mock("@/lib/supabaseStorageClient", () => ({ BUCKETS: { CARE_HOME_FILES: "care-home-files" } }));
 vi.mock("@/components/ui/StorageLink", () => ({ default: ({ children }) => <a>{children}</a> }));
 

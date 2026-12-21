@@ -8,6 +8,7 @@
  */
 import { supabase } from "@/lib/supabaseClient";
 import { NOT_AVAILABLE, NO_ACCESS } from "@/lib/overseerMaintenanceLogic";
+import { resolveStorageUrl } from "@/lib/storageUrls";
 
 export const PHOTO_BUCKET = "walkthrough-photos";
 
@@ -122,6 +123,22 @@ export const listWorkOrders = () => rpc("maintenance_work_order_list");
 /** lines: [{ facility_id, amount }] */
 export const recordVendorBill = (workOrderId, lines, note = null) =>
   rpc("maintenance_vendor_bill_record", { p_work_order_id: workOrderId, p_lines: lines, p_note: note });
+/** Routing of a hand-made Maintenance request (task_type maintenance_request): who is fixing it. */
+export const requestRoute = (taskId) => rpc("maintenance_request_route_get", { p_task_id: taskId });
+
+/** Sign a Maintenance request's attached pictures (private task-attachments bucket). -> { storedUrl: viewableUrl }. */
+export async function signAttachmentUrls(urls, seconds = 600) {
+  const list = [...new Set((urls || []).filter(Boolean))];
+  const out = {};
+  await Promise.all(list.map(async (u) => {
+    try {
+      const signed = await resolveStorageUrl(u, { expiresIn: seconds });
+      if (signed) out[u] = signed;
+    } catch { /* left out */ }
+  }));
+  return out;
+}
+
 /** Walkthrough photo paths behind any walkthrough task the caller can see. */
 export const taskPhotos = (taskId) => rpc("walkthrough_task_photos", { p_task_id: taskId });
 

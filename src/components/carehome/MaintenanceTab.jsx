@@ -6,7 +6,8 @@ import { canViewFacilityOpsRecords } from "@/lib/permissions";
 import OverseerRepairsReadOnly from "@/components/carehome/OverseerRepairsReadOnly";
 import MaintenanceLogTab from "@/components/carehome/operations/MaintenanceLogTab";
 
-// Maintenance: the home's open repair tasks from walkthroughs (live `task` rows, type walkthrough_item) and the
+// Maintenance: the home's open repairs from walkthroughs (walkthrough tasks that went to Maintenance; resident-file, caregiver-list
+// and other walkthrough follow-ups stay with the overseer and are not listed), hand-made maintenance requests, and the
 // maintenance log (facility_maintenance, the same log as Operations -> Maintenance). It used to read the retired
 // ComplianceTask table and old care_home_file photos and always showed nothing.
 export default function MaintenanceTab({ careHome }) {
@@ -22,14 +23,15 @@ export default function MaintenanceTab({ careHome }) {
     <div className="space-y-6">
       <Card>
         <CardHeader className="pb-2 pt-4 px-4">
-          <CardTitle className="text-sm">Repairs from walkthroughs</CardTitle>
+          <CardTitle className="text-sm">Repairs and maintenance requests</CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4">
           <CareHomeTaskList
             careHome={careHome}
-            taskTypes={["walkthrough_item"]}
+            taskTypes={["walkthrough_item", "maintenance_request"]}
+            repairsOnly
             defaultFilter="open"
-            emptyText="No walkthrough repairs match this filter."
+            emptyText="No repairs match this filter."
           />
         </CardContent>
       </Card>
