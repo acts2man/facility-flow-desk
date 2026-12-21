@@ -82,7 +82,7 @@ export default function FacilityDocuments({
   const staffById = new Map(allStaff.map(s => [s.id, s]));
   const pickerOptions = workerPicker ? workerOptions(allStaff, { facilityId, careHomeId }) : [];
 
-  const scoped = entityType === "general" || entityType === "tax" || !!entityId;
+  const scoped = entityType === "general" || entityType === "tax" || entityType === "company_filing" || !!entityId;
 
   const queryKey = documentsQueryKey(facilityId, ["scoped", entityType, entityId || "none"]);
   const { data: allRows = [], isLoading, error } = useQuery({

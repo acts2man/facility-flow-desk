@@ -103,7 +103,7 @@ describe('labels and option lists', () => {
   });
 
   it('sends every record-bearing entity_type to an Operations sub-tab', () => {
-    for (const t of ENTITY_TYPES.filter(t => t !== 'general' && t !== 'tax')) {
+    for (const t of ENTITY_TYPES.filter(t => t !== 'general' && t !== 'tax' && t !== 'company_filing')) {
       expect(operationsTabForEntityType(t)).toBeTruthy();
     }
     // 'general' documents live in the Documents tab itself — no owning sub-tab,
@@ -111,6 +111,7 @@ describe('labels and option lists', () => {
     expect(operationsTabForEntityType('general')).toBeNull();
     // 'tax' documents live on the care-home Taxes tab, also not an Operations sub-tab.
     expect(operationsTabForEntityType('tax')).toBeNull();
+    expect(operationsTabForEntityType('company_filing')).toBeNull();
   });
 
   it('offers only document types the CHECK constraint accepts', () => {
