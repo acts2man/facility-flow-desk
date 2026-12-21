@@ -278,6 +278,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 
 ### 6.1 Lead to resident
 1. A lead is created on `/pipeline` or `/leads/:id` (`LeadFormDialog`). BEFORE INSERT trigger `guard_duplicate_person`
+**Search bar (added 2026-12-21).** `useGlobalSearch` has a Leads group (`/leads/:id`, stage in the sub-line) for every login that can open `/pipeline`. Converted leads are left out (they show as Residents); leads are not home-scoped.
+
    refuses a strong duplicate of a resident or open lead unless a reason is given; `trg_lead_intake_required` enforces
    intake fields: a Source from the offered list (`LEAD_SOURCE_OPTIONS` in `src/lib/leadCardFields.js`) and a Primary
    Payer or "Not known yet". The Source decides the placement payout rule (`placement_payout_rule()`): MasterCare,
