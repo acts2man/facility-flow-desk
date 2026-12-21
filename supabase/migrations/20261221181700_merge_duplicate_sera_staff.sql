@@ -13,9 +13,10 @@ set aka_names = (
 where s.id = '84927249-cebb-4c5c-bcbd-e35cadf1ea67'
   and not (coalesce(s.aka_names, '{}') @> array['Sera Sesenabaravi','Sesenabaravi','Sera']);
 
--- 2. Move the one inactive role line to the real record.
+-- 2. Move the one inactive role line to the real record. It was the duplicate's primary line; the real record
+--    already has a primary line (unique uq_staff_primary_assignment), so it moves as non-primary.
 update public.staff_role_assignment
-set staff_id = '84927249-cebb-4c5c-bcbd-e35cadf1ea67'
+set staff_id = '84927249-cebb-4c5c-bcbd-e35cadf1ea67', is_primary = false
 where id = '5db1bcad-1dc3-49ae-b065-52fb8a610d51'
   and staff_id = '805c176f-c4cb-49b8-9b2d-62695d1ac7d4'
   and exists (select 1 from public.staff where id = '84927249-cebb-4c5c-bcbd-e35cadf1ea67');
