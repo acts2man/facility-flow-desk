@@ -1096,6 +1096,7 @@ Active since 2026-12-15/16 (overseer go-live): `overseer-duty-engine-daily`, `wa
 `birthday-heads-up-daily` (Mondays), `overseer-filter-tasks-daily` (first business day of the month).
 Active since 2026-12-16: `recurring-tasks-daily` 14:07 Mon-Fri, with all 16 office recurring task templates unpaused
 (migration `20261216101700`; list and first dates in `docs/RECURRING_TASKS.md`).
+Added 2026-12-21 (migration `20261221160300`): template "Pay the Florin County Water District bills (both homes)" (accounting_manager role, backups on, shared, monthly on the 5th, due 5 work days later, first copy 2027-01-05) and two `facility_utility_account` water rows (#15 Abounding Peace acct 158905-0, #30 Loving Legacy acct 194102-1, manual payment, due the 20th). Login and password are entered in the Utilities tab, never in the repo.
 
 Active since 2026-12-18: `llc-annual-fee-tasks-daily` 14:12 UTC Mon-Fri (migration `20261218052200`,
 `generate_llc_annual_fee_tasks()`). On the first Monday work day of January that is not Jan 1 (Jan 4 2027) the active
