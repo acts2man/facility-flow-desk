@@ -51,6 +51,8 @@ vi.mock("@/lib/adminCertificatesData", () => {
   return {
     ROW_LIMIT: 500,
     ON_RECORD_CONFLICT: "23505",
+    getSopArticle: async () => null,
+    ADMIN_CERT_SOP_SLUG: "administrator-certificate-how-to-get-it-and-keep-it",
     listPersons: rd("listPersons", "persons"),
     listCertificates: rd("listCertificates", "certificates"),
     listHomes: rd("listHomes", "homes"),

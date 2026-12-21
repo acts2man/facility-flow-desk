@@ -320,3 +320,14 @@ export async function openCertificateFile(fileRow) {
     throw e;
   }
 }
+
+/** Slug of the Team Hub article that holds the administrator-certificate SOP (one source of truth for the SOP tab). */
+export const ADMIN_CERT_SOP_SLUG = "administrator-certificate-how-to-get-it-and-keep-it";
+
+/** The SOP article, or null when it has not been added to Team Hub yet. */
+export async function getSopArticle() {
+  const { data, error } = await supabase.from("kb_article").select("id,title,slug,body_markdown,updated_at,status")
+    .eq("slug", ADMIN_CERT_SOP_SLUG).eq("status", "published").limit(1);
+  if (error) throw error;
+  return data?.[0] || null;
+}
