@@ -97,7 +97,7 @@ function TaskRow({ task, today, showKind, onPhoto, uploading }) {
  * kind); otherwise a flat list (To-Do). A photo is added to the task's
  * attachments and never closes the task.
  */
-export default function CareHomeTaskList({ careHome, grouped = false, defaultFilter = "all", emptyText, taskTypes = null, dueOn = null }) {
+export default function CareHomeTaskList({ careHome, grouped = false, defaultFilter = "all", emptyText, taskTypes = null, dueOn = null, repairsOnly = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [filter, setFilter] = useState(defaultFilter);
@@ -137,6 +137,8 @@ export default function CareHomeTaskList({ careHome, grouped = false, defaultFil
   // taskTypes narrows to some kinds (Maintenance = walkthrough repairs); dueOn to one day (Daily Operations).
   const tasks = allTasks.filter((t) =>
     (!taskTypes || taskTypes.includes(t.task_type)) &&
+    // repairsOnly (Maintenance): a walkthrough task counts only when it went to Maintenance (_is_repair, see careHomeTasksApi).
+    (!repairsOnly || t.task_type !== "walkthrough_item" || t._is_repair) &&
     (!dueOn || String(t.due_date || "").slice(0, 10) === dueOn));
   const counts = countTasks(tasks, today);
   const shown = sortByDue(filterTasks(tasks, filter, today));

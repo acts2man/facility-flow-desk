@@ -17,7 +17,6 @@ export const PHOTO_EXTENSIONS = [
 ];
 
 const KIND_LABELS = {
-  walkthrough_item: "Walkthrough repairs",
   mar_check_item: "MAR check",
   walkthrough_makeup: "Walkthrough make-up",
   past_due_timesheets: "Past-due time reports",
@@ -52,6 +51,10 @@ function humanize(s) {
 export function kindLabel(task) {
   const type = task?.task_type;
   if (!type || type === "task") return "General";
+  // Only walkthrough tasks that went to Maintenance are repairs; the rest (resident files such as LIC 602, caregiver lists,
+  // posters) are the overseer's own follow-ups.
+  if (type === "walkthrough_item") return task._is_repair ? "Walkthrough repairs" : "Walkthrough follow-ups";
+  if (type === "maintenance_request") return "Maintenance requests";
   return KIND_LABELS[type] || humanize(type);
 }
 

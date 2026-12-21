@@ -97,7 +97,7 @@ export function buildWorkOrderPdf({ orderNo, vendor, homes, photoUrlByPath = {},
     doc.setDrawColor(200);
     doc.line(M, y, PAGE_W - M, y);
     y += 8;
-    text(`Home #${h.home_number ?? "?"} ${h.home_name || ""}`.trim(), { size: 13, bold: true, gap: 0 });
+    text(h.home_number == null && !h.home_name ? "No home picked" : `Home #${h.home_number ?? "?"} ${h.home_name || ""}`.trim(), { size: 13, bold: true, gap: 0 });
     if (h.home_address) text(h.home_address, { size: 10, gap: 0 });
     if (h.home_phone) text(`Phone: ${h.home_phone}`, { size: 10, gap: 0 });
     y += 6;
@@ -110,8 +110,9 @@ export function buildWorkOrderPdf({ orderNo, vendor, homes, photoUrlByPath = {},
       const due = j.large_due || j.due_date;
       if (due) text(`Needed by: ${fmtDate(due)}`, { size: 10, indent: 20, gap: 2 });
 
-      const imgs = (j.photo_paths || []).map((p) => photos[photoUrlByPath[p]]).filter(Boolean);
-      if (!imgs.length && (j.photo_paths || []).length) {
+      const keys = [...(j.photo_paths || []), ...(j.request_photo_urls || [])];
+      const imgs = keys.map((p) => photos[photoUrlByPath[p]]).filter(Boolean);
+      if (!imgs.length && keys.length) {
         text("(Photos could not be added to this PDF.)", { size: 9, indent: 20, color: [120, 120, 120] });
       }
       let x = M + 20;

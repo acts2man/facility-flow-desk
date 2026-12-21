@@ -139,3 +139,20 @@ export function fmtMoney(n) {
   if (!Number.isFinite(v)) return "";
   return v.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
+
+/** A hand-made Maintenance request (task_type maintenance_request) in the repair list, as opposed to a walkthrough repair. */
+export function isMaintenanceRequest(job) {
+  return job?.kind === "request";
+}
+
+/** "#9 Oak" for a home, "No home picked" when a request was made without one. */
+export function repairHomeLabel(job) {
+  if (job?.home_number == null && !job?.home_name) return "No home picked";
+  if (job?.home_number == null) return job.home_name;
+  return `#${job.home_number} ${job.home_name || ""}`.trim();
+}
+
+/** Every picture key on a job: walkthrough photo paths, then a request's attached pictures (stored links). */
+export function jobPhotoKeys(job) {
+  return [...(job?.photo_paths || []), ...(job?.request_photo_urls || [])].filter(Boolean);
+}

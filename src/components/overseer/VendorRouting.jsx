@@ -15,11 +15,11 @@ import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { BLOCK_OUTSIDE_CLOSE } from "@/components/common/DiscardGuard";
 import {
-  setFixedBy, vendorQueue, vendorJobs, recordWorkOrder, listWorkOrders, recordVendorBill, signPhotoPaths,
+  setFixedBy, vendorQueue, vendorJobs, recordWorkOrder, listWorkOrders, recordVendorBill, signPhotoPaths, signAttachmentUrls, requestRoute, listVendors,
 } from "@/lib/overseerMaintenanceApi";
 import {
   OTHER_VALUE, SELF_VALUE, fixedByValue, parseFixedByChoice, fixedByChip, suggestionFor, defaultSelectedJobs,
-  groupJobsByHome, workOrderFileName, workOrderBlockedReason, buildBillLines, fmtMoney,
+  groupJobsByHome, workOrderFileName, workOrderBlockedReason, buildBillLines, fmtMoney, repairHomeLabel, jobPhotoKeys,
 } from "@/lib/vendorRouting";
 
 const BTN = "max-md:min-h-[44px]";
@@ -185,7 +185,9 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
   async function makePdf(orderNo, mode) {
     const { buildWorkOrderPdf, loadPhotos } = await import("@/lib/vendorWorkOrderPdf");
     const paths = picked.flatMap((j) => j.photo_paths || []);
-    const urlByPath = await signPhotoPaths(paths, 600);
+    const attachments = picked.flatMap((j) => j.request_photo_urls || []);
+    const [signedPaths, signedAttachments] = await Promise.all([signPhotoPaths(paths, 600), signAttachmentUrls(attachments, 600)]);
+    const urlByPath = { ...signedPaths, ...signedAttachments };
     const photos = await loadPhotos(Object.values(urlByPath));
     const name = info?.name || vendor.vendor_name;
     const doc = buildWorkOrderPdf({ orderNo, vendor: { ...info, name }, homes: groupJobsByHome(picked),
@@ -238,8 +240,8 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
         )}
         {!loading && !jobs.length && !error && <p className="text-sm text-muted-foreground">No open jobs for this vendor.</p>}
         {homes.map((h) => (
-          <div key={h.facility_id} className="rounded border p-2 space-y-1">
-            <div className="font-medium text-sm">#{h.home_number} {h.home_name}</div>
+          <div key={h.facility_id || "no-home"} className="rounded border p-2 space-y-1">
+            <div className="font-medium text-sm">{repairHomeLabel(h)}</div>
             {h.home_address && <div className="text-xs text-muted-foreground">{h.home_address}</div>}
             {h.jobs.map((j) => (
               <label key={j.task_id} className="flex gap-2 items-start text-sm py-1">
@@ -249,7 +251,7 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
                   {j.item_label}{j.urgent ? " (urgent)" : ""}
                   {j.note && <span className="block text-xs text-muted-foreground">{j.note}</span>}
                   <span className="block text-xs text-muted-foreground">
-                    {(j.photo_paths || []).length} photo{(j.photo_paths || []).length === 1 ? "" : "s"}
+                    {jobPhotoKeys(j).length} photo{jobPhotoKeys(j).length === 1 ? "" : "s"}
                     {j.vendor_sent_at ? " - already sent once" : ""}
                   </span>
                 </span>
@@ -296,8 +298,8 @@ function BillDialog({ order, onClose, onDone }) {
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">Type what the vendor charged for each home. Accounting gets a task to pay them; nothing is paid from here.</p>
         {homes.map((h) => (
-          <div key={h.facility_id} className="flex items-center gap-2">
-            <Label className="w-48 text-sm" htmlFor={`amt-${h.facility_id}`}>#{h.home_number} {h.home_name}</Label>
+          <div key={h.facility_id || "no-home"} className="flex items-center gap-2">
+            <Label className="w-48 text-sm" htmlFor={`amt-${h.facility_id}`}>{repairHomeLabel(h)}</Label>
             <Input id={`amt-${h.facility_id}`} inputMode="decimal" placeholder="$0.00" className={`w-32 ${BTN}`}
               value={amounts[h.facility_id] ?? ""} onChange={(e) => setAmounts((a) => ({ ...a, [h.facility_id]: e.target.value }))} />
           </div>
@@ -356,6 +358,41 @@ export function VendorWorkOrders({ refreshKey = 0, onChanged }) {
       )}
       {open && <WorkOrderDialog vendor={open} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); onChanged?.(); }} />}
       {billing && <BillDialog order={billing} onClose={() => setBilling(null)} onDone={() => { setBilling(null); load(); }} />}
+    </div>
+  );
+}
+
+/**
+ * "Who's fixing this?" on a hand-made Maintenance request (Tasks page). Same choice as a walkthrough repair; the request then shows
+ * in the Repairs list (care home > Today) and in Vendor work orders with its attached pictures. Shown only when the caller can
+ * route repairs (Maintenance members and leadership); the database checks that again.
+ */
+export function RequestRoutingPanel({ taskId, canRoute }) {
+  const [route, setRoute] = useState(null);
+  const [vendors, setVendors] = useState([]);
+  const load = useCallback(async () => {
+    const res = await requestRoute(taskId);
+    setRoute(res.ok ? res : null);
+  }, [taskId]);
+  useEffect(() => {
+    if (!canRoute || !taskId) return;
+    load();
+    listVendors().then((v) => setVendors(v.ok && Array.isArray(v.vendors) ? v.vendors : []));
+  }, [canRoute, taskId, load]);
+  if (!canRoute || !route) return null;
+  const open = ["pending", "rework", "submitted", "in_progress"].includes(route.status);
+  return (
+    <div className="rounded border p-2 space-y-2" data-testid="request-routing">
+      <div className="flex gap-2 items-center flex-wrap">
+        <FixedByChip repair={route} />
+        {route.vendor_payment_note && route.fixed_by === "vendor" && (
+          <span className="text-xs text-muted-foreground">{route.vendor_payment_note}</span>
+        )}
+      </div>
+      {open && <FixedByRow repair={{ ...route, task_id: taskId }} vendors={vendors} onChanged={load} />}
+      {open && route.fixed_by === "vendor" && (
+        <p className="text-xs text-muted-foreground">To send it, open any care home, go to Today, and use Make work order under Vendor work orders.</p>
+      )}
     </div>
   );
 }

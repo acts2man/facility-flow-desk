@@ -2,9 +2,16 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { attachmentList, photoPath } from "@/lib/careHomeTasks";
+import { repairTaskIdSet } from "@/lib/repairTaskIds";
 
-export function loadHomeTasks(facilityId) {
-  return base44.entities.Task.filter({ facility_id: facilityId }, "-due_date", 500);
+// Walkthrough tasks are marked `_is_repair` when they went to Maintenance (see src/lib/repairTaskIds.js), so the lists can tell a
+// repair from the overseer's own walkthrough follow-ups (resident files, caregiver lists, posters).
+export async function loadHomeTasks(facilityId) {
+  const tasks = (await base44.entities.Task.filter({ facility_id: facilityId }, "-due_date", 500)) || [];
+  const walkthroughIds = tasks.filter((t) => t?.task_type === "walkthrough_item").map((t) => t.id);
+  if (!walkthroughIds.length) return tasks;
+  const repairs = await repairTaskIdSet(walkthroughIds);
+  return tasks.map((t) => (t?.task_type === "walkthrough_item" ? { ...t, _is_repair: repairs.has(t.id) } : t));
 }
 
 // Uploads the photo and adds it to the task's attachments. Does not change the status.

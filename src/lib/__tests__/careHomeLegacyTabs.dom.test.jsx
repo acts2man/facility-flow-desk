@@ -31,6 +31,7 @@ vi.mock("@/lib/facilityDocumentsData", async (orig) => {
     },
   };
 });
+vi.mock("@/lib/repairTaskIds", () => ({ repairTaskIdSet: async () => new Set(["t1"]) }));
 vi.mock("@/api/base44Client", () => ({
   base44: {
     entities: {
@@ -44,6 +45,7 @@ vi.mock("@/api/base44Client", () => ({
         { id: "t1", title: "Fix gate", task_type: "walkthrough_item", status: "pending", due_date: "2026-12-15" },
         { id: "t2", title: "Order gloves", task_type: "task", status: "pending", due_date: "2026-12-15" },
         { id: "t3", title: "Later", task_type: "task", status: "pending", due_date: "2026-12-20" },
+        { id: "t4", title: "Resident file: LIC 602 (Out of date)", task_type: "walkthrough_item", status: "pending", due_date: "2026-12-16" },
       ]; }, update: async () => ({}) },
       IncidentReport: { filter: async (q) => { calls.incidents.push(q); return [{ id: "i1", incident_type: "Fall", description: "x", reported_at: "2026-12-15T09:00:00Z" }]; } },
     },
@@ -136,6 +138,7 @@ describe("legacy care-home tabs read live data", () => {
     await mount(<MaintenanceTab careHome={HOME} />);
     expect(calls.task[0]).toEqual({ facility_id: "fac-16" });
     expect(text()).toContain("Fix gate");
+    expect(text()).not.toContain("LIC 602");
     expect(text()).not.toContain("Order gloves");
     expect(text()).toContain("MAINT LOG fac-16");
   });

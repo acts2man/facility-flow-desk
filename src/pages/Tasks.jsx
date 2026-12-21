@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { maintenanceTabUrl, repairReviewUrl } from "@/lib/repairReviewLink";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useIsRepairTask } from "@/hooks/useIsRepairTask";
+import { RequestRoutingPanel } from "@/components/overseer/VendorRouting";
 import { canSeeRepairQueue } from "@/lib/overseerAccess";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -3690,13 +3692,24 @@ function AutoChip({ task }) {
 // navigates to the record it names. A home is shown by NAME ("Golden
 // Residence") — never "#21", never its LLC code. Names come from the page-level
 // resolvers via TaskLinkNames, so no card has to carry the lookup maps.
+// "Who's fixing this?" on a hand-made Maintenance request, for Maintenance members and leadership (the database checks again).
+function MaintenanceRequestRouting({ taskId }) {
+  const { access } = useOverseerAccess({ enabled: true });
+  return <RequestRoutingPanel taskId={taskId} canRoute={canSeeRepairQueue(access)} />;
+}
+
 function TaskLinkChips({ task }) {
   const { residentNameFor, facilityNameFor, canOpenResident, canOpenFacility } =
     React.useContext(TaskLinkNames);
   // Maintenance members and leadership pick who fixes a walkthrough repair (and make vendor work orders)
   // in the Repairs list on the care-home Today tab; this chip takes them straight to this repair there.
-  const isWalkthroughRepairLink = !!(task?.facility_id && task?.task_type === "walkthrough_item");
-  const { access: repairAccess } = useOverseerAccess({ enabled: isWalkthroughRepairLink });
+  // Only walkthrough tasks that went to Maintenance are repairs; resident files (LIC 602 / 603A / 625), caregiver lists and the other
+  // walkthrough follow-ups stay with the overseer and get no Maintenance chips.
+  const isRepairTask = useIsRepairTask(task?.facility_id ? task : null);
+  const isWalkthroughRepairLink = !!(task?.facility_id && task?.task_type === "walkthrough_item" && isRepairTask);
+  // A hand-made Maintenance request with a home is in the same Repairs list.
+  const isRequestLink = !!(task?.facility_id && task?.task_type === "maintenance_request");
+  const { access: repairAccess } = useOverseerAccess({ enabled: isWalkthroughRepairLink || isRequestLink });
   if (!task?.resident_id && !task?.facility_id) return null;
   // A link whose record hasn't loaded (or was deleted) still renders — the chip
   // is the evidence the task IS linked, so it never silently disappears.
@@ -3724,12 +3737,12 @@ function TaskLinkChips({ task }) {
           <Home className="w-3 h-3" /> {facilityName}
         </LinkChip>
       )}
-      {task.facility_id && task.task_type === "walkthrough_item" && (
+      {isWalkthroughRepairLink && (
         <LinkChip to={maintenanceTabUrl(task.facility_id)} tone="bg-amber-100 text-amber-800" hoverTone="hover:bg-amber-200" title="Open this home's Maintenance tab">
           <Wrench className="w-3 h-3" /> Maintenance tab
         </LinkChip>
       )}
-      {isWalkthroughRepairLink && canSeeRepairQueue(repairAccess) && (
+      {(isWalkthroughRepairLink || isRequestLink) && canSeeRepairQueue(repairAccess) && (
         <LinkChip to={repairReviewUrl(task.facility_id, task.id)} tone="bg-orange-100 text-orange-800" hoverTone="hover:bg-orange-200" title="Pick who fixes this repair, or add it to a vendor work order">
           <Wrench className="w-3 h-3" /> Who's fixing this?
         </LinkChip>
@@ -7180,6 +7193,7 @@ function TaskDetailDialog({
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
           <WalkthroughTaskPhotos task={task} auto />
+          {task.task_type === "maintenance_request" && <MaintenanceRequestRouting taskId={task.id} />}
           {legal && (
             <p className="text-xs text-muted-foreground">
               Shared executive review — any one update moves it for everyone.{" "}
