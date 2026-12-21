@@ -16,7 +16,7 @@ vi.mock("@/lib/overseerMaintenanceApi", () => ({
   getClosePhotoSetting: async () => ({ ok: true, setting: "optional" }), uploadClosingPhoto: async () => ({ ok: true }),
   listMembers: async () => ({ ok: true, members: [] }), reassignRepair: async () => ({ ok: true }), askQuestion: async () => ({ ok: true }),
   listVendors: async () => ({ ok: true, vendors: [{ id: "v1", name: "Cesar Salas", specialty: "Appliances" }] }),
-  signPhotoPaths: async () => ({}), setFixedBy: async () => ({ ok: true }), vendorQueue: async () => ({ ok: true, vendors: [] }),
+  signPhotoPaths: async () => ({}), signAttachmentUrls: async () => ({}), requestRoute: async () => ({ ok: true }), setFixedBy: async () => ({ ok: true }), vendorQueue: async () => ({ ok: true, vendors: [] }),
   listWorkOrders: async () => ({ ok: true, orders: [] }), vendorJobs: async () => ({ ok: true, jobs: [] }),
   recordWorkOrder: async () => ({ ok: true }), recordVendorBill: async () => ({ ok: true }),
 }));
