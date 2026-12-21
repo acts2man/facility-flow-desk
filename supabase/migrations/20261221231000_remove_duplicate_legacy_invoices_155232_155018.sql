@@ -16,7 +16,8 @@
 -- Removing the duplicate payment together with its duplicate invoice leaves the kept invoice exactly
 -- as it is (total, amount_paid, balance, status unchanged). Moving the payment onto the kept invoice
 -- instead would pay it twice. The only other rows tied to the duplicates are one invoice_line_item each
--- (ON DELETE CASCADE) and audit rows, which are kept.
+-- (ON DELETE CASCADE) and audit rows, which are kept. When the kept invoice has no attachment, the duplicate's
+-- attachment link (the QB PDF) is copied onto it first, so no document link is lost.
 --
 -- Guarded, per pair: nothing happens for a pair unless every check passes (exact ids, numbers, amounts,
 -- dates, the kept invoice and its own payment still present and matching, nothing else attached to the
@@ -85,6 +86,16 @@ begin
       raise notice 'Skipped duplicate % (kept %): %', pair.dup_no, pair.keep_no, why;
       continue;
     end if;
+
+    -- Keep the duplicate's PDF reachable: when the kept invoice has no attachment, copy the duplicate's
+    -- links onto it (155018-JF has none; 155232-WJ already has its own PDF, uploaded 2026-12-21, so it is
+    -- left as it is). Only attachment_urls changes.
+    update public.accounting_invoice k
+    set attachment_urls = d.attachment_urls
+    from public.accounting_invoice d
+    where k.id = pair.keep_inv and d.id = pair.dup_inv
+      and coalesce(cardinality(k.attachment_urls), 0) = 0
+      and coalesce(cardinality(d.attachment_urls), 0) > 0;
 
     delete from public.accounting_payment where id = pair.dup_pay and invoice_id = pair.dup_inv;
     delete from public.accounting_invoice where id = pair.dup_inv and number = pair.dup_no;

@@ -1,12 +1,12 @@
-NOTICE:  database "d" does not exist, skipping
+NOTICE:  database "dupproof" does not exist, skipping
 ===== normal
 -- BEFORE
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018    | 3031.05 |     3031.05 |       0 | paid
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232    |    2027 |        2027 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                           att                            
+-----------+---------+-------------+---------+--------+----------------------------------------------------------
+ 155018    | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 
+ 155232    |    2027 |        2027 |       0 | paid   | 285c6187-593a-4e82-9b41-e8fedca30e71/1797631997227-0.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (4 rows)
 
                   id                  |  number   | amount  | payment_date 
@@ -34,13 +34,13 @@ NOTICE:  database "d" does not exist, skipping
           2
 (1 row)
 
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
 -- AFTER
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                          att                           
+-----------+---------+-------------+---------+--------+--------------------------------------------------------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (2 rows)
 
                   id                  |  number   | amount  | payment_date 
@@ -68,12 +68,12 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_dup
 
 ===== guard
 -- BEFORE
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018    | 3031.05 |     3031.05 |       0 | paid
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232    |    2027 |        2027 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                           att                            
+-----------+---------+-------------+---------+--------+----------------------------------------------------------
+ 155018    | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 
+ 155232    |    2027 |        2027 |       0 | paid   | 285c6187-593a-4e82-9b41-e8fedca30e71/1797631997227-0.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (4 rows)
 
                   id                  |  number   | amount  | payment_date 
@@ -101,14 +101,14 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_dup
           2
 (1 row)
 
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): something is attached to the duplicate payment
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): something is attached to the duplicate payment
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
 -- AFTER
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232    |    2027 |        2027 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                           att                            
+-----------+---------+-------------+---------+--------+----------------------------------------------------------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155232    |    2027 |        2027 |       0 | paid   | 285c6187-593a-4e82-9b41-e8fedca30e71/1797631997227-0.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (3 rows)
 
                   id                  |  number   | amount  | payment_date 
@@ -137,12 +137,12 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_dup
 
 ===== rerun
 -- BEFORE
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018    | 3031.05 |     3031.05 |       0 | paid
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232    |    2027 |        2027 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                           att                            
+-----------+---------+-------------+---------+--------+----------------------------------------------------------
+ 155018    | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 
+ 155232    |    2027 |        2027 |       0 | paid   | 285c6187-593a-4e82-9b41-e8fedca30e71/1797631997227-0.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (4 rows)
 
                   id                  |  number   | amount  | payment_date 
@@ -170,16 +170,16 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_dup
           2
 (1 row)
 
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Removed duplicate 155232 and its payment (kept 155232-WJ)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Removed duplicate 155018 and its payment (kept 155018-JF)
 -- second apply
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): duplicate invoice missing or changed
-psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:93: NOTICE:  Skipped duplicate 155018 (kept 155018-JF): duplicate invoice missing or changed
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Skipped duplicate 155232 (kept 155232-WJ): duplicate invoice missing or changed
+psql:/home/user/facility-flow-desk/supabase/migrations/20261221231000_remove_duplicate_legacy_invoices_155232_155018.sql:104: NOTICE:  Skipped duplicate 155018 (kept 155018-JF): duplicate invoice missing or changed
 -- AFTER
-  number   |  total  | amount_paid | balance | status 
------------+---------+-------------+---------+--------
- 155018-JF | 3031.05 |     3031.05 |       0 | paid
- 155232-WJ |    2027 |        2027 |       0 | paid
+  number   |  total  | amount_paid | balance | status |                          att                           
+-----------+---------+-------------+---------+--------+--------------------------------------------------------
+ 155018-JF | 3031.05 |     3031.05 |       0 | paid   | 94af11b0-ace2-4c78-bcd4-d40d94181441/1797631383818.pdf
+ 155232-WJ |    2027 |        2027 |       0 | paid   | 2148179b-15cb-4be7-a948-781c29f80b45/1797890547917.pdf
 (2 rows)
 
                   id                  |  number   | amount  | payment_date 
