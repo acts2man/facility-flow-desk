@@ -34,7 +34,7 @@ import {
 import { todayLA } from "@/lib/dateLA";
 import {
   DOCUMENT_TYPES_BY_ENTITY, EXPIRING_SOON_DAYS, documentExpiryStatus,
-  documentTypeLabel, documentTypeOptions, documentsQueryKey, formatFileSize, replacedByNewer,
+  documentTypeLabel, documentTypeOptions, documentsQueryKey, filesFromClipboard, formatFileSize, replacedByNewer,
   listFacilityDocuments, removeFacilityDocument, setDocumentStaff, uploadFacilityDocuments,
 } from "@/lib/facilityDocumentsData";
 import FacilityDocumentPreview from "@/components/carehome/operations/FacilityDocumentPreview";
@@ -344,6 +344,19 @@ export function FacilityDocumentUploadDialog({
     if (open) { setForm({ ...BLANK_UPLOAD, ...(initial || {}) }); setFiles([]); setStaffId(""); }
   }, [open]);
 
+  // Ctrl+V of a screenshot while this dialog is open adds it to the files.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPaste = (e) => {
+      const pasted = filesFromClipboard(e);
+      if (!pasted.length) return;
+      e.preventDefault();
+      setFiles(prev => [...prev, ...pasted]);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [open]);
+
   // With a worker list (Staff Association tab) the worker is required for staff association / LIC 500 documents.
   const showWorker = !!workerChoices;
   const workerMissing = showWorker && workerRequiredForType(form.document_type) && !staffId;
@@ -391,7 +404,7 @@ export function FacilityDocumentUploadDialog({
         <div className="space-y-4">
           <Field
             label="Files"
-            hint="Pick one or more. Everything below is applied to every file in this upload."
+            hint="Pick one or more, or press Ctrl+V to paste a screenshot. Everything below is applied to every file in this upload."
           >
             <Input
               type="file"

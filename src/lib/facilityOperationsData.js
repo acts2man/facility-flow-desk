@@ -377,6 +377,14 @@ export function listMaintenance(facilityId) {
   });
 }
 
+/** Makes (or returns) the one "Pay vendor" task for a maintenance log row. Resolves to { ok, task_id, already } or { ok:false, error }. */
+export async function requestMaintenancePayment(logId) {
+  const { data, error } = await supabase.rpc("maintenance_log_request_payment", { p_log_id: logId });
+  if (error) throw error;
+  if (!data?.ok) throw new Error(data?.error || "Could not send this to accounting.");
+  return data;
+}
+
 export function listInsurancePolicies(facilityId) {
   return selectFacilityRows("facility_insurance_policy", "*", facilityId, {
     column: "expiration_date", ascending: false,

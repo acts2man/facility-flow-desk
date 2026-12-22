@@ -59,6 +59,7 @@ export const DOCUMENT_TYPES = [
   "meal_plan", "diet_order", "staff_association",
   "tax_return", "tax_payment", "tax_notice",
   "articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application",
+  "payment_proof",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -77,6 +78,7 @@ const DOCUMENT_TYPE_LABELS = {
   plan_of_correction: "Plan of correction",
   civil_penalty: "Civil penalty",
   invoice: "Invoice",
+  payment_proof: "Payment proof (Zelle / check)",
   receipt: "Receipt",
   warranty: "Warranty",
   service_agreement: "Service agreement",
@@ -147,13 +149,32 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   utility_account: ["utility_bill", "correspondence", "other"],
   association: ["admin_certificate", "lic500", "background_clearance", "correspondence", "other"],
   service_contract: ["service_agreement", "invoice", "receipt", "correspondence", "other"],
-  maintenance: ["invoice", "receipt", "warranty", "photo", "correspondence", "other"],
+  maintenance: ["invoice", "payment_proof", "receipt", "warranty", "photo", "correspondence", "other"],
   licensing_visit: ["inspection_report", "deficiency_notice", "plan_of_correction", "civil_penalty", "correspondence", "other"],
   fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
   tax: ["tax_return", "tax_payment", "tax_notice", "correspondence", "other"],
   company_filing: ["articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
+
+/**
+ * Files on a paste event's clipboard (a screenshot is an image file there). Pasted images get a dated name because the
+ * browser names them "image.png". Returns [] when the clipboard holds only text, so normal text pasting is untouched.
+ */
+export function filesFromClipboard(event, now = new Date()) {
+  const items = Array.from(event?.clipboardData?.items || []);
+  const stamp = now.toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  const out = [];
+  items.forEach((item) => {
+    if (item.kind !== "file") return;
+    const f = item.getAsFile?.();
+    if (!f) return;
+    const ext = (f.type || "image/png").split("/")[1] || "png";
+    const named = !f.name || /^image\.\w+$/i.test(f.name);
+    out.push(named ? new File([f], `pasted-${stamp}${out.length ? `-${out.length + 1}` : ""}.${ext}`, { type: f.type }) : f);
+  });
+  return out;
+}
 
 export function documentTypeLabel(value) {
   if (!value) return "Uncategorised";
