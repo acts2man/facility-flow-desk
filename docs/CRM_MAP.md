@@ -845,6 +845,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   edge function in the repo or on live, so CLAUDE.md §9's endpoints describe the retired Base44 setup.
 
 ### 6.8 Help & Support tickets and the AI developer
+0. **Who can read a ticket (since 2026-12-22):** the person who filed it, its assignee, executives, Operations Manager, IT and the existing support admins (`can_manage_support_tickets()`); messages and attachments follow the ticket (`can_see_support_ticket()`). Edge functions use the service role and are unaffected.
 1. Staff file a ticket on `/support` or through the assistant bubble (`ai-help-assistant`). `support_ticket` gets a
    number (`TKT-NNNNN`) by trigger; replies are `ticket_message`. `ai-triage-ticket` writes the legacy `ai_diagnosis`.
 2. **Assess:** cron `ai-dev-assess-tickets` (every 10 min) calls edge function `ai-dev-assess`, which picks eligible
