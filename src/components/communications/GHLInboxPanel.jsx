@@ -14,19 +14,7 @@ import DraftsList from "@/components/communications/workspace/DraftsList";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { filterSentThreads } from "@/lib/sentThreads";
 import NewEmailAlertControls from "@/components/communications/NewEmailAlertControls";
-
-function formatTime(dateStr) {
-  if (!dateStr) return "";
-  const d = new Date(dateStr.endsWith("Z") || dateStr.includes("+") ? dateStr : dateStr + "Z");
-  if (isNaN(d)) return "";
-  const tz = "America/Los_Angeles";
-  const today = new Date().toLocaleDateString("en-US", { timeZone: tz });
-  const msgDay = d.toLocaleDateString("en-US", { timeZone: tz });
-  const yest = new Date(Date.now() - 86400000).toLocaleDateString("en-US", { timeZone: tz });
-  if (msgDay === today) return d.toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true });
-  if (msgDay === yest) return "Yesterday";
-  return d.toLocaleDateString("en-US", { timeZone: tz, month: "short", day: "numeric" });
-}
+import { formatEmailDateTime, formatEmailDateTimeLong, threadMatchesSearch } from "@/lib/emailTimes";
 
 const INBOX_LABELS = {
   my: "My Inbox",
@@ -235,11 +223,8 @@ export default function GHLInboxPanel({
     if (filterTab === "Sent") list = filterSentThreads(list, sentThreadIds);
     if (filterTab === "Starred") list = list.filter(t => starred.has(t.id));
     if (search.trim()) {
-      const q = search.toLowerCase();
-      list = list.filter(t =>
-        getContactName(t).toLowerCase().includes(q) ||
-        t.subject?.toLowerCase().includes(q)
-      );
+      // Name, subject, preview, sender address and date/time (see emailTimes.js).
+      list = list.filter(t => threadMatchesSearch(t, getContactName(t), search));
     }
     // Combinable filters (compose on top of tab + search).
     if (fAttachment) list = list.filter(t => t.has_attachment || (t.attachment_count > 0));
@@ -906,8 +891,11 @@ export default function GHLInboxPanel({
                       {hasAttachment && (
                         <Paperclip aria-label="Has attachments" className="w-3 h-3 opacity-75" />
                       )}
-                      <span className={`tabular-nums ${isUnread ? "text-primary font-semibold" : ""}`}>
-                        {formatTime(thread.last_message_at)}
+                      <span
+                        title={formatEmailDateTimeLong(thread.last_message_at)}
+                        className={`tabular-nums ${isUnread ? "text-primary font-semibold" : ""}`}
+                      >
+                        {formatEmailDateTime(thread.last_message_at)}
                       </span>
                     </span>
                   </div>

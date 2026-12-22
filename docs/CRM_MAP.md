@@ -887,6 +887,15 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   "99+". The count comes from `communication_new_email_counts(p_since)` (SECURITY INVOKER, read only, same visibility
   rule as `email_recipient_suggestions()`, own read state, window clamped to 14 days, no anon). Hidden on the Emails
   page, while "view as" is on, and for any seat the Emails route refuses; refreshed every minute and on each alert.
+- **Emails screen readability (2026-12-22, screens only, no database change).** Rules live in `src/lib/emailTimes.js`
+  (pinned by `emailTimes.test.js`). Every thread row and every message card shows date AND time in Pacific ("Today, 9:41
+  AM", "Dec 10, 9:41 AM"; hover for the weekday and year). The list search matches name, subject, preview, the sender
+  address and the date text ("dec 22", "12/22"), so a code email with no resident name can be found by sender or day.
+  The right-hand Details panel (links and contacts) remembers open/closed per browser (`comms_contact_panel_open_v1`,
+  `usePersistedBoolean`); the folder rail already collapsed. **"Emails around this one"** (`RelatedEmails.jsx`, under the
+  thread header on email threads): other threads within 2 hours (or a day on click), same sender first, one click to open.
+  It is built only from the threads already loaded for that person, so it never reveals a thread they may not open. No
+  table, policy or function was touched; the 2026-12-22 email-table gate is unchanged.
 - IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording
   edge function in the repo or on live, so CLAUDE.md §9's endpoints describe the retired Base44 setup.
 
