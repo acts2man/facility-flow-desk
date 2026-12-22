@@ -28,11 +28,19 @@ export default function SectionView({ section, number, answers, walkthroughId, a
   const [openName, setOpenName] = useState(null);
   const [tick, setTick] = useState(null); // { item, name|null }
   const boxRef = useRef(null);
+  const topRef = useRef(null);
   const p = sectionProgress(items, answers);
   const ordinary = items.filter((it) => !it.per_resident);
   const rowItems = rowItemsOf(items);
   const firstOpenId = ordinary.find((it) => !answers[it.id]?.status)?.id;
   const sectionDone = p.total > 0 && p.done === p.total;
+
+  // Opening a section (from the map, or with Next) starts at its header, not wherever the last section was scrolled to
+  // (overseer feedback 2026-12-22: Next landed at the bottom of the next section).
+  useEffect(() => {
+    const el = topRef.current;
+    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start", behavior: "auto" });
+  }, [section.section]);
 
   useEffect(() => {
     if (nudge === "section" && boxRef.current && typeof boxRef.current.scrollIntoView === "function") boxRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -73,7 +81,7 @@ export default function SectionView({ section, number, answers, walkthroughId, a
   };
 
   return (
-    <div className="space-y-3" data-testid="wt-section" data-section={section.section}>
+    <div ref={topRef} className="space-y-3 scroll-mt-20" data-testid="wt-section" data-section={section.section}>
       <header className="rounded-2xl px-4 py-[14px] flex flex-col gap-[10px] text-white" style={{ background: C.navy }}>
         <button type="button" data-testid="wt-all-sections" onClick={onBack} className="self-start min-h-8 flex items-center gap-1 text-sm font-bold" style={{ color: C.navyText }}>
           <ChevronLeft className="h-[18px] w-[18px]" aria-hidden="true" />All sections
