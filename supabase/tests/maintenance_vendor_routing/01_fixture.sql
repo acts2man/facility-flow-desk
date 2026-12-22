@@ -20,7 +20,7 @@ create table public.task (id uuid primary key default gen_random_uuid(), task_ty
   due_date date default current_date, created_at timestamptz default now(), assigned_to uuid, assigned_by uuid, reviewer_id uuid,
   requested_approver_id uuid, escalated_to uuid, facility_id uuid references public.facility(id), description text,
   acceptance_criteria text not null default 'done', priority text default 'normal' check (priority in ('low','normal','high')),
-  source text default 'manual' check (source in ('manual','auto','timecard_reject','system_alert')), source_entity_type text, source_entity_id text);
+  source text default 'manual' check (source in ('manual','auto','timecard_reject','system_alert')), source_entity_type text, source_entity_id uuid);
 create table public.task_event (id uuid primary key default gen_random_uuid(), task_id uuid references public.task(id), event text,
   actor_id uuid, detail text, to_status text, created_at timestamptz default now());
 create table public.task_comment (id uuid primary key default gen_random_uuid(), task_id uuid, author_id uuid, body text, kind text,
