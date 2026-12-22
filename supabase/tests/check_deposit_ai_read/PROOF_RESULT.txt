@@ -1,0 +1,64 @@
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:418: NOTICE:  trigger "trg_accounting_payment_check_deposit" for relation "public.accounting_payment" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:459: NOTICE:  trigger "trg_task_check_deposit_guard" for relation "public.task" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:834: NOTICE:  policy "check_deposit_receipts_select" for relation "storage.objects" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:839: NOTICE:  policy "check_deposit_receipts_insert" for relation "storage.objects" does not exist, skipping
+psql:supabase/migrations/20261216231500_intercompany_in_transit_task.sql:126: NOTICE:  trigger "trg_intercompany_transfer_transit_task" for relation "public.intercompany_transfer" does not exist, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:289: NOTICE:  trigger "trg_intercompany_transfer_check_deposit_sync" for relation "public.intercompany_transfer" does not exist, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:328: NOTICE:  trigger "trg_task_intercompany_send_guard" for relation "public.task" does not exist, skipping
+→ migration (twice: must be re-runnable)
+psql:supabase/migrations/20261222093700_check_deposit_receipt_ai_read.sql:44: NOTICE:  relation "check_deposit_receipt_read" already exists, skipping
+psql:supabase/migrations/20261222093700_check_deposit_receipt_ai_read.sql:49: NOTICE:  relation "check_deposit_receipt_read_dep_idx" already exists, skipping
+psql:supabase/migrations/20261222093700_check_deposit_receipt_ai_read.sql:50: NOTICE:  relation "check_deposit_receipt_read_user_idx" already exists, skipping
+psql:supabase/migrations/20261222093700_check_deposit_receipt_ai_read.sql:51: NOTICE:  relation "check_deposit_receipt_read_time_idx" already exists, skipping
+PASS  applying the migration changed no payment, deposit, task or transfer row
+→ behaviour
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ n  | result |                                                                    what                                                                     
+----+--------+---------------------------------------------------------------------------------------------------------------------------------------------
+  1 | PASS   | A1 depositor starts a read of her own photo: pending row
+  2 | PASS   | A2 a photo uploaded by another login is refused: The receipt photo was not found. Upload it again.
+  3 | PASS   | A3 a path outside the deposit is refused
+  4 | PASS   | A4 a pdf is refused
+  5 | PASS   | A5 a caregiver is refused (42501)
+  6 | PASS   | A6 signed out is refused (42501)
+  7 | PASS   | B1 finish cleans the values; an unknown confidence becomes low
+  8 | PASS   | B2 a finished read cannot be overwritten
+  9 | PASS   | C1 agreeing read: no mismatch (confirmation case/punctuation ignored)
+ 10 | PASS   | C2 matching item approves with no note
+ 11 | PASS   | C3 photo last 4 differs from typed: mismatch
+ 12 | PASS   | C4 approve without a note refused: This deposit does not match the check. Add a note saying why it is still right, or mark it as a problem.
+ 13 | PASS   | C5 approve with a note works
+ 14 | PASS   | C6 photo amount differs: mismatch
+ 15 | PASS   | C7 confirmation differs: mismatch
+ 16 | PASS   | C8 blank typed confirmation not compared
+ 17 | PASS   | C9 low-confidence read never flags
+ 18 | PASS   | C10 a read of a different photo is ignored
+ 19 | PASS   | C11 no AI read: nothing changes
+ 20 | PASS   | C12 no read: approves as before
+ 21 | PASS   | C13 wrong amount still needs a note (unchanged)
+ 22 | PASS   | C14 no new read after the deposit is recorded
+ 23 | PASS   | C15 newer low read ignored: older clear mismatch still flags
+ 24 | PASS   | C16 audit tab shows the same (clear) read the flag uses, not the newer low one
+ 25 | PASS   | C17 punctuation-only typed confirmation not compared
+ 26 | PASS   | D1 only reads of each deposit's saved photo come back (5102 yes, 5107 old photo no, 5108 none)
+ 27 | PASS   | D2 a caregiver is refused
+ 28 | PASS   | E1 the 10th read of one deposit is allowed
+ 29 | PASS   | E2 the 11th is refused and writes nothing
+ 30 | PASS   | F1 table closed; finish and mismatch not for signed-in or anon; start and reads signed-in only
+ 31 | PASS   | F2 row security on, no policy
+(31 rows)
+
+ passed | failed 
+--------+--------
+     31 |      0
+(1 row)
+ALL PASS

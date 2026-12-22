@@ -624,6 +624,20 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   automatically. Resolve is refused while the linked transfer is pending or in transit; re-recording the deposit cancels a
   pending draft and is refused once it is in transit. One live transfer per deposit (unique index). The Check Deposits
   screen shows the transfer on the card (`check_deposit_transfers()`). Existing problem items were backfilled once.
+- **AI reads the deposit receipt photo (2026-12-22, migration `20261222093700`, edge function `read-deposit-receipt`).**
+  On the To deposit tab the photo uploads as soon as it is picked and the function reads it (account last 4, amount, date,
+  confirmation number). It fills only the boxes that are still empty (a date only if within the last 60 days) and shows "Read from the photo: ..."; if what she
+  then types differs from the photo the form says so (amber). A blurry or non-receipt photo (confidence low) fills and
+  flags nothing; a failed read changes nothing (she types by hand as before). Who may ask, which photo (same path rule
+  and uploader check as `check_deposit_record`) and the cost limit (30/hour per login, 10/day per deposit, 300/day) are
+  decided in SQL by `check_deposit_receipt_read_start`, called with the caller's own token; the answer is saved by
+  `check_deposit_receipt_read_finish` (service role only) in `check_deposit_receipt_read` (RLS on, no client grant), so a
+  browser cannot fake what the AI read. The audit tab shows the latest clear (high/medium) AI read of each deposit's
+  SAVED photo (`check_deposit_receipt_reads`, the same read the flag uses) and flags a photo that disagrees with what was typed (last 4, amount, or confirmation
+  when both have letters or digits); `check_deposit_ai_mismatch` makes `check_deposit_audit` treat that like a wrong account or amount
+  (approve needs a note, never in "Approve all that match"). The AI never records or approves a deposit and writes no
+  payment. Declared in `config.toml` (merge deploys it); uses the existing `ANTHROPIC_API_KEY` secret, model overridable
+  by the `DEPOSIT_RECEIPT_MODEL` secret. Proof: `bash scripts/verify-check-deposit-ai-read-sql.sh`.
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
