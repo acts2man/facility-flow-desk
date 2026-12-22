@@ -15,6 +15,7 @@ const RD_TYPE_LABELS = {
   lic_602:                       "LIC 602A Physician's Report",
   lic_603:                       "LIC 603A Resident Appraisal",
   lic_625:                       "LIC 625 Appraisal/Needs and Services Plan",
+  tb_test:                       "TB Test",
   lic_603_preplacement:          "LIC 603 Pre-Placement Appraisal",
   lic_604a:                      "LIC 604A Admission Agreement",
   insurance_card:                "Insurance Card",
