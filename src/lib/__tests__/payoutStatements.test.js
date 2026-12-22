@@ -508,7 +508,7 @@ describe("statement amount = paid before loan deductions (same rule as form_1099
     expect(amountOf({ gross: null, net_amount: 2240, loan_deduction: null })).toBe(2240);
   });
   it("the 1099 report migration uses the same sum", () => {
-    const sql = readFileSync(join(process.cwd(), "supabase/migrations/20261222111700_form_1099_amount_before_loan.sql"), "utf8");
+    const sql = readFileSync(join(process.cwd(), "supabase/migrations/20261222123700_form_1099_amount_before_loan.sql"), "utf8");
     expect(sql).toContain("cp.net_amount + COALESCE(cp.loan_deduction, 0) AS amount");
   });
 });

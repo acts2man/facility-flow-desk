@@ -356,7 +356,7 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
   payee with the same `pay_date` and `net_amount`** (the disbursement backfill wrote
   ledger rows with no `check_register_id`; the office typed the same ACHs into the
   register). **A ledger row counts `net_amount + loan_deduction`** (what was paid
-  before a loan / advance installment came out; migration `20261222111700`, 2026-12-22;
+  before a loan / advance installment came out; migration `20261222123700`, 2026-12-22;
   `gross` is days x rate and is not used). The duplicate test still compares the
   check with `net_amount`, the money that left the bank. One ledger row cancels at most one check; identical checks with no
   ledger row all count. `register_suppressed_count` / `_total` say what was dropped.

@@ -120,7 +120,7 @@ select pg_temp.expect('A typed none: register-only check follows the vendor type
 -- 6. An empty year is empty, not an error.
 select pg_temp.expect('2019: no rows', (select count(*) from public.get_form_1099_report(2019)), 0::bigint);
 
--- 6b. A loan installment taken out of a payout still counts (20261222111700):
+-- 6b. A loan installment taken out of a payout still counts (20261222123700):
 -- the report adds net_amount + loan_deduction, and ignores gross.
 create temp table before_loan as select total from public.get_form_1099_report(2026) where vendor_id = '00000000-0000-0000-0000-0000000000a1' and form_type = 'nec';
 insert into public.contractor_payment (staff_id, vendor_id, llc_id, pay_date, net_amount, gross, loan_deduction, taxable_1099, status) values
