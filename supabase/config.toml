@@ -159,3 +159,10 @@ verify_jwt = false
 # check_deposit_receipt_read_start(), called with the caller's own token. Uses the existing ANTHROPIC_API_KEY secret.
 [functions.read-deposit-receipt]
 verify_jwt = true
+
+# ai-help-assistant: the in-app "Ask AI" panel. Declared 2026-12-22 so the merge deploys the login-checked version (live was a
+# temporary 503 shut-off stub). verify_jwt ON; the function also requires an active staff login, tells the caller only what
+# the caller's role may open (functional_assignment, read on the server), and reads Team Hub / policies as the caller.
+# Uses the existing ANTHROPIC_API_KEY secret. Model override: app_config key ai_assistant_model.
+[functions.ai-help-assistant]
+verify_jwt = true

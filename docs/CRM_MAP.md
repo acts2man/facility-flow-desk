@@ -137,6 +137,7 @@ including the 83 tables no migration creates).
 | Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
+| Office Files | `/office-files` (sidebar Documents) | Office-wide documents that belong to no home and no one person (imported Trello office boards). Table `office_file`, private bucket `office-files`, read/insert/update only for primary or backup role `accounting_manager`, `office_manager`, `executive_director`, `app_manager` (`public.can_use_office_files()` / `canUseOfficeFiles()`, migration `20261222144500`); no delete grant; list is read-only, files open through a signed link made at click time. |
 | Executive | `/admin-personnel`, `/lawsuits`, `/permits-projects` | Executive-only sections, each with its own SQL gate |
 | Security / System | `/security-policies`, `/access-reviews`, `/user-management`, `/AdminUsers`, `/system-health`, `/ai-developer`, `/audit-log`, `/admin/impersonation-audit` | Users, roles, audit, AI developer |
 | Overseer portal | `/care-home?facility_id=...` with tabs (today, walkthrough, MAR check, scorecard, staff, reports) | Administrator Overseers (`home_overseer`) see only their own homes; see `docs/overseer-portal/` |
@@ -495,6 +496,14 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
   (Pacific), with a time budget (unfinished profiles keep their date for the next run). Bed-lease residents' private-pay
   portion is skipped and logged.
+- **Activation checklist tasks and the proration guard (added 2026-12-22; migration `20261222171730`).** The activation wizard
+  still writes its two alerts (`accountant_verify_new_resident_billing`, `rsc_verify_new_resident_setup`); an AFTER INSERT trigger
+  on `system_alert` now also makes a task with a step list for the accounting manager (`activation_verify_billing`, includes
+  "back-prorate from the approval/start date") and for the RSC (`activation_verify_setup`), due in 2 days, one per alert, never
+  back-filled. A fault only raises a WARNING. Daily cron `proration-gap-daily` (15:48 UTC) runs `proration_gap_sweep()`, **warn-only**:
+  an active, primary, billable profile (not Kaiser/Sutter/charity) whose authorization/start date is within the last 60 days but
+  not covered by any invoice period gets ONE high-priority `proration_gap` task for the accountant naming the uncovered days.
+  It never creates, changes or blocks an invoice or profile. Proof: `scripts/verify-activation-verify-proration-sql.sh`.
 - Each profile goes to `generate_invoices_for_profile(profile)`:
   - `kaiser` / `sutter`: LOA invoices via `generate_loa_invoice`, up to the profile's `max_invoices`.
   - **calendar_based:** one full-period invoice. The facility and LLC come from the assignment active on `period_start`.
@@ -896,6 +905,26 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - Detail: `docs/agent/README.md`, `TICKET_ASSESSMENT.md`, `AUTO_IMPLEMENT.md`, `ACTIVITY_AND_FOLLOWUPS.md`,
   CLAUDE.md "AI Developer" sections.
 
+#### 6.8a The in-app AI assistant ("Ask AI", `ai-help-assistant`)
+
+Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since 2026-11-27, so every question ended in "I hit a snag").
+
+- **Where:** the Ask AI panel (`src/components/assistant/AssistantContext.jsx`) calls edge function `ai-help-assistant`. It is declared in
+  `supabase/config.toml` (`verify_jwt = true`), so a merge deploys it. It still refuses any caller that is not an active staff login (401 / 403).
+- **What it knows:** step-by-step how-tos (`docs/assistant/HOW_TO_GUIDES.md`), this map (§4, 5, 6, 8) and the screen list, compiled into
+  `supabase/functions/_shared/helpKnowledge.generated.ts` by `src/lib/__tests__/helpAssistantKnowledge.test.js`. **The generated file is checked
+  in and a test fails when it is stale:** after changing a nav list, `ROLE_PERMISSIONS`, `canAccess`, this map or the how-to file, run
+  `UPDATE_HELP_KNOWLEDGE=1 npx vitest run src/lib/__tests__/helpAssistantKnowledge.test.js`. It also searches Team Hub articles (`kb_article`) and
+  `security_policy` live, **through the caller's own client**, so those tables' row security decides what comes back.
+- **Role limits are enforced on the server.** The caller's role is read from `functional_assignment` (exactly one row; none, several or an unknown role =
+  only the screens every login has; a platform admin with no row = the administrator set). The screens a role can open are the app's own `canAccess()`
+  run for every role at build time. Each guide carries the screen needed to be told it; a guide the role cannot open is never returned, and a question
+  whose best answer sits behind such a screen gets exactly "You do not have access to this data at this time." Additional roles and tab grants are
+  ignored (conservative). `open_page` only opens catalogued routes the role can open, and the app's route guard re-checks on arrival.
+- **Never names the owner:** replies are post-processed ("Troy" becomes "Leadership"), and the prompt says to say "Leadership" or "the system".
+- **Resident / billing tools are unchanged** (billing only when `can_read_billing_data()`; home-limited seats see only their own homes; IT seat none).
+- **Model:** default in the function, overridable with `app_config` key `ai_assistant_model` (no deploy). Needs the `ANTHROPIC_API_KEY` function secret.
+
 ### 6.9 Care operations (overseer portal and care records)
 - Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),
   MAR checks, scorecards, the Today tab ranking, staff tab, reports. Their homes come from `overseer__my_homes()`; every
@@ -1279,6 +1308,12 @@ Both tables had one policy that let any signed-in login read and write every row
 
 The `lead` table had one policy that let any signed-in login read and write every row. Migration `20261222140500_lead_role_gate.sql` alters it in place so read and write need `can_file_incident_report()` (an active login with a functional role). Anonymous, inactive and role-less logins get nothing. The duplicate-person guard, stage check and tentative-hold triggers are unchanged. A tighter per-role split (for example billing roles not reading leads) is a later owner decision. Proof: `supabase/tests/lead_gate/`; rollback in `supabase/rollbacks/`.
 
+<<<<<<< HEAD
 ### Email inbox tables: who can read and write (since 2026-12-22)
 
-`communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261222152500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
+`communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
+=======
+### Resident records, placements and homes: who can read and write (since 2026-12-22)
+
+Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.
+>>>>>>> origin/main

@@ -20,7 +20,7 @@ do $$ declare r record; begin for r in select * from (values ('communication_thr
 grant select on public.user_profile, public.functional_assignment to authenticated; grant usage on all sequences in schema public to authenticated;
 insert into user_profile values ('00000000-0000-0000-0000-000000000001','caregiver@x.test',true),('00000000-0000-0000-0000-000000000002','executive_director@x.test',true),('00000000-0000-0000-0000-000000000003','inactive@x.test',false),('00000000-0000-0000-0000-000000000004','norole@x.test',true);
 insert into functional_assignment values ('caregiver@x.test','caregiver'),('executive_director@x.test','executive_director'),('inactive@x.test','executive_director');
-\i supabase/migrations/20261222152500_email_tables_role_gate.sql
+\i supabase/migrations/20261223000500_email_tables_role_gate.sql
 create temp table res(who text, what text, n int); grant all on res to authenticated;
 do $$ declare u record; n int; r record; begin
  for u in select id, split_part(email,'@',1) w from user_profile order by id loop
