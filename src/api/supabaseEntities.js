@@ -72,6 +72,7 @@ const ENTITY_ALIASES = {
   LIC602Record: "lic602_record",
   LIC603Record: "lic603_record",
   LIC625Record: "lic625_record",
+  TbTestRecord: "tb_test_record",
   LIC602Alert: "lic602_alert",
   LIC603Alert: "lic603_alert",
   LIC625Alert: "lic625_alert",
@@ -317,6 +318,7 @@ const KNOWN_TABLES = new Set([
   "lic602_record",
   "lic603_record",
   "lic625_record",
+  "tb_test_record",
   "lic602_alert",
   "lic603_alert",
   "lic625_alert",
@@ -623,6 +625,7 @@ const ENTITY_FIELD_MAP = {
   lic602_record: exposeCreatedDate,
   lic603_record: exposeCreatedDate,
   lic625_record: exposeCreatedDate,
+  tb_test_record: exposeCreatedDate,
   // Care-home detail screen: CareHomeDetail sorts/reads by created_date; the
   // column is created_at. Mirrors care_home_file / functional_assignment.
   care_home: exposeCreatedDate,

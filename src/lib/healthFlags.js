@@ -8,7 +8,7 @@
 // `health_flag` table, CASE-SENSITIVE. A casing mismatch falls through to the
 // gray default (this is exactly the bug the old Occupancy map had).
 
-// Ordered canonical set — the 7 standard flags, in display order.
+// Ordered canonical set — the standard flags, in display order.
 export const STANDARD_HEALTH_FLAGS = [
   { name: "SPECIAL DIET",     bg: "bg-teal-500",   text: "text-white" },
   { name: "FOOD/MED ALLERGY", bg: "bg-yellow-400", text: "text-gray-900" },
@@ -17,6 +17,9 @@ export const STANDARD_HEALTH_FLAGS = [
   { name: "GUIDELINES ONLY",  bg: "bg-purple-600", text: "text-white" },
   { name: "DEMENTIA",         bg: "bg-pink-500",   text: "text-white" },
   { name: "FALL RISK",        bg: "bg-blue-500",   text: "text-white" },
+  // Sensitive: the database hides this flag from every role that cannot manage sensitive resident data
+  // (can_manage_sensitive_resident_data), so only those seats ever receive it.
+  { name: "HIV/AIDS",         bg: "bg-rose-700",   text: "text-white" },
 ];
 
 export const STANDARD_HEALTH_FLAG_NAMES = STANDARD_HEALTH_FLAGS.map(f => f.name);
