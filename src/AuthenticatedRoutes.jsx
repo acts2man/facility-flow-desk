@@ -201,6 +201,7 @@ import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
 import WeeklyInsuranceCheck from '@/pages/WeeklyInsuranceCheck';
 import CheckDeposits from '@/pages/CheckDeposits';
+import OfficeFiles from '@/pages/OfficeFiles';
 import OutsidePlacements from '@/pages/OutsidePlacements';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
@@ -583,6 +584,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
         <Route path="/weekly-insurance-check" element={<WeeklyInsuranceCheck />} />
         <Route path="/check-deposits" element={<CheckDeposits />} />
+        <Route path="/office-files" element={<OfficeFiles />} />
         <Route path="/outside-placements" element={<OutsidePlacements />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />

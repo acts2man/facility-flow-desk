@@ -35,7 +35,7 @@ import {
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
-  canUseCheckDeposits, CHECK_DEPOSITS_PATH,
+  canUseCheckDeposits, CHECK_DEPOSITS_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
@@ -196,6 +196,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
   // Check Deposits — canUseCheckDeposits (primary role), the client twin of public.can_use_check_deposits().
   { group: "Billing", label: "Check Deposits",         path: CHECK_DEPOSITS_PATH,        icon: Landmark },
+  // Office Files — canUseOfficeFiles (primary or backup role), the client twin of public.can_use_office_files().
+  { group: "Documents", label: "Office Files",           path: OFFICE_FILES_PATH,          icon: FolderOpen },
   // The control panel behind the Collections worklist: when each track gets
   // chased. Route-gated to the cadence read tier (see canReadCollectionsCadence).
   { group: "Billing", label: "Collections Cadence",    path: "/settings/collections-cadence", icon: CalendarClock },
@@ -474,6 +476,7 @@ export function navHardGate(path, functionalRole, platformRole, additionalRoles 
   if (path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits / Outside Placements: by primary or backup (additional) role.
   if (path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
+  if (path === OFFICE_FILES_PATH) return canUseOfficeFiles(functionalRole, additionalRoles);
   if (path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
   return undefined;
 }

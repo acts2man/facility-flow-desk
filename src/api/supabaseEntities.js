@@ -446,6 +446,8 @@ const KNOWN_TABLES = new Set([
   // allowed_roles simply does not get that row back, so the page never has to
   // filter for visibility itself.
   "external_link",
+  // Office Files (/office-files): office-wide documents (migration 20261222134500). OfficeFile -> office_file.
+  "office_file",
   // Time-boxed finance access grants (Finance access section on
   // /user-management). FinanceAccessGrant snake_cases cleanly to
   // finance_access_grant, so no ENTITY_ALIASES pin is needed. The table is
