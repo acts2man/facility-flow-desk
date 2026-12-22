@@ -100,3 +100,4 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_imp
 
 == done ==
 re-stamped 20261223162300 before merge (ledger max 20261223152500); contents unchanged
+re-stamped 20261223162300 -> 20261223234500 before merge (ledger max 20261223163000 from PR 1834, which touches none of these tables); contents unchanged

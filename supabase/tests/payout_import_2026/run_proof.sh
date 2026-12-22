@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Local proof for 20261223162300_payout_import_2026_batch1.sql on a throwaway PostgreSQL 16 database.
+# Local proof for 20261223234500_payout_import_2026_batch1.sql on a throwaway PostgreSQL 16 database.
 # Needs the dry run's proof_setup.sql (contractor_payment + its live triggers and fixtures). That file
 # carries payee names, so it is NOT committed; pass its path as $1.
 # Usage: runuser -u postgres -- bash supabase/tests/payout_import_2026/run_proof.sh /path/to/proof_setup.sql
 set -euo pipefail
 SETUP="$1"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MIG="$HERE/../../migrations/20261223162300_payout_import_2026_batch1.sql"
+MIG="$HERE/../../migrations/20261223234500_payout_import_2026_batch1.sql"
 DB=pi2026_batch1_proof
 P="psql -X -q -v ON_ERROR_STOP=1 -d $DB"
 dropdb --if-exists $DB; createdb $DB
