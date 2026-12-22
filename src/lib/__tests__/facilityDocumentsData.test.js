@@ -139,3 +139,30 @@ describe('file sizes', () => {
     expect(formatFileSize(0)).toBe('—');
   });
 });
+
+describe('payment proof and clipboard', () => {
+  it('offers payment_proof on the maintenance tab and allows it in the CHECK list', async () => {
+    const m = await import('@/lib/facilityDocumentsData');
+    expect(m.DOCUMENT_TYPES).toContain('payment_proof');
+    expect(m.DOCUMENT_TYPES_BY_ENTITY.maintenance).toEqual(expect.arrayContaining(['invoice', 'payment_proof']));
+    expect(m.documentTypeLabel('payment_proof')).toMatch(/Zelle/);
+  });
+
+  it('names a pasted screenshot and ignores text-only clipboards', async () => {
+    const { filesFromClipboard } = await import('@/lib/facilityDocumentsData');
+    const png = new File(['x'], 'image.png', { type: 'image/png' });
+    const ev = { clipboardData: { items: [{ kind: 'file', getAsFile: () => png }] } };
+    const out = filesFromClipboard(ev, new Date('2026-12-22T20:30:00Z'));
+    expect(out).toHaveLength(1);
+    expect(out[0].name).toBe('pasted-20261222203000.png');
+    expect(filesFromClipboard({ clipboardData: { items: [{ kind: 'string' }] } })).toEqual([]);
+  });
+
+  it('the pay-request migration only adds payment_proof and one gated function', async () => {
+    const fs = await import('node:fs');
+    const sql = fs.readFileSync('supabase/migrations/20261223114300_maintenance_log_pay_request.sql', 'utf8');
+    expect(sql).toMatch(/can_use_facility_ops_records\(\)/);
+    expect(sql).toMatch(/revoke all on function public\.maintenance_log_request_payment\(uuid\) from public, anon/);
+    expect(sql).not.toMatch(/accounting_payment|check_register|contractor_payment|billing_profile|accounting_invoice/);
+  });
+});
