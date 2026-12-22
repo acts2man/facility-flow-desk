@@ -496,6 +496,14 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
   (Pacific), with a time budget (unfinished profiles keep their date for the next run). Bed-lease residents' private-pay
   portion is skipped and logged.
+- **Activation checklist tasks and the proration guard (added 2026-12-22; migration `20261222171730`).** The activation wizard
+  still writes its two alerts (`accountant_verify_new_resident_billing`, `rsc_verify_new_resident_setup`); an AFTER INSERT trigger
+  on `system_alert` now also makes a task with a step list for the accounting manager (`activation_verify_billing`, includes
+  "back-prorate from the approval/start date") and for the RSC (`activation_verify_setup`), due in 2 days, one per alert, never
+  back-filled. A fault only raises a WARNING. Daily cron `proration-gap-daily` (15:48 UTC) runs `proration_gap_sweep()`, **warn-only**:
+  an active, primary, billable profile (not Kaiser/Sutter/charity) whose authorization/start date is within the last 60 days but
+  not covered by any invoice period gets ONE high-priority `proration_gap` task for the accountant naming the uncovered days.
+  It never creates, changes or blocks an invoice or profile. Proof: `scripts/verify-activation-verify-proration-sql.sh`.
 - Each profile goes to `generate_invoices_for_profile(profile)`:
   - `kaiser` / `sutter`: LOA invoices via `generate_loa_invoice`, up to the profile's `max_invoices`.
   - **calendar_based:** one full-period invoice. The facility and LLC come from the assignment active on `period_start`.
