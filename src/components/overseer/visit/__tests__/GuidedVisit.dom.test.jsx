@@ -15,7 +15,7 @@ window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, ad
 const T0 = Date.UTC(2026, 11, 8, 17, 0, 0);
 const USER = "99999999-9999-4999-8999-999999999999";
 const FA = "11111111-1111-4111-8111-111111111111";
-const rpc = vi.hoisted(() => ({ calls: [], startArrival: null, startDeparture: null, departRefusal: null, failNext: null, hangSave: false, homes: 3 }));
+const rpc = vi.hoisted(() => ({ calls: [], startArrival: null, startDeparture: null, departRefusal: null, failNext: null, hangSave: false, homes: 3, todayDraft: false, serverAnswers: [] }));
 
 vi.mock("@/lib/visitApi", () => import("./visitApiMock"));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
@@ -53,6 +53,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
       if (a[0] !== "wp1") __mock.onDeparture(Date.now());
       return { ok: true, departure_at: new Date().toISOString() };
     },
+    overseerToday: async (fid) => { log("overseerToday", [fid]); return { ok: true, homes: rpc.todayDraft ? [{ facility_id: fid, walkthrough: { id: "w1", status: "draft" } }] : [] }; },
+    getWalkthrough: async (id) => { log("getWalkthrough", [id]); return { ok: true, walkthrough: { id }, answers: rpc.serverAnswers }; },
     saveAnswers: async (...a) => { log("saveAnswers", a); if (rpc.hangSave) return new Promise(() => {}); return { ok: true }; },
     setWalkthroughFixPlan: async (...a) => { log("setWalkthroughFixPlan", a); return { ok: true, saved: 1, extras: 0 }; }, submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
@@ -128,7 +130,7 @@ let restoreStamp;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(T0);
-  rpc.calls = []; rpc.startArrival = null; rpc.startDeparture = null; rpc.departRefusal = null; rpc.failNext = null; rpc.hangSave = false; rpc.homes = 3;
+  rpc.calls = []; rpc.startArrival = null; rpc.startDeparture = null; rpc.departRefusal = null; rpc.failNext = null; rpc.hangSave = false; rpc.homes = 3; rpc.todayDraft = false; rpc.serverAnswers = [];
   __mock.reset();
   window.localStorage.clear();
   restoreStamp = bridgeStampApi(portalApi);
@@ -676,6 +678,37 @@ describe("the end of the visit: Summary, caregiver list, Print (owner decision 2
     const plan = rpc.calls.find((c) => c.name === "setWalkthroughFixPlan").args[1];
     expect(plan).toEqual([expect.objectContaining({ item_id: "i1", fix_by: "caregiver" })]);
     expect(bodyButton("Print caregiver list")).toBeTruthy();
+    r.unmount();
+  });
+});
+
+// Kristine, Home #28, 2026-12-22: she finished the visit on Monday (departure recorded, 251 answers saved) but never pressed Finish. On
+// Tuesday the phone had no saved copy, so "Finish it" opened the start screen and the visit plan, and check-out said nothing was answered.
+describe("a walkthrough started on the server but not on this phone", () => {
+  it("opens by itself at check-out with the server's answers, no plan pop-up, and Finish sends it", async () => {
+    rpc.todayDraft = true;
+    rpc.startArrival = new Date(T0 - 60 * 60000).toISOString();
+    rpc.startDeparture = new Date(T0 - 20 * 60000).toISOString();
+    __mock.onDeparture(T0 - 20 * 60000);
+    rpc.serverAnswers = [{ id: "a1", item_id: "i1", status: "met", note: "", urgent: false, photo_paths: [], resident_label: null }];
+    const r = await mount();
+    await flush();
+    expect(byTid(document.body, "visit-plan")).toBeNull();
+    expect(names()).toContain("walkthroughStart");
+    expect(names()).toContain("getWalkthrough");
+    expect(byTid(r.host, "checkout")).toBeTruthy();
+    expect(byTid(r.host, "finish-disabled-reason")?.textContent || "").not.toBe("Answer at least one item first.");
+    expect(button(r.host, "Finish visit").disabled).toBe(false);
+    await click(r.host, "Finish visit");
+    expect(names()).toContain("submitWalkthrough");
+    expect(names()).not.toContain("stampDeparture");
+    r.unmount();
+  });
+  it("a home with no walkthrough this week still opens on Start visit and the plan", async () => {
+    const r = await mount();
+    expect(names()).toContain("overseerToday");
+    expect(names()).not.toContain("walkthroughStart");
+    expect(button(r.host, "Start visit")).toBeTruthy();
     r.unmount();
   });
 });
