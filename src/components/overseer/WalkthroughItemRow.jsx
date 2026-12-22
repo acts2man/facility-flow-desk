@@ -88,6 +88,7 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
         disabled={disabled}
         onChange={(p) => onChange({ photo_paths: p })}
         label={photoButtonLabel(item, answer)}
+        allowUpload
       />
       {blocker && <p role="alert" className="text-xs font-medium text-red-600">{blocker}</p>}
 

@@ -96,7 +96,7 @@ export default function QuestionCard({ item, answer = {}, index, total, walkthro
         <button type="button" onClick={() => setNoteOpen(true)} className="self-start text-[13px] font-semibold underline" style={{ color: C.navySoft }}>Add a note</button>
       ))}
       {showPhoto && (
-        <PhotoCapture walkthroughId={walkthroughId} size="large" paths={answer.photo_paths || []} onChange={(p) => onChange({ photo_paths: p })} label={photoButtonLabel(item, answer)} />
+        <PhotoCapture walkthroughId={walkthroughId} size="large" paths={answer.photo_paths || []} onChange={(p) => onChange({ photo_paths: p })} label={photoButtonLabel(item, answer)} allowUpload />
       )}
       {blocker && <p role="alert" className="text-xs font-medium text-red-600">{blocker}</p>}
     </article>
