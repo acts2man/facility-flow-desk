@@ -430,6 +430,7 @@
    "description": "My Homes Administrator Overseer portal: holding page, Today view, weekly walkthrough with photos, Maintenance group list and repair queue, practice home. Role gates and the database lock are protected code.",
    "globs": [
     "src/components/overseer/**",
+    "src/components/calendar/**",
     "src/components/careHomeReports/**",
     "src/components/dashboard/OverseerDashboard.jsx",
     "src/lib/overseer*.js",
