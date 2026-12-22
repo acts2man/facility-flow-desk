@@ -5,7 +5,7 @@ describe("health flag gate migration", () => {
   it("alters both policies to the active-role gate and drops nothing", () => {
     expect(sql).toMatch(/alter policy authenticated_all on public\.health_flag/);
     expect(sql).toMatch(/alter policy authenticated_all on public\.resident_health_flag/);
-    expect((sql.match(/can_file_incident_report/g) || []).length).toBe(4);
+    expect((sql.replace(/--.*$/gm, "").match(/can_file_incident_report/g) || []).length).toBe(4);
     expect(sql.replace(/--.*$/gm, "")).not.toMatch(/\bdrop\b/i);
   });
 });
