@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof for 20261223114300_maintenance_log_pay_request on a THROWAWAY cluster. Never touches live.
+# Proof for 20261223131700_maintenance_log_pay_request on a THROWAWAY cluster. Never touches live.
 #   runuser -u postgres -- bash scripts/verify-maintenance-log-pay-request-sql.sh   (or as a normal user)
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done

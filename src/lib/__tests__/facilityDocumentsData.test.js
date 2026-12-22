@@ -160,7 +160,7 @@ describe('payment proof and clipboard', () => {
 
   it('the pay-request migration only adds payment_proof and one gated function', async () => {
     const fs = await import('node:fs');
-    const sql = fs.readFileSync('supabase/migrations/20261223114300_maintenance_log_pay_request.sql', 'utf8');
+    const sql = fs.readFileSync('supabase/migrations/20261223131700_maintenance_log_pay_request.sql', 'utf8');
     expect(sql).toMatch(/can_use_facility_ops_records\(\)/);
     expect(sql).toMatch(/revoke all on function public\.maintenance_log_request_payment\(uuid\) from public, anon/);
     expect(sql).not.toMatch(/accounting_payment|check_register|contractor_payment|billing_profile|accounting_invoice/);

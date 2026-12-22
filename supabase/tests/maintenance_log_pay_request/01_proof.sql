@@ -1,4 +1,4 @@
--- Throwaway-cluster proof for 20261223114300 (never run on live). Run by scripts/verify-maintenance-log-pay-request-sql.sh.
+-- Throwaway-cluster proof for 20261223131700 (never run on live). Run by scripts/verify-maintenance-log-pay-request-sql.sh.
 \set ON_ERROR_STOP on
 create table public.facility_document (id uuid primary key default gen_random_uuid(), document_type text);
 create table public.facility_maintenance (id uuid primary key default gen_random_uuid(), facility_id uuid, vendor_id uuid, vendor_name text,
@@ -6,8 +6,8 @@ create table public.facility_maintenance (id uuid primary key default gen_random
 create table public.proof_ops (user_id uuid primary key);
 create function public.can_use_facility_ops_records() returns boolean language sql stable as $$
   select exists (select 1 from public.proof_ops where user_id = auth.uid()) $$;
-\i supabase/migrations/20261223114300_maintenance_log_pay_request.sql
-\i supabase/migrations/20261223114300_maintenance_log_pay_request.sql
+\i supabase/migrations/20261223131700_maintenance_log_pay_request.sql
+\i supabase/migrations/20261223131700_maintenance_log_pay_request.sql
 do $$
 declare f uuid := gen_random_uuid(); m1 uuid; m2 uuid; m3 uuid; r jsonb; r2 jsonb; n int; ok boolean;
 begin
