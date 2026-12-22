@@ -15,7 +15,7 @@ describe("TB test rules", () => {
   it("validates the form", () => {
     expect(tbFormError({ test_date: "2026-12-01", expiration_date: "2027-12-01", result: "pass" })).toBeNull();
     expect(tbFormError({ test_date: "2026-12-01", expiration_date: "2026-11-01", result: "pass" })).toMatch(/before/);
-    expect(tbFormError({ test_date: "2026-12-01", expiration_date: "2027-12-01", result: "" })).toMatch(/pass or fail/);
+    expect(tbFormError({ test_date: "2026-12-01", expiration_date: "2027-12-01", result: "" })).toMatch(/positive or negative/);
   });
   it("sorts newest test first", () => {
     expect(tbSortedRecords([{ id: 1, test_date: "2025-01-01" }, { id: 2, test_date: "2026-01-01" }])[0].id).toBe(2);
@@ -41,5 +41,16 @@ describe("flag catalog", () => {
   it("has a color for HIV/AIDS", () => {
     expect(STANDARD_HEALTH_FLAG_NAMES).toContain("HIV/AIDS");
     expect(getFlagColorClass("HIV/AIDS")).toContain("rose");
+  });
+});
+
+import { tbResultLabel, tbOneYearLater } from "@/lib/tbTest";
+describe("TB labels and yearly renewal", () => {
+  it("says Negative / Positive and adds a year", () => {
+    expect(tbResultLabel("pass")).toBe("Negative");
+    expect(tbResultLabel("fail")).toBe("Positive");
+    expect(tbOneYearLater("2026-12-22")).toBe("2027-12-22");
+    expect(tbOneYearLater("2024-02-29")).toBe("2025-02-28");
+    expect(tbOneYearLater("")).toBe("");
   });
 });
