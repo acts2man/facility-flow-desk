@@ -16,6 +16,7 @@ import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { CALENDAR_PATH, canViewOverseerCalendar } from "@/lib/overseerCalendar";
 import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
 import { heldInFull, getDualRoles } from "@/lib/dualRoles";
 
@@ -1001,6 +1002,17 @@ export { CARE_HOME_REPORTS_PATH };
 export function isCareHomeReportsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CARE_HOME_REPORTS_PATH;
 }
+
+/**
+ * Overseer calendar (/my-calendar, owner 2026-12-22): Administrator Overseers and Leadership (the database's
+ * overseer__is_leadership(): executive_director, app_manager, home_director, compliance_manager), by PRIMARY role only. Resolved
+ * totally in canAccess, before tab grants and the blanket-role rules. The overseer additionally needs the page switch
+ * (calendarOpenFor); every read and write is decided again by the calendar_* functions.
+ */
+export function isOverseerCalendarPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CALENDAR_PATH;
+}
+export { canViewOverseerCalendar };
 
 /** Whether this seat may open Care Home Reports (it can open at least one report in it). */
 export function canViewCareHomeReports(functionalRole) {
@@ -2237,6 +2249,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
   if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
+  // Overseer calendar — same shape, its own rule (canViewOverseerCalendar).
+  if (isOverseerCalendarPath(path)) return canViewOverseerCalendar(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).

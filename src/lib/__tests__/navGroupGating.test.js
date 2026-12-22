@@ -45,8 +45,10 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
     expect(labels).not.toContain("Payroll");
   });
 
-  it("Facilities shows only the granted Care Homes child", () => {
-    expect(labelsFor(groups, "Facilities")).toEqual(["Care Homes"]);
+  it("Facilities shows only the granted Care Homes child (plus the role-locked Overseer Calendar)", () => {
+    // Overseer Calendar is role-locked like Administrator Certificates: Team Leads are Leadership for the overseers
+    // (overseer__is_leadership), so they see it without a tab grant.
+    expect(labelsFor(groups, "Facilities")).toEqual(["Care Homes", "Overseer Calendar"]);
   });
 
   it("Workforce shows only the granted children, not Staff Directory", () => {
@@ -59,11 +61,12 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
 });
 
 describe("compliance_manager with NO tab_access sees only the universal top-level items", () => {
-  it("renders the ungrouped cluster plus ONE Workforce item (Administrator Certificates), no other operational group", () => {
+  it("renders the ungrouped cluster plus the role-locked items (Overseer Calendar, Administrator Certificates), no other operational group", () => {
     const groups = buildNavGroups("compliance_manager", "user", [], []);
     // Administrator Certificates is a role-locked item inside the Workforce group (canViewAdminCertificates), so a Team Lead
     // with no grant gets that single item and nothing else from Workforce; every other operational group stays hidden.
-    expect(groupLabels(groups)).toEqual([null, "Workforce"]);
+    expect(groupLabels(groups)).toEqual([null, "Facilities", "Workforce"]);
+    expect(labelsFor(groups, "Facilities")).toEqual(["Overseer Calendar"]);
     expect(labelsFor(groups, "Workforce")).toEqual(["Administrator Certificates"]);
   });
 });

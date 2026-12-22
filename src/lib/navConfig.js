@@ -37,7 +37,9 @@ import {
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
   canUseCheckDeposits, CHECK_DEPOSITS_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
+  canViewOverseerCalendar,
 } from "@/lib/permissions";
+import { CALENDAR_PATH } from "@/lib/overseerCalendar";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
@@ -92,6 +94,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Facilities", label: "Care Homes",         path: "/facilities",         icon: Building2 },
   { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
+  // Overseer calendar (owner 2026-12-22): Leadership's Team calendar and the overseer's own. Shown by role (navHardGate); for an
+  // overseer, Layout and the phone drawer also hide it while the page switch is closed (calendarOpenFor).
+  { group: "Facilities", label: "Overseer Calendar",  path: CALENDAR_PATH,         icon: CalendarDays },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
@@ -472,6 +477,8 @@ export function navHardGate(path, functionalRole, platformRole, additionalRoles 
   if (path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
   // Care Home Reports: shown only to a seat that can open at least one report in it.
   if (path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
+  // Overseer calendar: by primary role (the overseer's page switch is applied in Layout and the phone drawer).
+  if (path === CALENDAR_PATH) return canViewOverseerCalendar(functionalRole);
   // Weekly Insurance Check (the launch switch is applied in Layout).
   if (path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits / Outside Placements: by primary or backup (additional) role.

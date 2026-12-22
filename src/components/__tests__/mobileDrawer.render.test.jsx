@@ -61,6 +61,7 @@ vi.mock("@/hooks/useOverseerAccess", () => ({
 vi.mock("@/hooks/useSecurityPolicyAccess", () => ({
   useSecurityPolicyAccess: () => ({ showMenu: false }),
 }));
+vi.mock("@/hooks/useCalendarOpen", () => ({ useCalendarOpen: () => ({ open: false, loading: false }) }));
 vi.mock("@/hooks/useWeeklyInsuranceCheckVisibility", () => ({
   useWeeklyInsuranceCheckVisibility: () => ({ visible: false }),
 }));

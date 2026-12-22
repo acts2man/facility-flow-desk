@@ -26,7 +26,7 @@ vi.mock("@/components/overseer/WalkthroughForm", () => ({ default: () => <div da
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: "home_overseer", user: { first_name: "Test" } }) }));
 vi.mock("@/contexts/MobileDrawerContext", () => ({ useMobileDrawer: () => ({ openDrawer: () => {} }) }));
 
-import { tabsForRole, TAB_SETS, visibleTabs } from "@/components/mobile/MobileBottomTabBar";
+import { tabsForRole, TAB_SETS, visibleTabs, OVERSEER_TABS_WITH_CALENDAR } from "@/components/mobile/MobileBottomTabBar";
 import { pickVariant } from "@/pages/MobileHome";
 import MobileOverseerToday from "@/components/mobile/overseer/MobileOverseerToday";
 import MobileOverseerMyHomes from "@/components/mobile/overseer/MobileOverseerMyHomes";
@@ -113,6 +113,22 @@ describe("(a) the overseer's bottom tabs", () => {
   it("the drawer she opens with More lists only pages she may open", () => {
     const items = buildNavGroups("home_overseer", "user", [], []).flatMap((g) => g.items || []);
     for (const item of items) expect(overseerCanOpen(item.path), item.path).toBe(true);
+  });
+});
+
+describe("(a2) her bottom tabs while her calendar is open", () => {
+  it("put Calendar where Residents was (Residents stays in More)", () => {
+    expect(OVERSEER_TABS_WITH_CALENDAR.map((t) => [t.key, t.label, t.to])).toEqual([
+      ["today", "Today", "/"],
+      ["my-homes", "My Homes", "/care-home"],
+      ["calendar", "Calendar", "/my-calendar"],
+      ["tasks", "Tasks", "/tasks"],
+      ["more", "More", "__drawer__"],
+    ]);
+  });
+  it.each(OVERSEER_TABS_WITH_CALENDAR.filter((t) => t.to !== "__drawer__").map((t) => [t.label, t.to]))("%s (%s) passes the router's check and the shared helper", (_label, to) => {
+    expect(routerAllows(to)).toBe(true);
+    expect(overseerCanOpen(to)).toBe(true);
   });
 });
 

@@ -41,6 +41,8 @@ import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccess, displayRoleFor, WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
 import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
+import { useCalendarOpen } from "@/hooks/useCalendarOpen";
+import { CALENDAR_PATH } from "@/lib/overseerCalendar";
 import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import {
   CAREGIVER_NAV,
@@ -511,6 +513,7 @@ function LayoutShell() {
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
   // Security > Policies: shown only to a login the database says can see at least one document.
   const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
+  const { open: calendarOpen } = useCalendarOpen();
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
   const { recordVisit } = useRecentlyVisited();
 
@@ -604,7 +607,9 @@ function LayoutShell() {
   const baseNavGroupsRaw = weeklyInsuranceVisible
     ? buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess)
     : hideNavPath(buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess), WEEKLY_INSURANCE_CHECK_PATH);
-  const baseNavGroups = securityPoliciesVisible ? baseNavGroupsRaw : hideNavPath(baseNavGroupsRaw, SECURITY_POLICIES_PATH);
+  const baseNavGroupsSec = securityPoliciesVisible ? baseNavGroupsRaw : hideNavPath(baseNavGroupsRaw, SECURITY_POLICIES_PATH);
+  // Overseer calendar: an overseer sees the item only while her page switch is open (Leadership always, by role).
+  const baseNavGroups = calendarOpen ? baseNavGroupsSec : hideNavPath(baseNavGroupsSec, CALENDAR_PATH);
 
   // Inject the data-driven "My Homes" group directly under Facilities. Gated to
   // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles
