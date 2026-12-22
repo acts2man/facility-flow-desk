@@ -39,6 +39,9 @@ const CRM_MAP_GATES = [
   [/^6\.10\b/, "/security-policies"],
 ];
 
+// Database function and table names (snake_case) mean nothing to staff and would make repo-wide "who calls this function" scans of
+// supabase/functions match this generated file, so they are written as plain words.
+const plainWords = (s) => s.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, (m) => m.replace(/_/g, " "));
 const noTroy = (s) => s.replace(/Troy Johnson|Troy's|Troy/g, (m) => (m === "Troy's" ? "Leadership's" : "Leadership"));
 
 function screens() {
@@ -140,7 +143,7 @@ export function buildHelpKnowledge() {
   for (const r of Object.keys(ROLE_PERMISSIONS)) roleLabels[r] = ROLE_LABELS[r] || r;
   const how = parseGuides(fs.readFileSync(path.join(ROOT, "docs/assistant/HOW_TO_GUIDES.md"), "utf8"));
   const map = mapChunks(fs.readFileSync(path.join(ROOT, "docs/CRM_MAP.md"), "utf8"), scr.map((s) => s.path));
-  const guides = [...how, ...map].map((g) => ({ ...g, title: noTroy(g.title), body: noTroy(g.body), keywords: noTroy(g.keywords) }));
+  const guides = [...how, ...map].map((g) => ({ ...g, title: plainWords(noTroy(g.title)), body: plainWords(noTroy(g.body)), keywords: plainWords(noTroy(g.keywords)) }));
   return { scr, access, fullNav, roleLabels, guides };
 }
 
