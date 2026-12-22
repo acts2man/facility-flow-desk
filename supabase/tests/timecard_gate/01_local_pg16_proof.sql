@@ -40,7 +40,7 @@ insert into functional_assignment values ('inactive@x.test','executive_director'
 -- home_admin (09) approves home A only
 insert into user_facility_access values ('00000000-0000-0000-0000-000000000009','home_admin@x.test','aaaaaaaa-0000-0000-0000-000000000001');
 insert into timecard(facility_id,staff_id,note) values ('aaaaaaaa-0000-0000-0000-000000000001',gen_random_uuid(),'r'),('aaaaaaaa-0000-0000-0000-000000000002',gen_random_uuid(),'r');
-\i supabase/migrations/20261222090000_timecard_role_gate.sql
+\i supabase/migrations/20261222101500_timecard_role_gate.sql
 create temp table res(who text, what text, n int);
 grant all on res to authenticated;
 do $$ declare u record; n int; begin

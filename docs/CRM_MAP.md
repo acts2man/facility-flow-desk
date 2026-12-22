@@ -1232,4 +1232,4 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 
 ### Time cards: who can read and write (since 2026-12-22)
 
-`timecard` follows the scheduling-row seats (migration `20261222090000_timecard_role_gate.sql`). Write: workforce seats or an approver for that home. Read: those plus Home Directors, payout seats and the accounting manager. Caregivers, placement agents and other roles get nothing; the overseer lock is unchanged. Proof: `supabase/tests/timecard_gate/`.
+`timecard` follows the scheduling-row seats (migration `20261222101500_timecard_role_gate.sql`). Write: workforce seats or an approver for that home. Read: those plus Home Directors, payout seats and the accounting manager. Caregivers, placement agents and other roles get nothing; the overseer lock is unchanged. Proof: `supabase/tests/timecard_gate/`.
