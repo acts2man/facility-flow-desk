@@ -1266,3 +1266,7 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 ### Time cards: who can read and write (since 2026-12-22)
 
 `timecard` follows the scheduling-row seats (migration `20261222101500_timecard_role_gate.sql`). Write: workforce seats or an approver for that home. Read: those plus Home Directors, payout seats and the accounting manager. Caregivers, placement agents and other roles get nothing; the overseer lock is unchanged. Proof: `supabase/tests/timecard_gate/`.
+
+### System alerts, activity log and task reassignment requests: who can read and write (since 2026-12-22)
+
+`system_alert`, `activity_log` and `task_reassignment_request` each had a policy that let any signed-in login read and write every row. Migration `20261222131500_alerts_activity_reassign_role_gate.sql` alters those policies in place so read and write need `can_file_incident_report()` (an active login that holds a functional role). Anonymous callers and inactive or role-less logins get zero rows and cannot write. The restrictive legal / licensing / permit guards and the activity log's no-update / no-delete policies are unchanged. This is a minimal gate: finer per-row limits (an alert only for its addressee) need the client to stop reading back rows it just wrote, which is a later change. Proof: `supabase/tests/alerts_gate/`; rollback in `supabase/rollbacks/`.
