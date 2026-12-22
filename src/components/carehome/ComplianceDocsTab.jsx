@@ -18,7 +18,7 @@ const text = (f) =>
   f.state === "expiring" ? `Expires ${f.expiration_date} (${f.days} days)` :
   f.state === "missing" ? "None on file" : `Current until ${f.expiration_date}`;
 
-// One summary of every expired or soon-to-expire LIC 602 / 603 / 625 for the residents living in this home.
+// One summary of every expired or soon-to-expire LIC 602 / 603 / 625 and TB test for the residents living in this home.
 export default function ComplianceDocsTab({ residents = [] }) {
   const ids = residents.map((r) => r.id).sort().join(",");
   const { data, isLoading } = useQuery({
@@ -26,18 +26,18 @@ export default function ComplianceDocsTab({ residents = [] }) {
     enabled: residents.length > 0,
     queryFn: async () => {
       const set = new Set(residents.map((r) => r.id));
-      const [a, b, c] = await Promise.all([
-        listAll("LIC602Record"), listAll("LIC603Record"), listAll("LIC625Record"),
+      const [a, b, c, d] = await Promise.all([
+        listAll("LIC602Record"), listAll("LIC603Record"), listAll("LIC625Record"), listAll("TbTestRecord"),
       ]);
       const keep = (rows) => (rows || []).filter((r) => set.has(r.resident_id));
-      return { lic602: keep(a), lic603: keep(b), lic625: keep(c) };
+      return { lic602: keep(a), lic603: keep(b), lic625: keep(c), tb: keep(d) };
     },
   });
   const sum = summarize(residents, data || {}, todayLA());
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader className="pb-2 pt-4 px-4"><CardTitle className="text-sm">Compliance docs (LIC 602 / 603 / 625)</CardTitle></CardHeader>
+        <CardHeader className="pb-2 pt-4 px-4"><CardTitle className="text-sm">Compliance docs (LIC 602 / 603 / 625 and TB test)</CardTitle></CardHeader>
         <CardContent className="px-4 pb-4 space-y-3">
           <div className="flex flex-wrap gap-2 text-xs">
             <Badge className={STYLE.expired}>{sum.counts.expired} expired</Badge>
@@ -53,7 +53,7 @@ export default function ComplianceDocsTab({ residents = [] }) {
               <Link to={`/residents/${resident.id}?tab=compliance`} className="text-sm font-medium hover:underline">
                 {resident.first_name} {resident.last_name}
               </Link>
-              <div className="mt-1 grid sm:grid-cols-3 gap-1">
+              <div className="mt-1 grid sm:grid-cols-2 lg:grid-cols-4 gap-1">
                 {forms.map((f) => (
                   <div key={f.key} className="text-xs"><span className="font-semibold">{f.label}:</span>{" "}
                     <span className={`px-1.5 py-0.5 rounded ${STYLE[f.state]}`}>{text(f)}</span>
