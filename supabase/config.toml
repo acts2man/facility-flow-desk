@@ -153,3 +153,18 @@ verify_jwt = true
 # no Authorization header.
 [functions.issue-timesheet-links]
 verify_jwt = false
+
+# stripe-webhook: Stripe calls it with its own signature, never a Supabase JWT,
+# so verify_jwt stays OFF (live v66 was hand-deployed that way). Declared
+# 2026-12-16 so a merge deploys the overpayment fix from PR 1631 (add only the
+# re-read payment row to the invoice). Live v66 matched main before that PR.
+[functions.stripe-webhook]
+verify_jwt = false
+
+# pay-portal: the public pay page; payers have no login, so verify_jwt stays OFF
+# (live v57 hand-deployed that way). Declared 2026-12-16 so a merge deploys the
+# same-company account list from PR 1631. Live v57 matched main (line endings
+# aside). render-invoice-pdf is deliberately NOT declared: live v91 has
+# room_and_board letterhead handling that main lacks.
+[functions.pay-portal]
+verify_jwt = false
