@@ -625,6 +625,20 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   automatically. Resolve is refused while the linked transfer is pending or in transit; re-recording the deposit cancels a
   pending draft and is refused once it is in transit. One live transfer per deposit (unique index). The Check Deposits
   screen shows the transfer on the card (`check_deposit_transfers()`). Existing problem items were backfilled once.
+- **AI reads the deposit receipt photo (2026-12-22, migration `20261222093700`, edge function `read-deposit-receipt`).**
+  On the To deposit tab the photo uploads as soon as it is picked and the function reads it (account last 4, amount, date,
+  confirmation number). It fills only the boxes that are still empty (a date only if within the last 60 days) and shows "Read from the photo: ..."; if what she
+  then types differs from the photo the form says so (amber). A blurry or non-receipt photo (confidence low) fills and
+  flags nothing; a failed read changes nothing (she types by hand as before). Who may ask, which photo (same path rule
+  and uploader check as `check_deposit_record`) and the cost limit (30/hour per login, 10/day per deposit, 300/day) are
+  decided in SQL by `check_deposit_receipt_read_start`, called with the caller's own token; the answer is saved by
+  `check_deposit_receipt_read_finish` (service role only) in `check_deposit_receipt_read` (RLS on, no client grant), so a
+  browser cannot fake what the AI read. The audit tab shows the latest clear (high/medium) AI read of each deposit's
+  SAVED photo (`check_deposit_receipt_reads`, the same read the flag uses) and flags a photo that disagrees with what was typed (last 4, amount, or confirmation
+  when both have letters or digits); `check_deposit_ai_mismatch` makes `check_deposit_audit` treat that like a wrong account or amount
+  (approve needs a note, never in "Approve all that match"). The AI never records or approves a deposit and writes no
+  payment. Declared in `config.toml` (merge deploys it); uses the existing `ANTHROPIC_API_KEY` secret, model overridable
+  by the `DEPOSIT_RECEIPT_MODEL` secret. Proof: `bash scripts/verify-check-deposit-ai-read-sql.sh`.
 - **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
 - Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
   `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
@@ -976,6 +990,24 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
   (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
   nothing was deleted.
+- **Licensing & Ombudsman Visits tab (2026-12-22, migration `20261222093100`).** Care-home tab `visits` (`FacilityVisitsTab.jsx`, rules
+  `src/lib/facilityVisits.js`, calls `facilityVisitsApi.js`; deep link `/care-home?facility_id=..&tab=visits`). It REUSES the CCLD visit
+  tables (`facility_licensing_visit` + `facility_licensing_deficiency`), so a visit logged here also shows in Operations > Licensing and
+  the header chips. New columns: visit `visit_agency` ('licensing' | 'ombudsman'), `cited` (NULL on older rows), `leadership_notified_at`;
+  citation `responsible_user_id` / `responsible_name` / `task_id` / `leadership_notified_at`. A citation's "Cited for" is a starter list of
+  Title 22 reasons (unchecked against the official text; section number only where well known) plus "Other" write-in, stored in
+  `regulation_title` / `section_cited`; plan of action = `poc_text`; correction due date = `poc_due_date`. **Who:** executive_director,
+  app_manager, home_director, compliance_manager, office_manager (`is_facility_licensing_access()`) for any home, and an Administrator
+  Overseer for her OWN homes (`can_use_facility_visits(facility)`). The overseer gets home-scoped READ on the two tables (the old blanket
+  overseer lock on the visit table is now a restrictive read lock that lets her homes through, plus unchanged insert / update / delete
+  locks) and writes only through the RPC; she cannot upload documents, open allegations / penalties / licenses, or remove a citation.
+  **Every write is `facility_visit_save()`** (SECURITY DEFINER, one transaction): it saves the visit and citations, keeps ONE task per
+  citation (`task_type 'facility_visit_correction'`, assigned to the responsible CRM person, due the DAY BEFORE the correction due date,
+  high priority; re-dating moves the same task, clearing / overturning / removing the citation or the person cancels it) and writes one
+  in-app `system_alert` per active Team Lead / Home Director / executive the first time a citation is recorded (once per citation,
+  no names, no email). Responsible people are chosen from `facility_visit_responsible_candidates()` (executive / home director / team lead /
+  office manager, or an overseer of that home) or typed ("Other": no task). An overseer cannot change the date or person on a task assigned
+  to her (the existing task guard; she uses "Ask for more time"). Proof: `bash scripts/verify-facility-visits-sql.sh`.
 - **Staff Association documents name their worker (2026-12-21, migration `20261221183700`).** `facility_document.staff_id`
   (nullable FK to `staff`, set null on delete). The care-home Staff Association tab's upload asks "Worker this document is about"
   and requires it for types `staff_association` / `lic500` (screen rule, `src/lib/staffAssociationDocs.js`; older rows stay

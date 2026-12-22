@@ -81,7 +81,91 @@ export function depositFlags(item) {
   if (item.duplicate_confirmation) {
     flags.push({ key: "duplicate", text: "The same confirmation number is on another deposit." });
   }
+  flags.push(...photoFlags(item.ai_read, {
+    last4: item.receipt_last4, amount: item.receipt_amount, confirmation: item.confirmation_number,
+  }));
   return flags;
+}
+
+// ── AI read of the receipt photo (migration 20261222093700, edge function read-deposit-receipt) ─────────────────────
+// The read is ADVISORY. It prefills the depositor's boxes, and the audit compares it with what was typed. A read with
+// low confidence (blurry, cut off, not a receipt) never flags anything. The same comparison is check_deposit_ai_mismatch()
+// in SQL, which makes the audit ask for a note; checkDepositAiRead.test.js keeps the two in step.
+
+/** Confirmation numbers compared ignoring case, spaces and punctuation. */
+export function sameConfirmation(a, b) {
+  const n = (v) => String(v ?? "").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+  return n(a) === n(b);
+}
+
+/** True when the read is clear enough to compare (high or medium confidence). */
+export function readIsUsable(read) {
+  return !!read && (read.confidence === "high" || read.confidence === "medium");
+}
+
+/**
+ * Where the photo (as read by AI) disagrees with what was typed. typed = { last4, amount, confirmation }.
+ * Only values the AI actually read count; a blank typed confirmation is not compared (it is optional).
+ */
+export function photoFlags(read, typed) {
+  if (!readIsUsable(read) || !typed) return [];
+  const out = [];
+  if (read.last4 && typed.last4 && read.last4 !== typed.last4) {
+    out.push({ key: "photo_last4", text: `The photo shows account ...${read.last4}, but ...${typed.last4} was typed.` });
+  }
+  if (read.amount != null && typed.amount != null && !amountsMatch(read.amount, typed.amount)) {
+    out.push({ key: "photo_amount", text: `The photo shows ${money(read.amount)}, but ${money(typed.amount)} was typed.` });
+  }
+  const hasConf = (v) => String(v ?? "").replace(/[^A-Za-z0-9]/g, "") !== "";
+  if (hasConf(read.confirmation) && hasConf(typed.confirmation) && !sameConfirmation(read.confirmation, typed.confirmation)) {
+    out.push({
+      key: "photo_confirmation",
+      text: `The photo shows confirmation ${read.confirmation}, but ${typed.confirmation} was typed.`,
+    });
+  }
+  return out;
+}
+
+/** True when a read date may go in the date box: within the 60 days check_deposit_record() accepts. */
+export function dateInDepositWindow(date, today) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) || !/^\d{4}-\d{2}-\d{2}$/.test(String(today || ""))) return false;
+  const days = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86400000;
+  return days >= 0 && days <= 60;
+}
+
+/** Fill only the boxes that are still empty (never overwrite what she typed). Returns the new values. */
+export function prefillFromRead(read, current, today = null) {
+  const out = { ...current };
+  if (!read || read.confidence === "low") return out;
+  if (!String(current.last4 || "").trim() && read.last4) out.last4 = read.last4;
+  if (!String(current.amount || "").trim() && read.amount != null) out.amount = Number(read.amount).toFixed(2);
+  if (!String(current.confirmation || "").trim() && read.confirmation) out.confirmation = read.confirmation;
+  if (read.date && (!current.depositDate || current.depositDateUntouched) && (!today || dateInDepositWindow(read.date, today))) {
+    out.depositDate = read.date;
+  }
+  return out;
+}
+
+/** One line for the depositor about what the AI read. */
+export function readSummary(read) {
+  if (!read) return "";
+  if (read.confidence === "low") return "The photo could not be read clearly. Type the values from the receipt.";
+  const parts = [];
+  if (read.last4) parts.push(`account ...${read.last4}`);
+  if (read.amount != null) parts.push(money(read.amount));
+  if (read.date) parts.push(read.date);
+  if (read.confirmation) parts.push(`confirmation ${read.confirmation}`);
+  return parts.length ? `Read from the photo: ${parts.join(", ")}. Check them against the receipt.` : "";
+}
+
+/** items + [{deposit_id, ...read}] -> items with ai_read attached (only a read of the item's own saved photo). */
+export function attachReads(items, reads) {
+  const byId = {};
+  for (const r of reads || []) if (r?.deposit_id) byId[r.deposit_id] = r;
+  return (items || []).map((it) => {
+    const r = byId[it.id];
+    return r && r.receipt_path === it.receipt_path ? { ...it, ai_read: r } : it;
+  });
 }
 
 /** Which tab an item belongs on. */

@@ -15,17 +15,20 @@ import { todayLA } from "@/lib/dateLA";
 import {
   TABS, STATUS_LABEL, CHECK_DEPOSIT_RECEIPT_BUCKET, money, cleanLast4, parseAmount, amountsMatch, depositFlags,
   countsByTab, itemsForTab, approvableMatchedIds, checkWho, companyNames, accountLabel, explainDepositError,
-  transferByDeposit, transferIsOpen, transferLine, problemOutcome,
+  transferByDeposit, transferIsOpen, transferLine, problemOutcome, photoFlags, prefillFromRead, readSummary, attachReads,
 } from "@/lib/checkDeposits";
 import {
   fetchCheckDeposits, fetchCheckDepositTransfers, uploadReceipt, recordDeposit, auditDeposits, removeDeposit,
+  readReceiptPhoto, fetchReceiptReads,
 } from "@/lib/checkDepositsApi";
 
 // ── Check Deposits (/check-deposits) ────────────────────────────────────────────────────────────────────────────────
 // Every check posted as a payment lands here by itself (trigger on accounting_payment, one item per physical check).
 //   To deposit — the office manager mobile-deposits it and saves a photo of the bank's confirmation screen plus the
 //                account's last 4, the amount and the confirmation number. That closes her task.
-//   To audit   — someone else compares it with the check. The CRM flags a wrong account or amount by itself; matched
+//                AI reads the photo as soon as it is added and fills the empty boxes (read-deposit-receipt); she checks them.
+//   To audit   — someone else compares it with the check. The CRM flags a wrong account or amount by itself, and a photo
+//                that the AI read differently from what was typed; matched
 //                ones can be approved together, a flagged one needs a note or goes to Problems.
 //   Problems   — stay until resolved with a note or a new receipt is recorded. A check that went into ANOTHER company's
 //                account drafts the intercompany transfer that moves it (and a send task); confirming that transfer
@@ -132,6 +135,17 @@ function ReceiptFacts({ item, names }) {
         <span className="font-semibold">{money(item.receipt_amount)}</span>
         {item.confirmation_number ? <> , confirmation <span className="font-mono">{item.confirmation_number}</span></> : null}
       </p>
+      {item.ai_read && (
+        <p className="text-muted-foreground">
+          AI read of the photo{item.ai_read.confidence === "low" ? " (not clear)" : ""}:{" "}
+          {[item.ai_read.last4 ? `account ...${item.ai_read.last4}` : null,
+            item.ai_read.amount != null ? money(item.ai_read.amount) : null,
+            item.ai_read.date ? fmtDate(item.ai_read.date) : null,
+            item.ai_read.confirmation ? `confirmation ${item.ai_read.confirmation}` : null].filter(Boolean).join(", ") || "nothing readable"}
+          {item.ai_read.date && item.deposit_date && item.ai_read.date !== item.deposit_date && item.ai_read.confidence !== "low"
+            ? ` (deposit date typed: ${fmtDate(item.deposit_date)})` : ""}
+        </p>
+      )}
       <p className="text-muted-foreground">
         Deposited {fmtDate(item.deposit_date)} by {names[item.deposited_by] || "someone"}
         {item.deposit_note ? ` · "${item.deposit_note}"` : ""}
@@ -152,16 +166,50 @@ function DepositForm({ item, onDone }) {
   const [amount, setAmount] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [depositDate, setDepositDate] = useState(todayLA());
+  const [dateTouched, setDateTouched] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The photo is uploaded as soon as it is picked so the AI can read it; Save reuses that upload.
+  const [uploaded, setUploaded] = useState(null); // { file, path }
+  const [reading, setReading] = useState(false);
+  const [read, setRead] = useState(null);
+  const pickSeq = useRef(0);
+  const live = useRef({});
+  live.current = { last4, amount, confirmation, depositDate, dateTouched };
 
   const l4 = cleanLast4(last4);
   const amt = parseAmount(amount);
   const expected = item.expected_last4 || [];
   const warnAccount = l4.length === 4 && expected.length > 0 && !expected.includes(l4);
   const warnAmount = amt != null && !amountsMatch(amt, item.expected_amount);
-  const ready = file && l4.length === 4 && amt != null && !busy;
+  const ready = file && l4.length === 4 && amt != null && !busy && !reading;
+  const typedVsPhoto = photoFlags(read, { last4: l4.length === 4 ? l4 : null, amount: amt, confirmation: confirmation.trim() || null });
+
+  const readPhoto = async (f) => {
+    const seq = ++pickSeq.current;
+    setRead(null);
+    setReading(true);
+    try {
+      const path = await uploadReceipt(item.id, f);
+      if (seq !== pickSeq.current) return;
+      setUploaded({ file: f, path });
+      const r = await readReceiptPhoto(item.id, path);
+      if (seq !== pickSeq.current || !r) return;
+      setRead(r);
+      // Read the boxes as they are NOW (she may have typed while the photo was being read); fill only empty ones.
+      const cur = live.current;
+      const next = prefillFromRead(r, { ...cur, depositDateUntouched: !cur.dateTouched }, todayLA());
+      if (next.last4 !== cur.last4) setLast4((v) => (String(v).trim() ? v : next.last4));
+      if (next.amount !== cur.amount) setAmount((v) => (String(v).trim() ? v : next.amount));
+      if (next.confirmation !== cur.confirmation) setConfirmation((v) => (String(v).trim() ? v : next.confirmation));
+      if (next.depositDate !== cur.depositDate && !cur.dateTouched) setDepositDate(next.depositDate);
+    } catch {
+      // Upload or read failed: nothing is lost, Save uploads the photo and she types the values by hand.
+    } finally {
+      if (seq === pickSeq.current) setReading(false);
+    }
+  };
 
   const pick = (e) => {
     const f = e.target.files?.[0];
@@ -170,13 +218,14 @@ function DepositForm({ item, onDone }) {
     setFile(f);
     setPreview(URL.createObjectURL(f));
     setError("");
+    readPhoto(f);
   };
 
   const save = async () => {
     setBusy(true);
     setError("");
     try {
-      const path = await uploadReceipt(item.id, file);
+      const path = uploaded?.file === file ? uploaded.path : await uploadReceipt(item.id, file);
       const res = await recordDeposit({ id: item.id, receiptPath: path, last4: l4, amount: amt, confirmation, depositDate, note });
       toast({
         title: res?.account_match && res?.amount_match ? "Deposit saved. It matches the check." : "Deposit saved, but it does not match the check.",
@@ -207,6 +256,12 @@ function DepositForm({ item, onDone }) {
           <Camera className="w-5 h-5 mr-2" /> Photo or screenshot of the receipt
         </Button>
       )}
+      {reading && (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin" /> Reading the photo…
+        </p>
+      )}
+      {!reading && read && <p className="text-sm text-muted-foreground">{readSummary(read)}</p>}
       <div className="grid grid-cols-2 gap-2">
         <label className="text-sm">
           Account last 4 on receipt
@@ -222,7 +277,7 @@ function DepositForm({ item, onDone }) {
         </label>
         <label className="text-sm">
           Deposit date
-          <Input type="date" value={depositDate} max={todayLA()} onChange={(e) => setDepositDate(e.target.value)} className="h-11 text-base" />
+          <Input type="date" value={depositDate} max={todayLA()} onChange={(e) => { setDepositDate(e.target.value); setDateTouched(true); }} className="h-11 text-base" />
         </label>
       </div>
       {warnAccount && (
@@ -233,6 +288,11 @@ function DepositForm({ item, onDone }) {
       {warnAmount && (
         <p className="text-sm font-medium text-red-700">The check is {money(item.expected_amount)}. If the receipt says otherwise, save it anyway so it is flagged.</p>
       )}
+      {typedVsPhoto.map((f) => (
+        <p key={f.key} className="text-sm font-medium text-amber-700">
+          {f.text} Fix the box if the photo is right; if you are sure, save it and the audit will see the difference.
+        </p>
+      ))}
       <Textarea rows={2} placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       {error && <p className="text-sm text-red-700">{error}</p>}
       <Button className="w-full h-12 text-base" disabled={!ready} onClick={save}>
@@ -373,7 +433,14 @@ export default function CheckDeposits() {
   const query = useQuery({ queryKey: ["check-deposits"], queryFn: () => fetchCheckDeposits() });
   const transfersQ = useQuery({ queryKey: ["check-deposits", "transfers"], queryFn: () => fetchCheckDepositTransfers() });
   const transfers = useMemo(() => transferByDeposit(transfersQ.data), [transfersQ.data]);
-  const items = useMemo(() => query.data?.items || [], [query.data]);
+  const recordedIds = useMemo(() => (query.data?.items || []).filter((i) => i.receipt_path).map((i) => i.id).sort(),
+    [query.data]);
+  const readsQ = useQuery({
+    queryKey: ["check-deposits", "reads", recordedIds],
+    queryFn: () => fetchReceiptReads(recordedIds),
+    enabled: recordedIds.length > 0,
+  });
+  const items = useMemo(() => attachReads(query.data?.items || [], readsQ.data), [query.data, readsQ.data]);
   const me = query.data?.me || null;
   const names = query.data?.names || {};
   const counts = countsByTab(items);
@@ -424,7 +491,7 @@ export default function CheckDeposits() {
       {query.isLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</p>}
       {query.error && <p className="text-sm text-red-700">{explainDepositError(query.error)}</p>}
 
-      {tab === "to_audit" && matched.length > 1 && (
+      {tab === "to_audit" && matched.length > 1 && !readsQ.isFetching && !readsQ.isError && (
         <Button className="mb-3 w-full sm:w-auto" onClick={approveMatched} disabled={bulkBusy}>
           {bulkBusy ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
           Approve all {matched.length} that match

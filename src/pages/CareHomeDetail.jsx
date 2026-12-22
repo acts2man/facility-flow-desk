@@ -36,6 +36,8 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing, canViewIncidentReports, canViewFacilityOpsRecords } from "@/lib/permissions";
 import TaxesTab from "@/components/carehome/TaxesTab";
 import CompanyFilingsTab from "@/components/carehome/CompanyFilingsTab";
+import FacilityVisitsTab from "@/components/carehome/FacilityVisitsTab";
+import { canUseFacilityVisits } from "@/lib/facilityVisits";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useOverseerRules } from "@/hooks/useOverseerRules";
@@ -84,6 +86,7 @@ const TABS = [
   // It read the retired compliance_task table; the guided visit (Walkthrough tab) replaced it. Since 2026-12-15 the
   // caregiver portal no longer offers it either (?section=walkthrough falls back to Overview). Nothing was deleted.
   { id: "licensing",           label: "Facility Licensing" },
+  { id: "visits",              label: "Licensing & Ombudsman Visits" },
   { id: "training",            label: "Training" },
   { id: "meals",               label: "Meals & Diet Menus" },
   { id: "staff-association",   label: "Staff Association" },
@@ -320,7 +323,7 @@ export default function CareHomeDetail() {
   const visibleTabIds = visibleCareHomeTabIds({
     role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
@@ -531,6 +534,7 @@ export default function CareHomeDetail() {
           />
         )}
         {currentTab === "taxes" && canViewFacilityOpsRecords(functionalRole) && <TaxesTab careHome={resolved} />}
+        {currentTab === "visits" && canUseFacilityVisits(functionalRole) && <FacilityVisitsTab careHome={resolved} />}
         {currentTab === "company-filings" && canViewFacilityOpsRecords(functionalRole) && <CompanyFilingsTab careHome={resolved} />}
         {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
