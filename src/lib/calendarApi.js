@@ -1,4 +1,4 @@
-// Overseer calendar: every database call the screens make (migration 20261223072300). The tables have no client grant, so these
+// Overseer calendar: every database call the screens make (migration 20261223093700). The tables have no client grant, so these
 // functions are the only way in. A refusal comes back as a thrown Error carrying the database's own sentence; an answer of
 // { ok: false } is thrown the same way, so a caller has one path for "it did not happen".
 import { supabase } from "@/lib/supabaseClient";
