@@ -1,0 +1,39 @@
+Local PostgreSQL 16 proof, 2026-12-22 (throwaway cluster, nothing touched live).
+
+Model: schema.sql (the columns the two migrations read or write) + funcs.sql
+(reconcile_deposit_to_payments__impl and code_transaction copied from live with
+pg_get_functiondef; bank_transaction triggers set_updated_at and the matched-flag guard).
+Fixtures: the 212 reviewed deposits with their 236 payments (multi-payment deposits split
+evenly, so each group sums to its deposit) and the 224 reviewed debits, all pending_coding.
+
+Run 1, clean:
+  deposit matching 2026: 212 matched (639452.92 total), 0 skipped, of 212
+  expense coding 2026:   224 coded (872920.12 total), 0 skipped, of 224
+  after: 212 credits reconciled / has_matched_payments true; 236 payments linked, 639452.92;
+         224 debits coded; 224 allocation lines, 872920.12; 30 with a home
+         (194 without a home are all LLC-0013 / LLC-0014, the company-level companies).
+Run 2, same migrations again: 0 matched, 212 skipped; 0 coded, 224 skipped; allocations still 224.
+
+Run 3, sabotaged copy:
+  - deposit already reconciled -> skipped
+  - deposit whose payment is linked elsewhere -> skipped
+  - deposit whose payments no longer sum to it -> refused by the function, nothing written
+    (210 reconciled incl. the pre-set one, 2 left pending)
+  - debit that already has an allocation line -> skipped
+  - debit whose amount changed -> skipped
+  - debit whose home moved to another company -> code_transaction refused; its sub-transaction
+    rolled back: 0 allocation lines, payee unchanged, still pending_coding
+  expense coding 2026: 221 coded (866664.21 total), 3 skipped, of 224
+
+Not modelled locally: the accounting_payment triggers (cash allocation, check-deposit queue,
+matched-flag sync, audit). They fire exactly as they do when the Deposit Matching screen
+calls the same function.
+
+Run 4 (after the payee name was changed to come from the vendor record, so no names sit in
+the file): clean model with a vendor table: 212 matched (639452.92), 224 coded (872920.12).
+47 lines carry a payee id: 30 got the vendor's display name, 17 whose vendor row was absent
+from the model kept the bank's own text (the coalesce fallback). On live every vendor exists.
+
+Run 5 (after the independent review): one LLC-0014 line (073909b3, $3,000, possibly an owner
+draw like the 55 other LLC-0014 lines already held back) removed. Clean model:
+  expense coding 2026: 223 coded (869920.12 total), 0 skipped, of 223
