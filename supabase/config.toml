@@ -153,3 +153,9 @@ verify_jwt = true
 # no Authorization header.
 [functions.issue-timesheet-links]
 verify_jwt = false
+
+# read-deposit-receipt: AI read of the Check Deposits receipt photo (prefill + mismatch flag). Declared 2026-12-22 so
+# the merge deploys it. verify_jwt ON; who may ask, which photo and the cost limits are decided in SQL by
+# check_deposit_receipt_read_start(), called with the caller's own token. Uses the existing ANTHROPIC_API_KEY secret.
+[functions.read-deposit-receipt]
+verify_jwt = true

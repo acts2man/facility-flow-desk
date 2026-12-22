@@ -63,3 +63,35 @@ export async function fetchCheckDepositTransfers() {
   }
   return Array.isArray(data) ? data : [];
 }
+
+/**
+ * Ask the AI to read an uploaded receipt photo (edge function read-deposit-receipt). Returns the read
+ * { last4, amount, date, confirmation, confidence } or null when it could not (never throws: typing by hand still works).
+ */
+export async function readReceiptPhoto(depositId, path, timeoutMs = 30000) {
+  let timer;
+  try {
+    const call = supabase.functions.invoke("read-deposit-receipt", {
+      body: { deposit_id: depositId, receipt_path: path },
+    });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ data: null, error: "timeout" }), timeoutMs); });
+    const { data, error } = await Promise.race([call, timeout]);
+    if (error || !data?.ok) return null;
+    return data.read || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Latest AI read of each recorded deposit's saved photo. [] if the database function is not there yet. */
+export async function fetchReceiptReads(ids) {
+  if (!ids || ids.length === 0) return [];
+  const { data, error } = await supabase.rpc("check_deposit_receipt_reads", { p_ids: ids.slice(0, 500) });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") return [];
+    throw error;
+  }
+  return Array.isArray(data) ? data : [];
+}
