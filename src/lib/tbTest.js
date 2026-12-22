@@ -23,10 +23,22 @@ export function tbExpirationStatus(record, today) {
 }
 
 /** Plain sentence when the form cannot be saved yet, else null. */
+// Stored values stay "pass" / "fail" (database check); the screen says Negative (pass) / Positive (fail).
+export const tbResultLabel = (r) => (r === "pass" ? "Negative" : r === "fail" ? "Positive" : "-");
+export const tbResultOptions = () => [["pass", "Negative"], ["fail", "Positive"]];
+/** Yearly test: one year after the date the test was read (YYYY-MM-DD in, out). */
+export function tbOneYearLater(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return "";
+  let [y, mo, da] = [+m[1] + 1, +m[2], +m[3]];
+  if (mo === 2 && da === 29) da = 28; // Feb 29 -> Feb 28 in a non-leap year
+  return `${y}-${String(mo).padStart(2, "0")}-${String(da).padStart(2, "0")}`;
+}
+
 export function tbFormError(f) {
-  if (!f?.test_date) return "Enter the test date.";
+  if (!f?.test_date) return "Enter the date the TB test was read.";
   if (!f?.expiration_date) return "Enter the expiration date.";
   if (f.expiration_date < f.test_date) return "The expiration date cannot be before the test date.";
-  if (f.result !== "pass" && f.result !== "fail") return "Choose pass or fail.";
+  if (f.result !== "pass" && f.result !== "fail") return "Choose positive or negative.";
   return null;
 }
