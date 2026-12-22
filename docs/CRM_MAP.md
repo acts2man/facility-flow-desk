@@ -1308,12 +1308,10 @@ Both tables had one policy that let any signed-in login read and write every row
 
 The `lead` table had one policy that let any signed-in login read and write every row. Migration `20261222140500_lead_role_gate.sql` alters it in place so read and write need `can_file_incident_report()` (an active login with a functional role). Anonymous, inactive and role-less logins get nothing. The duplicate-person guard, stage check and tentative-hold triggers are unchanged. A tighter per-role split (for example billing roles not reading leads) is a later owner decision. Proof: `supabase/tests/lead_gate/`; rollback in `supabase/rollbacks/`.
 
-<<<<<<< HEAD
 ### Email inbox tables: who can read and write (since 2026-12-22)
 
 `communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
-=======
+
 ### Resident records, placements and homes: who can read and write (since 2026-12-22)
 
 Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.
->>>>>>> origin/main
