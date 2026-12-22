@@ -355,7 +355,10 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
   one payment — **and not matched by an unlinked, non-voided ledger row for the same
   payee with the same `pay_date` and `net_amount`** (the disbursement backfill wrote
   ledger rows with no `check_register_id`; the office typed the same ACHs into the
-  register). One ledger row cancels at most one check; identical checks with no
+  register). **A ledger row counts `net_amount + loan_deduction`** (what was paid
+  before a loan / advance installment came out; migration `20261222084300`, 2026-12-22;
+  `gross` is days x rate and is not used). The duplicate test still compares the
+  check with `net_amount`, the money that left the bank. One ledger row cancels at most one check; identical checks with no
   ledger row all count. `register_suppressed_count` / `_total` say what was dropped.
   Register-only money takes the vendor's `form_1099_type`, defaulting
   to NEC with `form_type_defaulted = true` so an untyped landlord is visible. Each

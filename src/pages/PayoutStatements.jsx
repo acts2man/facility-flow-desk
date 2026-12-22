@@ -29,7 +29,7 @@ import { renderPayoutStatementPdf, statementFileName, fmtDate } from "@/lib/payo
 
 const fmt = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const PAYMENT_COLS = "id, staff_id, vendor_id, llc_id, pay_date, period_start, period_end, days, rate, gross, net_amount, status, source, taxable_1099";
+const PAYMENT_COLS = "id, staff_id, vendor_id, llc_id, pay_date, period_start, period_end, days, rate, gross, net_amount, loan_deduction, status, source, taxable_1099";
 
 // PostgREST returns at most 1,000 rows per request; page with .range().
 async function fetchAllPages(build) {
