@@ -4,7 +4,7 @@
 -- Why (read on live 2026-12-22, 2026 tax year, non-voided taxable rows):
 --   net only               $2,493,115.89  (today; loan installments missing)
 --   gross, else net        $2,494,335.69  (gross = days x rate; drops $5,181.00
---                                          of extra pay on 27 payouts, and 4
+--                                          of extra pay on 27 payouts, and 3
 --                                          payouts carry gross 0)
 --   net + loan_deduction   $2,498,605.89  (this migration)
 -- A loan installment taken out of a payout was still paid to the worker, so it
@@ -223,3 +223,25 @@ END;
 $$;
 
 revoke all on function public.form_1099_report_rows(integer) from public, anon;
+
+-- The staff profile's per-year 1099 totals use the same sum, so the profile,
+-- the statements and the report show one figure. Live body otherwise
+-- unchanged (md5 e40397d52390da4085605e11a5ec0d13 before); grants kept.
+CREATE OR REPLACE FUNCTION public.get_staff_1099_totals(p_staff_id uuid)
+ RETURNS TABLE(tax_year integer, llc_id text, llc_name text, total numeric, payment_count bigint)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT date_part('year', cp.pay_date)::int, cp.llc_id, COALESCE(l.name, cp.llc_id),
+         SUM(cp.net_amount + COALESCE(cp.loan_deduction, 0)), COUNT(*)
+  FROM contractor_payment cp
+  LEFT JOIN llc l ON l.llc_id = cp.llc_id
+  -- Payroll tier only; anyone else, and a call with no signed-in user, gets
+  -- zero rows.
+  WHERE (SELECT public.can_run_payout())
+    AND cp.staff_id = p_staff_id AND cp.status <> 'voided' AND cp.taxable_1099 = true
+  GROUP BY 1,2,3 ORDER BY 1 DESC, 4 DESC;
+$function$;
+
+revoke all on function public.get_staff_1099_totals(uuid) from public, anon;
