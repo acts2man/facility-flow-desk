@@ -1051,6 +1051,26 @@ export function isCheckDepositsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
+// Office Files (/office-files): office-wide documents that belong to no home and no one person (imported Trello office
+// boards). By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do not widen
+// it. Client twin of public.can_use_office_files() (migration 20261222144500), which the table and the private
+// office-files bucket enforce; officeFiles.test.js checks this list matches the migration's array.
+export const OFFICE_FILES_PATH = "/office-files";
+export const OFFICE_FILE_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Office Files. */
+export function canUseOfficeFiles(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => OFFICE_FILE_ROLES.has(r));
+}
+
+/** True when `path` is the Office Files route (case-insensitive, trailing slash ignored). */
+export function isOfficeFilesPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === OFFICE_FILES_PATH;
+}
+
 // Outside Placements (/outside-placements): one-time placement fees Sacramento Senior Placement LLC bills to facilities
 // that are not ours. By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do
 // not widen it. Client twin of public.can_view_outside_placements() (migration 20261219170500), which every RPC and the
@@ -2221,6 +2241,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
   if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  // Office Files — same shape, its own rule (canUseOfficeFiles).
+  if (isOfficeFilesPath(path)) return canUseOfficeFiles(functionalRole, additionalRoles);
   // Outside Placements — same shape, its own rule (canViewOutsidePlacements).
   if (isOutsidePlacementsPath(path)) return canViewOutsidePlacements(functionalRole, additionalRoles);
   // Block payroll paths for everyone except the payroll role-tier
