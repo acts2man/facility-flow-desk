@@ -2,6 +2,7 @@ import React, { useRef } from "react";
 import LIC602Section from "./LIC602Section";
 import LIC603Section from "./LIC603Section";
 import LIC625Section from "./LIC625Section";
+import TbTestSection from "./TbTestSection";
 import WrapPacketSection from "./WrapPacketSection";
 import AdmissionPacketSection from "./AdmissionPacketSection";
 import DocumentsSection from "./DocumentsSection";
@@ -37,6 +38,7 @@ export default function ComplianceTab({ residentId, onNavigateTab }) {
       <LIC602Section residentId={residentId} />
       <LIC603Section residentId={residentId} />
       <LIC625Section residentId={residentId} />
+      <TbTestSection residentId={residentId} />
       <WrapPacketSection residentId={residentId} />
       <div ref={admissionPacketRef}>
         <AdmissionPacketSection residentId={residentId} />
