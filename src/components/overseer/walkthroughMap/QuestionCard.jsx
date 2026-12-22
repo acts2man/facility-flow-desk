@@ -79,7 +79,7 @@ export default function QuestionCard({ item, answer = {}, index, total, walkthro
       {problem && (
         <div className="flex flex-col gap-[10px] rounded-xl p-3" style={{ background: "#FFFBEB", border: "1px solid #F3D48A" }}>
           <label className="flex flex-col gap-1.5 text-[13px] font-bold text-slate-700">What did you see?
-            <Textarea rows={2} value={answer.note || ""} onChange={(e) => onChange({ note: e.target.value })} placeholder="What needs work, and where" className="text-[15px] font-normal bg-white" />
+            <Textarea rows={2} value={answer.note || ""} onChange={(e) => onChange({ note: e.target.value })} placeholder="What needs to be fixed, and where (e.g. wall painting needed)" className="text-[15px] font-normal bg-white" />
           </label>
           {showsRouteChoice(item, answer) && (
             <MaintenanceRoutePicker value={pickedRoute(answer)} onChange={(route) => onChange({ maintenance_route: route })} />
