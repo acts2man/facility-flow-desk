@@ -74,7 +74,7 @@ describe("New / Edit task form: reviewer is optional", () => {
     expect(src).not.toMatch(/return !!\(form\.assigned_to && form\.reviewer_id\);/);
   });
   it("approval and Error Found rules are unchanged", () => {
-    expect(src).toMatch(/if \(form\.task_type === TASK_TYPE_APPROVAL\) return approvalFormValid\(form\);/);
+    expect(src).toMatch(/if \(form\.task_type === TASK_TYPE_APPROVAL\) \{\n\s+return approvalFormValid\(form\) && !dayPayFormError\(/);
     expect(src).toMatch(/reviewer_id: isApproval \|\| isError \? null : form\.reviewer_id \|\| null,/);
   });
   it("the field is labelled optional, offers 'No reviewer', and the red 'Required' line is gone", () => {

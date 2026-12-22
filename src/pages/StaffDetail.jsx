@@ -27,6 +27,7 @@ import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
 import StaffLinkedDocuments from "@/components/workforce/StaffLinkedDocuments";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
+import StaffApprovalsCard from "@/components/tasks/StaffApprovalsCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
 import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
@@ -773,6 +774,9 @@ export default function StaffDetail() {
 
       {/* Administrator certificate: read-only, only when a certificate person is linked to this staff row and the viewer is one of the five seats. */}
       <StaffAdminCertCard staffId={staff.id} />
+
+      {/* Approval requests about this person (holiday pay, bonuses, rate changes). Read follows task row security. */}
+      <StaffApprovalsCard staffId={staff.id} />
 
       {/* Documents */}
       <MissingDocumentsList kind="staff" id={staff.id} />

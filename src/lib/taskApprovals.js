@@ -80,6 +80,7 @@ export const APPROVAL_CATEGORY_GROUPS = [
       { value: "hiring", label: "Hiring / new contractor" },
       { value: "contractor_rate", label: "Contractor pay rate change" },
       { value: "bonus", label: "Bonus / incentive pay" },
+      { value: "holiday_pay", label: "Holiday / special day pay" },
     ],
   },
   {

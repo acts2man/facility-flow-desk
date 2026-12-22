@@ -28,7 +28,7 @@ import { canActOnApproval, canDecideApproval } from "@/lib/permissions";
 // The impure half (claimApprovalDecision) is a conditional UPDATE against
 // Supabase and is covered by the manual race test in the PR checklist, not here.
 
-describe("APPROVAL_CATEGORIES — the nineteen allowed categories", () => {
+describe("APPROVAL_CATEGORIES — the twenty allowed categories", () => {
   it("matches the task_approval_category_check constraint exactly", () => {
     // If this list changes, the CHECK on public.task must change with it or a
     // save fails at the database. Order is display order.
@@ -50,6 +50,7 @@ describe("APPROVAL_CATEGORIES — the nineteen allowed categories", () => {
       "hiring",
       "contractor_rate",
       "bonus",
+      "holiday_pay",
       "policy_exception",
       "other",
     ]);
