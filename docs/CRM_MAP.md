@@ -1221,6 +1221,15 @@ agreement, CDSS application / submission) as `facility_document` rows with `enti
 restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
 per home, so a company with several homes keeps its filings on each home it should appear under.
 
+**Company offices (added 2026-12-22, migration `20261223080900`, `src/lib/officeFacility.js`).** Sacramento Senior Care's main office
+(7000 Franklin Blvd Ste 140, LLC-0013) and Sacramento Senior Placement's office (Ste 145, LLC-0014) are `facility` rows with
+`facility_type 'office'`, so they hold the same Operations records (utilities, insurance, services, maintenance, associations),
+Documents, Taxes and Company Filings as a home, under the same `can_use_facility_ops_records()` gate. They are NOT care homes: no
+rooms, beds, residents, staff roster or walkthroughs, not in My Homes (`isCareHomeFacility` is `main` only), not in the scheduler,
+occupancy or billing lists, and `office` is in `NON_OPERATING_FACILITY_TYPES` and `NON_LICENSED_FACILITY_TYPES`. Open them from
+Facilities > "Company Offices" tab; the care-home page shows only the `OFFICE_TAB_IDS` tabs for them. Known side effect:
+`get_reserve_targets()` lists any facility with a utility account or lease as a row, so an office with an Xfinity account appears in Reserve Planning with its own costs.
+
 Document lists on every care-home tab (`FacilityDocuments.jsx`, changed 2026-12-21): each row's big heading is the document TYPE (for
 example "Articles of Organization"), the file name is the small line under it. A dated document is shown grey as "Replaced by a newer
 one" when another document on the same record has the same type (and same worker) and a later expiration date, so it no longer reads
