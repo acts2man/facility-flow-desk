@@ -13,6 +13,7 @@ language sql stable security definer set search_path = public, pg_temp as $$
   order by fa.created_at limit 1
 $$;
 
+drop function if exists public.calendar_home_residents(uuid);
 drop function if exists public.calendar_share_set(uuid, boolean);
 drop function if exists public.calendar_share_list();
 drop function if exists public.calendar_entry_link_note(uuid, uuid);

@@ -240,4 +240,14 @@ begin
   v := t.as_user(O1, format('select public.calendar_entry_cancel(%L, null)', e1));
   perform t.ok('she removes her own visit; her follow-up task stays open',
                (v->>'ok')::boolean and exists (select 1 from public.task where id = tk and status = 'pending'), v::text);
+  -- 8. the resident picker
+  v := t.as_user(O1, format('select public.calendar_home_residents(%L)', F12));
+  perform t.ok('her home lists Sally', (v->>'ok')::boolean and v->'residents' @> jsonb_build_array(jsonb_build_object('id', SALLY, 'name', 'Sally Brown'))
+               and jsonb_array_length(v->'residents') = 1, v::text);
+  v := t.as_user(O1, format('select public.calendar_home_residents(%L)', F21));
+  perform t.ok('another overseer''s home is refused', v->>'code' = 'invalid_home', v::text);
+  v := t.as_user(L1, format('select public.calendar_home_residents(%L)', F21));
+  perform t.ok('leadership may list any home (Bob)', v->'residents'->0->>'name' = 'Bob Green', v::text);
+  perform t.ok('caregiver refused the resident list', (t.as_user(C1, format('select public.calendar_home_residents(%L)', F12)))->>'sqlstate' = '42501');
+  perform t.ok('anon refused the resident list', (t.as_user(null, format('select public.calendar_home_residents(%L)', F12)))->>'sqlstate' = '42501');
 end $$;

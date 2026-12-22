@@ -778,6 +778,37 @@ end $$;
 revoke all on function public.calendar_entry_link_note(uuid, uuid) from public, anon;
 grant execute on function public.calendar_entry_link_note(uuid, uuid) to authenticated;
 
+-- the resident picker of "Add activity": who lives in that home today, by the SAME rule calendar_entry_save checks
+-- (appointment_task_home: the active Assignment -> Bed -> Room -> Facility), so a name offered is a name that saves.
+create or replace function public.calendar_home_residents(p_facility_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v_lead boolean := public.overseer__is_leadership();
+begin
+  if auth.uid() is null or not (v_lead or public.overseer__is_overseer()) then
+    raise exception 'You do not have access to this.' using errcode = '42501';
+  end if;
+  if p_facility_id is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_home', 'error', 'Pick a home first.');
+  end if;
+  if not v_lead and not exists (select 1 from public.overseer__work_homes() h where h = p_facility_id) then
+    return jsonb_build_object('ok', false, 'code', 'invalid_home', 'error', 'Pick one of your homes.');
+  end if;
+  return jsonb_build_object('ok', true, 'residents', coalesce((
+    select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name) order by x.name, x.id)
+      from (select distinct r.id, btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')) as name
+              from public.assignment a
+              join public.bed b on b.id = a.bed_id
+              join public.room rm on rm.id = b.room_id
+              join public.resident r on r.id = a.resident_id
+             where a.status = 'active' and rm.facility_id = p_facility_id
+               and coalesce(r.status, 'active') = 'active' and not coalesce(r.is_soft_deleted, false)
+               and public.appointment_task_home(r.id) = p_facility_id
+               and (v_lead or public.overseer_can_access_resident(r.id::text))) x), '[]'::jsonb));
+end $$;
+revoke all on function public.calendar_home_residents(uuid) from public, anon;
+grant execute on function public.calendar_home_residents(uuid) to authenticated;
+
 -- ── 7. sharing between overseers ───────────────────────────────────────────────────────────────────────────────────────
 create or replace function public.calendar_share_list() returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
