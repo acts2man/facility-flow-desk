@@ -15,7 +15,7 @@
 // (which would put "#10" before "#2").
 
 /** Facility types that are not operating homes we run. */
-export const NON_OPERATING_FACILITY_TYPES = ["bed_lease", "room_and_board"];
+export const NON_OPERATING_FACILITY_TYPES = ["bed_lease", "room_and_board", "office"];
 
 function homeNumberSortValue(f) {
   const n = parseInt(String(f?.home_number ?? "").replace(/[^0-9]/g, ""), 10);

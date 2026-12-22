@@ -177,6 +177,7 @@ export default function ResidentGroup({
                     paths={residentPhotos(items, answers, name, kind)}
                     onChange={(p) => api.residentAll(ids, name, { photo_paths: p })}
                     label="Add photos"
+                    allowUpload
                     note={kind === RESIDENT ? "Add as many as you need. Show the room or supplies, never a resident's face." : "Add as many as you need. Never photograph a Social Security card or ID number."}
                   />
                   <button

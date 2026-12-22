@@ -68,7 +68,7 @@ export function facilitiesInScope(facilities = [], scopedLLCCodes = null, { excl
  * Single definition shared by the Home dropdown on /finance-reports and the
  * three LIC report components.
  */
-export const NON_LICENSED_FACILITY_TYPES = ["bed_lease", "room_and_board"];
+export const NON_LICENSED_FACILITY_TYPES = ["bed_lease", "room_and_board", "office"];
 
 /**
  * Drop residents whose assigned facility is one of the excluded types.

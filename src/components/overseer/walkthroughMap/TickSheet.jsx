@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import PhotoCapture from "../PhotoCapture";
 import MaintenanceRoutePicker from "../MaintenanceRoutePicker";
@@ -19,8 +21,18 @@ const ON = {
  * note and photos are the ONE box and ONE button on that resident's panel, so they are not repeated here.
  * Props: who ("Raymond Borg" or "Whole home"), item, answer, walkthroughId, resident (bool), crmLine (LIC 602/603A/625: what the CRM
  * says about the form's date, or null), onPatch(patch), onClose().
+ *
+ * It is drawn on document.body (a portal), above the phone's bottom tab bar, and tapping the dark area, the X or Escape closes it.
+ * Before (2026-12-22, overseer feedback): it was drawn inside the page, under the tab bar (the page's own layer kept it below z-40),
+ * so its Done button sat behind the tabs and nothing outside the sheet closed it. Done now stays pinned at the bottom of the sheet.
  */
 export default function TickSheet({ who, item, answer = {}, walkthroughId, resident = false, crmLine = null, onPatch, onClose }) {
+  useEffect(() => {
+    if (!item) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [item, onClose]);
   if (!item) return null;
   const status = answer.status;
   const problem = PROBLEM_STATUSES.includes(status);
@@ -38,11 +50,25 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
     if (!PROBLEM_STATUSES.includes(c.status) && answer.urgent) patch.urgent = false;
     onPatch(patch);
   };
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end" style={{ background: "rgba(15,23,42,.55)" }} data-testid="wt-tick-sheet">
-      <div role="dialog" aria-label="What needs work" className="bg-white rounded-t-[22px] px-[18px] pt-[10px] pb-[22px] flex flex-col gap-[14px] max-h-[90vh] overflow-y-auto" style={{ boxShadow: "0 -10px 30px rgba(15,23,42,.25)" }}>
+  const sheet = (
+    <div
+      className="fixed inset-0 z-[60] flex flex-col justify-end"
+      style={{ background: "rgba(15,23,42,.55)" }}
+      data-testid="wt-tick-sheet"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="What needs work"
+        className="relative bg-white rounded-t-[22px] px-[18px] pt-[10px] flex flex-col gap-[14px] max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto overscroll-contain"
+        style={{ boxShadow: "0 -10px 30px rgba(15,23,42,.25)" }}
+      >
         <div className="self-center w-11 h-[5px] rounded-full bg-slate-300" />
-        <div className="flex flex-col gap-1">
+        <button type="button" aria-label="Close" data-testid="wt-tick-close" onClick={onClose} className="absolute right-2 top-2 h-11 w-11 inline-flex items-center justify-center rounded-full text-slate-500">
+          <X className="h-5 w-5" />
+        </button>
+        <div className="flex flex-col gap-1 pr-10">
           <span className="text-sm font-bold text-slate-600">{who}</span>
           <h2 className="m-0 text-xl leading-snug font-extrabold">{item.label}</h2>
         </div>
@@ -88,16 +114,19 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
           <Textarea rows={2} value={answer.note || ""} onChange={(e) => onPatch({ note: e.target.value })} placeholder="What did you see? (optional)" className="text-base" />
         )}
         {!resident && status && (problem || photoRequired(item, answer)) && (
-          <PhotoCapture walkthroughId={walkthroughId} size="large" paths={answer.photo_paths || []} onChange={(p) => onPatch({ photo_paths: p })} label={photoButtonLabel(item, answer)} />
+          <PhotoCapture walkthroughId={walkthroughId} size="large" paths={answer.photo_paths || []} onChange={(p) => onPatch({ photo_paths: p })} label={photoButtonLabel(item, answer)} allowUpload />
         )}
         {resident && status && photoRequired(item, answer) && (
           <p className="text-sm font-semibold text-amber-800">This item needs a photo: use Add photos on this resident's panel.</p>
         )}
         {blocker && <p role="alert" className="text-xs font-medium text-red-600">{blocker}</p>}
-        <button type="button" data-testid="wt-tick-done" onClick={onClose} className="min-h-14 rounded-[14px] text-white text-base font-extrabold" style={{ background: C.navy }}>
-          Done
-        </button>
+        <div className="sticky bottom-0 -mx-[18px] px-[18px] pt-2 bg-white" style={{ paddingBottom: "calc(22px + env(safe-area-inset-bottom, 0px))" }}>
+          <button type="button" data-testid="wt-tick-done" onClick={onClose} className="w-full min-h-14 rounded-[14px] text-white text-base font-extrabold" style={{ background: C.navy }}>
+            Done
+          </button>
+        </div>
       </div>
     </div>
   );
+  return typeof document !== "undefined" && document.body ? createPortal(sheet, document.body) : sheet;
 }
