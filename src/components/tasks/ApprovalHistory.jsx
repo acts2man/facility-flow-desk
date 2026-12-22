@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { approvalCategoryLabel, formatApprovalAmount } from "@/lib/taskApprovals";
 import {
   HISTORY_STATUSES, REGARDING_KINDS, historyStatus, filterApprovalHistory, historyFilterOptions,
-  regardingKindLabel, regardingName, PAY_STATUS_LABELS,
+  regardingKindLabel, regardingName, PAY_STATUS_LABELS, payWorkers,
 } from "@/lib/approvalHistory";
 import { getApprovalPayPreview, listStaffForApprovals, staffDisplayName } from "@/lib/approvalHistoryApi";
 
@@ -35,6 +35,7 @@ function Chip({ active, onClick, children }) {
 
 /** Per-day holiday pay status, read from the server (it hides amounts from non-payroll seats). */
 export function DayPayStatus({ taskId }) {
+  const staffNameFor = useApprovalStaffNames(!!taskId);
   const { data, isLoading, error } = useQuery({
     queryKey: ["approval-pay-preview", taskId],
     queryFn: () => getApprovalPayPreview(taskId),
@@ -45,6 +46,7 @@ export function DayPayStatus({ taskId }) {
   if (isLoading) return <p className="text-xs text-muted-foreground">Checking holiday pay…</p>;
   if (error) return <p className="text-xs text-muted-foreground">Holiday pay status is not available.</p>;
   if (!data) return null;
+  const multi = (data.workers || []).length > 1;
   return (
     <div className="mt-2 rounded-md border bg-slate-50 p-2 text-xs space-y-1">
       <p className="font-medium flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" /> Holiday pay by day</p>
@@ -52,7 +54,8 @@ export function DayPayStatus({ taskId }) {
         <p className="text-amber-700">Approved by someone who is not an executive, so nothing is added to the payout.</p>
       )}
       {(data.dates || []).map((d) => (
-        <div key={d.work_date} className="flex flex-wrap gap-x-2">
+        <div key={`${d.staff_id || ""}-${d.work_date}`} className="flex flex-wrap gap-x-2">
+          {multi && <span className="font-medium">{staffNameFor(d.staff_id) || "Worker"}</span>}
           <span className="font-medium">{format(parseISO(d.work_date), "EEE MMM d")}</span>
           <span>{PAY_STATUS_LABELS[d.status] || d.status}</span>
           {d.amount != null && <span className="text-emerald-700">+${Number(d.amount).toFixed(2)}</span>}
@@ -185,7 +188,8 @@ export default function ApprovalHistory({ approvals, nameFor, staffNameFor, resi
               </div>
               {t.approval_day_rate != null && (
                 <p className="text-xs">
-                  Holiday pay ${Number(t.approval_day_rate).toFixed(2)} a day for {(t.approval_pay_dates || []).map((d) => format(parseISO(d), "MMM d")).join(", ")}
+                  Holiday pay on {(t.approval_pay_dates || []).map((d) => format(parseISO(d), "MMM d")).join(", ")}:{" "}
+                  {payWorkers(t).map((w) => `${staffNameFor?.(w.staff_id) || "Worker"} $${w.rate.toFixed(2)} total a day`).join(" · ")}
                 </p>
               )}
             </CardContent>

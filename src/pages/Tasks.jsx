@@ -152,7 +152,7 @@ import {
 } from "@/lib/taskApprovals";
 import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
 import {
-  canViewMoneyApprovals, isMoneyApprovalForReader, approvalHistoryRows, regardingPayload, dayPayFormError,
+  canViewMoneyApprovals, isMoneyApprovalForReader, approvalHistoryRows, regardingPayload, dayPayFormError, extraPayRows,
 } from "@/lib/approvalHistory";
 import ApprovalHistory, { DayPayStatus, ApprovalAboutLine, useApprovalStaffNames } from "@/components/tasks/ApprovalHistory";
 import ApprovalRegardingFields from "@/components/tasks/ApprovalRegardingFields";
@@ -2373,13 +2373,20 @@ export default function Tasks() {
           // Who it is about + holiday pay: only while the request still waits
           // (the database refuses a change to the pay fields once approved).
           const nextRegarding = regardingPayload(form);
+          // Clearing every extra worker sends nulls, but only once the row carries the columns.
+          if ("approval_pay_staff_ids" in task && !("approval_pay_staff_ids" in nextRegarding)) {
+            nextRegarding.approval_pay_staff_ids = null;
+            nextRegarding.approval_pay_staff_rates = null;
+          }
           const sameDates = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
           if (
             nextRegarding.regarding_kind !== (task.regarding_kind || null) ||
             nextRegarding.regarding_staff_id !== (task.regarding_staff_id || null) ||
             nextRegarding.regarding_user_id !== (task.regarding_user_id || null) ||
             Number(nextRegarding.approval_day_rate ?? -1) !== Number(task.approval_day_rate ?? -1) ||
-            !sameDates(nextRegarding.approval_pay_dates, task.approval_pay_dates)
+            !sameDates(nextRegarding.approval_pay_dates, task.approval_pay_dates) ||
+            !sameDates(nextRegarding.approval_pay_staff_ids ?? null, task.approval_pay_staff_ids ?? null) ||
+            !sameDates(nextRegarding.approval_pay_staff_rates?.map(Number) ?? null, task.approval_pay_staff_rates?.map(Number) ?? null)
           ) {
             Object.assign(patch, nextRegarding);
             parts.push("who it is about / holiday pay updated");
@@ -5773,6 +5780,7 @@ const EMPTY_TASK_FORM = {
   regarding_user_id: "",
   approval_day_rate: "",
   approval_pay_dates: [],
+  approval_pay_extra: [],
   // Error Found only. All optional; "" / false are stored as NULL / false.
   error_what_wrong: "",
   error_what_affected: "",
@@ -5828,6 +5836,7 @@ export const taskFormValid = (form) => {
   if (form.task_type === TASK_TYPE_APPROVAL) {
     return approvalFormValid(form) && !dayPayFormError({
       rate: form.approval_day_rate, dates: form.approval_pay_dates, staffId: form.regarding_staff_id,
+      extra: form.approval_pay_extra,
     });
   }
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
@@ -6598,6 +6607,7 @@ function EditTaskDialog({
       regarding_user_id: task.regarding_user_id || "",
       approval_day_rate: task.approval_day_rate == null ? "" : String(task.approval_day_rate),
       approval_pay_dates: task.approval_pay_dates || [],
+      approval_pay_extra: extraPayRows(task),
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
       error_made_by: task.error_made_by || "",

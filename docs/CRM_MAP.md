@@ -839,6 +839,12 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    recorded only as the approving login, only an executive can take an approval back, and rate / dates / worker are
    fixed once approved. Read: `approval_pay_rate_preview(task)` (amounts for payroll seats only, nothing for overseers);
    payroll can re-run `approval_pay_rate_apply(task, dry_run)`. Proof: `bash scripts/verify-approval-day-pay-sql.sh`.
+   **Several workers on one request (migration `20261223101500`):** the form asks for each person's TOTAL pay for the
+   day (team leads do not know the usual rate); extra workers on the same dates go in `task.approval_pay_staff_ids` with
+   their own totals in `approval_pay_staff_rates` (same order; CHECK `task_approval_pay_workers_check`: pairs match, up
+   to 25 workers, each total 0-5000, the main worker not repeated). Every rule above applies per worker with that
+   worker's own total (`approval_pay_rate_for`); the extra lists are fixed once approved too. The request shows on each
+   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`.
 
 ### 6.6 Tasks and alerts
 - `task` holds every kind of task (manual, approval requests, walkthrough items, recurring, legal / permit / licensing,
