@@ -292,7 +292,14 @@ Deno.serve(async (req) => {
       `and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),` +
       `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${SWEEP_MAY_RETRY}),` +
       `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${SWEEP_MAY_RETRY})`
-    );
+    )
+      // SWEEP ONLY: never pick up a paid or void invoice, or one with no balance
+      // left, whatever its delivery_status says (a queued past-due notice on an
+      // invoice that has since been paid or voided must not be emailed).
+      // status is checked as well as voided_at/balance: live has void invoices
+      // with no voided_at and void invoices with a positive balance. A person's
+      // explicit Send Now / Resend (invoice_id / invoice_ids) is not filtered.
+      .not("status", "in", "(void,paid)").is("voided_at", null).gt("balance", 0);
     const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? SWEEP_BATCH_SIZE : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
