@@ -825,6 +825,20 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    (migration `20261216041000`; dry run by default, one `audit_log` row per changed record, actor via
    `effective_actor_uuid`). The staff profile's ACH Payees card and `/ach-setup` "Mark submitted" both use them; the
    upsert on submit never writes those two columns.
+6. Holiday / special day pay from an approval request (since 2026-12-23, migration `20261223050000`). An approval request
+   of category `holiday_pay` names the worker (`task.regarding_staff_id`), a day rate (`approval_day_rate`) and 1-14 dates
+   (`approval_pay_dates`). When an `executive_director` / `app_manager` approves it (checked once, at approval, and kept in
+   `approval_pay_decision`), triggers add ONE `staff_payroll_adjustment` (addition) per approved/paid time report on those
+   dates: (day rate - usual home day rate from `payout_rate_at_home()`) x pay days, pay days capped at 2 per report, one
+   premium per worker per day. The adjustment rides into the next payout run like any other; no payout function changed.
+   `approval_pay_application` (RLS on, no client grant) is the pay-once record per time report. A report that arrives
+   later is picked up when it is approved; a report rejected / moved / deleted, or the request taken back, takes the
+   unpaid adjustment back; an already-paid one is flagged `paid_needs_review` (never deleted); a discarded payout run
+   re-checks it at once. Hourly staff, no usual rate, no home company or a rate not above the usual one: nothing added,
+   shown on the request. Guard `task_approval_day_pay_guard`: a request cannot be created approved, the approval is
+   recorded only as the approving login, only an executive can take an approval back, and rate / dates / worker are
+   fixed once approved. Read: `approval_pay_rate_preview(task)` (amounts for payroll seats only, nothing for overseers);
+   payroll can re-run `approval_pay_rate_apply(task, dry_run)`. Proof: `bash scripts/verify-approval-day-pay-sql.sh`.
 
 ### 6.6 Tasks and alerts
 - `task` holds every kind of task (manual, approval requests, walkthrough items, recurring, legal / permit / licensing,
@@ -832,6 +846,14 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   triggers on `task`). Read `docs/TASK_ROUTING_AND_VERIFICATION.md` and `docs/TASK_ERROR_FOUND_ROUTING.md` before changing
   assignment or routing. Only `executive_director`, `app_manager` or the `operations` token holder may reassign.
   Licensing deadline / target-date tasks (assigned to a CRM person) are ticked done with `licensing_task_mark_done()` (assignee or executive); the licensing review task is never ticked, it ends on Resolve / Remove.
+- Approval requests (since 2026-12-23): `task.regarding_kind` (caregiver, overseer, office_staff, leadership, resident) +
+  `regarding_staff_id` / `regarding_user_id` say who a request is about; the staff record shows "Approval requests about
+  this person". The Tasks page has an **Approval history** tab (search by person, staff or subject; quick filters for
+  status, who it is about and type; dropdowns for who submitted and who approved; rules in `src/lib/approvalHistory.js`).
+  **Money approvals are readable by the accountant role** by role: `task_select` has an `approval_request` branch =
+  `can_see_task(...)` OR (`approval_is_money(category, amount)` AND `can_view_money_approvals()` = active login holding
+  `accounting_manager`, primary or backup). Read only; deciding is unchanged. Money = every category except
+  `policy_exception` / `other` without a dollar amount and `task_extension`. Comments and events on those tasks follow.
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
