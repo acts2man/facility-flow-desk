@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { OFFICE_FILE_ROLES, canUseOfficeFiles, canAccess, isOfficeFilesPath } from "@/lib/permissions";
 
-const SQL = fs.readFileSync(path.resolve(process.cwd(), "supabase/migrations/20261222134500_office_files.sql"), "utf8");
+const SQL = fs.readFileSync(path.resolve(process.cwd(), "supabase/migrations/20261222144500_office_files.sql"), "utf8");
 
 describe("Office Files access", () => {
   it("client role list equals the migration's array", () => {

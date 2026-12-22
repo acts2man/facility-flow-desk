@@ -1053,7 +1053,7 @@ export function isCheckDepositsPath(path) {
 
 // Office Files (/office-files): office-wide documents that belong to no home and no one person (imported Trello office
 // boards). By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do not widen
-// it. Client twin of public.can_use_office_files() (migration 20261222134500), which the table and the private
+// it. Client twin of public.can_use_office_files() (migration 20261222144500), which the table and the private
 // office-files bucket enforce; officeFiles.test.js checks this list matches the migration's array.
 export const OFFICE_FILES_PATH = "/office-files";
 export const OFFICE_FILE_ROLES = new Set([
