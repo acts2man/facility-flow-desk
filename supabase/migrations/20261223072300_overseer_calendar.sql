@@ -848,5 +848,5 @@ revoke all on function public.calendar_share_set(uuid, boolean) from public, ano
 grant execute on function public.calendar_share_set(uuid, boolean) to authenticated;
 
 comment on table public.calendar_entry is
-  'Overseer calendar (20261223014700): activities and meetings with no other home in the CRM. Everything else on the calendar is read live by calendar_read(). Written only by calendar_entry_* functions; cancelled, never deleted.';
+  'Overseer calendar (20261223072300): activities and meetings with no other home in the CRM. Everything else on the calendar is read live by calendar_read(). Written only by calendar_entry_* functions; cancelled, never deleted.';
 comment on table public.calendar_share is 'Which overseers may see an overseer''s calendar (times and kinds only). Written only by calendar_share_set().';

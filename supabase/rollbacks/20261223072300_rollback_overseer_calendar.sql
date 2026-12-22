@@ -1,4 +1,4 @@
--- Rollback for 20261223014700_overseer_calendar.sql. NOT a migration (kept outside supabase/migrations on purpose).
+-- Rollback for 20261223072300_overseer_calendar.sql. NOT a migration (kept outside supabase/migrations on purpose).
 -- Run by hand only on the owner's say-so. It removes the calendar's own rows (activities, meetings, sharing): export them first.
 -- Tasks the calendar made (task_type 'calendar_followup' / 'calendar_entry') are ordinary tasks and are left as they are.
 begin;
