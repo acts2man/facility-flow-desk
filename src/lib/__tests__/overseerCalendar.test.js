@@ -1,4 +1,4 @@
-// Overseer calendar (migration 20261222235500): the pure rules behind /my-calendar.
+// Overseer calendar (migration 20261223014700): the pure rules behind /my-calendar.
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import {
@@ -10,7 +10,7 @@ import {
 import { canAccess, NOTE_TYPE_MATRIX } from "@/lib/permissions";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 
-const MIGRATION = fs.readFileSync("supabase/migrations/20261222235500_overseer_calendar.sql", "utf8");
+const MIGRATION = fs.readFileSync("supabase/migrations/20261223014700_overseer_calendar.sql", "utf8");
 
 describe("who may open the calendar", () => {
   it("is the overseer plus the four leadership roles, the same list the database's seat check uses", () => {

@@ -1,6 +1,6 @@
 // Overseer calendar (Phase A): the pure rules behind the calendar screens. No browser, no database.
 //
-// The calendar is a VIEW of the CRM. calendar_read() (migration 20261222235500) returns every item already shaped: walkthrough
+// The calendar is a VIEW of the CRM. calendar_read() (migration 20261223014700) returns every item already shaped: walkthrough
 // visits, duties, tasks, appointments, birthdays, licensing visits, days out, cover, holidays, and the activities and meetings
 // stored in calendar_entry. This file only decides where an item is drawn, how it is labelled and what a form sends.
 //
