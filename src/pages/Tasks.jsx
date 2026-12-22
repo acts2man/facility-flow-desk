@@ -152,6 +152,11 @@ import {
 } from "@/lib/taskApprovals";
 import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
 import {
+  canViewMoneyApprovals, isMoneyApprovalForReader, approvalHistoryRows, regardingPayload, dayPayFormError,
+} from "@/lib/approvalHistory";
+import ApprovalHistory, { DayPayStatus, ApprovalAboutLine, useApprovalStaffNames } from "@/components/tasks/ApprovalHistory";
+import ApprovalRegardingFields from "@/components/tasks/ApprovalRegardingFields";
+import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
   TASK_TYPE_MAINTENANCE,
@@ -735,10 +740,16 @@ export default function Tasks() {
   // already withholds them from the real login; this re-applies the rule to the
   // "Viewing as" identity. See src/lib/legalTasks.js.
   const canSeeLawsuits = canViewLawsuits(functionalRole);
+  // Accountant seats (accounting_manager, primary or additional) also READ every
+  // money approval request, the twin of the database's task_select branch
+  // (can_view_money_approvals). Read only: they still cannot decide or edit one.
+  const moneyApprovalReader = canViewMoneyApprovals({ functionalRole, additionalRoles });
   const tasks = useMemo(() => {
     const base = withLegalTaskVisibility(allTasks, canSeeLawsuits);
-    return canSeeAllTasks ? base : base.filter((t) => canSeeTask(t, user?.id, coveredIds));
-  }, [allTasks, canSeeAllTasks, canSeeLawsuits, user?.id, coveredIds]);
+    return canSeeAllTasks
+      ? base
+      : base.filter((t) => canSeeTask(t, user?.id, coveredIds) || isMoneyApprovalForReader(t, moneyApprovalReader));
+  }, [allTasks, canSeeAllTasks, canSeeLawsuits, user?.id, coveredIds, moneyApprovalReader]);
   // Author names on lawsuit tasks ONLY: a system-role author renders as
   // "CRM Admin" (the Lawsuits label rule). Every other task keeps nameFor.
   const legalNameFor = useMemo(() => makeLegalAuthorLabel(userMap, assignments), [userMap, assignments]);
@@ -867,6 +878,7 @@ export default function Tasks() {
               // "" from the Approver select means "any executive" — store NULL,
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
+              ...regardingPayload(form),
             }
           : isError
             ? {
@@ -2358,6 +2370,20 @@ export default function Tasks() {
               `approver ${task.requested_approver_id ? nameFor(task.requested_approver_id) : "any executive"} → ${nextApprover ? nameFor(nextApprover) : "any executive"}`,
             );
           }
+          // Who it is about + holiday pay: only while the request still waits
+          // (the database refuses a change to the pay fields once approved).
+          const nextRegarding = regardingPayload(form);
+          const sameDates = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+          if (
+            nextRegarding.regarding_kind !== (task.regarding_kind || null) ||
+            nextRegarding.regarding_staff_id !== (task.regarding_staff_id || null) ||
+            nextRegarding.regarding_user_id !== (task.regarding_user_id || null) ||
+            Number(nextRegarding.approval_day_rate ?? -1) !== Number(task.approval_day_rate ?? -1) ||
+            !sameDates(nextRegarding.approval_pay_dates, task.approval_pay_dates)
+          ) {
+            Object.assign(patch, nextRegarding);
+            parts.push("who it is about / holiday pay updated");
+          }
         }
       }
 
@@ -2706,6 +2732,13 @@ export default function Tasks() {
   // may qualify for one, the other, both, or neither — see the PR notes.
   const mayApprove = isApprovalGeneralTier || pendingApprovals.length > 0;
 
+  // Approval history: every approval request this person can see (task
+  // visibility rules above), decided or not, with filters. Shown whenever there
+  // is at least one, or the person approves / reads money approvals.
+  const historyApprovals = useMemo(() => approvalHistoryRows(tasks), [tasks]);
+  const showApprovalHistory = historyApprovals.length > 0 || isApprovalGeneralTier || moneyApprovalReader;
+  const staffNameFor = useApprovalStaffNames(showApprovalHistory);
+
   // The Error Found reports waiting on Operations. Visible on the Errors tab
   // to whoever may close them (mayCloseErrors); everyone else sees their own
   // reports on My Queue (read-only card) and on All Tasks.
@@ -2913,6 +2946,11 @@ export default function Tasks() {
               )}
             </TabsTrigger>
           )}
+          {showApprovalHistory && (
+            <TabsTrigger value="approval-history" className="gap-1.5">
+              <ShieldCheck className="w-4 h-4" /> Approval history
+            </TabsTrigger>
+          )}
           {/* Operations seat (or the platform owner) only — the people who
               close Error Found reports. */}
           {mayCloseErrors && (
@@ -3052,6 +3090,18 @@ export default function Tasks() {
                 declineApprovalMutation.isPending ||
                 askApprovalQuestionMutation.isPending
               }
+            />
+          </TabsContent>
+        )}
+
+        {showApprovalHistory && (
+          <TabsContent value="approval-history" className="mt-4">
+            <ApprovalHistory
+              approvals={historyApprovals}
+              nameFor={nameFor}
+              staffNameFor={staffNameFor}
+              residentNameFor={residentNameFor}
+              onOpen={(id) => setDetailTaskId(id)}
             />
           </TabsContent>
         )}
@@ -5716,6 +5766,13 @@ const EMPTY_TASK_FORM = {
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
   requested_approver_id: "",
+  // Approval requests only: who it is about, and holiday / special day pay.
+  // "" / [] are stored as NULL (regardingPayload in src/lib/approvalHistory.js).
+  regarding_kind: "",
+  regarding_staff_id: "",
+  regarding_user_id: "",
+  approval_day_rate: "",
+  approval_pay_dates: [],
   // Error Found only. All optional; "" / false are stored as NULL / false.
   error_what_wrong: "",
   error_what_affected: "",
@@ -5768,7 +5825,11 @@ const NO_REVIEWER = "__no_reviewer__";
 export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
-  if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
+  if (form.task_type === TASK_TYPE_APPROVAL) {
+    return approvalFormValid(form) && !dayPayFormError({
+      rate: form.approval_day_rate, dates: form.approval_pay_dates, staffId: form.regarding_staff_id,
+    });
+  }
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!form.assigned_to;
 };
@@ -6174,6 +6235,14 @@ export function TaskFormFields({
               though they never see the general approvals queue.
             </p>
           </div>
+
+          <ApprovalRegardingFields
+            form={form}
+            set={set}
+            activeUsers={activeUsers}
+            residentSelected={!!form.resident_id}
+            StaffPicker={StaffCombobox}
+          />
         </>
       )}
 
@@ -6524,6 +6593,11 @@ function EditTaskDialog({
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
       requested_approver_id: task.requested_approver_id || "",
+      regarding_kind: task.regarding_kind || "",
+      regarding_staff_id: task.regarding_staff_id || "",
+      regarding_user_id: task.regarding_user_id || "",
+      approval_day_rate: task.approval_day_rate == null ? "" : String(task.approval_day_rate),
+      approval_pay_dates: task.approval_pay_dates || [],
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
       error_made_by: task.error_made_by || "",
@@ -7178,6 +7252,17 @@ function TaskDetailDialog({
               </span>
             </p>
           )}
+          {approval && (
+            <ApprovalAboutLine
+              task={task}
+              nameFor={nameForProp}
+              residentNameFor={(id) => {
+                const r = (residents || []).find((x) => x.id === id);
+                return r ? residentDisplayName(r) : "";
+              }}
+            />
+          )}
+          {approval && task.approval_day_rate != null && <DayPayStatus taskId={task.id} />}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
           {/* Maintenance repair from a walkthrough: proof photos + approval. Draws nothing unless the server's switch is on and this is a repair. */}
           {task.task_type === "walkthrough_item" && (

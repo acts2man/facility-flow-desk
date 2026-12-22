@@ -1,0 +1,4 @@
+caregiver|tables=1 reads_total=4 writes_ok=4 writes_blocked=0
+executive_director|tables=1 reads_total=8 writes_ok=4 writes_blocked=0
+inactive|tables=1 reads_total=0 writes_ok=0 writes_blocked=4
+norole|tables=1 reads_total=0 writes_ok=0 writes_blocked=4
