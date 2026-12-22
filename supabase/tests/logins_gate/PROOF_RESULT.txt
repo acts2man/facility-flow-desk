@@ -1,0 +1,4 @@
+caregiver|assign_read=3 insert_other=1 own_assign=1 own_profile=1 profiles_read=4 touch_others=3
+executive_director|assign_read=3 insert_other=1 own_assign=1 own_profile=1 profiles_read=5 touch_others=4
+inactive|assign_read=1 insert_other=0 own_assign=1 own_profile=1 profiles_read=1 touch_others=0
+norole|assign_read=0 insert_other=0 own_assign=0 own_profile=1 profiles_read=1 touch_others=0
