@@ -6,6 +6,8 @@ import {
 import { useAuth } from "@/lib/AuthContext";
 import { canAccess } from "@/lib/permissions";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
+import { useCalendarOpen } from "@/hooks/useCalendarOpen";
+import { CALENDAR_PATH } from "@/lib/overseerCalendar";
 
 // Phone tab bar, by PRIMARY functional role (2026-12-15 redesign: every office
 // seat gets Tasks, the seats that live in email get the Inbox, and no seat is
@@ -69,6 +71,16 @@ const OVERSEER_TABS = [
   { key: "tasks",     label: "Tasks",     icon: CheckSquare, to: "/tasks" },
   DRAWER_TAB,
 ];
+
+// While her calendar is open (page_open.calendar, calendarOpenFor), Calendar takes the Residents slot; Residents stays in More.
+// Every `to` must pass overseerCanOpen() like the set above ("/my-calendar" is on OVERSEER_ROUTE_ALLOW_LIST).
+export const OVERSEER_TABS_WITH_CALENDAR = Object.freeze([
+  OVERSEER_TABS[0],
+  OVERSEER_TABS[1],
+  { key: "calendar",  label: "Calendar",  icon: CalendarDays, to: CALENDAR_PATH },
+  OVERSEER_TABS[3],
+  DRAWER_TAB,
+]);
 
 // Exported for tests only (the tab arrays are pinned there). Not used anywhere else.
 export const TAB_SETS = Object.freeze({
@@ -154,8 +166,10 @@ export default function MobileBottomTabBar() {
   const location = useLocation();
   const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
   const { openDrawer } = useMobileDrawer();
-  const tabs = visibleTabs(functionalRole, (path) =>
-    canAccess(functionalRole, user?.role, path, additionalRoles, tabAccess));
+  const { open: calendarOpen } = useCalendarOpen();
+  const tabs = functionalRole === "home_overseer" && calendarOpen
+    ? OVERSEER_TABS_WITH_CALENDAR
+    : visibleTabs(functionalRole, (path) => canAccess(functionalRole, user?.role, path, additionalRoles, tabAccess));
 
   return (
     <nav
