@@ -5,7 +5,7 @@ import {
   STATEMENT_TEMPLATES, STATEMENT_TEMPLATE_IDS, getStatementTemplate, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE, fillYear,
 } from "@/lib/payoutStatementTemplates";
 import {
-  buildPayoutStatements, usBankHolidays, nonBusinessDayReason, matchPayPeriod, servicesDescription, payerOf,
+  buildPayoutStatements, usBankHolidays, nonBusinessDayReason, matchPayPeriod, servicesDescription, payerOf, amountOf,
 } from "@/lib/payoutStatementModel";
 import { renderPayoutStatementPdf } from "@/lib/payoutStatementPdf";
 import { canAccess, canViewPayRates } from "@/lib/permissions";
@@ -497,5 +497,18 @@ describe("every template fits one page", () => {
       expect(out, template.id).toContain("1099-NEC");
       expect(out, template.id).toContain("Pending approval");
     }
+  });
+});
+
+describe("statement amount = paid before loan deductions (same rule as form_1099_report_rows)", () => {
+  it("adds the loan installment back and ignores gross", () => {
+    expect(amountOf({ gross: 1900, net_amount: 2260, loan_deduction: 0 })).toBe(2260);
+    expect(amountOf({ gross: 800, net_amount: 700, loan_deduction: 100 })).toBe(800);
+    expect(amountOf({ gross: 0, net_amount: 500 })).toBe(500);
+    expect(amountOf({ gross: null, net_amount: 2240, loan_deduction: null })).toBe(2240);
+  });
+  it("the 1099 report migration uses the same sum", () => {
+    const sql = readFileSync(join(process.cwd(), "supabase/migrations/20261222123700_form_1099_amount_before_loan.sql"), "utf8");
+    expect(sql).toContain("cp.net_amount + COALESCE(cp.loan_deduction, 0) AS amount");
   });
 });

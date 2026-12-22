@@ -14,7 +14,7 @@ import { MY_HOMES_ROLES, canSeeMyHomes, showPracticeHome, shouldShowMyHomes, isP
 // The care-home page's tab list as it stood before the overseer work (byte for byte).
 const TODAY_TABS = [
   "overview", "residents", "staff", "schedule", "daily-ops", "incidents", "photos", "timecards", "operations",
-  "facility-info", "todo", "maintenance", "appointments", "walkthrough", "licensing", "training", "meals",
+  "facility-info", "todo", "maintenance", "appointments", "walkthrough", "licensing", "visits", "training", "meals",
   "staff-association", "blank-forms", "checklist", "reports", "documents", "settings", "compliance-docs", "home-setup",
 ];
 const WITH_NEW = [TODAY_TABS[0], "overseer-today", "overseer-walkthrough", ...TODAY_TABS.slice(1)];
@@ -99,7 +99,7 @@ describe("visibleCareHomeTabIds", () => {
     const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer({ resident_pages_open: true }), allTabIds: WITH_NEW });
     expect(ids).toEqual([
       "overview", "overseer-today", "overseer-walkthrough", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "maintenance",
-      "appointments", "training", "meals", "blank-forms", "checklist", "reports", "compliance-docs", "home-setup",
+      "appointments", "visits", "training", "meals", "blank-forms", "checklist", "reports", "compliance-docs", "home-setup",
     ]);
   });
   it("overseer on a real home, resident pages CLOSED (the shipped default, a missing flag, or no access answer): Residents and Appointments are hidden, nothing else changes", () => {
