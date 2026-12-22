@@ -183,7 +183,7 @@ export default function StaffDetail() {
       periodEnd: r.period_end || null,
       facilityName: r.facility_name || r.llc_name || "—",
       // net_amount is what actually left the bank. (The 1099 totals add back
-      // any loan installment: get_staff_1099_totals, 20261222084300.)
+      // any loan installment: get_staff_1099_totals, 20261222111700.)
       // gross is null on rows backfilled from the check register, which never
       // recorded an earnings breakdown — so net is the only column populated
       // for every row.
