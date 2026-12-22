@@ -1,0 +1,4 @@
+caregiver|lead_read=1 lead_write=1
+executive_director|lead_read=2 lead_write=1
+inactive|lead_read=0 lead_write=0
+norole|lead_read=0 lead_write=0
