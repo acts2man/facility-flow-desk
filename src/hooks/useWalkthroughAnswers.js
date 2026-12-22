@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems, visibleRows,
+  mergeAnswer, withServerAnswers, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones, onlyKnownItems, visibleRows,
 } from "@/lib/walkthroughAnswers";
 import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
 import { ensurePersonRow, findPersonRow } from "@/lib/walkthroughResidents";
@@ -39,6 +39,7 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   commitPendingNames()                  settle names still being typed (call when leaving the items step)
  *   discardDraft()                        delete the on-phone draft (after a successful submit)
  *   reset()                               forget every answer and everything queued
+ *   loadServerAnswers(arr)                the server's saved answers (walkthrough_get) under this phone's; nothing is re-sent
  */
 export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true, initialAnswers, onPersist, texts, draftWalkthroughId, knownItemIds }) {
   const callerOwnsDraft = typeof onPersist === "function";
@@ -233,10 +234,16 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     if (timer.current) clearTimeout(timer.current);
     dirty.current = {}; answersRef.current = {}; setAnswers({}); setRowNote(""); setSaveState("");
   }
+  // The server's saved answers for this walkthrough, under the ones on this phone (this phone wins). Not queued: they are already saved.
+  function loadServerAnswers(serverArr) {
+    const next = withServerAnswers(serverArr, answersRef.current);
+    answersRef.current = next; setAnswers(next);
+    writeDraft(next);
+  }
   function discardDraft() { if (!callerOwnsDraft && draftOn.current) clearDraft(storage(), clientKey); }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
-  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset, residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet };
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset, loadServerAnswers, residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet };
 }
 
 export default useWalkthroughAnswers;

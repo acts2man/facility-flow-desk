@@ -28,7 +28,7 @@ import { fmtWalkDate } from "@/lib/walkthroughWrap";
 import useHomeWalkthroughItems from "@/hooks/useHomeWalkthroughItems";
 import useWalkthroughWrap from "@/hooks/useWalkthroughWrap";
 import {
-  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
+  walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey, getWalkthrough,
   visitGet, visitSetOverReason,
 } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
@@ -117,7 +117,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // the request key, the walkthrough id and the stamp photos in it), so the hook is given the restored answers and a callback instead of its own key.
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
-    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet, loadServerAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: knownItems ? knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
@@ -224,6 +224,11 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     // Answers that came back from this phone may never have reached the server: the hook queued them all as unsent when the screen opened,
     // so send them now (the save is an upsert). flush does nothing when nothing is waiting.
     if (restored?.answers) flush(w.id);
+    // The answers already saved on the server come back too, under this phone's (a walkthrough started on another phone, or before the
+    // browser was cleared, otherwise opened with nothing answered; Home #28, 2026-12-22).
+    if (w.arrival_at || w.departure_at) {
+      Promise.resolve().then(() => getWalkthrough(w.id)).then((g) => { if (g?.ok && Array.isArray(g.answers)) loadServerAnswers(g.answers); }).catch(() => {});
+    }
     // Resuming a stamped walkthrough (guided only): how each stamp was made, and where the phone was, come from the database, not from null.
     if (guided && (w.arrival_at || w.departure_at)) {
       loadStampState(w.id).then((st) => { if (st?.ok && st.sides) setStamps((prev) => fillStampSides(prev, st.sides)); }).catch(() => {});

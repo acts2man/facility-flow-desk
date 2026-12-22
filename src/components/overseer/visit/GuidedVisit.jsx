@@ -28,7 +28,7 @@ import { mapRows, continueTarget, residentNames } from "@/lib/walkthroughResiden
 import OverseerActionBar, { OVERSEER_ACTION_BAR_PAGE_PADDING } from "../OverseerActionBar";
 import VisitPlanDialog from "./VisitPlanDialog";
 import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels";
-import { walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey } from "@/lib/overseerPortalApi";
+import { walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey, getWalkthrough, overseerToday } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
 import { loadStampState } from "@/lib/stampApi";
 import {
@@ -140,6 +140,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const draftIdRef = useRef(found?.id || null);
   const draftRef = useRef(restored || null);
   const wtIdRef = useRef(null);
+  const resumed = useRef(false); // the visit has been opened once (by itself or by a tap): never open it twice
+  const [serverDraft, setServerDraft] = useState(false); // started on the server this week, with no copy on this phone
   const arrivedRef = useRef(false);
 
   /** Write the draft to this phone (only once a walkthrough has been started, so the key is known). Same record WalkthroughForm reads. */
@@ -157,7 +159,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const items = home.items;
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
-    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
+    residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet, loadServerAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: home.knownItems ? home.knownItems.map((i) => i.id) : undefined,
     initialAnswers: restored?.answers || {}, draftWalkthroughId: restored?.wtId || null, onPersist: (a) => persist({ answers: a }),
@@ -285,6 +287,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
 
   // ---- starting / resuming ------------------------------------------------------------------------------------------------------------------
   async function start() {
+    resumed.current = true;
     setBusy(true); setError("");
     const r = await walkthroughStart(facilityArg(isPractice, facilityId), date, clientKey);
     if (!r?.ok) {
@@ -321,6 +324,12 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     persist({ date, clientKey, wtId: w.id, facilityId: isPractice ? null : facilityId, isPractice: !!isPractice });
     setWt(w);
     if (restored?.answers) flush(w.id); // answers from this phone may never have reached the server (the save is an upsert)
+    // The answers already saved on the server come back too, under this phone's. Without this, a walkthrough started on another phone (or
+    // before the browser was cleared) opened with nothing answered and looked like it had started over (Home #28, 2026-12-22).
+    if (w.arrival_at) {
+      const g = await Promise.resolve().then(() => getWalkthrough(w.id)).catch(() => null);
+      if (g?.ok && Array.isArray(g.answers)) loadServerAnswers(g.answers);
+    }
 
     if (!w.arrival_at) {
       if (isPractice) await loadVisit(w.id); // Practice shows the allowed time before the arrival photo
@@ -341,10 +350,20 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     enterVisit(arrMs, dep != null || lateDay || draftRef.current?.atCheckout ? "checkout" : "visit");
   }
 
-  // A saved, unfinished visit resumes by itself once the lists have loaded.
-  const resumed = useRef(false);
+  // A saved, unfinished visit resumes by itself once the lists have loaded. "Saved" = on this phone, or started on the server this week
+  // (another phone, a cleared browser): the Today list already says "Finish it", so the visit must not open as a new one with the plan.
   useEffect(() => {
-    if (phase === "start" && restored?.wtId && !resumed.current) { resumed.current = true; start(); }
+    if (phase !== "start" || resumed.current) return undefined;
+    if (restored?.wtId) { resumed.current = true; start(); return undefined; }
+    if (isPractice || !facilityId) return undefined;
+    let live = true;
+    Promise.resolve().then(() => overseerToday(facilityId)).then((r) => {
+      if (!live || resumed.current || !r?.ok) return;
+      const h = (r.homes || []).find((x) => x?.facility_id === facilityId);
+      if (h?.walkthrough?.status !== "draft") return;
+      resumed.current = true; setServerDraft(true); setHasSaved(true); start();
+    }).catch(() => {});
+    return () => { live = false; };
   }, [phase]);
 
   // Signal back: send whatever is still waiting.
@@ -609,7 +628,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {phase === "start" && (
         <div className="space-y-3">
           {hasSaved
-            ? <p className="text-sm">{busy ? "Opening your saved visit..." : "You have a visit saved on this phone."}</p>
+            ? <p className="text-sm">{busy ? "Opening your saved visit..." : serverDraft ? "You already started this week's walkthrough. Your answers are saved." : "You have a visit saved on this phone."}</p>
             : <p className="text-sm">One clock runs for the whole visit: from your arrival photo to your departure photo. Travel is not counted.</p>}
           {isPractice && <p className="text-xs text-amber-700">Practice stores nothing.</p>}
           <Button onClick={hasSaved ? start : () => setPlanOpen("start")} disabled={busy} className="h-12 px-5 text-base" data-testid="start-visit">

@@ -17,6 +17,35 @@ export function mergeAnswers(serverArr, localMap) {
   return out;
 }
 
+/**
+ * The answers the SERVER holds for a walkthrough (walkthrough_get's `answers`), merged UNDER the ones on this phone: this phone wins.
+ * Needed when a started walkthrough is opened on a phone with no saved copy (another phone, a cleared browser): without it the screen
+ * showed no answers, check-out said nothing was answered, and the visit looked like it had started over (Kristine, Home #28, 2026-12-22).
+ * A server answer with a resident_label is a person row: it becomes a saved, named row (its name is locked, as after any save); when this
+ * phone already has a row for the same item and name, the phone's row is kept. Nothing returned here is queued to be sent again.
+ */
+export function withServerAnswers(serverArr, localMap) {
+  const out = { ...(localMap || {}) };
+  const localRowNames = new Set(Object.values(out).filter((a) => a && a.row_id != null).map((a) => `${a.item_id}|${String(a.resident_label ?? "").trim().toLowerCase()}`));
+  let n = 0;
+  for (const a of serverArr || []) {
+    if (!a?.item_id || !a.status) continue;
+    const base = { item_id: a.item_id, status: a.status, note: a.note ?? "", urgent: !!a.urgent, photo_paths: a.photo_paths || [] };
+    if (a.maintenance_route != null) base.maintenance_route = a.maintenance_route;
+    if (a.form_issue) base.form_issue = a.form_issue;
+    const label = String(a.resident_label ?? "").trim();
+    if (label) {
+      if (localRowNames.has(`${a.item_id}|${label.toLowerCase()}`)) continue;
+      const rowId = `s${String(a.id || n).replace(/-/g, "").slice(0, 8)}${n}`;
+      out[`${a.item_id}#${rowId}`] = { ...base, row_id: rowId, resident_label: label, named: true, saved: true };
+      n += 1;
+    } else if (!out[a.item_id]) {
+      out[a.item_id] = base;
+    }
+  }
+  return out;
+}
+
 // ── Per-person rows (contract v1.5 addendum R1) ────────────────────────────────────────────────────────────────────────
 // An item with per_resident = true holds one row per person. The database already allows many rows per item: it is unique on
 // (walkthrough, item, lower(btrim(resident_label))). So the rows live in the same answers map as every other answer, under the key
