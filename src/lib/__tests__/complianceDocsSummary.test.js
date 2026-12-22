@@ -52,7 +52,7 @@ describe("complianceDocsSummary with TB", () => {
   });
   it("migration text keeps the alert free of results and flags", () => {
     const fs = require("node:fs");
-    const m = fs.readFileSync("supabase/migrations/20261223160500_tb_test_alert_routing.sql", "utf8");
+    const m = fs.readFileSync("supabase/migrations/20261223163000_tb_test_alert_routing.sql", "utf8");
     const body = m.split("create or replace function public.sync_tb_test_alerts")[1].split("revoke execute")[0];
     expect(body).not.toMatch(/t\.result|\bHIV\b|\bAIDS\b|'pass'|'fail'|\bpassed\b|\bfailed\b/i);
     expect(m).toMatch(/revoke execute on function public\.sync_tb_test_alerts\(\) from public, anon, authenticated/);
