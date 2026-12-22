@@ -156,3 +156,16 @@ export async function signPhotoPaths(paths, seconds = 300) {
     return {};
   }
 }
+
+/** English -> Spanish for the free text on a work order (edge function translate-work-order). Resolves to { ok, translations } or { ok:false, error }. */
+export async function translateToSpanish(texts) {
+  try {
+    const { data, error } = await supabase.functions.invoke("translate-work-order", { body: { texts } });
+    if (error || !data?.ok || !Array.isArray(data.translations)) {
+      return { ok: false, error: "The Spanish translation could not be made right now. Try again, or send the English version." };
+    }
+    return { ok: true, translations: data.translations };
+  } catch {
+    return { ok: false, error: "The Spanish translation could not be made right now. Try again, or send the English version." };
+  }
+}

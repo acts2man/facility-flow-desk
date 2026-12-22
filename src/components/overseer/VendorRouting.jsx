@@ -15,12 +15,14 @@ import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { BLOCK_OUTSIDE_CLOSE } from "@/components/common/DiscardGuard";
 import {
-  setFixedBy, vendorQueue, vendorJobs, recordWorkOrder, listWorkOrders, recordVendorBill, signPhotoPaths, signAttachmentUrls, requestRoute, listVendors,
+  setFixedBy, vendorQueue, vendorJobs, recordWorkOrder, listWorkOrders, recordVendorBill, translateToSpanish, signPhotoPaths, signAttachmentUrls, requestRoute, listVendors,
 } from "@/lib/overseerMaintenanceApi";
 import {
   OTHER_VALUE, SELF_VALUE, fixedByValue, parseFixedByChoice, fixedByChip, suggestionFor, defaultSelectedJobs,
   groupJobsByHome, workOrderFileName, workOrderBlockedReason, buildBillLines, fmtMoney, repairHomeLabel, jobPhotoKeys,
 } from "@/lib/vendorRouting";
+
+import { LANGUAGES, collectTranslatable, makeTranslator, jobHeading } from "@/lib/workOrderLanguage";
 
 const BTN = "max-md:min-h-[44px]";
 
@@ -138,8 +140,8 @@ export function FixedByRow({ repair, vendors, onChanged }) {
   );
 }
 
-function todayText() {
-  return new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric" });
+function todayText(lang = "en") {
+  return new Date().toLocaleDateString(lang === "es" ? "es-US" : "en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric" });
 }
 
 async function deliverPdf(doc, fileName, mode) {
@@ -167,6 +169,7 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(null);
+  const [lang, setLang] = useState("en");
 
   useEffect(() => {
     let alive = true;
@@ -190,8 +193,16 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
     const urlByPath = { ...signedPaths, ...signedAttachments };
     const photos = await loadPhotos(Object.values(urlByPath));
     const name = info?.name || vendor.vendor_name;
-    const doc = buildWorkOrderPdf({ orderNo, vendor: { ...info, name }, homes: groupJobsByHome(picked),
-      photoUrlByPath: urlByPath, photos, dateText: todayText() });
+    const homes = groupJobsByHome(picked);
+    let translate = (x) => x;
+    if (lang === "es") {
+      const texts = collectTranslatable(homes, info);
+      const tr = texts.length ? await translateToSpanish(texts) : { ok: true, translations: [] };
+      if (!tr.ok) throw new Error(tr.error);
+      translate = makeTranslator(texts, tr.translations);
+    }
+    const doc = buildWorkOrderPdf({ orderNo, vendor: { ...info, name }, homes,
+      photoUrlByPath: urlByPath, photos, dateText: todayText(lang), lang, translate });
     return deliverPdf(doc, workOrderFileName(name, orderNo), mode);
   }
 
@@ -207,8 +218,10 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
         setDone(res);
       }
       await makePdf(orderNo, mode);
-    } catch {
-      setError("The work order was saved but the PDF could not be made. Press Download again.");
+    } catch (e) {
+      setError(lang === "es" && e?.message
+        ? `The work order was saved. ${e.message}`
+        : "The work order was saved but the PDF could not be made. Press Download again.");
     }
     setBusy(false);
   }
@@ -232,6 +245,18 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
       onClose={done ? onDone : onClose} busy={busy} footer={footer}>
       <div className="space-y-3">
         {loading && <p className="text-sm text-muted-foreground">Loading jobs...</p>}
+        <fieldset className="rounded border p-2" disabled={busy}>
+          <legend className="px-1 text-sm font-medium">Language of the PDF</legend>
+          <div className="flex gap-4 flex-wrap">
+            {LANGUAGES.map((l) => (
+              <label key={l.value} className="flex items-center gap-2 text-sm py-1 max-md:min-h-[44px]">
+                <input type="radio" name="work-order-language" value={l.value} checked={lang === l.value} onChange={() => setLang(l.value)} />
+                {l.label}
+              </label>
+            ))}
+          </div>
+          {lang === "es" && <p className="text-xs text-muted-foreground">The jobs are translated to Spanish. The English original prints in small gray text under each job.</p>}
+        </fieldset>
         {done && (
           <p className="text-sm text-green-800 bg-green-50 border border-green-300 rounded p-2" role="status">
             Work order #{done.order_no} saved with {done.count} job{done.count === 1 ? "" : "s"}. Each repair now shows "Sent", and you have a
@@ -248,8 +273,8 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
                 <Checkbox checked={selected.includes(j.task_id)} onCheckedChange={() => toggle(j.task_id)} disabled={!!done || busy}
                   aria-label={j.item_label} />
                 <span>
-                  {j.item_label}{j.urgent ? " (urgent)" : ""}
-                  {j.note && <span className="block text-xs text-muted-foreground">{j.note}</span>}
+                  {jobHeading(j).headline}{j.urgent ? " (urgent)" : ""}
+                  {jobHeading(j).area && <span className="block text-xs text-muted-foreground">Area: {jobHeading(j).area}</span>}
                   <span className="block text-xs text-muted-foreground">
                     {jobPhotoKeys(j).length} photo{jobPhotoKeys(j).length === 1 ? "" : "s"}
                     {j.vendor_sent_at ? " - already sent once" : ""}

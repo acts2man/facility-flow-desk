@@ -166,3 +166,9 @@ verify_jwt = true
 # Uses the existing ANTHROPIC_API_KEY secret. Model override: app_config key ai_assistant_model.
 [functions.ai-help-assistant]
 verify_jwt = true
+
+# translate-work-order: English -> Spanish for the text on a maintenance work order PDF. Declared 2026-12-22 so the merge
+# deploys it. verify_jwt ON; the function also asks maintenance__can_route() as the caller. Uses the existing
+# ANTHROPIC_API_KEY secret (model override: WORK_ORDER_TRANSLATE_MODEL). Reads and writes nothing in the database.
+[functions.translate-work-order]
+verify_jwt = true
