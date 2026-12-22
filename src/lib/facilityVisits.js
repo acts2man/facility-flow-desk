@@ -1,0 +1,181 @@
+// Licensing & Ombudsman visits tab (care-home page). Pure rules: lists, labels, due-date helpers, role gate.
+// The database is the authority (facility_visit_save / can_use_facility_visits); this file only decides what is shown.
+import { canViewFacilityLicensing } from "@/lib/permissions";
+
+export const VISIT_AGENCIES = [
+  { value: "licensing", label: "Licensing (CCLD)" },
+  { value: "ombudsman", label: "Ombudsman" },
+];
+
+export function agencyLabel(value) {
+  return value === "ombudsman" ? "Ombudsman" : "Licensing";
+}
+
+export const CITATION_STATUSES = [
+  { value: "open", label: "Open" },
+  { value: "poc_submitted", label: "Plan submitted" },
+  { value: "cleared", label: "Cleared" },
+  { value: "appealed", label: "Appealed" },
+  { value: "overturned", label: "Overturned" },
+];
+export const CLOSED_CITATION_STATUSES = ["cleared", "overturned"];
+
+export const OTHER_REASON = "__other__";
+
+/**
+ * Starter list of reasons a residential care home for the elderly (RCFE) can be cited under California Title 22,
+ * Division 6, Chapter 8. Grouped by topic. UNCHECKED AGAINST THE OFFICIAL TEXT: the section number is shown only where it
+ * is well known; the rest are plain-language reasons with no number. "Other" lets staff write in anything else.
+ * To change the list, edit it here (the database stores whatever title and section were chosen).
+ */
+export const CITATION_REASON_GROUPS = [
+  { group: "Licensing and reporting", items: [
+    { title: "Reporting requirements (unusual incident not reported)", section: "87211" },
+    { title: "Capacity / ambulatory and non-ambulatory limits", section: "87204" },
+    { title: "License or notices not posted", section: "" },
+    { title: "Unreported or late incident report", section: "" },
+  ] },
+  { group: "Staffing and training", items: [
+    { title: "Personnel requirements (staffing, supervision, qualifications)", section: "87411" },
+    { title: "Personnel records incomplete", section: "87412" },
+    { title: "Administrator qualifications or certification", section: "" },
+    { title: "Staff training / CPR and First Aid not current", section: "" },
+    { title: "Criminal record clearance missing", section: "" },
+    { title: "Not enough staff on duty", section: "" },
+  ] },
+  { group: "Residents' rights and care", items: [
+    { title: "Personal rights of residents", section: "87468" },
+    { title: "Resident records incomplete", section: "87506" },
+    { title: "Admission agreement, appraisal or care plan missing or out of date", section: "" },
+    { title: "Incidental medical care", section: "87465" },
+    { title: "Abuse, neglect or unsafe supervision", section: "" },
+    { title: "Restraints or unapproved restrictions", section: "" },
+  ] },
+  { group: "Medications", items: [
+    { title: "Centrally stored medications", section: "87555" },
+    { title: "Medication administration or records", section: "" },
+  ] },
+  { group: "Building and safety", items: [
+    { title: "Fire clearance", section: "87202" },
+    { title: "Fire safety (alarms, extinguishers, exits, drills)", section: "87203" },
+    { title: "Maintenance and operation of the home", section: "87303" },
+    { title: "Hot water or room temperature", section: "" },
+    { title: "Sanitation, pests or cleanliness", section: "" },
+    { title: "Bedrooms, furnishings or bathrooms", section: "" },
+    { title: "Emergency and disaster plan", section: "" },
+  ] },
+  { group: "Food", items: [
+    { title: "Food service, menus or special diets", section: "" },
+  ] },
+];
+
+export const CITATION_REASONS = CITATION_REASON_GROUPS.flatMap(g => g.items);
+
+/** Dropdown value for a saved citation: its listed reason, or the "other" write-in. */
+export function reasonChoiceFor(title) {
+  const t = String(title || "").trim();
+  if (!t) return "";
+  return CITATION_REASONS.some(r => r.title === t) ? t : OTHER_REASON;
+}
+
+/** Title and section to save from the dropdown choice (+ write-in). Returns null while nothing usable is chosen. */
+export function resolveReason(choice, otherText, sectionOverride) {
+  if (!choice) return null;
+  if (choice === OTHER_REASON) {
+    const title = String(otherText || "").trim();
+    return title ? { title, section: String(sectionOverride || "").trim() } : null;
+  }
+  const hit = CITATION_REASONS.find(r => r.title === choice);
+  if (!hit) return null;
+  return { title: hit.title, section: String(sectionOverride || "").trim() || hit.section };
+}
+
+/** The day before a correction due date (calendar math on the date string, no timezone involved). */
+export function dayBefore(isoDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ""));
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/** open | overdue | due_soon (within 7 days) | closed, for one citation. `todayISO` must be todayLA(). */
+export function citationState(citation, todayISO) {
+  if (CLOSED_CITATION_STATUSES.includes(citation?.status)) return "closed";
+  const due = citation?.poc_due_date;
+  if (!due) return "open";
+  if (due < todayISO) return "overdue";
+  const soon = new Date(`${todayISO}T00:00:00Z`);
+  soon.setUTCDate(soon.getUTCDate() + 7);
+  return due <= soon.toISOString().slice(0, 10) ? "due_soon" : "open";
+}
+
+/** Counts for the tab header. */
+export function visitSummary(visits, todayISO) {
+  let open = 0, overdue = 0, dueSoon = 0;
+  for (const v of visits || []) {
+    for (const c of v.deficiencies || []) {
+      const s = citationState(c, todayISO);
+      if (s === "closed") continue;
+      open += 1;
+      if (s === "overdue") overdue += 1;
+      if (s === "due_soon") dueSoon += 1;
+    }
+  }
+  return { open, overdue, dueSoon };
+}
+
+/** Client twin of public.can_use_facility_visits(): the licensing seats, or an Administrator Overseer (home-scoped by the database). */
+export function canUseFacilityVisits(functionalRole) {
+  return canViewFacilityLicensing(functionalRole) || functionalRole === "home_overseer";
+}
+
+/** Document upload on a visit stays with the licensing seats (the database refuses an overseer). */
+export function canAttachVisitDocuments(functionalRole) {
+  return canViewFacilityLicensing(functionalRole);
+}
+
+/** Removing a citation is for the licensing seats. */
+export function canRemoveCitation(functionalRole) {
+  return canViewFacilityLicensing(functionalRole);
+}
+
+/** Blank form values for a new citation. */
+export function emptyCitation() {
+  return {
+    id: null, choice: "", other: "", section_cited: "", deficiency_text: "", poc_text: "",
+    poc_due_date: "", responsible: "", responsible_name: "", status: "open",
+  };
+}
+
+/** Form state from a saved citation row. */
+export function citationToForm(c) {
+  const choice = reasonChoiceFor(c.regulation_title);
+  return {
+    id: c.id, choice, other: choice === OTHER_REASON ? c.regulation_title || "" : "",
+    section_cited: c.section_cited || "", deficiency_text: c.deficiency_text || "", poc_text: c.poc_text || "",
+    poc_due_date: c.poc_due_date || "",
+    responsible: c.responsible_user_id || (c.responsible_name ? "__typed__" : ""),
+    responsible_name: c.responsible_name || "", status: c.status || "open",
+  };
+}
+
+/** The citation payload facility_visit_save takes. Returns { error } when a citation is not ready. */
+export function citationPayload(f) {
+  const reason = resolveReason(f.choice, f.other, f.section_cited);
+  if (!reason) return { error: "Choose what the home was cited for (or write it in under Other)." };
+  const typed = f.responsible === "__typed__";
+  return {
+    value: {
+      ...(f.id ? { id: f.id } : {}),
+      regulation_title: reason.title,
+      section_cited: reason.section,
+      deficiency_text: f.deficiency_text,
+      poc_text: f.poc_text,
+      poc_due_date: f.poc_due_date || "",
+      responsible_user_id: f.responsible && !typed ? f.responsible : "",
+      responsible_name: typed ? f.responsible_name : "",
+      status: f.status || "open",
+    },
+  };
+}

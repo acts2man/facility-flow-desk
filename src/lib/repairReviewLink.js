@@ -8,6 +8,8 @@ export const REPAIR_REVIEW_TAB = "today";
 export const TODAY_TAB_ID = "overseer-today";
 // A task's "Maintenance tab" link opens /care-home?facility_id=..&tab=maintenance.
 export const MAINTENANCE_TAB = "maintenance";
+// A leadership alert for a cited visit opens /care-home?facility_id=..&tab=visits.
+export const VISITS_TAB = "visits";
 
 /** @param {string|null|undefined} facilityId */
 export function maintenanceTabUrl(facilityId) {
@@ -32,7 +34,7 @@ export function parseRepairReviewParams(search) {
   const tab = p.get("tab");
   const repair = p.get("repair");
   return {
-    tabId: tab === REPAIR_REVIEW_TAB ? TODAY_TAB_ID : tab === MAINTENANCE_TAB ? MAINTENANCE_TAB : null,
+    tabId: tab === REPAIR_REVIEW_TAB ? TODAY_TAB_ID : tab === MAINTENANCE_TAB ? MAINTENANCE_TAB : tab === VISITS_TAB ? VISITS_TAB : null,
     repairId: repair && UUID.test(repair) ? repair.toLowerCase() : null,
   };
 }
