@@ -636,6 +636,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Role alerts reach every holder of the role** (Team Lead: Julie and Pio Vunimatana; Home Director: Una Waqalala, read 2026-12-07), not one person per home.
 > - **Not tested:** concurrency (the advisory lock is a deliberate surviving mutation), real pg_cron firing at `late_alert_hour`, the rolled-back batch on live.
 
+### Administrator Overseer: calendar (database part)
+
+> **Added 2026-12-22 (owner decision; screens follow; switch `overseer_rule 'page_open.calendar'` ships `"false"`).** Migration `20261222235500_overseer_calendar.sql`, rollback `supabase/rollbacks/20261222235500_rollback_overseer_calendar.sql`, proof `bash scripts/verify-overseer-calendar-sql.sh`. The calendar is a VIEW of the CRM: `calendar_read()` reads visits, duties, tasks, appointments, birthdays, licensing visits, time off and cover live; only activities / Leadership meetings are stored (`calendar_entry`, `calendar_entry_person`, `calendar_share`: RLS on, no client grant). Follow-ups and queue items are real tasks (`calendar_followup`, `calendar_entry`). Seats: active overseers and `overseer__is_leadership()`; overseers see each other only by opt-in sharing, without tasks or residents they cannot open. Details: `docs/CRM_MAP.md` 6.9. Do not add a second store for anything the CRM already records; read it in `calendar_read()`.
+
 ### Administrator Overseer: duties are issued before their due day
 
 > **Added 2026-12-16 (owner rule).** Migration `20261216091000_overseer_upcoming_duties.sql`, rollback `supabase/rollbacks/20261216091000_rollback_overseer_upcoming_duties.sql`, tests `overseerUpcomingDuties.test.js` / `.dom.test.jsx`. `rhythm.walkthrough` and `rhythm.scorecard` gain `issue_work_days_before: 1` (walkthrough issued the Friday before its Monday, scorecards the Thursday before their Friday; holidays skipped). `overseer_upcoming_duties()` (read-only, overseer only, anon revoked) feeds "Coming up" on her Today tab. The duty engine and its late alerts (counted from the due date) are not changed. Change the day by editing the rule row, not code.
