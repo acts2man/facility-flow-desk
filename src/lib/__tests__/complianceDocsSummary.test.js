@@ -64,7 +64,7 @@ describe("complianceDocsSummary with TB", () => {
 });
 
 describe("LIC 602/603/625 alert routing migration", () => {
-  const m = require("node:fs").readFileSync("supabase/migrations/20261223171500_lic_alert_overseer_routing.sql", "utf8");
+  const m = require("node:fs").readFileSync("supabase/migrations/20261224000500_lic_alert_overseer_routing.sql", "utf8");
   it("routes to the overseer, falls back to RSC, escalates to Team Leads with caps", () => {
     expect(m).toMatch(/appointment_task_overseer\(public\.appointment_task_home/);
     expect(m).toMatch(/resident_services_coordinator/);
