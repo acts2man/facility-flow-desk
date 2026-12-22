@@ -1,3 +1,5 @@
+import { formatEmailDateTime } from "@/lib/emailTimes";
+import RelatedEmails from "@/components/communications/RelatedEmails";
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -313,7 +315,7 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? "" : "") || "";
   const msgTs = msgTimestamp(msg);
-  const timeShort = formatMsgTime(msgTs);
+  const timeShort = formatEmailDateTime(msgTs);
   const timeLong = formatLongTime(msgTs);
 
   // Sender identity. Inbound prefers the resolved contactName. Outbound is
@@ -621,7 +623,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
 // ChannelToggle) moved to ./composer/ThreadComposer.jsx when the docked
 // composer became a pop-out window.
 
-export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThreadUpdated, onComposeNew }) {
+export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThreadUpdated, onComposeNew, allThreads, onOpenThread }) {
   const { user } = useAuth();
   const isReadOnly = useReadOnlyMode();
   const isAdmin = user?.role === "admin" || isSupervisor;
@@ -978,6 +980,10 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
           )}
         </div>
       </div>
+
+      {!isInternalThread && onOpenThread && (
+        <RelatedEmails thread={thread} allThreads={allThreads} onOpenThread={onOpenThread} />
+      )}
 
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-6 py-5 bg-muted/25">
