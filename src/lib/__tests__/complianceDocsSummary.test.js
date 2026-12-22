@@ -27,3 +27,35 @@ describe("complianceDocsSummary", () => {
     expect(s.counts.expired).toBe(1);
   });
 });
+
+describe("complianceDocsSummary with TB", () => {
+  const res = [{ id: "a", first_name: "A", last_name: "Z" }, { id: "b", first_name: "B", last_name: "Y" }, { id: "c", first_name: "C", last_name: "X" }];
+  it("flags an expired or expiring TB test, newest test date wins, and does not count missing TB", () => {
+    const s = summarize(res, {
+      lic602: [], lic603: [], lic625: [],
+      tb: [
+        { resident_id: "a", test_date: "2025-01-01", expiration_date: "2026-01-01", created_at: "2025-01-01" },
+        { resident_id: "a", test_date: "2026-12-01", expiration_date: "2027-12-01", created_at: "2026-12-01" },
+        { resident_id: "b", test_date: "2025-12-20", expiration_date: "2026-12-30", created_at: "2025-12-20" },
+        { resident_id: "c", test_date: "2025-01-01", expiration_date: "2026-11-01", created_at: "2025-01-01" },
+      ],
+    }, T);
+    expect(s.flagged.map((r) => r.resident.id)).toEqual(["c", "b"]);
+    const tb = (id) => s.flagged.find((r) => r.resident.id === id).forms.find((f) => f.key === "tb");
+    expect(tb("c").state).toBe("expired");
+    expect(tb("b").state).toBe("expiring");
+    // 3 residents x 3 LIC forms are missing; the 3 TB rows (a current, b, c) add nothing to "missing"
+    expect(s.counts.missing).toBe(9);
+    const none = summarize(res, { lic602: [], lic603: [], lic625: [], tb: [] }, T);
+    expect(none.counts.missing).toBe(9);
+    expect(none.flagged).toEqual([]);
+  });
+  it("migration text keeps the alert free of results and flags", () => {
+    const fs = require("node:fs");
+    const m = fs.readFileSync("supabase/migrations/20261223151500_tb_test_expiry_alerts.sql", "utf8");
+    const body = m.split("create or replace function public.sync_tb_test_alerts")[1].split("revoke execute")[0];
+    expect(body).not.toMatch(/t\.result|\bHIV\b|\bAIDS\b|'pass'|'fail'|\bpassed\b|\bfailed\b/i);
+    expect(m).toMatch(/revoke execute on function public\.sync_tb_test_alerts\(\) from public, anon, authenticated/);
+    expect(m).toMatch(/set search_path = public, pg_temp/);
+  });
+});
