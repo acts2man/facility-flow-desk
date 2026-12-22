@@ -41,7 +41,7 @@ export default function StaffApprovalsCard({ staffId }) {
               <p className="text-xs text-muted-foreground">
                 Submitted by {t.submitted_by_name || "Unknown"} on {day(t.created_at)}
                 {st === "approved" && ` · Approved by ${t.approved_by_name || "Unknown"} on ${day(t.closed_at)}`}
-                {t.approval_day_rate != null && ` · Holiday pay $${Number(t.approval_day_rate).toFixed(2)} a day for ${(t.approval_pay_dates || []).map((d) => day(d)).join(", ")}`}
+                {t.own_day_rate != null && ` · Holiday pay: $${Number(t.own_day_rate).toFixed(2)} total for the day on ${(t.approval_pay_dates || []).map((d) => day(d)).join(", ")}`}
               </p>
             </Link>
           );

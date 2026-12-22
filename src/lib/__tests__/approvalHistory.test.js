@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   REGARDING_KINDS, isMoneyApproval, MONEY_APPROVAL_READER_ROLES, canViewMoneyApprovals, isMoneyApprovalForReader,
-  historyStatus, approvalHistoryRows, filterApprovalHistory, historyFilterOptions, regardingPayload, dayPayFormError,
+  historyStatus, approvalHistoryRows, filterApprovalHistory, historyFilterOptions, regardingPayload, dayPayFormError, extraPayRows, payWorkers,
   PAY_STATUS_LABELS,
 } from "@/lib/approvalHistory";
 import { APPROVAL_CATEGORIES } from "@/lib/taskApprovals";
@@ -131,8 +131,35 @@ describe("form payload", () => {
   it("day pay validation", () => {
     expect(dayPayFormError({ rate: "", dates: [] })).toBe("");
     expect(dayPayFormError({ rate: "250", dates: ["2026-12-25"] })).toMatch(/worker/);
-    expect(dayPayFormError({ rate: "0", dates: ["2026-12-25"], staffId: "s" })).toMatch(/day rate/);
+    expect(dayPayFormError({ rate: "0", dates: ["2026-12-25"], staffId: "s" })).toMatch(/total pay for the day/);
     expect(dayPayFormError({ rate: "250", dates: [], staffId: "s" })).toMatch(/at least one/);
     expect(dayPayFormError({ rate: "250", dates: ["2026-12-25"], staffId: "s" })).toBe("");
+  });
+  it("several workers: each needs a worker and their own total, no repeats", () => {
+    const base = { rate: "250", dates: ["2026-12-25"], staffId: "s" };
+    expect(dayPayFormError({ ...base, extra: [{ staff_id: "t", rate: "300" }] })).toBe("");
+    expect(dayPayFormError({ ...base, extra: [{ staff_id: "", rate: "300" }] })).toMatch(/Pick a worker/);
+    expect(dayPayFormError({ ...base, extra: [{ staff_id: "s", rate: "300" }] })).toMatch(/only once/);
+    expect(dayPayFormError({ ...base, extra: [{ staff_id: "t", rate: "" }] })).toMatch(/each worker's total/);
+    expect(dayPayFormError({ ...base, extra: [{ staff_id: "", rate: "" }] })).toBe("");
+  });
+  it("several workers: payload pairs ids with rounded totals; rows round-trip", () => {
+    const p = regardingPayload({ regarding_kind: "caregiver", regarding_staff_id: "s1", approval_day_rate: "250", approval_pay_dates: ["2026-12-25"],
+      approval_pay_extra: [{ staff_id: "s2", rate: "300.555" }, { staff_id: "", rate: "" }, { staff_id: "s1", rate: "9" }] });
+    expect(regardingPayload({ regarding_kind: "caregiver", regarding_staff_id: "s1", approval_day_rate: "250", approval_pay_dates: ["2026-12-25"] }))
+      .not.toHaveProperty("approval_pay_staff_ids");
+    expect(p.approval_pay_staff_ids).toEqual(["s2"]);
+    expect(p.approval_pay_staff_rates).toEqual([300.56]);
+    expect(extraPayRows({ approval_pay_staff_ids: ["s2"], approval_pay_staff_rates: [300] })).toEqual([{ staff_id: "s2", rate: "300" }]);
+    expect(payWorkers({ regarding_staff_id: "s1", approval_day_rate: 250, approval_pay_staff_ids: ["s2"], approval_pay_staff_rates: [300] }))
+      .toEqual([{ staff_id: "s1", rate: 250 }, { staff_id: "s2", rate: 300 }]);
+  });
+  it("the several-workers migration keeps each worker's own rate and blocks changes after approval", () => {
+    const f = readdirSync(MIG_DIR).find((x) => x.endsWith("_holiday_pay_several_workers.sql"));
+    const m = readFileSync(join(MIG_DIR, f), "utf8");
+    expect(m).toMatch(/approval_pay_rate_for\(/);
+    expect(m).toMatch(/c\.staff_id = any \(v_workers\)/);
+    expect(m).toMatch(/approval_pay_staff_ids/);
+    expect(m).toMatch(/revoke all on function public\.approval_pay_workers\(uuid, uuid\[\]\) from public, anon/);
   });
 });

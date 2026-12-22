@@ -104,6 +104,7 @@ export function filterApprovalHistory(rows, filters = {}, names = {}) {
         t.title, t.description,
         approvalCategoryLabel(t.approval_category),
         regardingName(t, names),
+        ...(t.approval_pay_staff_ids || []).map((id) => names.staffNameFor?.(id) || ""),
         names.nameFor?.(t.assigned_by), names.nameFor?.(t.approved_by),
         t.resident_id && names.residentNameFor ? names.residentNameFor(t.resident_id) : "",
       ].join(" "));
@@ -144,16 +145,27 @@ export const PAY_STATUS_LABELS = {
   not_applied_yet: "Will be added shortly",
 };
 
-/** Validates the holiday-pay part of the request form. Returns "" when fine, else a sentence. */
-export function dayPayFormError({ rate, dates, staffId }) {
+/** Validates the holiday-pay part of the request form. Returns "" when fine, else a sentence.
+ *  `extra` = more workers on the same days, each `{ staff_id, rate }` (rate = their TOTAL pay for the day). */
+export function dayPayFormError({ rate, dates, staffId, extra = [] }) {
   const hasRate = String(rate ?? "").trim() !== "";
   const list = (dates || []).filter(Boolean);
-  if (!hasRate && list.length === 0) return "";
+  const rows = (extra || []).filter((r) => r && (r.staff_id || String(r.rate ?? "").trim() !== ""));
+  if (!hasRate && list.length === 0 && rows.length === 0) return "";
   if (!staffId) return "Pick the worker this pay is for.";
   const n = Number(rate);
-  if (!hasRate || !(n > 0) || n > 5000) return "Enter the approved day rate (more than $0, up to $5,000).";
+  if (!hasRate || !(n > 0) || n > 5000) return "Enter the total pay for the day (more than $0, up to $5,000).";
   if (list.length === 0) return "Pick at least one day.";
   if (list.length > 14) return "Pick at most 14 days.";
+  const seen = new Set([staffId]);
+  for (const r of rows) {
+    if (!r.staff_id) return "Pick a worker for each extra row, or remove the row.";
+    if (seen.has(r.staff_id)) return "Each worker can be listed only once.";
+    seen.add(r.staff_id);
+    const x = Number(r.rate);
+    if (String(r.rate ?? "").trim() === "" || !(x > 0) || x > 5000) return "Enter each worker's total pay for the day (more than $0, up to $5,000).";
+  }
+  if (seen.size > 25) return "At most 25 workers on one request.";
   return "";
 }
 
@@ -164,11 +176,31 @@ export function regardingPayload(form = {}) {
   const userId = kind === "leadership" && !staffId ? form.regarding_user_id || null : null;
   const dates = [...new Set((form.approval_pay_dates || []).filter(Boolean))].sort();
   const hasDayPay = !!staffId && String(form.approval_day_rate ?? "").trim() !== "" && dates.length > 0;
+  const extra = (form.approval_pay_extra || []).filter((r) => r && r.staff_id && r.staff_id !== staffId);
   return {
     regarding_kind: kind,
     regarding_staff_id: staffId,
     regarding_user_id: userId,
     approval_day_rate: hasDayPay ? Math.round(Number(form.approval_day_rate) * 100) / 100 : null,
     approval_pay_dates: hasDayPay ? dates : null,
+    // Sent only when there are extra workers, so a create still works before the column exists.
+    ...(hasDayPay && extra.length ? {
+      approval_pay_staff_ids: extra.map((r) => r.staff_id),
+      approval_pay_staff_rates: extra.map((r) => Math.round(Number(r.rate) * 100) / 100),
+    } : {}),
   };
+}
+
+/** Extra workers of a saved request as form rows. */
+export function extraPayRows(task = {}) {
+  const ids = task.approval_pay_staff_ids || [];
+  const rates = task.approval_pay_staff_rates || [];
+  return ids.map((id, i) => ({ staff_id: id, rate: rates[i] == null ? "" : String(rates[i]) }));
+}
+
+/** Every worker on a holiday pay request with their total day pay: main worker first. */
+export function payWorkers(task = {}) {
+  if (!task.regarding_staff_id || task.approval_day_rate == null) return [];
+  return [{ staff_id: task.regarding_staff_id, rate: Number(task.approval_day_rate) },
+    ...extraPayRows(task).map((r) => ({ staff_id: r.staff_id, rate: Number(r.rate) }))];
 }

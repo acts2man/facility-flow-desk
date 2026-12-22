@@ -30,9 +30,12 @@ export default function ApprovalRegardingFields({ form, set, activeUsers = [], r
     enabled: !!pickStaff,
     staleTime: 5 * 60 * 1000,
   });
-  const staffOptions = staff.filter((s) => s.status !== "inactive" || s.id === form.regarding_staff_id);
+  const extraIds = (form.approval_pay_extra || []).map((r) => r.staff_id);
+  const staffOptions = staff.filter((s) => s.status !== "inactive" || s.id === form.regarding_staff_id || extraIds.includes(s.id));
   const dates = form.approval_pay_dates || [];
-  const err = dayPayFormError({ rate: form.approval_day_rate, dates, staffId: form.regarding_staff_id });
+  const extra = form.approval_pay_extra || [];
+  const err = dayPayFormError({ rate: form.approval_day_rate, dates, staffId: form.regarding_staff_id, extra });
+  const setExtra = (i, patch) => set("approval_pay_extra", extra.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 
   const setKind = (v) => {
     const next = v === "none" ? "" : v;
@@ -42,6 +45,7 @@ export default function ApprovalRegardingFields({ form, set, activeUsers = [], r
       set("regarding_staff_id", "");
       set("approval_day_rate", "");
       set("approval_pay_dates", []);
+      set("approval_pay_extra", []);
     }
     if (next !== "leadership") set("regarding_user_id", "");
   };
@@ -73,7 +77,7 @@ export default function ApprovalRegardingFields({ form, set, activeUsers = [], r
           <StaffPicker
             users={staffOptions}
             value={form.regarding_staff_id || ""}
-            onChange={(id) => set("regarding_staff_id", id)}
+            onChange={(id) => { set("regarding_staff_id", id); if (!id) set("approval_pay_extra", []); }}
             nameFor={staffDisplayName}
             noneLabel="Not picked"
           />
@@ -97,14 +101,17 @@ export default function ApprovalRegardingFields({ form, set, activeUsers = [], r
       {pickStaff && form.regarding_staff_id && (
         <div className="space-y-2">
           <Label>Holiday / special day pay (optional)</Label>
+          <p className="text-xs text-muted-foreground">
+            Enter the TOTAL the person gets paid for the day, not the extra. The CRM works out the difference from their usual rate.
+          </p>
           <div className="flex gap-2 items-center">
             <span className="text-sm">$</span>
             <Input
               type="number" min="0" step="0.01" inputMode="decimal" className="w-32"
-              placeholder="Day rate" value={form.approval_day_rate}
+              placeholder="Total pay" aria-label="Total pay for the day" value={form.approval_day_rate}
               onChange={(e) => set("approval_day_rate", e.target.value)}
             />
-            <span className="text-sm text-muted-foreground">a day, for these days:</span>
+            <span className="text-sm text-muted-foreground">total pay for the day, for these days:</span>
           </div>
           <div className="flex gap-2 items-center">
             <Input type="date" className="w-44" value={newDate} onChange={(e) => setNewDate(e.target.value)} />
@@ -122,11 +129,42 @@ export default function ApprovalRegardingFields({ form, set, activeUsers = [], r
               ))}
             </div>
           )}
+          <div className="space-y-2">
+            <Label className="text-xs">Other workers paid on the same days (optional)</Label>
+            {extra.map((r, i) => (
+              <div key={i} className="flex flex-wrap gap-2 items-center">
+                {StaffPicker && (
+                  <div className="min-w-[12rem] flex-1">
+                    <StaffPicker
+                      users={staffOptions.filter((s) => s.id === r.staff_id || (s.id !== form.regarding_staff_id && !extra.some((x) => x.staff_id === s.id)))}
+                      value={r.staff_id || ""}
+                      onChange={(id) => setExtra(i, { staff_id: id })}
+                      nameFor={staffDisplayName}
+                      noneLabel="Pick a worker"
+                    />
+                  </div>
+                )}
+                <span className="text-sm">$</span>
+                <Input
+                  type="number" min="0" step="0.01" inputMode="decimal" className="w-28"
+                  placeholder="Total pay" aria-label="Total pay for the day for this worker" value={r.rate ?? ""}
+                  onChange={(e) => setExtra(i, { rate: e.target.value })}
+                />
+                <Button type="button" variant="ghost" size="sm" aria-label="Remove worker"
+                  onClick={() => set("approval_pay_extra", extra.filter((_, j) => j !== i))}>
+                  <X className="w-4 h-4" />
+                </Button>
+              </div>
+            ))}
+            <Button type="button" variant="outline" size="sm" onClick={() => set("approval_pay_extra", [...extra, { staff_id: "", rate: "" }])}>
+              Add another worker
+            </Button>
+          </div>
           {err ? (
             <p className="text-xs text-red-500">{err}</p>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Once an executive approves, the CRM adds the difference between this rate and the person's usual
+              Once an executive approves, the CRM adds the difference between each person's total and their usual
               day rate to their payout for each of these days, as soon as that day's time report is approved.
               Team Leads do not need to add an adjustment by hand.
             </p>
