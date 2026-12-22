@@ -33,3 +33,7 @@ Run 4 (after the payee name was changed to come from the vendor record, so no na
 the file): clean model with a vendor table: 212 matched (639452.92), 224 coded (872920.12).
 47 lines carry a payee id: 30 got the vendor's display name, 17 whose vendor row was absent
 from the model kept the bank's own text (the coalesce fallback). On live every vendor exists.
+
+Run 5 (after the independent review): one LLC-0014 line (073909b3, $3,000, possibly an owner
+draw like the 55 other LLC-0014 lines already held back) removed. Clean model:
+  expense coding 2026: 223 coded (869920.12 total), 0 skipped, of 223

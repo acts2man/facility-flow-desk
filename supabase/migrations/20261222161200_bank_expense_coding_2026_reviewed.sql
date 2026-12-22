@@ -1,5 +1,5 @@
 -- 2026 expense coding, reviewed set (Jan 1 - Oct 31 2026).
--- 224 uncoded bank debits, total 872920.12, coded the way the Expense Coding screen
+-- 223 uncoded bank debits, total 869920.12, coded the way the Expense Coding screen
 -- codes them: set the payee (when known), add one transaction_allocation line for the full
 -- amount (category, and home where one applies), then public.code_transaction(..., false),
 -- which runs every coding rule (split total, category type, home in the same company or a
@@ -151,7 +151,6 @@ begin
     ('42d4145f-a2ae-4563-91d7-7617b03c1e5c'::uuid, '5913f091-1612-4dd0-ba88-05e26c54a7da'::uuid, '73b2db90-3961-4e3e-9df7-3289eb0c9412'::uuid, 'b4f7d2d6-bd17-43e8-a6ea-41203b9c0997'::uuid, 1600::numeric, 'LLC-0010'),
     ('b4b0ce63-6e85-46f3-a640-5261f2c26e1f'::uuid, '5913f091-1612-4dd0-ba88-05e26c54a7da'::uuid, '73b2db90-3961-4e3e-9df7-3289eb0c9412'::uuid, '9014b1ed-6b24-434a-8e33-1b5945d25db6'::uuid, 160::numeric, 'LLC-0010'),
     ('b9fca2f6-ccc6-4f56-a972-edbcfe1abd4f'::uuid, 'e166ceb9-f6a5-4a78-9793-790297dc548a'::uuid, null::uuid, null::uuid, 235.91::numeric, 'LLC-0013'),
-    ('073909b3-2448-484b-8d1c-0a3d9226f0f2'::uuid, '5913f091-1612-4dd0-ba88-05e26c54a7da'::uuid, null::uuid, null::uuid, 3000::numeric, 'LLC-0014'),
     ('ce7517f8-8d6b-4370-9df3-facbc21a4d88'::uuid, '5913f091-1612-4dd0-ba88-05e26c54a7da'::uuid, '9dc95263-0e93-4909-ac53-c881b802c542'::uuid, '2d24c7e4-dd20-493a-81fd-3473e5fada49'::uuid, 320::numeric, 'LLC-0012'),
     ('170ab933-37f3-424b-bc0b-371f74011e56'::uuid, 'bc404ba0-2dc5-4941-a231-2679440c3d9f'::uuid, null::uuid, null::uuid, 3243.2::numeric, 'LLC-0013'),
     ('4b9c9587-03aa-49fa-b86b-dfe823c0380f'::uuid, 'bc404ba0-2dc5-4941-a231-2679440c3d9f'::uuid, null::uuid, null::uuid, 2837.8::numeric, 'LLC-0013'),
@@ -267,6 +266,6 @@ begin
       n_skip := n_skip + 1;
     end;
   end loop;
-  raise notice 'expense coding 2026: % coded (% total), % skipped, of 224', n_ok, t_ok, n_skip;
+  raise notice 'expense coding 2026: % coded (% total), % skipped, of 223', n_ok, t_ok, n_skip;
 end
 $mig$;
