@@ -11,6 +11,7 @@ T0="$REPO/supabase/tests/maintenance_vendor_routing"
 T="$REPO/supabase/tests/maintenance_request_vendor_routing"
 MIG0="$REPO/supabase/migrations/20261221201500_maintenance_vendor_routing.sql"
 MIG="$REPO/supabase/migrations/20261221220500_maintenance_request_vendor_routing.sql"
+MIGFIX="$REPO/supabase/migrations/20261223013000_maintenance_work_order_uuid_cast_fix.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55462}"
 if [ "$(id -u)" = 0 ]; then chown postgres "$WORK"; PGRUN="runuser -u postgres --"; else PGRUN=""; fi
 trap '$PGRUN pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -24,6 +25,7 @@ echo "→ fixture"; run -q -f "$T0/01_fixture.sql" >/dev/null; run -q -f "$T/01_
 echo "→ 20261221201500"; run -q -f "$MIG0" >/dev/null 2>&1
 echo "→ 20261221220500"; run -q -f "$MIG" >/dev/null
 echo "→ 20261221220500 again (clean re-run)"; run -q -f "$MIG" >/dev/null 2>&1
+[ "${SKIP_FIX:-0}" = 1 ] || { echo "→ 20261223013000 (uuid cast fix)"; run -q -f "$MIGFIX" >/dev/null; }
 echo "→ walkthrough repair seed + checks (regression)"; run -q -f "$T0/02_seed.sql" >/dev/null; checks "$T0/03_checks.sql"
 echo "→ request seed + checks"; run -q -f "$T/02_seed.sql" >/dev/null; checks "$T/03_checks.sql"
 echo "ALL CHECKS PASSED"
