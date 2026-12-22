@@ -15,7 +15,7 @@ const WELCOME_MESSAGE = {
   role: "assistant",
   welcome: true,
   content:
-    "Hi! I'm the CRM help assistant. I can explain how the system works — billing, residents, placement, scheduling, and more — and help you troubleshoot. Ask me anything, and I can open the right screen for you while we talk.\n\nIf something needs action on your specific account or data, open a support ticket and a person will help.",
+    "Hi! I'm the CRM help assistant. I can walk you through how to do things in the CRM step by step, find the right screen or SOP, and help you troubleshoot. I only answer about the parts of the CRM your role can open. Ask me anything, and I can open the right screen for you while we talk.\n\nIf something needs action on your specific account or data, open a support ticket and a person will help.",
 };
 
 const ERROR_REPLY =

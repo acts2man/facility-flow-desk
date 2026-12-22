@@ -18,11 +18,20 @@
 //     Row security cannot do this (resident/assignment/bed/room/facility are all authenticated_all), so the rule runs here, and
 //     any failed lookup fails closed.
 //
-// DEPLOY: by hand, with JWT verification ON (the default). It is deliberately NOT declared in supabase/config.toml, so a merge
-// does not deploy it. Needs SUPABASE_ANON_KEY (provided by the platform) for the caller's client.
+// KNOWLEDGE + ROLE GATING (added with the full assistant): the assistant knows how the whole CRM works (docs/assistant/HOW_TO_GUIDES.md
+// and docs/CRM_MAP.md, compiled into ../_shared/helpKnowledge.generated.ts), the Team Hub SOPs and the security policies. It only
+// TELLS the caller what the caller's role may open: the role comes from functional_assignment on the server, the screen list is the
+// app's own canAccess() run for every role at build time, and a question whose best answer sits behind a screen the role cannot open
+// gets "You do not have access to this data at this time." See ../_shared/helpAssistantKnowledge.ts.
+//
+// DEPLOY: declared in supabase/config.toml (verify_jwt = true), so a merge to main deploys it. Needs ANTHROPIC_API_KEY and
+// SUPABASE_ANON_KEY (provided by the platform) for the caller's client.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { authorizeCaller, BILLING_READ_RPC, isBillingTool, NOT_PERMITTED_RESULT } from "../_shared/helpAssistantAccess.ts";
+import {
+  canOpenPath, NO_ACCESS_TEXT, roleKeyFor, sanitizeReply, screensPrompt, searchGuides,
+} from "../_shared/helpAssistantKnowledge.ts";
 import {
   deniedResult, limitedResidentAccess, residentHomeId, resolveResidentScope, type Scope,
 } from "../_shared/helpAssistantResidentScope.ts";
@@ -38,6 +47,8 @@ const json = (body: unknown, status = 200) =>
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const NL = "\n";
+// The model can be changed without a deploy: app_config key ai_assistant_model. This is only the fallback.
+const DEFAULT_MODEL = "claude-sonnet-4-6"; // same id the other AI functions already run on
 
 // ── Who may see which resident (home-limited seats) ──────────────────────────
 
@@ -242,6 +253,50 @@ async function diagnoseMissingInvoice(service: any, caller: any, input: any) {
   };
 }
 
+// ---- knowledge tools ----
+
+/** Role key from functional_assignment (exactly one row, else fail closed). */
+async function loadRoleKey(service: any, profile: { email?: string | null; role?: string | null; is_admin?: boolean | null }): Promise<string> {
+  try {
+    const email = String(profile.email ?? "").trim();
+    if (!email) return roleKeyFor({ profile, assignments: null });
+    const emails = [...new Set([email, email.toLowerCase()])];
+    const { data, error } = await service.from("functional_assignment").select("assigned_role").in("user_email", emails);
+    return roleKeyFor({ profile, assignments: error ? null : data ?? [] });
+  } catch { return roleKeyFor({ profile, assignments: null }); }
+}
+
+/** Escapes a search term for a PostgREST ilike filter. */
+const likeTerm = (q: string) => String(q ?? "").replace(/[%_,()*\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+/** Team Hub articles and security policies are read through the CALLER's client, so their row security decides what comes back. */
+async function searchTeamHub(caller: any, input: any) {
+  const q = likeTerm(input?.query);
+  if (!q) return { error: "query required" };
+  if (!caller) return NOT_PERMITTED_RESULT;
+  const { data, error } = await caller.from("kb_article")
+    .select("title, slug, body_markdown").eq("status", "published")
+    .or(`title.ilike.%${q}%,body_markdown.ilike.%${q}%`).limit(4);
+  if (error) return { error: "Team Hub search failed" };
+  return {
+    articles: (data ?? []).map((a: any) => ({ title: a.title, open: `/team-hub/article/${a.slug}`, text: String(a.body_markdown ?? "").slice(0, 3500) })),
+    note: (data ?? []).length ? undefined : "No Team Hub article this login can see matched.",
+  };
+}
+
+async function searchPolicies(caller: any, input: any) {
+  const q = likeTerm(input?.query);
+  if (!q) return { error: "query required" };
+  if (!caller) return NOT_PERMITTED_RESULT;
+  const { data, error } = await caller.from("security_policy")
+    .select("title, body, effective_date").or(`title.ilike.%${q}%,body.ilike.%${q}%`).limit(3);
+  if (error) return { error: "Policy search failed" };
+  return {
+    policies: (data ?? []).map((p: any) => ({ title: p.title, effective_date: p.effective_date, text: String(p.body ?? "").slice(0, 3500) })),
+    note: (data ?? []).length ? undefined : "No policy this login can see matched.",
+  };
+}
+
 /** Runs one tool. Billing tools never run unless `canBilling()` is true; they then read through the caller's client. */
 async function runTool(
   ctx: {
@@ -286,6 +341,9 @@ async function runTool(
 const SCREENS = ["resident_profile", "resident_billing", "resident_invoices", "residents", "scheduler", "billing", "invoices", "help_desk"];
 
 const TOOLS = [
+  { name: "search_crm_guide", description: "Search the CRM guide library (step-by-step how-tos and how each part of the CRM works). Call this FIRST for every how-do-I, where-do-I-find, what-does-this-mean or can-I question that is not about one specific resident. Returns only guides this person's role may be told. If it returns restricted, reply exactly as it says.", input_schema: { type: "object", properties: { query: { type: "string", description: "What the person wants to do or find, in a few words" } }, required: ["query"] } },
+  { name: "search_team_hub", description: "Search Team Hub articles (SOPs, procedures, role guides) this person's login may read. Use after search_crm_guide when the question is about a procedure or SOP.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
+  { name: "search_policies", description: "Search the organization's written security policies this login may read.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
   { name: "find_resident", description: "Search residents by full or partial name. ALWAYS use this first to turn a person's name into a resident_id before any other lookup. Returns matches with resident_id, name, status, move-in/discharge dates.", input_schema: { type: "object", properties: { name: { type: "string", description: "Full or partial resident name" } }, required: ["name"] } },
   { name: "get_resident_overview", description: "Core profile, current placement (facility + LLC), status, move-in/discharge dates, and active holds for one resident_id.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
   { name: "get_billing_profiles", description: "The resident's billing profile(s): payer type/alias, rate, whether billing is active and recurring, next invoice date, setup completeness, hold flag, and dates. Use for any billing or invoice question.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
@@ -293,7 +351,15 @@ const TOOLS = [
   { name: "get_account_summary", description: "Financial summary for a resident: total billed, total paid, and outstanding balance across all invoices. Use for 'what's the balance' questions.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
   { name: "diagnose_missing_invoice", description: "Run the full diagnostic checklist on why a resident may be missing an expected invoice (active profile, payer alias, active/recurring flags, holds, setup completeness, last invoice, next invoice date, MasterCare Recuperative rule). Returns structured findings.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
   { name: "navigate_ui", description: "Open a screen in the app so the user can see it as you investigate (for example, a resident's billing profile). The app navigates there and the assistant panel stays open. Use only when showing the page helps the user understand what you found.", input_schema: { type: "object", properties: { screen: { type: "string", enum: SCREENS, description: "Which screen to open" }, resident_id: { type: "string", description: "Resident id when the screen is about a specific resident" }, label: { type: "string", description: "Short phrase for what you are opening, e.g. 'John Smith's billing profile'" } }, required: ["screen", "label"] } },
+  { name: "open_page", description: "Open any CRM page by its route (for example /billing-profiles) so the person can follow your steps on screen. Only routes from the 'SCREENS THIS LOGIN CAN OPEN' list work; anything else is refused. Use for how-to answers when showing the page helps.", input_schema: { type: "object", properties: { path: { type: "string", description: "A route from the allowed screens list, e.g. /vacancy-tracker" }, label: { type: "string", description: "Short phrase for what you are opening" } }, required: ["path", "label"] } },
 ];
+
+const KNOWLEDGE_RULES = `HOW TO ANSWER (these rules come first):
+- You know the whole CRM. For ANY how-do-I, where-do-I-find, what-does-X-mean or can-I question that is not about one specific resident, call search_crm_guide first (and search_team_hub for SOPs and procedures, search_policies for policies). Answer from what they return. Never invent menu names, buttons or steps.
+- Give step-by-step instructions: short numbered steps, each naming the exact menu or screen and what to click. Then offer to open the page, and call open_page with a route from the allowed list when showing it helps.
+- ROLE LIMITS ARE ABSOLUTE. Only help with screens and data in "SCREENS THIS LOGIN CAN OPEN". If the question is about a screen or data this login cannot open (see the cannot-open list, or a tool answers restricted or not_permitted), reply with exactly: "${NO_ACCESS_TEXT}" and offer help with something else. Do not say what the restricted screen contains, who can see it, or any figures, rates or names from it, and do not hint at the answer.
+- Never name the organization's owner. Refer to leadership as "Leadership" or "the system".
+- If nothing matches, say you could not find it and suggest opening a ticket in Help & Support.`;
 
 const BASE_PROMPT = `You are the in-app AI Help Desk assistant for the Sacramento Senior Care CRM - an operations and finance platform for a multi-facility, multi-LLC residential care (RCFE) organization in California. Your users are non-technical care-home staff.
 
@@ -391,7 +457,11 @@ Deno.serve(async (req: Request) => {
     const { data: kb } = await service.from("ai_knowledge").select("title, category, content").eq("is_active", true).order("sort_order", { ascending: true });
     const knowledge = (kb ?? []).map((o: any) => `### ${o.title}${o.category ? ` (${o.category})` : ""}` + NL + o.content).join(NL + NL);
     const { data: cfg } = await service.from("app_config").select("value").eq("key", "ai_assistant_base_prompt").maybeSingle();
-    const system = (cfg?.value && String(cfg.value).trim() ? String(cfg.value) : BASE_PROMPT) + NL + NL + PERMISSION_NOTE + NL + NL + "KNOWLEDGE BASE:" + NL + knowledge;
+    const { data: mcfg } = await service.from("app_config").select("value").eq("key", "ai_assistant_model").maybeSingle();
+    const model = mcfg?.value && /^[A-Za-z0-9._-]{3,64}$/.test(String(mcfg.value).replace(/^"|"$/g, "")) ? String(mcfg.value).replace(/^"|"$/g, "") : DEFAULT_MODEL;
+    const roleKey = await loadRoleKey(service, auth.profile);
+    const system = KNOWLEDGE_RULES + NL + NL + screensPrompt(roleKey) + NL + NL
+      + (cfg?.value && String(cfg.value).trim() ? String(cfg.value) : BASE_PROMPT) + NL + NL + PERMISSION_NOTE + NL + NL + "KNOWLEDGE BASE:" + NL + knowledge;
 
     const convo: any[] = messages.map((o: any) => ({ role: o.role, content: o.content }));
     const actions: any[] = [];
@@ -403,7 +473,7 @@ Deno.serve(async (req: Request) => {
       const resp = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-5", max_tokens: 1500, system, tools: TOOLS, messages: convo }),
+        body: JSON.stringify({ model, max_tokens: 1500, system, tools: TOOLS, messages: convo }),
       });
       const out = await resp.json();
       if (!resp.ok) return json({ success: false, error: "anthropic error: " + JSON.stringify(out) });
@@ -421,17 +491,29 @@ Deno.serve(async (req: Request) => {
               actions.push({ type: "navigate", screen, resident_id: u.input?.resident_id ?? null, label: u.input?.label ?? null });
               result = { ok: true, opening: u.input?.label ?? screen };
             } else result = { error: "unknown screen: " + screen };
+          } else if (u.name === "open_page") {
+            const path = String(u.input?.path ?? "");
+            if (canOpenPath(roleKey, path)) {
+              actions.push({ type: "navigate", path, label: u.input?.label ?? path });
+              result = { ok: true, opening: u.input?.label ?? path };
+            } else result = { error: "not_permitted", message: NO_ACCESS_TEXT };
+          } else if (u.name === "search_crm_guide") {
+            result = searchGuides(roleKey, String(u.input?.query ?? ""));
+          } else if (u.name === "search_team_hub") {
+            result = await searchTeamHub(caller(), u.input).catch((e) => ({ error: String(e) }));
+          } else if (u.name === "search_policies") {
+            result = await searchPolicies(caller(), u.input).catch((e) => ({ error: String(e) }));
           } else result = await runTool(ctx, u.name, u.input);
           results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(result) });
         }
         convo.push({ role: "user", content: results });
         continue;
       }
-      return json({ success: true, reply: replies.join(NL + NL).trim(), actions });
+      return json({ success: true, reply: sanitizeReply(replies.join(NL + NL).trim()), actions });
     }
     return json({
       success: true,
-      reply: replies.join(NL + NL).trim() || "I wasn't able to finish investigating that in time. Please try again, or open a ticket and I'll escalate it to the manager.",
+      reply: sanitizeReply(replies.join(NL + NL).trim()) || "I wasn't able to finish investigating that in time. Please try again, or open a ticket and I'll escalate it to the manager.",
       actions,
     });
   } catch (e) {

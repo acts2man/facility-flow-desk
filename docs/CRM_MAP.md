@@ -905,6 +905,26 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - Detail: `docs/agent/README.md`, `TICKET_ASSESSMENT.md`, `AUTO_IMPLEMENT.md`, `ACTIVITY_AND_FOLLOWUPS.md`,
   CLAUDE.md "AI Developer" sections.
 
+#### 6.8a The in-app AI assistant ("Ask AI", `ai-help-assistant`)
+
+Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since 2026-11-27, so every question ended in "I hit a snag").
+
+- **Where:** the Ask AI panel (`src/components/assistant/AssistantContext.jsx`) calls edge function `ai-help-assistant`. It is declared in
+  `supabase/config.toml` (`verify_jwt = true`), so a merge deploys it. It still refuses any caller that is not an active staff login (401 / 403).
+- **What it knows:** step-by-step how-tos (`docs/assistant/HOW_TO_GUIDES.md`), this map (§4, 5, 6, 8) and the screen list, compiled into
+  `supabase/functions/_shared/helpKnowledge.generated.ts` by `src/lib/__tests__/helpAssistantKnowledge.test.js`. **The generated file is checked
+  in and a test fails when it is stale:** after changing a nav list, `ROLE_PERMISSIONS`, `canAccess`, this map or the how-to file, run
+  `UPDATE_HELP_KNOWLEDGE=1 npx vitest run src/lib/__tests__/helpAssistantKnowledge.test.js`. It also searches Team Hub articles (`kb_article`) and
+  `security_policy` live, **through the caller's own client**, so those tables' row security decides what comes back.
+- **Role limits are enforced on the server.** The caller's role is read from `functional_assignment` (exactly one row; none, several or an unknown role =
+  only the screens every login has; a platform admin with no row = the administrator set). The screens a role can open are the app's own `canAccess()`
+  run for every role at build time. Each guide carries the screen needed to be told it; a guide the role cannot open is never returned, and a question
+  whose best answer sits behind such a screen gets exactly "You do not have access to this data at this time." Additional roles and tab grants are
+  ignored (conservative). `open_page` only opens catalogued routes the role can open, and the app's route guard re-checks on arrival.
+- **Never names the owner:** replies are post-processed ("Troy" becomes "Leadership"), and the prompt says to say "Leadership" or "the system".
+- **Resident / billing tools are unchanged** (billing only when `can_read_billing_data()`; home-limited seats see only their own homes; IT seat none).
+- **Model:** default in the function, overridable with `app_config` key `ai_assistant_model` (no deploy). Needs the `ANTHROPIC_API_KEY` function secret.
+
 ### 6.9 Care operations (overseer portal and care records)
 - Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),
   MAR checks, scorecards, the Today tab ranking, staff tab, reports. Their homes come from `overseer__my_homes()`; every
