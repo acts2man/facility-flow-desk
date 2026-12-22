@@ -62,3 +62,17 @@ describe("complianceDocsSummary with TB", () => {
     expect(m).toMatch(/'compliance_manager'/);
   });
 });
+
+describe("LIC 602/603/625 alert routing migration", () => {
+  const m = require("node:fs").readFileSync("supabase/migrations/20261223171500_lic_alert_overseer_routing.sql", "utf8");
+  it("routes to the overseer, falls back to RSC, escalates to Team Leads with caps", () => {
+    expect(m).toMatch(/appointment_task_overseer\(public\.appointment_task_home/);
+    expect(m).toMatch(/resident_services_coordinator/);
+    expect(m).toMatch(/'compliance_manager'/);
+    expect(m).toMatch(/c_overseer_cap constant int := 10/);
+    expect(m).toMatch(/c_daily_cap constant int := 20/);
+    expect(m).toMatch(/revoke execute on function public\.sync_lic_alert_routing\(\) from public, anon, authenticated/);
+    expect(m).toMatch(/j := public\.sync_tb_test_alerts\(\)/);
+    expect(m).not.toMatch(/\bHIV\b/);
+  });
+});
