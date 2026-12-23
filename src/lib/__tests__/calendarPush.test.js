@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { base64UrlToBytes, dateFromSearch, devicesLabel, phonePushAction, pushSupport, subscriptionParts, PUSH_SW_SCOPE, PUSH_SW_URL } from "../calendarPush.js";
+import { base64UrlToBytes, dateFromSearch, devicesLabel, phonePushAction, testSentMessage, pushSupport, subscriptionParts, PUSH_SW_SCOPE, PUSH_SW_URL } from "../calendarPush.js";
 
 const root = process.cwd();
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
@@ -94,5 +94,23 @@ describe("calendar phone notifications: a phone only gets the signed-in person's
   it("the server sends only to the people on the activity who accepted it, on their own phones", () => {
     expect(MIG).toMatch(/cp\.response = 'accepted'/);
     expect(MIG).toMatch(/s\.user_id = d\.uid/);
+  });
+});
+
+describe("calendar phone notifications: the test on an iPhone", () => {
+  it("tells the person to leave the CRM, because a phone does not show it while the CRM is open", () => {
+    const one = testSentMessage({ devices: 1, delay: 15 });
+    expect(one.title).toBe("Test coming to your phone in 15 seconds");
+    expect(one.description).toMatch(/Home Screen or lock your phone/);
+    expect(testSentMessage({ devices: 2, delay: 15 }).title).toBe("Test coming to your 2 phones in 15 seconds");
+  });
+  it("the server sends the test later and keeps running after it answers", () => {
+    const fn = read("supabase/functions/calendar-push/index.ts");
+    expect(fn).toMatch(/const TEST_DELAY_SECONDS = 15;/);
+    expect(fn).toMatch(/EdgeRuntime/);
+    expect(fn).toMatch(/waitUntil\(later\)/);
+  });
+  it("a toast on a phone sits below the status bar, not behind it", () => {
+    expect(read("src/components/ui/toast.jsx")).toMatch(/pt-\[max\(1rem,env\(safe-area-inset-top\)\)\]/);
   });
 });
