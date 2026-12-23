@@ -50,7 +50,7 @@ export const RECURRING_BILL_PATTERNS = [
   /\bSMUD\b/i,
   /\bSACRAMENTO MUNICIP/i,
   /\bPG\s*&\s*E\b/i,
-  /\bPGE\b/i,
+  /\bPGE\b|\bPGANDE\b/i,
   /UTILIT|UTIL\b/i,
   /\bWATER\s+(DIST|DISTRICT|CO\b|COMPANY|AGENCY|DEPT|DEPARTMENT|BILL)/i,
   /\bSEWER\b/i,

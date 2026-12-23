@@ -136,6 +136,7 @@ describe("recurring bills get no receipt request", () => {
 
   it.each([
     d("PG&E/EZ-PAY", "RECURRING PAYMENT"),
+    d("PGANDE WEB ONLINE DEC 26"),
     d("Walmart+ Member 12", "RECURRING PAYMENT"),
     d("SMUD UTILITY BILL"),
     d("CITYOFSAC-UTILITIE"),
