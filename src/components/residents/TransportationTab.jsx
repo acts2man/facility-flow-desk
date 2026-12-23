@@ -21,13 +21,13 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Pencil, Trash2, Upload, Copy, Stethoscope, AlertTriangle, CheckCircle2, Ambulance } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { format, addDays } from "date-fns";
+import { format } from "date-fns";
 import { hasPermission } from "@/lib/permissions";
 import { PCS_ROUTES } from "@/lib/transportationRoutes";
-import { daysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPrescheduling";
 import {
-  TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE,
-  transportType, isPrivateAppointment,
+  TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE, TRANSPORT_TYPE_FAMILY,
+  transportType, isPrivateAppointment, isFamilyAppointment,
+  needsModivcareNoticeWarning, MODIVCARE_NOTICE_WARNING,
 } from "@/lib/transportationType";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildTransportRidesCsv } from "@/lib/transportRidesCsvModel";
@@ -110,10 +110,6 @@ const EMPTY_FORM = {
   overseer_notified: false,
   status: "scheduled",
   notes: "",
-  // Scheduling (pre-scheduling tracking). days_notice is a GENERATED column —
-  // derived by Postgres, never written from here.
-  prescheduled_6_days: false,
-  scheduled_on: "",
   // PCS sub-process
   pcs_plan: "",
   pcs_on_file: false,
@@ -131,11 +127,9 @@ const EMPTY_FORM = {
   pcs_processed: false,
 };
 
-// MotiveCare minimum lead time — appointments cannot be booked sooner than 6
-// days out. Computed in local (Pacific) time; the host CRM runs Pacific.
-const APPT_FLOOR_DAYS = 6;
+// Modivcare's 6-business-day notice is a soft warning only (owner rule
+// 2026-12-23): no date floor, no save block. See needsModivcareNoticeWarning.
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-const apptFloor = () => format(addDays(new Date(), APPT_FLOOR_DAYS), "yyyy-MM-dd");
 
 // Derive the default PCS plan from the resident's primary insurance policy.
 function derivePlan(policies) {
@@ -149,7 +143,7 @@ function derivePlan(policies) {
   return "";
 }
 
-// Medicare with no qualifying Medi-Cal plan → MotiveCare ineligible (soft warn).
+// Medicare with no qualifying Medi-Cal plan → Modivcare ineligible (soft warn).
 function isMedicareOnly(policies) {
   if (!policies?.length) return false;
   const hasMedicare = policies.some(p => p.policy_name === "Medicare");
@@ -285,7 +279,7 @@ export default function TransportationTab({ residentId, resident }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["transportation-profile", residentId] });
       setZipEditing(false);
-      toast({ title: "MotiveCare ZIP saved" });
+      toast({ title: "Modivcare ZIP saved" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -297,22 +291,62 @@ export default function TransportationTab({ residentId, resident }) {
       if (!formData.appointment_date) {
         throw new Error("Appointment date is required.");
       }
-      // No drivers loaded = the rides migration is not live yet: MotiveCare
+      // No drivers loaded = the rides migration is not live yet: Modivcare
       // saves exactly as before; driver rides cannot be saved.
       const ridesLive = drivers.length > 0;
       if (!ridesLive && usesDriver(formData)) {
-        throw new Error("Rides with our drivers need a database update that is not live yet. MotiveCare appointments still save.");
+        throw new Error("Rides with our drivers need a database update that is not live yet. Modivcare appointments still save.");
       }
       const driver = formData.driver_id ? driversById[formData.driver_id] || null : null;
       if (ridesLive) {
-        const rideError = rideFormError(formData, driver);
+        const rideError = rideFormError(formData, driver, editing);
         if (rideError) throw new Error(rideError);
       }
       const ridePayload = ridesLive ? buildRidePayload(formData, driver, editing) : {};
 
+      // ── Family / responsible party appointment ───────────────────────────
+      // A reminder only: the resident is ready for pickup. No driver, pay,
+      // charge or Modivcare fields. The day-before / day-after overseer tasks
+      // are made by the database trigger exactly as for any appointment.
+      if (type === TRANSPORT_TYPE_FAMILY) {
+        if (!ridesLive) throw new Error("Family appointments need a database update that is not live yet.");
+        const payload = {
+          resident_id: residentId,
+          transport_type: TRANSPORT_TYPE_FAMILY,
+          private_company: null,
+          private_company_other: null,
+          appointment_date: formData.appointment_date,
+          appointment_time: formData.appointment_time || null,
+          destination: formData.destination?.trim() || null,
+          purpose: formData.purpose?.trim() || null,
+          pcp_appointment_note: formData.appointment_category === CATEGORY_OTHER ? null : (formData.pcp_appointment_note?.trim() || null),
+          status: formData.status || "scheduled",
+          notes: formData.notes?.trim() || null,
+          ...ridePayload,
+          ambulatory_status: null,
+          transport_mode: null,
+          eligibility_checked: false,
+          overseer_notified: false,
+          overseer_notified_at: null,
+          prescheduled_6_days: false,
+          scheduled_on: null,
+          pcs_required: false,
+        };
+        try {
+          return editing
+            ? await base44.entities.ResidentTransportation.update(editing.id, payload)
+            : await base44.entities.ResidentTransportation.create(payload);
+        } catch (err) {
+          if (/who_pays_check|family/.test(err?.message || "")) {
+            throw new Error("Family appointments need a database update that is not live yet.");
+          }
+          throw err;
+        }
+      }
+
       // ── Private company appointment ──────────────────────────────────────
-      // Stores ONLY company / date / time / location. No MotiveCare fields are
-      // sent, and the MotiveCare-only columns are written as null/default so a
+      // Stores ONLY company / date / time / location. No Modivcare fields are
+      // sent, and the Modivcare-only columns are written as null/default so a
       // private row never inherits the "ambulatory" defaults from EMPTY_FORM.
       // No date floor: private rides have no 6-day minimum.
       if (type === TRANSPORT_TYPE_PRIVATE) {
@@ -331,7 +365,7 @@ export default function TransportationTab({ residentId, resident }) {
           status: formData.status || "scheduled",
           notes: formData.notes?.trim() || null,
           ...ridePayload,
-          // MotiveCare-only columns: explicit null/default, never the form defaults.
+          // Modivcare-only columns: explicit null/default, never the form defaults.
           ambulatory_status: null,
           transport_mode: null,
           eligibility_checked: false,
@@ -350,22 +384,15 @@ export default function TransportationTab({ residentId, resident }) {
           // migration (CLAUDE.md §11: frontend can go live before the schema).
           // PostgREST reports a missing column as PGRST204.
           if (err?.code === "PGRST204" || /transport_type|private_company|driver_id|appointment_category/.test(err?.message || "")) {
-            throw new Error("Rides with our drivers need a database update that is not live yet. MotiveCare appointments still save.");
+            throw new Error("Rides with our drivers need a database update that is not live yet. Modivcare appointments still save.");
           }
           throw err;
         }
       }
 
-      // ── MotiveCare appointment (unchanged behaviour) ─────────────────────
-      // 6-day hard floor guard — defends against hand-typed dates that bypass
-      // the picker's min attribute. Enforced only when the appointment is new
-      // or its date was changed on edit, so re-saving an existing appointment
-      // (e.g. to tick a PCS step) never fails on a date that is already set.
-      const dateChanged = !editing || formData.appointment_date !== editing?.appointment_date;
-      if (type === TRANSPORT_TYPE_MOTIVECARE && formData.appointment_date && dateChanged &&
-          formData.appointment_date < apptFloor()) {
-        throw new Error(`Appointment must be at least ${APPT_FLOOR_DAYS} days out (MotiveCare minimum). Earliest: ${apptFloor()}.`);
-      }
+      // ── Modivcare appointment ────────────────────────────────────────────
+      // No date floor (owner rule 2026-12-23): the form shows a soft warning
+      // when the date is fewer than 6 business days out, and the save proceeds.
 
       // Transport-mode ↔ ambulatory-status consistency guard. A non-ambulatory
       // appointment must carry a specific (non-"ambulatory") transport mode.
@@ -400,13 +427,8 @@ export default function TransportationTab({ residentId, resident }) {
         overseer_notified_at: overseerNotifiedAt,
         status: formData.status,
         notes: formData.notes || undefined,
-        // Pre-scheduling. days_notice is GENERATED in Postgres — writing it
-        // would be rejected, so only the two inputs go in the payload.
-        // scheduled_on sends null (not undefined) when blank: an omitted key
-        // would leave a previously-saved booking date — and its days_notice —
-        // in place after the user clears the field on edit.
-        prescheduled_6_days: !!formData.prescheduled_6_days,
-        scheduled_on: formData.scheduled_on || null,
+        // prescheduled_6_days / scheduled_on are no longer asked (owner rule
+        // 2026-12-23) and are left out, so values already saved stay as they are.
         // PCS sub-process — pcs_required is derived, never user-entered
         pcs_required: pcsRequired,
         pcs_plan: pcsRequired ? (formData.pcs_plan || undefined) : undefined,
@@ -424,7 +446,7 @@ export default function TransportationTab({ residentId, resident }) {
         pcs_processed: formData.pcs_processed,
       };
       // Category columns ship in 20261013171758; until that migration is live,
-      // a MotiveCare save must not send them (PostgREST rejects unknown columns).
+      // a Modivcare save must not send them (PostgREST rejects unknown columns).
       if (ridesLive) payload.transport_type = TRANSPORT_TYPE_MOTIVECARE;
       Object.assign(payload, ridePayload);
 
@@ -510,8 +532,6 @@ export default function TransportationTab({ residentId, resident }) {
       overseer_notified: appt.overseer_notified || false,
       status: appt.status || "scheduled",
       notes: appt.notes || "",
-      prescheduled_6_days: appt.prescheduled_6_days || false,
-      scheduled_on: appt.scheduled_on || "",
       pcs_plan: appt.pcs_plan || derivedPlan || "",
       pcs_on_file: appt.pcs_on_file || false,
       pcs_on_file_expiration: appt.pcs_on_file_expiration || "",
@@ -530,16 +550,6 @@ export default function TransportationTab({ residentId, resident }) {
     setDialogOpen(true);
   };
 
-  // ── Scheduling dates → auto-derived pre-scheduled flag ────────────────────
-  // Applied only when one of the two dates CHANGES (not on every render), and
-  // only when both are present. A manual toggle of the checkbox afterwards
-  // therefore sticks — the flag is advisory, never hard-locked.
-  const applyScheduleDates = (patch) => setForm(f => {
-    const next = { ...f, ...patch };
-    const n = daysNotice(next.scheduled_on, next.appointment_date);
-    if (n !== null) next.prescheduled_6_days = n >= PRESCHEDULE_MIN_DAYS;
-    return next;
-  });
 
   // ── PCS form upload — Supabase via uploadResidentDocument + Documents mirror
   const handlePcsUpload = async (e) => {
@@ -611,9 +621,9 @@ export default function TransportationTab({ residentId, resident }) {
         <CardContent className="pt-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <p className="text-sm font-semibold text-sky-900">MotiveCare ZIP on Record</p>
+              <p className="text-sm font-semibold text-sky-900">Modivcare ZIP on Record</p>
               <p className="text-xs text-muted-foreground">
-                The ZIP MotiveCare has on file for this resident — may differ from the home address ZIP.
+                The ZIP Modivcare has on file for this resident — may differ from the home address ZIP.
               </p>
             </div>
             {!zipEditing ? (
@@ -662,7 +672,7 @@ export default function TransportationTab({ residentId, resident }) {
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
           <p className="text-xs text-amber-800">
-            This resident is on Medicare with no qualifying Medi-Cal plan. Medicare does not qualify for MotiveCare —
+            This resident is on Medicare with no qualifying Medi-Cal plan. Medicare does not qualify for Modivcare —
             enroll in Medi-Cal first (see the Insurance tab).
           </p>
         </div>
@@ -704,6 +714,7 @@ export default function TransportationTab({ residentId, resident }) {
       <div className="grid gap-4">
         {group.rides.map((appt) => {
           const isPrivate = isPrivateAppointment(appt);
+          const isFamily = isFamilyAppointment(appt);
           const pcsDone = PCS_STEPS.filter(([k]) => appt[k]).length;
           const { onFileValid, onFileExpired } = pcsOnFileState(appt);
           return (
@@ -720,10 +731,14 @@ export default function TransportationTab({ residentId, resident }) {
                   {appt.appointment_category && (
                     <Badge className="bg-sky-50 text-sky-800 border border-sky-200 text-xs">{rideCategoryLabel(appt)}</Badge>
                   )}
-                  {isPrivate ? (
+                  {isFamily ? (
+                    <Badge className="bg-teal-50 text-teal-800 border border-teal-200 text-xs">
+                      Family / responsible party driving · reminder only
+                    </Badge>
+                  ) : isPrivate ? (
                     // Ride with one of our drivers (or a legacy private company):
                     // name only. No transport-mode, ambulatory or pre-scheduled
-                    // badges — those are MotiveCare concepts.
+                    // badges — those are Modivcare concepts.
                     <Badge className="bg-amber-50 text-amber-800 border border-amber-200 text-xs">
                       {appt.driver_id ? "Driver" : "Private"} · {rideDriverName(appt, driversById) || "—"}
                     </Badge>
@@ -738,11 +753,16 @@ export default function TransportationTab({ residentId, resident }) {
                   <Badge className={`text-xs ${STATUS_COLORS[appt.status] || ""}`}>
                     {STATUS_OPTIONS.find(s => s.value === appt.status)?.label || appt.status}
                   </Badge>
-                  {!isPrivate && <PrescheduledPill appt={appt} />}
-                  {appt.driver_id && appt.ride_total != null && (
-                    <Badge className="bg-white text-foreground border text-xs">{USD.format(Number(appt.ride_total))}</Badge>
+                  {!isPrivate && !isFamily && <PrescheduledPill appt={appt} />}
+                  {appt.driver_id && appt.who_pays === "resident_rp" && appt.resident_pay_method === "backbill" && appt.ride_total != null && (
+                    <Badge className="bg-white text-foreground border text-xs">Resident charge {USD.format(Number(appt.ride_total))}</Badge>
                   )}
-                  {appt.who_pays && (
+                  {appt.driver_id && appt.payout_amount != null && (appt.who_pays === "llc" || (appt.who_pays === "resident_rp" && appt.resident_pay_method === "backbill")) && (
+                    <Badge className="bg-white text-foreground border text-xs">
+                      {Number(appt.payout_amount) > 0 ? `Driver pay ${USD.format(Number(appt.payout_amount))}` : "Driver not paid"}
+                    </Badge>
+                  )}
+                  {appt.who_pays && !isFamily && (
                     <Badge className="bg-slate-50 text-slate-700 border text-xs">Paid by {payerLabel(appt)}</Badge>
                   )}
                   {isHomeCovered(appt) && appt.covered_charge != null && (
@@ -764,7 +784,7 @@ export default function TransportationTab({ residentId, resident }) {
                 </div>
                 {canManageTransportation && (
                   <div className="flex gap-1 items-center">
-                    {drivers.length > 0 && appt.status !== "cancelled" && !appt.contractor_payment_id && (
+                    {drivers.length > 0 && !isFamily && appt.status !== "cancelled" && !appt.contractor_payment_id && (
                       <Button variant={appt.who_pays ? "ghost" : "destructive"} size="sm" className="h-7 text-xs"
                         onClick={() => { setPayerRequired(false); setPayerRide(appt); }}>
                         {appt.who_pays ? "Change payer" : "Set payer"}
@@ -893,11 +913,11 @@ export default function TransportationTab({ residentId, resident }) {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600" />Medicare not eligible for MotiveCare
+              <AlertTriangle className="w-4 h-4 text-amber-600" />Medicare not eligible for Modivcare
             </DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Medicare does not qualify for MotiveCare. Please enroll the resident in Medi-Cal first — see the
+            Medicare does not qualify for Modivcare. Please enroll the resident in Medi-Cal first — see the
             Insurance tab for setup steps — then proceed.
           </p>
           <DialogFooter>
@@ -917,11 +937,12 @@ export default function TransportationTab({ residentId, resident }) {
           </DialogHeader>
           {(() => {
             const isPrivateForm = transportType(form) === TRANSPORT_TYPE_PRIVATE;
-            // The 6-day floor (picker min + hint) applies only while the date is
-            // new or being changed. An existing MotiveCare appointment opens with
-            // its saved date unflagged, even if that date is now inside 6 days.
-            const dateFloorApplies = !isPrivateForm &&
-              (!editing || form.appointment_date !== (editing.appointment_date || ""));
+            const isFamilyForm = transportType(form) === TRANSPORT_TYPE_FAMILY;
+            // Soft Modivcare notice warning: only while the date is new or being
+            // changed, never a block.
+            const showNoticeWarning = !isPrivateForm && !isFamilyForm && !!form.appointment_date &&
+              (!editing || form.appointment_date !== (editing.appointment_date || "")) &&
+              needsModivcareNoticeWarning(form.appointment_date, todayLA());
             return (
           <div className="space-y-4">
             {/* ── Step 1: Medical or Other ─────────────────────────────────── */}
@@ -939,7 +960,7 @@ export default function TransportationTab({ residentId, resident }) {
                         onClick={() => !editing && setForm(f => ({
                           ...f,
                           appointment_category: value,
-                          // Other starts with our drivers, but staff can select MotiveCare.
+                          // Other starts with our drivers, but staff can select Modivcare.
                           transport_type: value === CATEGORY_OTHER && value !== f.appointment_category ? TRANSPORT_TYPE_PRIVATE : f.transport_type,
                           other_subtype: value === CATEGORY_OTHER ? f.other_subtype : "",
                           other_subtype_text: value === CATEGORY_OTHER ? f.other_subtype_text : "",
@@ -975,14 +996,15 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             )}
 
-            {/* Both appointment categories can use MotiveCare or our drivers. */}
+            {/* Both appointment categories can use Modivcare, our drivers, or family. */}
             {(drivers.length === 0 || form.appointment_category) && (
             <div>
               <Label>Who is driving?</Label>
-              <div className="mt-1 grid grid-cols-2 gap-2">
+              <div className={`mt-1 grid gap-2 ${drivers.length ? "grid-cols-3" : "grid-cols-2"}`}>
                 {[
-                  [TRANSPORT_TYPE_MOTIVECARE, "MotiveCare"],
+                  [TRANSPORT_TYPE_MOTIVECARE, "Modivcare"],
                   [TRANSPORT_TYPE_PRIVATE, drivers.length ? "One of our drivers" : "Private company"],
+                  ...(drivers.length ? [[TRANSPORT_TYPE_FAMILY, "Family / responsible party"]] : []),
                 ].map(([value, label]) => {
                   const selected = transportType(form) === value;
                   return (
@@ -1007,7 +1029,7 @@ export default function TransportationTab({ residentId, resident }) {
                 <TransportRideDriverFields form={form} setForm={setForm} drivers={
                   // Keep a now-inactive driver selectable on an existing ride.
                   formDriver && formDriver.active === false ? [...activeDrivers, formDriver] : activeDrivers
-                } driver={formDriver} />
+                } driver={formDriver} editing={editing} />
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label>Appointment Date *</Label>
@@ -1045,22 +1067,63 @@ export default function TransportationTab({ residentId, resident }) {
               </>
             )}
 
+            {isFamilyForm && form.appointment_category && (
+              <>
+                <p className="rounded border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                  Family or a responsible party is taking the resident. This is a reminder only, so the resident is ready
+                  for pickup: no driver, no driver pay and no resident charge. The overseer still gets the day-before and
+                  day-after tasks.
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label>Appointment Date *</Label>
+                    <Input type="date" className="mt-1" value={form.appointment_date}
+                      onChange={e => setForm({ ...form, appointment_date: e.target.value })} />
+                  </div>
+                  <div>
+                    <Label>Appointment Time</Label>
+                    <Input type="time" className="mt-1" value={form.appointment_time}
+                      onChange={e => setForm({ ...form, appointment_time: e.target.value })} />
+                  </div>
+                </div>
+                <RideDestinationFields form={form} setForm={setForm} provider={provider} />
+                {form.appointment_category === CATEGORY_MEDICAL && (
+                  <div>
+                    <Label>PCP appointment note (optional)</Label>
+                    <Input className="mt-1" value={form.pcp_appointment_note} onChange={e => setForm({ ...form, pcp_appointment_note: e.target.value })}
+                      placeholder="Which PCP appointment this is for" />
+                  </div>
+                )}
+                <div>
+                  <Label>Status</Label>
+                  <Select value={form.status} onValueChange={v => setForm({ ...form, status: v })}>
+                    <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {STATUS_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Notes</Label>
+                  <Textarea className="mt-1 min-h-[60px]" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}
+                    placeholder="Who is picking them up, phone number, pickup time..." />
+                </div>
+              </>
+            )}
+
             {/* Legacy private appointment read before the rides migration is live. */}
             {isPrivateForm && !form.appointment_category && drivers.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Rides with our drivers need a database update that is not live yet. MotiveCare appointments still save.
+                Rides with our drivers need a database update that is not live yet. Modivcare appointments still save.
               </p>
             )}
 
-            {!isPrivateForm && (drivers.length === 0 || form.appointment_category) && (<>
+            {!isPrivateForm && !isFamilyForm && (drivers.length === 0 || form.appointment_category) && (<>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Appointment Date *</Label>
-                <Input type="date" className="mt-1" min={dateFloorApplies ? apptFloor() : undefined} value={form.appointment_date}
-                  onChange={e => applyScheduleDates({ appointment_date: e.target.value })} />
-                {dateFloorApplies && (
-                  <p className="text-[11px] text-muted-foreground mt-1">Min {APPT_FLOOR_DAYS} days out (MotiveCare).</p>
-                )}
+                <Input type="date" className="mt-1" value={form.appointment_date}
+                  onChange={e => setForm({ ...form, appointment_date: e.target.value })} />
               </div>
               <div>
                 <Label>Appointment Time</Label>
@@ -1068,6 +1131,12 @@ export default function TransportationTab({ residentId, resident }) {
                   onChange={e => setForm({ ...form, appointment_time: e.target.value })} />
               </div>
             </div>
+            {showNoticeWarning && (
+              <p role="status" className="text-xs font-medium text-amber-700 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {MODIVCARE_NOTICE_WARNING}
+              </p>
+            )}
 
             {drivers.length > 0 && <RideDestinationFields form={form} setForm={setForm} provider={provider} />}
             <div className="grid grid-cols-2 gap-3">
@@ -1155,43 +1224,6 @@ export default function TransportationTab({ residentId, resident }) {
               <Switch id="overseer" checked={form.overseer_notified} onCheckedChange={v => setForm({ ...form, overseer_notified: v })} />
               <Label htmlFor="overseer">Overseer notified</Label>
             </div>
-
-            {/* ── Scheduling (pre-scheduling tracking) ─────────────────────── */}
-            {(() => {
-              const notice = daysNotice(form.scheduled_on, form.appointment_date);
-              const dayWord = (n) => (Math.abs(n) === 1 ? "day" : "days");
-              return (
-                <div className="rounded-lg border border-sky-200 bg-sky-50/40 p-3 space-y-3">
-                  <p className="text-sm font-semibold text-sky-900">Scheduling</p>
-
-                  <div className="flex items-center gap-2">
-                    <Switch id="prescheduled_6_days" checked={form.prescheduled_6_days}
-                      onCheckedChange={v => setForm(f => ({ ...f, prescheduled_6_days: v }))} />
-                    <Label htmlFor="prescheduled_6_days">Pre-scheduled {PRESCHEDULE_MIN_DAYS}+ days in advance</Label>
-                  </div>
-
-                  <div>
-                    <Label>Date booked with broker</Label>
-                    <Input type="date" className="mt-1" value={form.scheduled_on}
-                      onChange={e => applyScheduleDates({ scheduled_on: e.target.value })} />
-                    <p className="text-[11px] text-muted-foreground mt-1">
-                      {notice !== null
-                        ? `${notice} ${dayWord(notice)} notice`
-                        : "Leave blank to set the checkbox manually."}
-                    </p>
-                  </div>
-
-                  {/* Advisory only — the checkbox stays overridable and the save
-                      is never blocked on the 6-day window. */}
-                  {notice !== null && notice < PRESCHEDULE_MIN_DAYS && (
-                    <p className="text-xs font-medium text-amber-700 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      Booked {notice} {dayWord(notice)} ahead — under the {PRESCHEDULE_MIN_DAYS}-day window
-                    </p>
-                  )}
-                </div>
-              );
-            })()}
 
             {/* ── PCS sub-process (only when non-ambulatory) ───────────────── */}
             {form.ambulatory_status === "non_ambulatory" && (() => {

@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
-import { apptDaysNotice } from "@/lib/transportationPrescheduling";
+import { apptDaysNotice, preschedulingRecorded } from "@/lib/transportationPrescheduling";
 import { isMotiveCareAppointment } from "@/lib/transportationType";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
 
@@ -218,13 +218,13 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
   // in agreement. Residents with no appointment at all drop out.
   const visibleRows = useMemo(() => {
     const base = showAll ? allRows : allRows.filter(row => ACTIONABLE.has(row.status.key));
-    return notPrescheduledOnly ? base.filter(row => row.rep && !row.rep.prescheduled_6_days) : base;
+    return notPrescheduledOnly ? base.filter(row => row.rep && preschedulingRecorded(row.rep) && !row.rep.prescheduled_6_days) : base;
   }, [allRows, showAll, notPrescheduledOnly]);
 
   const upcomingCount = allRows.filter(r => r.status.key === STATUS.UPCOMING.key).length;
   const pendingCount  = allRows.filter(r => r.status.key === STATUS.PENDING.key).length;
   const expiredCount  = allRows.filter(r => r.status.key === STATUS.EXPIRED.key).length;
-  const notPrescheduledCount = allRows.filter(r => r.rep && !r.rep.prescheduled_6_days).length;
+  const notPrescheduledCount = allRows.filter(r => r.rep && preschedulingRecorded(r.rep) && !r.rep.prescheduled_6_days).length;
 
   const apptCell = (row) => {
     if (!row.rep) return "—";
@@ -273,7 +273,7 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
             purpose: row.rep?.purpose || "—",
             transport_mode: row.rep ? (TRANSPORT_MODE_LABEL[row.rep.transport_mode] || row.rep.transport_mode || "—") : "—",
             pcs_status: pcsStatusLabel(row.rep, today),
-            prescheduled_6_days: row.rep ? (row.rep.prescheduled_6_days ? "Yes" : "No") : "—",
+            prescheduled_6_days: row.rep && preschedulingRecorded(row.rep) ? (row.rep.prescheduled_6_days ? "Yes" : "No") : "—",
             days_notice: row.rep && apptDaysNotice(row.rep) !== null ? apptDaysNotice(row.rep) : "—",
             other_appointments: row.appts.length > 1 ? row.appts.length - 1 : 0,
             status: row.status.key,
