@@ -11,6 +11,7 @@ import { act } from "react-dom/test-utils";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // Added when #1387 was rebased onto main: main's WalkthroughForm reads the signed-in login (useAuth) and the phone width (useIsMobile -> matchMedia).
 window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "user-test-1" }, actualUser: { id: "user-test-1" } }) }));
 
 const ITEMS = [
@@ -23,7 +24,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   walkthroughStart: vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", arrival_at: "2026-12-07T16:00:00Z" } })),
   stampArrival: vi.fn(async () => ({ ok: true })),
   stampDeparture: vi.fn(async () => ({ ok: true })),
-  submitWalkthrough: vi.fn(async () => ({ ok: true })),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: vi.fn(async () => ({ ok: true })),
   newClientKey: () => "ck-1",
   saveAnswers: (...a) => api.saveAnswers(...a),
   // The departure step reads the visit (#1421's over-time check): not over time here. Same answer main gave its other form tests.
@@ -73,7 +74,7 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" />); });
+  await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId="f1" />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await click(button("Start"));
 });

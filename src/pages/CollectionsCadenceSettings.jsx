@@ -330,7 +330,9 @@ function CadenceReadOnly({ row }) {
         {formatCadenceValue("post_due_days", row.post_due_days)}
       </ReadField>
       <ReadField label="Repeat every">
-        {row.repeat_interval_days ? `${row.repeat_interval_days} days` : "—"}
+        {row.repeat_interval_days
+          ? `${row.repeat_interval_days} ${row.repeat_in_work_days ? "business days" : "days"}`
+          : "—"}
       </ReadField>
       <ReadField label="Contact floor">
         {`${row.contact_floor_days ?? 0} days`}
@@ -490,6 +492,17 @@ function CadenceForm({ draft, errors, warnings, onChange }) {
           <p className="text-xs text-muted-foreground mt-1">
             How often a case comes back once the ladder is exhausted. Blank for no repeat.
           </p>
+          <div className="flex items-center gap-2 mt-2">
+            <Switch
+              checked={draft.repeat_in_work_days === true}
+              onCheckedChange={(v) => onChange("repeat_in_work_days", v)}
+            />
+            <span className="text-xs">
+              {draft.repeat_in_work_days
+                ? "Business days (weekends and holidays skipped; starts once grace ends)"
+                : "Calendar days (starts after the last post-due step)"}
+            </span>
+          </div>
           <FieldError message={errors.repeat_interval_days} />
         </div>
 

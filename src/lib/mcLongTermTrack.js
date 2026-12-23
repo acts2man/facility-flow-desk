@@ -20,6 +20,7 @@
  */
 
 import { isMCLongTerm } from "@/lib/payerCanonical";
+import { heldInFull } from "@/lib/dualRoles";
 
 /**
  * The lead's PayerAlias record, or null. Accepts the alias list the lead page
@@ -60,7 +61,7 @@ export const MC_LT_TRACK_ROLES = Object.freeze([
 const MC_LT_TRACK_ROLE_SET = new Set(MC_LT_TRACK_ROLES);
 
 export function canUseMcLtTrack(functionalRole) {
-  return MC_LT_TRACK_ROLE_SET.has(functionalRole);
+  return heldInFull(functionalRole, MC_LT_TRACK_ROLE_SET);
 }
 
 /** Twin of the mc_lt_track_event_type_check CHECK constraint (as last replaced: 20261201012000). */

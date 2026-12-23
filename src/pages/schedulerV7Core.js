@@ -57,8 +57,8 @@ export const SHELL_HTML = `
       <div class="card"><h3><span class="dot" style="background:var(--clash)"></span>Needs attention<span class="cnt" id="attcnt">0</span></h3><div id="attention"></div></div>
     </div>
   </div>
-  <div class="foot">Roster is the live <b>staff</b> directory · click a caregiver → contact, notes &amp; unavailability · click <b>✎</b> on a card to re-link a spreadsheet name<br>
-  <kbd class="k">1</kbd>Day <kbd class="k">2</kbd>Week <kbd class="k">3</kbd>Month <kbd class="k">/</kbd>Search <kbd class="k">Esc</kbd>Close</div>
+  <div class="foot">Roster is the live <b>staff</b> directory · click a caregiver → contact, notes &amp; unavailability · click <b>✎</b> on a card to re-link a spreadsheet name<span class="keys"><br>
+  <kbd class="k">1</kbd>Day <kbd class="k">2</kbd>Week <kbd class="k">3</kbd>Month <kbd class="k">/</kbd>Search <kbd class="k">Esc</kbd>Close</span></div>
 </div>
 <div class="pop" id="pop"></div>
 <div class="pop" id="editpop"></div>
@@ -257,7 +257,7 @@ export function initScheduler(root, api) {
         '<div class="mactions"><button class="mbtn cancel" id="ncancel">Cancel</button><button class="mbtn send" id="nsend">Send now</button></div>';
       modal.querySelectorAll('.chan').forEach(function (el) { el.onclick = function () { notifyChan = el.getAttribute('data-c'); draw(); }; });
       byId('ncancel').onclick = closeModal;
-      // Send via crmSendMessage (Pingram SMS + Resend email). One request per
+      // Send via crmSendMessage (Resend email; SMS is not connected). One request per
       // caregiver per channel; failures counted and surfaced in the toast.
       byId('nsend').onclick = function () {
         closeModal();
@@ -611,7 +611,7 @@ export function initScheduler(root, api) {
     }
   }
 
-  function render() { if (!DAYS.length) { return; } if (view === 'week') renderWeek(); else if (view === 'day') renderDay(); else renderMonth(); renderStats(); renderRail(); renderPayPeriod(); root.querySelector('.strip').style.display = 'grid'; if (view !== 'month') { byId('railpanels').style.display = 'flex'; byId('layoutgrid').style.gridTemplateColumns = '1fr 330px'; } else { byId('railpanels').style.display = 'none'; byId('layoutgrid').style.gridTemplateColumns = '1fr'; } setLabel(); }
+  function render() { if (!DAYS.length) { return; } if (view === 'week') renderWeek(); else if (view === 'day') renderDay(); else renderMonth(); renderStats(); renderRail(); renderPayPeriod(); root.querySelector('.strip').style.display = 'grid'; if (view !== 'month') { byId('railpanels').style.display = 'flex'; byId('layoutgrid').style.gridTemplateColumns = ''; } else { byId('railpanels').style.display = 'none'; byId('layoutgrid').style.gridTemplateColumns = '1fr'; } setLabel(); }
   function setView(v) { view = v;[].forEach.call(root.querySelectorAll('#seg button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); }); render(); }
   root.querySelectorAll('#seg button').forEach(function (b) { b.onclick = function () { setView(b.getAttribute('data-v')); }; });
 

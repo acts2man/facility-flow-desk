@@ -1,0 +1,5 @@
+Batch B1 (Share The Care bed lease payouts) local proof, PG16, schema + code_transaction copied from live.
+Fixture: 28 lines coded 320 at company level, 1 line pending (from live, read-only).
+Run 1: 28 recoded, 1 newly coded, 0 skipped -> 29 lines coded, 29 allocations on code 260 with the Share The Care home, $95,391.81.
+Re-run: 0 recoded, 0 newly coded, 29 skipped (no change).
+Live cross-check (read-only): bed_lease_payout_payment has 29 Share The Care rows Jan 21 - Aug 29 2026 totalling $95,391.81, same amounts.

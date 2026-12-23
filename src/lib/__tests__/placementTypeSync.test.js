@@ -47,7 +47,7 @@ describe("placement_type follows the destination home (sync_resident_from_assign
 });
 
 describe("one-time correction", () => {
-  it("Robert Single bed_lease -> in_house, guarded on the current value, one row only", () => {
+  it("Ellis Dunmore bed_lease -> in_house, guarded on the current value, one row only", () => {
     expect(code).toMatch(/update public\.resident\s+set placement_type = 'in_house',\s+updated_at\s+= now\(\)\s+where id = '0443cb07-fb93-46d9-af28-71d83ab9f9d0'\s+and placement_type = 'bed_lease';/);
     expect(code.match(/update public\.resident/g)).toHaveLength(2); // the function's own update + the correction
     expect(code).not.toMatch(/resident_stay/);

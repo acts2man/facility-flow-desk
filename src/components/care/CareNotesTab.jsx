@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import { format } from "date-fns";
 
 const TYPE_CONFIG = {
@@ -22,6 +23,8 @@ export default function CareNotesTab({ residentId }) {
   const [addOpen, setAddOpen] = useState(false);
   const [filterType, setFilterType] = useState("all");
   const [form, setForm] = useState({ note_type: "care", note_text: "", created_by: "" });
+  // A stray tap outside the box must not throw away a typed note: only X or Cancel closes it, asking first if text was typed.
+  const noteGuard = useDiscardGuard({ dirty: !!form.note_text.trim(), onDiscard: () => setAddOpen(false) });
 
   const { data: notes = [], isLoading } = useQuery({
     queryKey: ["care-notes", residentId],
@@ -103,8 +106,8 @@ export default function CareNotesTab({ residentId }) {
       )}
 
       {/* Add Note Dialog */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="max-w-md">
+      <Dialog open={addOpen} onOpenChange={(v) => { if (!v) noteGuard.requestClose(); else setAddOpen(v); }}>
+        <DialogContent className="max-w-md" {...BLOCK_OUTSIDE_CLOSE}>
           <DialogHeader><DialogTitle>Add Care Note</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <div>
@@ -138,13 +141,14 @@ export default function CareNotesTab({ residentId }) {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={noteGuard.requestClose}>Cancel</Button>
             <Button onClick={() => addMutation.mutate()} disabled={!form.note_text.trim() || addMutation.isPending}>
               {addMutation.isPending ? "Saving..." : "Save Note"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {noteGuard.prompt}
     </div>
   );
 }

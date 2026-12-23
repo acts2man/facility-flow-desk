@@ -4,6 +4,9 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { canAccess } from "@/lib/permissions";
+import { navHardGate } from "@/lib/navConfig";
+import { listAll } from "@/lib/paginatedFetch";
+import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { SEARCHABLE_PAGES, fuzzyScore, bestScore } from "@/lib/searchablePages";
 
 const MAX_PER_CATEGORY = 5;
@@ -77,6 +80,8 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
   const canSearchEntity = (path) => canAccess(functionalRole, platformRole, path, additionalRoles, tabAccess);
 
   const wantResidents = canSearchEntity("/residents");
+  // Leads: anyone who can open the placement pipeline.
+  const wantLeads = canSearchEntity("/pipeline");
   const wantFacilities = canSearchEntity("/facilities");
   const wantRooms = wantFacilities;
   const wantStaff = canSearchEntity("/staff");
@@ -96,6 +101,14 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     // doesn't resolve to any loaded Resident), otherwise a billing-access-but-
     // no-resident-access role would get empty invoice/payment results.
     enabled: searchEnabled && (wantResidents || wantInvoices || wantPayments),
+    staleTime: STALE_MS,
+  });
+
+  const leadsQ = useQuery({
+    // Nested under the pipeline's ["leads"] key so any lead save refreshes it.
+    queryKey: ["leads", "global-search"],
+    queryFn: () => listAll("Lead", "-created_date"),
+    enabled: searchEnabled && wantLeads,
     staleTime: STALE_MS,
   });
 
@@ -169,6 +182,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
   });
 
   const isLoading =
+    (leadsQ.isLoading && wantLeads) ||
     (residentsQ.isLoading && wantResidents) ||
     (facilitiesQ.isLoading && wantFacilities) ||
     (roomsQ.isLoading && wantRooms) ||
@@ -274,11 +288,36 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
       }
     }
 
+    // ── Leads (placement side; not facility-scoped, a lead has no home yet) ──
+    if (wantLeads) {
+      const openLeads = (leadsQ.data || []).filter((l) => !l.converted_resident_id && !l.is_deleted);
+      const matched = rankAndCap(
+        openLeads,
+        q,
+        (l) => [`${l.first_name || ""} ${l.last_name || ""}`.trim(), l.first_name, l.last_name, l.preferred_name],
+        (l) => l.id,
+      );
+      if (matched.length) {
+        out.push({
+          key: "leads",
+          label: "Leads",
+          results: matched.map((l) => ({
+            id: `lead-${l.id}`,
+            label: `${l.first_name || ""} ${l.last_name || ""}`.trim() || "(unnamed lead)",
+            sublabel: STAGE_MAP[l.status]?.label || "Lead",
+            path: `/leads/${l.id}`,
+          })),
+        });
+      }
+    }
+
     // ── Pages ────────────────────────────────────────────────────────────────
     const pageMatches = [];
     for (const p of SEARCHABLE_PAGES) {
       const basePath = p.path.split("?")[0];
       if (!canAccess(functionalRole, platformRole, basePath, additionalRoles, tabAccess)) continue;
+      // Same per-page rules as the sidebar (Check Deposits, Lawsuits, Licensing, ...): a refusal there is a refusal here.
+      if (navHardGate(basePath, functionalRole, platformRole, additionalRoles) === false) continue;
       const candidates = [p.label, p.section, ...(p.keywords || [])];
       const score = bestScore(q, candidates);
       if (score > 0) pageMatches.push({ page: p, score });
@@ -594,6 +633,8 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     query,
     allowedFacilityIds,
     wantResidents,
+    wantLeads,
+    leadsQ.data,
     wantFacilities,
     wantRooms,
     wantStaff,

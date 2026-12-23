@@ -468,7 +468,7 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
 
       {/* Terminal non-email delivery states. Both previously rendered NOTHING —
           14 portal_uploaded and 75 manual_delivered rows had an empty action area
-          (this is why Annie Mannix's ASC invoice showed no buttons at all). Neither
+          (this is why A.M.'s ASC invoice showed no buttons at all). Neither
           is email-resendable (see EMAIL_RESENDABLE_STATUSES), so the only useful
           action is re-obtaining the PDF: to re-upload to the payer's portal, or to
           reprint a hand-delivered copy. */}

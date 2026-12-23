@@ -27,17 +27,22 @@ import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
 import TasksNavBadge from "@/components/TasksNavBadge";
 import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
 import AchSetupNavBadge from "@/components/AchSetupNavBadge";
+import CommunicationsNavBadge from "@/components/communications/CommunicationsNavBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
 import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
+import PhoneTableStacker from "@/components/mobile/PhoneTableStacker";
+import PhoneFitText from "@/components/mobile/PhoneFitText";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccess, displayRoleFor, WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
 import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
+import { useCalendarOpen } from "@/hooks/useCalendarOpen";
+import { CALENDAR_PATH } from "@/lib/overseerCalendar";
 import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import {
   CAREGIVER_NAV,
@@ -229,6 +234,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <AchSetupNavBadge />
           </span>
         )}
+        {item.emailsBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <CommunicationsNavBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -263,6 +273,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.tasksBadge && <TasksNavBadge />}
       {item.attendanceBadge && <AttendanceAlertsBadge />}
       {item.achSetupBadge && <AchSetupNavBadge />}
+      {item.emailsBadge && <CommunicationsNavBadge />}
     </Link>
   );
 }
@@ -337,6 +348,7 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
           <span>{group.label}</span>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
             {group.label === "Alerts" && <AlertBadge category={null} showZero={false} />}
+            {group.label === "Communications" && <CommunicationsNavBadge />}
             <ChevronRight style={{
               width: "0.75rem",
               height: "0.75rem",
@@ -501,6 +513,7 @@ function LayoutShell() {
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
   // Security > Policies: shown only to a login the database says can see at least one document.
   const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
+  const { open: calendarOpen } = useCalendarOpen();
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
   const { recordVisit } = useRecentlyVisited();
 
@@ -594,7 +607,9 @@ function LayoutShell() {
   const baseNavGroupsRaw = weeklyInsuranceVisible
     ? buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess)
     : hideNavPath(buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess), WEEKLY_INSURANCE_CHECK_PATH);
-  const baseNavGroups = securityPoliciesVisible ? baseNavGroupsRaw : hideNavPath(baseNavGroupsRaw, SECURITY_POLICIES_PATH);
+  const baseNavGroupsSec = securityPoliciesVisible ? baseNavGroupsRaw : hideNavPath(baseNavGroupsRaw, SECURITY_POLICIES_PATH);
+  // Overseer calendar: an overseer sees the item only while her page switch is open (Leadership always, by role).
+  const baseNavGroups = calendarOpen ? baseNavGroupsSec : hideNavPath(baseNavGroupsSec, CALENDAR_PATH);
 
   // Inject the data-driven "My Homes" group directly under Facilities. Gated to
   // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles
@@ -648,12 +663,14 @@ function LayoutShell() {
     const accessGranted = canAccess(functionalRole, authUser?.role, location.pathname, additionalRoles, tabAccess);
     return (
       <>
-        <div className="flex flex-col h-screen overflow-hidden bg-background">
+        {/* 100dvh, not 100vh: on iOS / Android 100vh includes the area behind
+            the browser's address bar, which pushed the tab bar off-screen. */}
+        <div className="flex flex-col h-[100dvh] overflow-hidden bg-background">
           <MobileTopBar />
 
           <main
             className="flex-1 overflow-y-auto mobile-scroll p-4"
-            style={{ paddingBottom: "calc(64px + env(safe-area-inset-bottom))" }}
+            style={{ paddingBottom: "calc(64px + 24px + env(safe-area-inset-bottom))" }}
           >
             {user && !accessGranted ? (
               <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
@@ -674,6 +691,8 @@ function LayoutShell() {
 
         <MobileDrawer />
         <MobilePWAInstallPrompt />
+        <PhoneTableStacker />
+        <PhoneFitText />
 
         <UserProfileModal
           open={profileOpen}

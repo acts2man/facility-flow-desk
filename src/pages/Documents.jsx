@@ -13,7 +13,7 @@ import {
   Calculator, DollarSign, FileText, Brain, ClipboardList, Activity, Heart,
   FileCheck, Folder, Upload, Search, ChevronRight, Eye, Download, Edit,
   Share, Trash2, Loader2, Stethoscope, CreditCard, Scale, Building2, UserCog,
-  HeartHandshake, Mail, Banknote
+  HeartHandshake, Mail, Banknote, Landmark, Receipt
 } from "lucide-react";
 
 import CostBreakdownGenerator from "@/components/documents/CostBreakdownGenerator";
@@ -29,6 +29,9 @@ import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessment
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
 import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDepositGenerator";
+import AutoPayAuthorizationGenerator from "@/components/documents/AutoPayAuthorizationGenerator";
+import RosterGenerator from "@/components/documents/RosterGenerator";
+import CalAIMInvoiceGenerator from "@/components/documents/CalAIMInvoiceGenerator";
 import { openStorageFile } from "@/lib/storageUrls";
 
 const STORAGE_KEY = "saved_documents";
@@ -57,11 +60,15 @@ const documentTypes = [
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800" },
   { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800" },
+  { id: "autopay_card_authorization", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800" },
+  { id: "autopay_bank_authorization", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800" },
+  { id: "calaim_invoice", name: "ASC CalAIM Invoice", icon: Receipt, color: "bg-teal-100 text-teal-800" },
   { id: "medical_document", name: "Medical Documents", icon: Stethoscope, color: "bg-cyan-100 text-cyan-800" },
   { id: "payer_authorization", name: "Payer Authorizations", icon: CreditCard, color: "bg-amber-100 text-amber-800" },
   { id: "legal_document", name: "Legal Documents", icon: Scale, color: "bg-slate-100 text-slate-800" },
   { id: "facility_document", name: "Facility Documents", icon: Building2, color: "bg-orange-100 text-orange-800" },
-  { id: "staff_document", name: "Staff Documents", icon: UserCog, color: "bg-teal-100 text-teal-800" },
+  { id: "staff_document", name: "Team Member Documents", icon: UserCog, color: "bg-teal-100 text-teal-800" },
+  { id: "accounting_document", name: "Accounting Documents", icon: Calculator, color: "bg-emerald-100 text-emerald-800" },
   { id: "placement_packet", name: "Placement Packet", icon: FileText, color: "bg-purple-100 text-purple-800" },
   { id: "assessment_form", name: "Assessment Forms", icon: FileCheck, color: "bg-green-100 text-green-800" },
   { id: "insurance_doc", name: "Insurance Documents", icon: FileText, color: "bg-amber-100 text-amber-800" },
@@ -74,29 +81,36 @@ const documentCategories = [
   { id: "payer_authorization", name: "Payer Authorizations", icon: CreditCard, color: "bg-amber-100 text-amber-800" },
   { id: "legal_document", name: "Legal Documents", icon: Scale, color: "bg-slate-100 text-slate-800" },
   { id: "facility_document", name: "Facility Documents", icon: Building2, color: "bg-orange-100 text-orange-800" },
-  { id: "staff_document", name: "Staff Documents", icon: UserCog, color: "bg-teal-100 text-teal-800" },
+  { id: "staff_document", name: "Team Member Documents", icon: UserCog, color: "bg-teal-100 text-teal-800" },
+  { id: "accounting_document", name: "Accounting Documents", icon: Calculator, color: "bg-emerald-100 text-emerald-800" },
 ];
 
 const documentGenerators = [
-  { id: "cost_breakdown", name: "Cost Breakdown Letter", icon: Calculator, color: "bg-blue-100 text-blue-800", description: "Generate detailed cost breakdown letters for facilities" },
-  { id: "rate_justification", name: "Rate Justification Letter", icon: DollarSign, color: "bg-emerald-100 text-emerald-800", description: "Generate rate justification letters with auto-populated resident and facility data" },
-  { id: "care_statement", name: "Care Statement", icon: FileText, color: "bg-green-100 text-green-800", description: "Create comprehensive care statements for residents" },
-  { id: "dementia_assessment", name: "Dementia Health Assessment", icon: Brain, color: "bg-purple-100 text-purple-800", description: "Complete dementia health assessment forms" },
-  { id: "rcfe_placement", name: "RCFE Placement Evaluation", icon: ClipboardList, color: "bg-indigo-100 text-indigo-800", description: "Evaluate RCFE location suitability for placement" },
-  { id: "mental_health", name: "Mental Health Assessment", icon: Activity, color: "bg-pink-100 text-pink-800", description: "Comprehensive mental health assessment form" },
-  { id: "heavy_care", name: "Heavy Care Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Assessment for heavy care and ADL requirements" },
-  { id: "preplacement_appraisal", name: "LIC 603 - Preplacement Appraisal", icon: FileCheck, color: "bg-blue-100 text-blue-800", description: "California state form for RCFE admission" },
-  { id: "admission_agreement", name: "LIC 604 - Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800", description: "Generate a filled LIC 604 from the current template and save it to the resident's documents" },
-  { id: "medical_assessment", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
-  { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
-  { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
-  { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
+  { id: "resident_roster", group: "Licensing & Admission", name: "LIC 9020A - Resident Roster", icon: ClipboardList, color: "bg-slate-100 text-slate-800", description: "Register of Facility Residents for one home, filled from the CRM's current residents. Print it again after every move-in or move-out" },
+  { id: "cost_breakdown", group: "Letters & Rates", name: "Cost Breakdown Letter", icon: Calculator, color: "bg-blue-100 text-blue-800", description: "Generate detailed cost breakdown letters for facilities" },
+  { id: "rate_justification", group: "Letters & Rates", name: "Rate Justification Letter", icon: DollarSign, color: "bg-emerald-100 text-emerald-800", description: "Generate rate justification letters with auto-populated resident and facility data" },
+  { id: "care_statement", group: "Assessments & Placement", name: "Care Statement", icon: FileText, color: "bg-green-100 text-green-800", description: "Create comprehensive care statements for residents" },
+  { id: "dementia_assessment", group: "Assessments & Placement", name: "Dementia Health Assessment", icon: Brain, color: "bg-purple-100 text-purple-800", description: "Complete dementia health assessment forms" },
+  { id: "rcfe_placement", group: "Assessments & Placement", name: "RCFE Placement Evaluation", icon: ClipboardList, color: "bg-indigo-100 text-indigo-800", description: "Evaluate RCFE location suitability for placement" },
+  { id: "mental_health", group: "Assessments & Placement", name: "Mental Health Assessment", icon: Activity, color: "bg-pink-100 text-pink-800", description: "Comprehensive mental health assessment form" },
+  { id: "heavy_care", group: "Assessments & Placement", name: "Heavy Care Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Assessment for heavy care and ADL requirements" },
+  { id: "preplacement_appraisal", group: "Licensing & Admission", name: "LIC 603 - Preplacement Appraisal", icon: FileCheck, color: "bg-blue-100 text-blue-800", description: "California state form for RCFE admission" },
+  { id: "admission_agreement", group: "Licensing & Admission", name: "LIC 604 - Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800", description: "Generate a filled LIC 604 from the current template and save it to the resident's documents" },
+  { id: "medical_assessment", group: "Licensing & Admission", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
+  { id: "mc_ecm_referral", group: "Assessments & Placement", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
+  { id: "letterhead_letter", group: "Letters & Rates", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
+  { id: "ceps_direct_deposit", group: "Accounting", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
+  { id: "autopay_card_authorization", group: "Accounting", name: "Auto-Pay Authorization - Credit/Debit Card", icon: CreditCard, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a credit/debit card for rent (up to 3% on credit cards, no fee on debit). Pick the resident and the name fills in" },
+  { id: "autopay_bank_authorization", group: "Accounting", name: "Auto-Pay Authorization - Bank Transfer", icon: Landmark, color: "bg-emerald-100 text-emerald-800", description: "Letter a resident signs to let the home charge a bank account for rent (up to 1% fee). Bank numbers stay blank to write by hand" },
+  { id: "calaim_invoice", group: "Accounting", name: "ASC CalAIM Invoice", icon: Receipt, color: "bg-teal-100 text-teal-800", description: "ECM and Community Supports invoice claim form for A Senior Connection. Pick the resident, enter the billing period, then print or save as PDF to email to ASC. Steps are in Team Hub under Accountant" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
 // server-side DOCX + resident_document row (not a localStorage draft), so there is
 // no local document to re-open for editing.
-const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter", "ceps_direct_deposit"];
+const GENERATOR_GROUPS = ["Licensing & Admission", "Assessments & Placement", "Letters & Rates", "Accounting"];
+
+const EDITABLE_TYPES = ["calaim_invoice", "cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter", "ceps_direct_deposit", "autopay_card_authorization", "autopay_bank_authorization"];
 
 const typeToView = {
   cost_breakdown: "cost_breakdown_generator",
@@ -112,6 +126,10 @@ const typeToView = {
   mc_ecm_referral: "mc_ecm_referral_generator",
   letterhead_letter: "letterhead_letter_generator",
   ceps_direct_deposit: "ceps_direct_deposit_generator",
+  autopay_card_authorization: "autopay_card_authorization_generator",
+  autopay_bank_authorization: "autopay_bank_authorization_generator",
+  resident_roster: "resident_roster_generator",
+  calaim_invoice: "calaim_invoice_generator",
 };
 
 export default function Documents() {
@@ -130,6 +148,10 @@ export default function Documents() {
      const category = params.get("category");
      if (category) {
        setSelectedType(category);
+     }
+     // Lead card button: /documents?generator=mc_ecm_referral&lead=<lead id> opens the referral form already filled for that lead.
+     if (params.get("generator") === "mc_ecm_referral" && params.get("lead")) {
+       setView("mc_ecm_referral_generator");
      }
    }, [location.search]);
 
@@ -190,7 +212,7 @@ export default function Documents() {
     if (!files.length) return;
     setIsUploading(true);
     // Use active category filter as the type if it's a category type, otherwise "uploaded"
-    const categoryTypes = ["medical_document","payer_authorization","legal_document","facility_document","staff_document"];
+    const categoryTypes = ["medical_document","payer_authorization","legal_document","facility_document","staff_document","accounting_document"];
     const uploadType = categoryTypes.includes(selectedType) ? selectedType : "uploaded";
     for (const file of files) {
       try {
@@ -219,6 +241,9 @@ export default function Documents() {
     return matchesType && matchesSearch;
   });
 
+  // Owner 2026-12-17: an Administrator Overseer now gets this whole page (the other Document Generators have no
+  // data behind her home locks anyway), so there is no separate overseer view.
+
   // Generator routing
   if (view !== "list") {
     const genProps = {
@@ -237,47 +262,56 @@ export default function Documents() {
       preplacement_appraisal_generator: <PreplacementAppraisalGenerator {...genProps} />,
       admission_agreement_generator: <AdmissionAgreement604Generator {...genProps} />,
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
-      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
+      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} initialLeadId={new URLSearchParams(location.search).get("lead")} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
       ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
+      autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
+      autopay_bank_authorization_generator: <AutoPayAuthorizationGenerator key="bank" variant="bank" {...genProps} />,
+      resident_roster_generator: <RosterGenerator {...genProps} />,
+      calaim_invoice_generator: <CalAIMInvoiceGenerator {...genProps} />,
     };
     return generators[view] || null;
   }
 
   return (
-    <div className="flex h-[calc(100vh-56px)] overflow-hidden bg-gray-50">
+    <div className="flex h-[calc(100vh-56px)] overflow-hidden bg-gray-50 max-md:-m-4 max-md:h-auto max-md:flex-col max-md:overflow-visible">
       {/* Left Sidebar */}
-      <div className="w-80 bg-white border-r border-gray-200 flex flex-col shrink-0">
-        <div className="p-6 border-b border-gray-200">
+      <div className="w-80 bg-white border-r border-gray-200 flex flex-col shrink-0 max-md:w-full max-md:border-r-0 max-md:border-b">
+        <div className="p-6 border-b border-gray-200 max-md:p-4">
            <h2 className="text-2xl font-bold text-gray-900">Documents</h2>
            <p className="text-sm text-gray-600 mt-1">Generators, storage, and organization</p>
          </div>
 
-        <ScrollArea className="flex-1 p-4">
+        <ScrollArea className="flex-1 p-4 max-md:p-2">
           <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3 px-3">Document Generators</h3>
-          <div className="space-y-1">
-            {documentGenerators.map(generator => {
-              const Icon = generator.icon;
-              return (
-                <button
-                  key={generator.id}
-                  onClick={() => setView(`${generator.id}_generator`)}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-lg hover:bg-gray-50 transition-colors text-left group"
-                >
-                  <div className={`p-2 rounded-lg ${generator.color} shrink-0`}>
-                    <Icon className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="font-medium text-gray-900 text-sm">{generator.name}</div>
-                    <div className="text-xs text-gray-500 truncate">{generator.description}</div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-gray-600 shrink-0" />
-                </button>
-              );
-            })}
+          <div className="space-y-4">
+            {GENERATOR_GROUPS.map(groupName => (
+              <div key={groupName}>
+                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1 px-3">{groupName}</div>
+                <div className="space-y-1">
+                  {documentGenerators.filter(g => g.group === groupName).map(generator => {
+                    const Icon = generator.icon;
+                    return (
+                      <button
+                        key={generator.id}
+                        onClick={() => setView(`${generator.id}_generator`)}
+                        className="w-full flex items-center gap-3 px-4 py-3 rounded-lg hover:bg-gray-50 transition-colors text-left group"
+                      >
+                        <div className={`p-2 rounded-lg ${generator.color} shrink-0`}>
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="font-medium text-gray-900 text-sm">{generator.name}</div>
+                          <div className="text-xs text-gray-500 truncate max-md:whitespace-normal max-md:line-clamp-2">{generator.description}</div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-gray-600 shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
-
-
 
           <div className="mt-4 pt-4 border-t border-gray-200">
             <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3 px-3">Actions</h3>
@@ -291,7 +325,7 @@ export default function Documents() {
               <div className="flex-1">
                 <div className="font-medium text-gray-900 text-sm">Upload Document</div>
                 <div className="text-xs text-gray-500">
-                  {["medical_document","payer_authorization","legal_document","facility_document","staff_document"].includes(selectedType)
+                  {["medical_document","payer_authorization","legal_document","facility_document","staff_document","accounting_document"].includes(selectedType)
                     ? `Uploading to: ${documentCategories.find(c => c.id === selectedType)?.name}`
                     : "PDF, DOC, PNG, JPG"}
                 </div>
@@ -319,10 +353,10 @@ export default function Documents() {
         </ScrollArea>
       </div>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      {/* Main Content. Phones: one page that scrolls; with a category picked (Medical Documents) the list comes first. */}
+      <div className={`flex-1 flex flex-col overflow-hidden max-md:overflow-visible ${selectedType !== "all" ? "max-md:order-first" : ""}`}>
         {/* Search + Filter Bar */}
-        <div className="bg-white border-b border-gray-200 p-6 shrink-0">
+        <div className="bg-white border-b border-gray-200 p-6 shrink-0 max-md:p-4">
           <div className="flex flex-col md:flex-row gap-4">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
@@ -350,9 +384,9 @@ export default function Documents() {
         </div>
 
         {/* Document Grid */}
-        <ScrollArea className="flex-1 p-6">
+        <ScrollArea className="flex-1 p-6 max-md:p-4">
           {filteredDocuments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-24 text-center">
+            <div className="flex flex-col items-center justify-center py-24 max-md:py-10 text-center">
               <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
                 <FileText className="w-8 h-8 text-gray-400" />
               </div>
@@ -434,12 +468,12 @@ export default function Documents() {
 
       {/* Document Viewer Dialog */}
       <Dialog open={!!viewingDocument} onOpenChange={() => setViewingDocument(null)}>
-        <DialogContent className="max-w-4xl h-[90vh] flex flex-col p-0">
-          <DialogHeader className="p-6 border-b shrink-0">
+        <DialogContent className="max-w-4xl h-[90vh] flex flex-col p-0 max-md:h-[92dvh] max-md:overflow-hidden">
+          <DialogHeader className="p-6 border-b shrink-0 max-md:p-4 max-md:pr-12">
             <DialogTitle>{viewingDocument?.name}</DialogTitle>
           </DialogHeader>
-          <div className="flex-grow overflow-y-auto bg-gray-100 p-8">
-            <div className="max-w-3xl mx-auto bg-white shadow-lg p-12">
+          <div className="flex-grow overflow-y-auto overscroll-contain bg-gray-100 p-8 max-md:p-3">
+            <div className="max-w-3xl mx-auto bg-white shadow-lg p-12 max-md:p-5">
               {viewingDocument?.type === "uploaded" && viewingDocument.content?.startsWith("http") ? (
                 <div className="text-center space-y-4">
                   <p className="text-gray-500">This document is stored as an uploaded file.</p>

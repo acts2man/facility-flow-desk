@@ -16,7 +16,8 @@ import StorageLink from "@/components/ui/StorageLink";
 // (${key}_completed) is set — the checkbox is kept as a file-less fallback.
 // NOTE: leadId here is treated as a resident_id by the WrapPacket entity (the
 // assessment phase doesn't have a resolved primary alias yet).
-const DOCS = WRAP_PACKET_DOCS.map(d => ({ key: d.type, label: d.label }));
+const DOCS = WRAP_PACKET_DOCS.map(d => ({ key: d.type, label: d.label, required: d.required }));
+const REQUIRED = DOCS.filter(d => d.required);
 
 export default function WrapPacketChecklist({ leadId }) {
   const qc = useQueryClient();
@@ -48,7 +49,8 @@ export default function WrapPacketChecklist({ leadId }) {
 
   const docFor = (key) => documents.find(d => d.document_type === key);
   const isComplete = (key) => !!docFor(key) || !!packet?.[`${key}_completed`];
-  const completedCount = DOCS.filter(d => isComplete(d.key)).length;
+  // Only the required documents count (owner decision 2026-12-15); the Scorecard and discharge paperwork are optional.
+  const completedCount = REQUIRED.filter(d => isComplete(d.key)).length;
 
   const handleFile = (key) => (e) => {
     const file = e.target.files?.[0];
@@ -61,8 +63,8 @@ export default function WrapPacketChecklist({ leadId }) {
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <CardTitle className="text-sm font-medium">Wrap Packet</CardTitle>
-          <Badge className={completedCount === DOCS.length ? "bg-emerald-100 text-emerald-700 border-0" : "bg-slate-100 text-slate-600 border-0"}>
-            {completedCount}/{DOCS.length} complete
+          <Badge className={completedCount === REQUIRED.length ? "bg-emerald-100 text-emerald-700 border-0" : "bg-slate-100 text-slate-600 border-0"}>
+            {completedCount}/{REQUIRED.length} required
           </Badge>
         </div>
       </CardHeader>

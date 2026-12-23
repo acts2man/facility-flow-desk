@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
@@ -17,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { Calendar, Plus, Pencil, Trash2, AlertCircle, Pause, Play } from "lucide-react";
-import { format, addMonths, addQuarters, addYears } from "date-fns";
+import { format } from "date-fns";
 
 export default function RecurringExpenses() {
   const { toast } = useToast();
@@ -50,7 +51,8 @@ export default function RecurringExpenses() {
   // Fetch COA codes
   const { data: coaCodes = [] } = useQuery({
     queryKey: ["coa-codes", selectedLlc],
-    queryFn: () => selectedLlc ? base44.entities.ChartOfAccounts.filter({ llc_id: selectedLlc, active: true }) : Promise.resolve([]),
+    // The chart of accounts (expense_category) is shared by every company: it has no llc_id column.
+    queryFn: () => filterAll("ChartOfAccounts", { active: true }, "code"),
     enabled: !!selectedLlc,
   });
 

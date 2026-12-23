@@ -1,0 +1,53 @@
+// Download buttons for generated admission forms: each one as a Word file, or all of them combined into one PDF.
+// Used under the results of the resident generator and of the lead packet card. See src/lib/packetPdf.js.
+
+import React, { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/use-toast";
+import { Download, FileDown, Loader2 } from "lucide-react";
+import { downloadCombinedPdf, downloadDocx } from "@/lib/packetPdf";
+
+/** results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names. */
+export default function PacketDownloadButtons({ results, labels = {}, name }) {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(null);
+  const ok = (results || []).filter((r) => r.status === "generated" && r.file_url);
+  if (ok.length === 0) return null;
+
+  const run = async (key, fn) => {
+    setBusy(key);
+    try {
+      await fn();
+    } catch (e) {
+      toast({ variant: "destructive", title: "Download failed", description: e?.message || String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap gap-2 border-t pt-2">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!!busy}
+        onClick={() => run("pdf", () => downloadCombinedPdf(ok.map((r) => ({ file_url: r.file_url, label: labels[r.form] || r.form })), `${name || "Admission"} admission packet`))}
+      >
+        {busy === "pdf" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <FileDown className="w-3 h-3 mr-1" />}
+        {ok.length > 1 ? `Download all ${ok.length} as one PDF` : "Download as PDF"}
+      </Button>
+      {ok.map((r) => (
+        <Button
+          key={r.form}
+          size="sm"
+          variant="ghost"
+          disabled={!!busy}
+          onClick={() => run(r.form, () => downloadDocx(r.file_url, `${labels[r.form] || r.form} ${name || ""}`))}
+        >
+          {busy === r.form ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Download className="w-3 h-3 mr-1" />}
+          {labels[r.form] || r.form} (Word)
+        </Button>
+      ))}
+    </div>
+  );
+}

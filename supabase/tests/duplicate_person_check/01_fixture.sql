@@ -47,9 +47,9 @@ insert into room (id, facility_id) values
 insert into bed (id, room_id) values
   ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000c1'),
   ('00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000c2');
--- The real case: active resident "George Cortez " / "Chavez"
+-- The real case: active resident "George Marquez " / "Ibarra"
 insert into resident (id, first_name, last_name, date_of_birth, status) values
-  ('00000000-0000-0000-0000-000000000001', 'George Cortez ', 'Chavez', '1962-05-28', 'active'),
+  ('00000000-0000-0000-0000-000000000001', 'George Marquez ', 'Ibarra', '1962-05-28', 'active'),
   ('00000000-0000-0000-0000-000000000002', 'Dorothy', 'Whitfield', '1940-02-11', 'discharged'),
   ('00000000-0000-0000-0000-000000000003', 'Maria', 'De La Cruz', '1950-07-04', 'active'),
   ('00000000-0000-0000-0000-000000000004', 'Soft', 'Deleted', '1955-01-01', 'active');
@@ -60,6 +60,6 @@ insert into assignment (resident_id, bed_id, start_date, end_date, status) value
   ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000b2', '2025-01-01', '2026-08-15', 'completed');
 -- Leads: George's placed lead (covered by his resident) and an open lead
 insert into lead (id, first_name, last_name, date_of_birth, status, converted_resident_id) values
-  ('00000000-0000-0000-0000-00000000000a', 'George Cortez ', 'Chavez', '1962-05-28', 'placed', '00000000-0000-0000-0000-000000000001'),
+  ('00000000-0000-0000-0000-00000000000a', 'George Marquez ', 'Ibarra', '1962-05-28', 'placed', '00000000-0000-0000-0000-000000000001'),
   ('00000000-0000-0000-0000-00000000000b', 'Harold', 'Nguyen', '1948-03-09', 'full_assessment', null),
   ('00000000-0000-0000-0000-00000000000c', 'Closed', 'Lostperson', '1949-09-09', 'closed_lost', null);

@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertTriangle, Info } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
+import { CompanyPaymentMethods } from "@/components/placement/CompanyPaymentMethods";
 import {
   createCompanyVendor, fetchPayOptions, recordPlacementPayout, searchPlacementVendors, setCompanyVendor,
 } from "@/lib/placementPayoutsApi";
@@ -130,6 +131,7 @@ export function PayDialog({ target, onClose, onPaid }) {
             <span className="text-muted-foreground"> — {target.home?.llc_id ? "this company is pre-selected as the payer and the cost is booked to this home." : "the cost will not be booked to a home; choose the paying company yourself."}</span>
           </div>
         )}
+        {!isLine && target?.company && <CompanyPaymentMethods company={target.company} selectedLlc={llc} />}
         {!preview && payerMismatch(target, llc) && (
           <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex gap-2" data-testid="pay-payer-warning">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />

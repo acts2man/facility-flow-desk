@@ -17,7 +17,9 @@ export function productionCommitPlugin(env) {
       this.emitFile({
         type: "asset",
         fileName: PRODUCTION_COMMIT_PATH.slice(1),
-        source: JSON.stringify({ commit }),
+        // node: the Node.js version this production build ran on (evidence for the yearly
+        // end-of-life review; see docs/security/PLAID_ATTESTATION.md).
+        source: JSON.stringify({ commit, node: process.version }),
       });
     },
   };

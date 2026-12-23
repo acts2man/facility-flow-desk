@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import PharmacyCard from "@/components/care/PharmacyCard";
+import MedListImportCard from "@/components/care/MedListImportCard";
 import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
 import { draftKey, isDirty } from "@/lib/formDraft";
@@ -270,7 +271,7 @@ function MedicationRow({ med, residentId, canManage, canEditMed }) {
 
   return (
     <Card className={med.status === "discontinued" ? "opacity-60" : ""}>
-      <CardHeader className="pb-0 pt-4 px-4">
+      <CardHeader className="pb-0 pt-4 px-4 max-md:pb-3">
         <div className="flex items-start gap-3 justify-between">
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -279,11 +280,11 @@ function MedicationRow({ med, residentId, canManage, canEditMed }) {
             </div>
             <div className="flex items-center gap-3 mt-1 flex-wrap text-xs text-muted-foreground">
               <span>{med.dosage}</span>
-              <span>·</span>
+              <span className="max-md:hidden">·</span>
               <span>{med.frequency}</span>
-              <span>·</span>
+              <span className="max-md:hidden">·</span>
               <span className="capitalize">{med.route}</span>
-              {med.prescribing_physician && <><span>·</span><span>Dr. {med.prescribing_physician}</span></>}
+              {med.prescribing_physician && <><span className="max-md:hidden">·</span><span>Dr. {med.prescribing_physician}</span></>}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -418,6 +419,7 @@ export default function MARTab({ residentId }) {
   return (
     <div className="space-y-4">
       <PharmacyCard residentId={residentId} />
+      <MedListImportCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
         {canAddMed && (

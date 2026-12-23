@@ -19,6 +19,9 @@ import { pniCashNeedsBank, pniCashCustodyValid, pniCashFields } from "@/lib/pniC
 import { createEnvelopePickupTasks, shouldCreatePickupTasks, writeThenPickup } from "@/lib/cashEnvelopePickup";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
+import { pniPostingWarning, confirmPniPosting } from "@/lib/pniPostingCheck";
+import { usePniPostingCheck } from "@/hooks/usePniPostingCheck";
+import { todayLA } from "@/lib/dateLA";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import {
   computeSectionSplit,
@@ -101,7 +104,7 @@ const bankAccountLabel = (ba) => {
  * can exact-sum match each per-account deposit. A lone single-invoice, no-PNI
  * payment needs no group (check_group_id stays null).
  */
-export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null, prefillInvoices = null }) {
+export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null, prefillInvoices = null, onPosted = null }) {
   const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -298,7 +301,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const coaLlcId = isDepositMatch ? llcId : currentLlcId;
   const { data: coaCodes = [] } = useQuery({
     queryKey: ["chart-of-accounts", coaLlcId],
-    queryFn: () => coaLlcId ? base44.entities.ChartOfAccounts.filter({ llc_id: coaLlcId, active: true }) : Promise.resolve([]),
+    // The chart of accounts (expense_category) is shared by every company: it has no llc_id column.
+    // Filtering on llc_id made every read fail, so the GL Code list was always empty.
+    queryFn: () => filterAll("ChartOfAccounts", { active: true }, "code"),
     enabled: !!coaLlcId,
   });
 
@@ -759,7 +764,26 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     !hasPniInvalid &&
     reconciliation.isBalanced;
 
+  // P&I check (2026-12-16 collections meeting): money about to be posted as P&I
+  // for a resident with a payment arrangement or a past-due balance needs a
+  // yes first. It is a prompt, never a block: a failed read means no prompt.
+  const pniResidentIds = sectionData.filter(d => d.pni > 0.005).map(d => d.sec.residentId);
+  const pniCheck = usePniPostingCheck(pniResidentIds, open);
+  const pniConfirmed = () => {
+    const today = todayLA();
+    const warnings = sectionData.filter(d => d.pni > 0.005).map(d => {
+      const info = pniCheck.data?.[d.sec.residentId];
+      if (!info) return null;
+      const allocations = Object.fromEntries(
+        Object.entries(d.sec.allocations || {}).map(([id, v]) => [id, parseFloat(v) || 0]));
+      return pniPostingWarning({ residentName: residentName(d.sec.resident), plans: info.plans,
+        invoices: info.invoices, allocations, today });
+    });
+    return confirmPniPosting(warnings);
+  };
+
   const handleSubmitClick = () => {
+    if ((isDepositMatch ? canSubmit : manualCanSubmit) && !pniConfirmed()) return;
     if (isDepositMatch) {
       if (!canSubmit) return;
       if (anyRemainder) setStep("overpayment_prompt");
@@ -1287,6 +1311,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       if (res.pickupWarning) {
         toast({ title: "Envelope pickup task not created", description: res.pickupWarning, variant: "destructive" });
       }
+      // Optional: the collections queue logs its one payment_received effort
+      // from these totals. Posting itself is unchanged.
+      try { onPosted?.({ ...res, method, referenceNumber, paymentDate }); } catch { /* caller's problem, payment is posted */ }
       onOpenChange(false);
     },
     onError: (err) => {

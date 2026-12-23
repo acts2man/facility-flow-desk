@@ -28,14 +28,18 @@ import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
-  canViewLawsuits, LAWSUITS_PATH,
+  canViewLawsuits, LAWSUITS_PATH, canUseDropboxImport, DROPBOX_IMPORT_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewAdminCertificates, ADMIN_CERT_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
+  canUseCheckDeposits, CHECK_DEPOSITS_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
+  canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
+  canViewOverseerCalendar,
 } from "@/lib/permissions";
+import { CALENDAR_PATH, CALENDAR_OVERSEER_ROLE, isCalendarStaffSeat, isCalendarExec } from "@/lib/overseerCalendar";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
@@ -78,6 +82,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Placement", label: "Vacancy Tracker",     path: "/vacancy-tracker",   icon: Bed },
   { group: "Placement", label: "Facility Matching",  path: "/facility-matching", icon: Home },
   { group: "Placement", label: "Backfill Planning",  path: "/backfill",          icon: CalendarCheck2 },
+  // Outside Placements — canViewOutsidePlacements, the client twin of public.can_view_outside_placements().
+  { group: "Placement", label: "Outside Placements", path: OUTSIDE_PLACEMENTS_PATH, icon: Receipt },
 
   { group: "Residents", label: "Resident Directory", path: "/residents",   icon: Users },
   { group: "Residents", label: "Residents on Hold",  path: "/residents-on-hold", icon: PauseCircle },
@@ -86,7 +92,12 @@ export const ALL_NAV_ITEMS = [
   { group: "Residents", label: "Transfers",          path: "/transfers",   icon: ArrowLeftRight },
 
   { group: "Facilities", label: "Care Homes",         path: "/facilities",         icon: Building2 },
-  { group: "Facilities", label: "Bed Lease",          path: "/bed-lease",          icon: Briefcase },
+  // Overseer calendar (owner 2026-12-22; sits directly under Care Homes by his request): Leadership's Team calendar and the overseer's own. Shown by role (navHardGate); for an
+  // overseer, Layout and the phone drawer also hide it while the page switch is closed (calendarOpenFor).
+  { group: "Facilities", label: "Overseer Calendar",  path: CALENDAR_PATH,         icon: CalendarDays },
+  { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
+  // Company offices (SSC main office, SSP office): the Company Offices tab of the Facilities page. Same /facilities route and gate as Care Homes.
+  { group: "Facilities", label: "Company Offices",    path: "/facilities?tab=offices", icon: Building2 },
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
@@ -138,6 +149,7 @@ export const ALL_NAV_ITEMS = [
   // the reporting threshold and W-9 status. Reads the 1099 ledger plus
   // contractor checks, never a stored total.
   { group: "Payroll", label: "1099 Report",          path: "/form-1099-report",               icon: FileText },
+  { group: "Payroll", label: "1099 Filing",          path: "/form-1099-filing",               icon: FileText },
   // Resident transportation drivers (Gina, Jim, Compass, write-ins): twice-
   // monthly preview by LLC and driver, and Record Payment, which writes the
   // check register + 1099 ledger rows. Same tier as the rest of the group.
@@ -171,6 +183,8 @@ export const ALL_NAV_ITEMS = [
   // Permits & Projects — canViewPermitsProjects (today the same seats as
   // Lawsuits), the client twin of the database's is_exec_projects_access().
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
+  // Dropbox import — canUseDropboxImport (executive_director / app_manager), twin of public.can_use_dropbox_import().
+  { group: "Executive", label: "Dropbox Import", path: DROPBOX_IMPORT_PATH, icon: FolderOpen },
 
   { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
@@ -190,6 +204,10 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Manual Delivery Queue",  path: "/manual-delivery-queue",   icon: FileText, deliveryBadge: "manual_delivery_required" },
   { group: "Billing", label: "Invoice Automation",     path: "/invoice-automation",      icon: Zap },
   { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
+  // Check Deposits — canUseCheckDeposits (primary role), the client twin of public.can_use_check_deposits().
+  { group: "Billing", label: "Check Deposits",         path: CHECK_DEPOSITS_PATH,        icon: Landmark },
+  // Office Files — canUseOfficeFiles (primary or backup role), the client twin of public.can_use_office_files().
+  { group: "Documents", label: "Office Files",           path: OFFICE_FILES_PATH,          icon: FolderOpen },
   // The control panel behind the Collections worklist: when each track gets
   // chased. Route-gated to the cadence read tier (see canReadCollectionsCadence).
   { group: "Billing", label: "Collections Cadence",    path: "/settings/collections-cadence", icon: CalendarClock },
@@ -243,7 +261,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Documents", label: "Payer Authorizations", path: "/documents?category=payer_authorization", icon: CreditCard },
   { group: "Documents", label: "Legal Documents",      path: "/documents?category=legal_document",      icon: Scale },
   { group: "Documents", label: "Facility Documents",   path: "/documents?category=facility_document",   icon: Building2 },
-  { group: "Documents", label: "Staff Documents",      path: "/documents?category=staff_document",      icon: UserCog },
+  { group: "Documents", label: "Team Member Documents", path: "/documents?category=staff_document",      icon: UserCog },
 
   // Renamed: "Finance Dashboard" → "Budget & Spending" (label only; route kept).
   { group: "Reports", label: "Profitability",         path: "/profitability",         icon: TrendingUp },
@@ -267,7 +285,7 @@ export const ALL_NAV_ITEMS = [
   // Collector Performance merged into Collections as a "Performance" tab
   // (/finance-collections?tab=performance); route /collector-performance kept alive.
 
-  { group: "Communications", label: "Emails",         path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",         path: "/communications?tab=conversations", icon: MessageSquare, emailsBadge: true },
   { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",     path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -332,7 +350,7 @@ export const SECURITY_NAV_ITEMS = [
 ];
 
 export const IT_COMMUNICATIONS_NAV_ITEMS = [
-  { group: "Communications", label: "Emails",          path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",          path: "/communications?tab=conversations", icon: MessageSquare, emailsBadge: true },
   { group: "Communications", label: "Contacts",        path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",      path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -435,6 +453,47 @@ function itemHasTabAccess(item, tabAccess) {
   );
 }
 
+/**
+ * The per-page rules that decide a nav item BEFORE the group / tab-grant logic.
+ * Returns true or false when a rule decides the page (in BOTH directions, whatever tab grants a seat holds),
+ * false when a REMOVE-only rule refuses it, and undefined when the normal group rules apply.
+ *
+ * Shared by buildNavGroups (sidebar) and the global search (useGlobalSearch), so a page the sidebar hides for a seat
+ * can never be offered by the search bar, and a page the sidebar shows is never missing from it.
+ */
+export function navHardGate(path, functionalRole, platformRole, additionalRoles = []) {
+  // Match the hard route restriction, regardless of group or tab grants.
+  if (path === "/ai-developer") return platformRole === "admin";
+  // Administrative Personnel is decided ENTIRELY by the platform role, exactly
+  // as the route gate decides it. Returning early in both directions matters:
+  // it stops a tab_access token from lighting an item whose records hold SSN,
+  // banking and compensation data, AND it stops the default-deny group logic
+  // from hiding the item from an exec who also holds a functional role
+  // with a restrictive allow-list (compliance_manager, accounting_manager, ...).
+  if (path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
+  // ACH Setups: exec-only, decided by the platform role, same reasoning.
+  if (path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
+  // Lawsuits / Permits & Projects / Licensing / Administrator Certificates: decided by the primary functional role alone.
+  if (path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
+  if (path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+  if (path === DROPBOX_IMPORT_PATH) return canUseDropboxImport(functionalRole);
+  if (path === LICENSING_PATH) return canViewLicensing(functionalRole);
+  if (path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
+  // Weekly Birthday Report: REMOVE-only (seats it allows follow the normal group rules; Team Lead stays default-deny).
+  if (path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+  // Care Home Reports: shown only to a seat that can open at least one report in it.
+  if (path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
+  // Overseer calendar: by primary role (the overseer's page switch is applied in Layout and the phone drawer).
+  if (path === CALENDAR_PATH) return canViewOverseerCalendar(functionalRole);
+  // Weekly Insurance Check (the launch switch is applied in Layout).
+  if (path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Check Deposits / Outside Placements: by primary or backup (additional) role.
+  if (path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
+  if (path === OFFICE_FILES_PATH) return canUseOfficeFiles(functionalRole, additionalRoles);
+  if (path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
+  return undefined;
+}
+
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   // it_department gets a security-focused sidebar + their own Communications group.
   if (functionalRole === "it_department") {
@@ -476,44 +535,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
-    // Match the hard route restriction, regardless of group or tab grants.
-    if (item.path === "/ai-developer") return platformRole === "admin";
-    // Administrative Personnel is decided ENTIRELY by the platform role, exactly
-    // as the route gate decides it. Returning early in both directions matters:
-    // it stops a tab_access token from lighting an item whose records hold SSN,
-    // banking and compensation data, AND it stops the default-deny group logic
-    // below from hiding the item from an exec who also holds a functional role
-    // with a restrictive allow-list (compliance_manager, accounting_manager, …).
-    if (item.path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
-    // ACH Setups — same hard, both-directions filter, same reasoning. It
-    // lives in the Payroll group, so without this early return a Payroll
-    // tab_access token would light it for a non-exec, and the group-gating
-    // below would hide it from an exec whose functional role carries a
-    // restrictive allow-list.
-    if (item.path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
-    // Lawsuits — same hard, both-directions filter. Decided by the primary
-    // functional role alone (canViewLawsuits), so neither a tab_access token
-    // nor the default-deny group logic below can move it either way.
-    if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
-    // Permits & Projects — same hard, both-directions filter, its own rule.
-    if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
-    // Licensing — same hard, both-directions filter, its own rule.
-    if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
-    // Administrator Certificates — same hard, both-directions filter, its own rule. It sits in the Workforce group, but a
-    // "Workforce" tab grant neither shows nor opens it, and the seats that may open it need no grant.
-    if (item.path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
-    // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
-    // never sees it. Seats it allows go through the normal group rules below
-    // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab
-    // grant), so Team Lead's tab_access-only sidebar stays default-deny
-    // (navGroupGating.test.js). Team Leads open the report from their task.
-    if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
-    // Care Home Reports — same hard, both-directions filter: shown only to a seat that can open
-    // at least one report in it (canViewCareHomeReports); no tab_access token or group rule moves it.
-    if (item.path === CARE_HOME_REPORTS_PATH) return canViewCareHomeReports(functionalRole);
-    // Weekly Insurance Check — same hard, both-directions filter, decided by the
-    // primary functional role alone (the launch switch is applied in Layout).
-    if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
+    // Hard, per-page rules (decided in navHardGate, shared with the global search).
+    const hard = navHardGate(item.path, functionalRole, platformRole, additionalRoles);
+    if (hard !== undefined) return hard;
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
@@ -553,6 +577,22 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (!grouped[g]) grouped[g] = [];
     grouped[g].push({ ...item, built: true });
   });
+  // Administrator Overseer (owner 2026-12-22): she has no Facilities section (her homes are under My Homes), so her calendar is
+  // its own top-level item, "Calendar", right after Tasks. Every other seat keeps it under Facilities, below Care Homes.
+  // Placement and office seats (owner 2026-12-24) are the same: no Facilities section for them, so "Calendar" sits after Tasks.
+  // An executive sees every calendar, so her item is plain "Calendar" (still under Facilities, below Care Homes).
+  if ((functionalRole === CALENDAR_OVERSEER_ROLE || isCalendarStaffSeat(functionalRole)) && grouped.Facilities) {
+    const cal = grouped.Facilities.find(i => i.path === CALENDAR_PATH);
+    if (cal) {
+      grouped.Facilities = grouped.Facilities.filter(i => i !== cal);
+      const top = grouped[null] || (grouped[null] = []);
+      const after = top.findIndex(i => i.path === "/tasks");
+      top.splice(after === -1 ? top.length : after + 1, 0, { ...cal, label: "Calendar" });
+    }
+  }
+  if (isCalendarExec(functionalRole) && grouped.Facilities) {
+    grouped.Facilities = grouped.Facilities.map(i => (i.path === CALENDAR_PATH ? { ...i, label: "Calendar" } : i));
+  }
   const groups = GROUP_ORDER
     .filter(g => grouped[g]?.length > 0)
     .map(g => ({ label: g, items: grouped[g] }));

@@ -1,17 +1,21 @@
 import { Link } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
+import { useCanOpen } from "@/hooks/useCanOpen";
 
 // Standard tap-to-drill-down card used on every mobile home variant.
 //
 // @param {object} props
 // @param {string} props.title          shown as the header
 // @param {string} [props.subtitle]     small grey text under the title
-// @param {string} [props.to]           if provided, the whole card is a Link and a chevron shows on the right
+// @param {string} [props.to]           if provided AND the person's role may open that page, the whole card is a
+//                                      Link with a chevron; otherwise the card is shown without a link
 // @param {any}    [props.icon]         lucide icon component for the header
 // @param {"default"|"warning"|"danger"} [props.tone]
 // @param {boolean} [props.loading]     if true, shows a skeleton instead of children
 // @param {any}    [props.children]
-export default function HomeCard({ title, subtitle = null, to = null, icon: Icon = null, tone = "default", loading = false, children = null }) {
+export default function HomeCard({ title, subtitle = null, to: requestedTo = null, icon: Icon = null, tone = "default", loading = false, children = null }) {
+  const canOpen = useCanOpen();
+  const to = requestedTo && canOpen(requestedTo) ? requestedTo : null;
   const toneClass =
     tone === "danger"
       ? "border-destructive/30"

@@ -26,6 +26,7 @@ import {
 
 const root = path.resolve(__dirname, "../../..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+const MIG_NAV = read("supabase/migrations/20261216080000_mc_lt_navigator_rules.sql");
 const stripComments = (s) => s
   .replace(/\/\*[\s\S]*?\*\//g, "")
   .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "")
@@ -48,10 +49,12 @@ const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundatio
 //   PR 3 adds the SEVENTH, mc_lt_track_list: the bulk READ behind the pipeline
 //   board and the Work list (migration 20261201040612). It is a read only — it
 //   takes no p_dry_run because it writes nothing.
+//   The Wrap packet build adds the EIGHTH, mc_lt_record_mc_score: the
+//   MasterCare Score check-off (migration 20261215210000), dry run first.
 const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
   "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision",
-  "mc_lt_track_list",
+  "mc_lt_track_list", "mc_lt_record_mc_score",
 ];
 
 // Real alias rows (ids and canonicals read from live 2026-11-18).
@@ -77,7 +80,7 @@ const trackAt = (stage, extra = {}) => ({
 });
 
 describe("the API file is the only door, and it is RPC-only", () => {
-  it("names exactly the seven RPCs and no other", () => {
+  it("names exactly the eight RPCs and no other", () => {
     const called = [...API_CODE.matchAll(/supabase\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const viaHelper = [...API_CODE.matchAll(/dryThenReal\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const all = new Set([...called, ...viaHelper]);
@@ -141,7 +144,7 @@ describe("the gate: both halves, and the same flag everywhere", () => {
     expect(LEAD_DETAIL).toMatch(
       /const mcLtEnabled\s*=\s*\n?\s*isMCLongTermLead\(lead, payerAliases\) && canUseMcLtTrack\(authFunctionalRole\);/,
     );
-    expect(LEAD_DETAIL).toMatch(/<MasterCareLongTermCard leadId=\{id\} enabled=\{mcLtEnabled\} \/>/);
+    expect(LEAD_DETAIL).toMatch(/<MasterCareLongTermCard leadId=\{id\} enabled=\{mcLtEnabled\} preAssessmentDone=\{!!lead\.pre_assessment_completed_at\} \/>/);
     expect(LEAD_DETAIL).toMatch(/mcLtEnabled=\{mcLtEnabled\}/);                 // CockpitHeader
     expect(LEAD_DETAIL).toMatch(/<NextBestActionBanner lead=\{lead\} mcLtEnabled=\{mcLtEnabled\} \/>/);
   });
@@ -237,7 +240,7 @@ describe("decisions: either seat may record, order enforced", () => {
     const at = (stage) => decisionStates(trackAt(stage, { referral_sent_at: "x" })).find((d) => d.kind === "wrap_submitted");
     expect(at("wrap_packet").allowed).toBe(true);
     expect(at("verify_eligibility").allowed).toBe(false);
-    expect(at("verify_eligibility").reason).toMatch(/Verify Eligibility/);
+    expect(at("verify_eligibility").reason).toMatch(/Verify Anthem Eligibility/);
     expect(at("referral_packet").reason).toMatch(/Submit Referral Packet/);
   });
 
@@ -245,7 +248,13 @@ describe("decisions: either seat may record, order enforced", () => {
     const find = (t) => decisionStates(t).find((d) => d.kind === "wrap_approved");
     expect(find(trackAt("wrap_packet")).allowed).toBe(false);
     expect(find(trackAt("wrap_packet")).reason).toBe("Record the Wrap packet as submitted first.");
-    expect(find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z" })).allowed).toBe(true);
+    // Troy 2026-12-15: the Navigator must be entered before the approval (migration 20261216080000).
+    const noNav = find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z" }));
+    expect(noNav.allowed).toBe(false);
+    expect(noNav.reason).toMatch(/Navigator/);
+    expect(MIG_NAV).toContain("Enter the MasterCare Navigator before recording the Wrap approval.");
+    expect(find(trackAt("wrap_packet", { wrap_submitted_at: "2026-11-12T19:00:00Z",
+                                          navigator_known_at: "2026-11-13T19:00:00Z" })).allowed).toBe(true);
   });
 
   it("an already-recorded decision shows who and when instead of a button", () => {
@@ -562,5 +571,31 @@ describe("what PR 2 and PR 3 do NOT touch", () => {
     for (const f of ["src/pages/MobileLeadDetail.jsx", "src/pages/MobilePipeline.jsx"]) {
       expect(stripComments(read(f)), f).not.toMatch(/mcLt|mc_lt|MasterCareLongTerm/);
     }
+  });
+});
+
+describe("Anthem eligibility comes after the pre-assessment (owner 2026-12-15)", () => {
+  it("the card will not leave the Anthem step before the pre-assessment is finished", () => {
+    const blocked = advanceOption(trackAt("verify_eligibility"), { preAssessmentDone: false });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("Finish the pre-assessment first, then check Anthem eligibility.");
+    expect(advanceOption(trackAt("verify_eligibility"), { preAssessmentDone: true }).allowed).toBe(true);
+    // later stages are not affected
+    expect(advanceOption(trackAt("referral_packet"), { preAssessmentDone: false }).allowed).toBe(true);
+  });
+  it("the database refuses the same move, with the same sentence", () => {
+    const mig = read("supabase/migrations/20261216065000_mc_lt_anthem_eligibility_after_pre_assessment.sql");
+    expect(mig).toMatch(/v_t\.stage = 'verify_eligibility'\s+and not exists \(select 1 from public\.lead l where l\.id = p_lead_id and l\.pre_assessment_completed_at is not null\)/);
+    expect(mig).toMatch(/raise exception 'Finish the pre-assessment first, then check Anthem eligibility\.'/);
+    expect(mig).toMatch(/when 'verify_eligibility' then 'Verify Anthem Eligibility'/);
+    expect(mig).toMatch(/revoke all on function public\.mc_lt_track_advance\(uuid, text, boolean\) from public, anon;/);
+  });
+});
+
+import { wrapTurnaround as __wrapTurnaroundNullGuard } from "../mcLongTermTrackView.js";
+import { describe as __d, it as __i, expect as __e } from "vitest";
+__d("wrapTurnaround with null timestamps", () => {
+  __i("returns null, never 1969-12-31, before the wrap packet is submitted", () => {
+    __e(__wrapTurnaroundNullGuard({ wrap_submitted_at: null, wrap_approved_at: null })).toBeNull();
   });
 });

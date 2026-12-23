@@ -1,5 +1,5 @@
 // Renders the desktop Vacancy Tracker bed card for the grey "needs billing
-// review" state: grey wins over On Hold, and the card still shows the hold.
+// review" state: On Hold wins over grey (owner 2026-12-18), and the card still lists the reason.
 import { describe, it, expect, vi } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -30,9 +30,10 @@ const render = (props) =>
       })));
 
 describe("BedCard: needs billing review", () => {
-  it("hold + review = grey card with the reason AND the On Hold pill, name shown", () => {
+  it("hold + review = orange On Hold card that also lists the reason, name shown", () => {
     const html = render({ isOnHold: true, billingReview: "recup_ended" });
-    expect(html).toContain("background:#d1d5db");
+    expect(html).not.toContain("background:#d1d5db");
+    expect(html).toContain("#f97316");
     expect(html).toContain("Recup Ended");
     expect(html).toContain("On Hold");
     expect(html).toContain("Pat");

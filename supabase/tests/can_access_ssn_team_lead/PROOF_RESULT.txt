@@ -10,7 +10,7 @@ the migration.
   PASS  Team Lead (compliance_manager) vunimatanaratu@gmail.com -> t
   PASS  Team Lead (compliance_manager) jvunimatana@gmail.com -> t
   PASS  placement_agent mike_hawj@yahoo.com -> f
-  PASS  placement_agent jose.aranda23@gmail.com -> f
+  PASS  placement_agent <placement agent login> -> f
   PASS  caregiver loveandserenity16@gmail.com -> f
   PASS  home_overseer dianagarcialara@gmail.com -> f
   PASS  home_overseer kristinegriffis.admin@gmail.com -> f
@@ -18,13 +18,13 @@ the migration.
   PASS  home_overseer jackeeavant13@gmail.com -> f
   PASS  home_overseer lyennabigelow@gmail.com -> f
   PASS  home_director unaphyllis@gmail.com -> f
-  PASS  home_overseer acts238tn@aol.com -> f
+  PASS  home_overseer <overseer test login> -> f
   PASS  app_manager troy@reputationguardians.net -> t
   PASS  accounting_manager bookkeeping.department02@gmail.com -> t
-  PASS  office_manager tikotikocaesther@gmail.com -> t
+  PASS  office_manager <office manager login> -> t
   PASS  executive_director csrreps@gmail.com -> t
   PASS  executive_director loveandserenity1@gmail.com -> t
-  PASS  resident_services_coordinator sophi.3c09@gmail.com -> t
+  PASS  resident_services_coordinator <RSC login> -> t
   PASS  executive_director ninaj1984@gmail.com -> t
   PASS  signed out -> false
   PASS  _can_access_ssn is SECURITY INVOKER with no search_path

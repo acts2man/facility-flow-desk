@@ -5,6 +5,7 @@ import {
   isCollectible,
   ordinalDay,
   selectArrearsInvoices,
+  sameCompany,
   arrearsBlockHtml,
 } from "../invoiceArrears.ts";
 
@@ -207,5 +208,20 @@ describe("ordinalDay", () => {
     expect(ordinalDay(0)).toBeNull();
     expect(ordinalDay(32)).toBeNull();
     expect(ordinalDay(null)).toBeNull();
+  });
+});
+
+describe("same company rule (cascade, 2026-12-16)", () => {
+  const base = { number: null, period_end: null, due_date: null, created_at: null, status: "open" };
+  const cur = { ...base, id: "cur", period_start: "2026-12-01", balance: 100, llc_id: "LLC-1" };
+  const same = { ...base, id: "a", period_start: "2026-10-01", balance: 50, llc_id: "LLC-1" };
+  const other = { ...base, id: "b", period_start: "2026-09-01", balance: 70, llc_id: "LLC-2" };
+  const unknown = { ...base, id: "c", period_start: "2026-08-01", balance: 30 };
+  const writeOff = { ...base, id: "d", period_start: "2026-07-01", balance: 30, llc_id: "LLC-1", status: "write_off" };
+  it("keeps the paid invoice's company only, and leaves rows read without llc_id alone", () => {
+    const ids = selectArrearsInvoices(cur as any, [same, other, unknown, writeOff] as any[]).map((i) => i.id);
+    expect(ids).toEqual(["c", "a"]);
+    expect(sameCompany(other as any, cur as any)).toBe(false);
+    expect(sameCompany({ ...same, llc_id: null } as any, { ...cur, llc_id: null } as any)).toBe(true);
   });
 });

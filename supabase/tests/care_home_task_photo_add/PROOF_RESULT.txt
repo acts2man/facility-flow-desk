@@ -1,0 +1,23 @@
+Rolled-back live proof, 2026-12-13, re-run after the review changes (batch = `bash supabase/tests/care_home_task_photo_add/assemble.sh`; always ends in
+RAISE EXCEPTION, nothing persisted). Project ntkmjjfjlipdqxkykrtw. Live ledger max when run: 20261213063000 (admin_certificate_files).
+Y = INSERT into storage.objects (bucket care-home-files, path care-home/<task uuid>/<13-digit>-0.<ext>, the path ChecklistTab/ToDoTab write) accepted as
+role `authenticated` with that login's claims; n = refused. Fixture: one real active login whose role is switched inside the transaction.
+
+BEFORE (today's live policies):
+  seats: home_admin=n caregiver=n care_home_staff=n placement_agent=n office_manager=Y compliance_manager=Y executive_director=Y app_manager=Y
+         accounting_manager=n resident_services_coordinator=n home_director=n it_department=n
+  home_admin, every shape and type = n | office_manager with a .pdf = Y (existing seats are not held to the new shape rules) | anon = n
+  8 real overseer logins (5 active, 3 inactive): own-home, other-home, missing-task, pdf = n for all
+AFTER (migration applied in the same transaction):
+  seats: identical to BEFORE except home_admin=Y (caregiver, care_home_staff and every other seat unchanged)
+  home_admin refused: no folder, not-a-uuid, nested path, staff-style path, UPPER-CASE CARE-HOME/, a task id that does not exist, .pdf, no "-0"
+  home_admin accepted: .jpg .JPG .png .heic .webp, and an upper-case task uuid
+  real overseers: the 5 ACTIVE own-home = Y, other-home = n, task that does not exist = n, .pdf = n; the 3 INACTIVE = n everywhere
+  the same 8 overseers WITH an extra home_admin role row: result identical to above (own = Y for the 5 active, other = n, inactive = n): the overseer
+    lock is judged first, so a second role row never widens her to other homes
+  helper execute: anon=false, PUBLIC=false, authenticated=true; overseer_can_add_object proconfig = search_path=public, pg_temp
+  storage.objects policy count: 62 (unchanged by the batch: the insert policy is dropped and recreated; the live count is 62 today, 2 more than the 60
+    read earlier because other merges added policies)
+Not covered: a dated cover row (overseer__home_ok reads overseer__work_homes(), which includes cover; no cover row was created), a file with no extension
+  or a non-image extension from the camera (refused by design), the upload of a real file through the Storage API, the follow-up task update that
+  stores the link.

@@ -67,6 +67,12 @@ const TEMPLATE_BUCKET_DEFAULT =
 const TEMPLATE_PATH_DEFAULT =
   Deno.env.get("MC_ECM_TEMPLATE_PATH") || "mc-ecm-referral/mastercare-ecm-referral-blank.pdf";
 
+// Where the blank fillable form actually sits in the private bucket (read 2026-12-20).
+const TEMPLATE_FALLBACK_PATHS = [
+  "mc-ecm-referral//21443289.pdf",
+  "mc-ecm-referral/21443289.pdf",
+];
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
@@ -87,8 +93,17 @@ Deno.serve(async (req) => {
     const supa = createClient(supabaseUrl, serviceKey);
 
     // Load the blank AcroForm template from the private bucket.
-    const { data: tplBlob, error: dlErr } = await supa.storage.from(bucket).download(path);
-    if (dlErr || !tplBlob) {
+    // The blank form was uploaded as 'mc-ecm-referral//21443289.pdf', not the documented name, so the
+    // documented path alone never found it. Try the requested path, then the known stored object.
+    const candidates = [path, ...TEMPLATE_FALLBACK_PATHS.filter((p) => p !== path)];
+    let tplBlob: Blob | null = null;
+    let dlErr: { message?: string } | null = null;
+    for (const candidate of candidates) {
+      const r = await supa.storage.from(bucket).download(candidate);
+      if (!r.error && r.data) { tplBlob = r.data; dlErr = null; break; }
+      dlErr = r.error || dlErr;
+    }
+    if (!tplBlob) {
       return json({
         success: false,
         error:

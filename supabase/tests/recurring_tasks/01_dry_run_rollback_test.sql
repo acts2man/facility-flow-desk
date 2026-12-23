@@ -36,8 +36,9 @@ select jobid, jobname, schedule, command, active from cron.job;
 -- ── A. Seed dry run: next 10 work days from Mon 2026-11-02 ────────────────
 create temp table _r (n serial, test text, expected text, actual text);
 create temp table _u as
-select lower(email) as email, id from public.user_profile
- where lower(email) in ('sophi.3c09@gmail.com', 'tikotikocaesther@gmail.com',
+select case id when '2d118e7e-a3c5-43d1-930e-699a13c570e0' then 'rsc.sophia' when '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de' then 'om.esther' else lower(email) end as email, id
+  from public.user_profile
+ where id in ('2d118e7e-a3c5-43d1-930e-699a13c570e0', '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de') or lower(email) in (
                         'bookkeeping.department02@gmail.com', 'troy@reputationguardians.net',
                         'ninaj1984@gmail.com');
 
@@ -234,9 +235,9 @@ insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_user_id, recipient_role, include_backups, mode,
    cadence, weekday, month_day, due_work_days, start_date, end_date, is_paused, priority)
 values
-  ('ZZ daily Sophia', 'Test daily.', 'person', (select id from _u where email = 'sophi.3c09@gmail.com'), null, true, 'shared',
+  ('ZZ daily Sophia', 'Test daily.', 'person', (select id from _u where email = 'rsc.sophia'), null, true, 'shared',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
-  ('ZZ start-end', 'Test window.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ start-end', 'Test window.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'work_day', null, null, 0, '2026-11-03', '2026-11-04', false, 'normal'),
   ('ZZ each accounting', 'Test each.', 'role', null, 'accounting_manager', true, 'each',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
@@ -244,22 +245,22 @@ values
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
   ('ZZ nobody', 'Test fallback.', 'role', null, 'zz_nobody_role', true, 'shared',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
-  ('ZZ weekly Monday Esther', 'Test weekly.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ weekly Monday Esther', 'Test weekly.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'weekly', 1, null, 4, '2026-11-01', null, false, 'normal'),
   ('ZZ shared RSC', 'Test shared miss.', 'role', null, 'resident_services_coordinator', true, 'shared',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
-  ('ZZ daily switch', 'Test recipient change.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ daily switch', 'Test recipient change.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
-  ('ZZ daily due+1', 'Test due next day.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ daily due+1', 'Test due next day.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'work_day', null, null, 1, '2026-11-01', null, false, 'normal'),
-  ('ZZ due change', 'Test skipped day.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ due change', 'Test skipped day.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'work_day', null, null, 1, '2026-11-01', null, false, 'normal'),
-  ('ZZ paused daily', 'Test pause.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+  ('ZZ paused daily', 'Test pause.', 'person', (select id from _u where email = 'om.esther'), null, true, 'shared',
    'work_day', null, null, 0, '2026-11-01', null, false, 'normal');
 insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_user_id, mode, cadence, weekday, due_rule, start_date, is_paused)
 values
-  ('ZZ weekly Thu end-of-week', 'Test holiday merge.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'),
+  ('ZZ weekly Thu end-of-week', 'Test holiday merge.', 'person', (select id from _u where email = 'om.esther'),
    'shared', 'weekly', 4, 'end_of_week', '2026-11-01', false);
 
 -- D5 "last work day of the week" is refused on a daily template
@@ -297,7 +298,7 @@ do $$
 declare v text;
 begin
   perform set_config('request.jwt.claims',
-    json_build_object('sub', (select id from public.user_profile where lower(email) = 'tikotikocaesther@gmail.com'),
+    json_build_object('sub', (select id from public.user_profile where id = '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de'),
                       'role', 'authenticated')::text, true);
   begin
     execute 'set local role authenticated';
@@ -352,7 +353,7 @@ select 'E7 generator holds its advisory lock until commit (a concurrent run wait
 -- Before Tuesday: 'ZZ daily switch' moves from Esther to Sophia (Reassign NOT
 -- pressed); 'ZZ due change' is shortened from due +1 to same day.
 update public.recurring_task_template
-   set recipient_user_id = (select id from _u where email = 'sophi.3c09@gmail.com')
+   set recipient_user_id = (select id from _u where email = 'rsc.sophia')
  where title = 'ZZ daily switch';
 update public.recurring_task_template set due_work_days = 0 where title = 'ZZ due change';
 update public.recurring_task_template set is_paused = true where title = 'ZZ paused daily';
@@ -426,12 +427,12 @@ select set_config('test.gd_task',
 select set_config('test.hm_task',
   (select task_id::text from _run2 where template_title = 'ZZ daily Sophia' and action = 'created'), true);
 select set_config('test.nina', (select id::text from _u where email = 'ninaj1984@gmail.com'), true);
-select set_config('test.esther', (select id::text from _u where email = 'tikotikocaesther@gmail.com'), true);
+select set_config('test.esther', (select id::text from _u where email = 'om.esther'), true);
 select set_config('test.zz_tpl', (select id::text from public.recurring_task_template where title = 'ZZ due change'), true);
 select set_config('test.cx_task', (select task_id::text from _run1 where template_title = 'ZZ each accounting' and recipient_name = 'Esther Waqalala'), true);
 -- An ordinary task of Esther's, for GD12 (re-typing into a recurring task).
 insert into public.task (title, acceptance_criteria, due_date, status, task_type, source, assigned_to)
-values ('ZZ ordinary task', 'x', '2026-11-04', 'pending', 'task', 'manual', (select id from _u where email = 'tikotikocaesther@gmail.com'));
+values ('ZZ ordinary task', 'x', '2026-11-04', 'pending', 'task', 'manual', (select id from _u where email = 'om.esther'));
 select set_config('test.plain_task', (select id::text from public.task where title = 'ZZ ordinary task'), true);
 do $$
 declare v text; n int;
@@ -607,12 +608,12 @@ select 'E11 weekly: Nov 2 copy still open after Nov 9 copy created', 'pending,pe
 select set_config('request.jwt.claims',
   json_build_object('sub', (select id from _u where email = 'troy@reputationguardians.net'), 'role', 'authenticated')::text, true);
 update public.recurring_task_template
-   set recipient_user_id = (select id from _u where email = 'sophi.3c09@gmail.com')
+   set recipient_user_id = (select id from _u where email = 'rsc.sophia')
  where title = 'ZZ weekly Monday Esther';
 -- Give the Nov 9 copy the old assignee's state, to prove the move resets it.
 select set_config('test.wk_task', (select task_id::text from _run3 where template_title = 'ZZ weekly Monday Esther' and action = 'created'), true);
 update public.task
-   set acknowledged_at = now(), acknowledged_by = (select id from _u where email = 'tikotikocaesther@gmail.com'),
+   set acknowledged_at = now(), acknowledged_by = (select id from _u where email = 'om.esther'),
        reminder_stage = 'due', last_reminder_at = now(),
        escalated_at = now(), escalated_to = (select id from _u where email = 'troy@reputationguardians.net'),
        snoozed_until = '2026-11-20', question_pending_since = now()
@@ -627,7 +628,7 @@ do $$
 declare v text;
 begin
   perform set_config('request.jwt.claims',
-    json_build_object('sub', (select id from public.user_profile where lower(email) = 'tikotikocaesther@gmail.com'),
+    json_build_object('sub', (select id from public.user_profile where id = '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de'),
                       'role', 'authenticated')::text, true);
   begin
     execute 'set local role authenticated';
@@ -660,7 +661,7 @@ select 'E13b moved copy: acknowledge / reminder / escalation / snooze / question
 
 -- N8 a daily template's earlier copy is never moved (it is about to be replaced)
 update public.recurring_task_template
-   set recipient_user_id = (select id from _u where email = 'sophi.3c09@gmail.com')
+   set recipient_user_id = (select id from _u where email = 'rsc.sophia')
  where title = 'ZZ daily due+1';
 create temp table _re0 as
 select * from public.recurring_task_reassign_open(
@@ -695,7 +696,7 @@ select 'E15 reassign to nobody: result + routing_warning', 'moved → Troy Johns
 -- on a copy with NO reviewer (Tasks.jsx submitMutation, no-reviewer branch):
 -- task update → two task_event rows → resolve the task's alerts.
 select set_config('request.jwt.claims',
-  json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
+  json_build_object('sub', (select id from _u where email = 'rsc.sophia'), 'role', 'authenticated')::text, true);
 -- The task id travels in a setting, so the signed-in part touches no temp table.
 select set_config('test.md_task',
   (select task_id::text from _run3 where template_title = 'ZZ daily Sophia' and action = 'created'), true);
@@ -709,7 +710,7 @@ values (current_setting('test.md_task')::uuid, 'submitted', 'pending', 'approved
 insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
 values (current_setting('test.md_task')::uuid, 'approved', 'pending', 'approved', auth.uid(), 'self-closed (no reviewer)');
 update public.system_alert
-   set resolved_at = now(), resolved_by = 'sophi.3c09@gmail.com'
+   set resolved_at = now(), resolved_by = 'rsc.sophia'
  where source_entity_type = 'task' and source_entity_id = current_setting('test.md_task') and resolved_at is null;
 reset role;
 insert into _r (test, expected, actual)
@@ -729,7 +730,7 @@ declare
   v_occ  uuid := (select id from public.recurring_task_occurrence limit 1);
 begin
   perform set_config('request.jwt.claims',
-    json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
+    json_build_object('sub', (select id from _u where email = 'rsc.sophia'), 'role', 'authenticated')::text, true);
 
   execute 'set local role authenticated';
   select count(*) into n from public.recurring_task_template;
@@ -981,28 +982,28 @@ select 'M3 Dec 3: logged merged_holiday | counted misses', '1 | 0',
 insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_user_id, reviewer_id, cadence, is_paused)
 values
-  ('ZZ resolve', 'Test resolve.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, 'work_day', true),
-  ('ZZ reviewer', 'Test reviewer.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'),
-   (select id from _u where email = 'sophi.3c09@gmail.com'), 'work_day', true);
+  ('ZZ resolve', 'Test resolve.', 'person', (select id from _u where email = 'om.esther'), null, 'work_day', true),
+  ('ZZ reviewer', 'Test reviewer.', 'person', (select id from _u where email = 'om.esther'),
+   (select id from _u where email = 'rsc.sophia'), 'work_day', true);
 insert into public.recurring_task_occurrence (id, template_id, occurrence_date, due_date)
 select md5('zz-occ:' || t.title)::uuid, t.id, '2026-12-07', '2026-12-07'
   from public.recurring_task_template t where t.title in ('ZZ resolve', 'ZZ reviewer');
 select set_config('test.ra', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ resolve')::uuid, '2026-12-07',
-                  (select id from _u where email = 'sophi.3c09@gmail.com'), 'test', false)::text, true)
+                  (select id from _u where email = 'rsc.sophia'), 'test', false)::text, true)
   from public.recurring_task_template t where t.title = 'ZZ resolve';
 select set_config('test.rd', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ resolve')::uuid, '2026-12-07',
-                  (select id from _u where email = 'tikotikocaesther@gmail.com'), 'test', false)::text, true)
+                  (select id from _u where email = 'om.esther'), 'test', false)::text, true)
   from public.recurring_task_template t where t.title = 'ZZ resolve';
 select set_config('test.rb', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ reviewer')::uuid, '2026-12-07',
-                  (select id from _u where email = 'tikotikocaesther@gmail.com'), 'test', false)::text, true)
+                  (select id from _u where email = 'om.esther'), 'test', false)::text, true)
   from public.recurring_task_template t where t.title = 'ZZ reviewer';
 -- Control: an ordinary task with a task_id-linked alert.
 insert into public.task (title, acceptance_criteria, due_date, status, task_type, source, assigned_to)
-values ('ZZ control task', 'x', '2026-12-07', 'pending', 'task', 'manual', (select id from _u where email = 'tikotikocaesther@gmail.com'));
+values ('ZZ control task', 'x', '2026-12-07', 'pending', 'task', 'manual', (select id from _u where email = 'om.esther'));
 select set_config('test.rc', (select id::text from public.task where title = 'ZZ control task'), true);
 insert into public.system_alert (alert_type, alert_domain, severity, assigned_to_user_id, title, description,
                                  action_url, context_key, source_entity_type, source_entity_id, task_id, escalation_status)
-values ('test_alert', 'task', 'info', (select id::text from _u where email = 'tikotikocaesther@gmail.com'), 'ZZ control', 'x',
+values ('test_alert', 'task', 'info', (select id::text from _u where email = 'om.esther'), 'ZZ control', 'x',
         '/tasks', 'zz_control_' || current_setting('test.rc'), 'task', current_setting('test.rc'),
         current_setting('test.rc')::uuid, 'none');
 select set_config('test.miss_before', (select count(*)::text || '/' || coalesce(sum(cardinality(assignee_ids)), 0)::text
@@ -1107,7 +1108,7 @@ do $$
 declare v text; n int;
 begin
   perform set_config('request.jwt.claims',
-    json_build_object('sub', (select id from public.user_profile where lower(email) = 'sophi.3c09@gmail.com'),
+    json_build_object('sub', (select id from public.user_profile where id = '2d118e7e-a3c5-43d1-930e-699a13c570e0'),
                       'role', 'authenticated')::text, true);
   begin
     execute 'set local role authenticated';
@@ -1126,14 +1127,14 @@ end $$;
 select set_config('request.jwt.claims', '{}', true);
 insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_user_id, reviewer_id, cadence, is_paused, created_by)
-values ('ZZ self review', 'Test self review.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'),
-        (select id from _u where email = 'tikotikocaesther@gmail.com'), 'work_day', true,
+values ('ZZ self review', 'Test self review.', 'person', (select id from _u where email = 'om.esther'),
+        (select id from _u where email = 'om.esther'), 'work_day', true,
         (select id from _u where email = 'bookkeeping.department02@gmail.com'));
 insert into public.recurring_task_occurrence (id, template_id, occurrence_date, due_date)
 select md5('zz-occ:ZZ self review')::uuid, t.id, '2026-12-07', '2026-12-07'
   from public.recurring_task_template t where t.title = 'ZZ self review';
 select set_config('test.sr', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ self review')::uuid, '2026-12-07',
-                  (select id from _u where email = 'tikotikocaesther@gmail.com'), 'test', false)::text, true)
+                  (select id from _u where email = 'om.esther'), 'test', false)::text, true)
   from public.recurring_task_template t where t.title = 'ZZ self review';
 select set_config('test.desiree', (select id::text from _u where email = 'bookkeeping.department02@gmail.com'), true);
 do $$
@@ -1223,14 +1224,14 @@ select 'G7 seeds: second run same day creates nothing', '0', count(*)::text from
 
 -- G8 shared: Sophia marks her SBA copy done (Tasks-page path, signed in) → the 3 others close
 select set_config('request.jwt.claims',
-  json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
+  json_build_object('sub', (select id from _u where email = 'rsc.sophia'), 'role', 'authenticated')::text, true);
 select set_config('test.sb_task',
   (select task_id::text from _g1
     where template_title = 'Send SBAs to the homes and follow up on unsigned ones' and recipient_name = 'Sophia Castro'), true);
 set local role authenticated;
 update public.task set status = 'approved', reviewed_at = now(), closed_at = now(), last_activity_at = now()
  where id = current_setting('test.sb_task')::uuid;
-update public.system_alert set resolved_at = now(), resolved_by = 'sophi.3c09@gmail.com'
+update public.system_alert set resolved_at = now(), resolved_by = 'rsc.sophia'
  where source_entity_type = 'task' and source_entity_id = current_setting('test.sb_task') and resolved_at is null;
 reset role;
 insert into _r (test, expected, actual)

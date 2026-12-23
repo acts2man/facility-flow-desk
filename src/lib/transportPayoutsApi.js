@@ -72,3 +72,20 @@ export async function fetchTransportPayoutHistory(limit = 300) {
     })),
   };
 }
+
+/**
+ * Correct a recorded transportation payout's driver pay (correct_transport_payout).
+ * rideAmounts: { [ride_id]: number } for the rides whose pay changes. Dry run by default;
+ * the database checks everything again on the real run. Returns the function's JSON
+ * ({ ok, error?, before_total, after_total, difference, rides }); throws on a call failure.
+ */
+export async function correctTransportPayout(paymentId, rideAmounts, reason, dryRun = true) {
+  const { data, error } = await supabase.rpc("correct_transport_payout", {
+    p_payment_id: paymentId,
+    p_ride_pay: rideAmounts,
+    p_reason: reason,
+    p_dry_run: dryRun,
+  });
+  if (error) throw new Error(error.message || "The correction could not be saved.");
+  return data;
+}

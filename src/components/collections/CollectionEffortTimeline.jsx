@@ -17,6 +17,7 @@ const OUTCOME_LABELS = {
   refused:          "Refused to pay",
   escalated:        "Escalated",
   bad_contact:      "Wrong number / bad contact",
+  note:             "Collections note",
   other:            "Other",
 };
 
@@ -30,6 +31,7 @@ const OUTCOME_COLORS = {
   refused:          "bg-red-100 text-red-700",
   escalated:        "bg-amber-100 text-amber-800 font-semibold",
   bad_contact:      "bg-gray-100 text-gray-600",
+  note:             "bg-slate-100 text-slate-700",
   other:            "bg-gray-100 text-gray-700",
 };
 

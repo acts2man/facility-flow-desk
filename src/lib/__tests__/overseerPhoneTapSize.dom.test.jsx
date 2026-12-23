@@ -19,6 +19,7 @@ const USER = "99999999-9999-4999-8999-999999999999";
 
 const state = vi.hoisted(() => ({ wt: null, submitCalls: [], saveCalls: [] }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -32,7 +33,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   stampArrival: async () => ({ ok: true, arrival_at: "2026-12-03T17:00:00Z" }),
   stampDeparture: async () => ({ ok: true, departure_at: "2026-12-03T18:00:00Z" }),
   saveAnswers: async (id, patch) => { state.saveCalls.push({ id, patch }); return { ok: true }; },
-  submitWalkthrough: async (id) => { state.submitCalls.push(id); return { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async (id) => { state.submitCalls.push(id); return { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   // Departure step reads the visit (not over time here, so no reason box); the reason call is never reached.
@@ -45,6 +46,10 @@ vi.mock("@/lib/overseerMaintenanceApi", () => ({
     repairs: [{ task_id: "t1", home_number: "12", home_name: "Oak", item_label: "Leaky tap", due_date: "2026-12-04", photo_count: 0 }],
   }),
   getClosePhotoSetting: async () => ({ ok: true, setting: "optional" }),
+  listVendors: async () => ({ ok: true, vendors: [{ id: "v1", name: "Cesar Salas", specialty: "Appliances" }] }),
+  signPhotoPaths: async () => ({}), signAttachmentUrls: async () => ({}), requestRoute: async () => ({ ok: true }), setFixedBy: async () => ({ ok: true }), vendorQueue: async () => ({ ok: true, vendors: [] }),
+  listWorkOrders: async () => ({ ok: true, orders: [] }), vendorJobs: async () => ({ ok: true, jobs: [] }),
+  recordWorkOrder: async () => ({ ok: true }), recordVendorBill: async () => ({ ok: true }),
   markOnIt: async () => ({ ok: true }),
   takeOver: async () => ({ ok: true }),
   closeRepair: async () => ({ ok: true }),
@@ -129,7 +134,9 @@ describe("RepairQueue tap sizes and Close sheet", () => {
     await click(byText("Close"));
     panel = document.body.querySelector('[role="dialog"]');
     expect(panel?.textContent).toContain("Close this repair");
-    expect(panel.className).not.toContain("rounded-t-2xl");
+    // A whole class token, not a substring: the shared dialog carries
+    // "max-md:rounded-t-2xl" (phone-only) since the 2026-12-15 phone pass.
+    expect(panel.className.split(/\s+/)).not.toContain("rounded-t-2xl");
     expect(panel.className).toContain("translate-x-[-50%]"); // centred dialog, as before
     await unmount();
   });
@@ -138,7 +145,7 @@ describe("RepairQueue tap sizes and Close sheet", () => {
 describe("Walkthrough pinned action bar", () => {
   it("renders on a phone, above the 64px tab bar, with page padding, and is absent on desktop", async () => {
     setWidth(375);
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     expect(container.querySelector('[data-testid="overseer-action-bar"]')).toBeNull(); // not before Start
     await click(byText("Start"));
     const bar = container.querySelector('[data-testid="overseer-action-bar"]');
@@ -150,22 +157,22 @@ describe("Walkthrough pinned action bar", () => {
     expect(byText("Save draft", bar)).toBeTruthy();
     expect(byText("Submit", bar)).toBeTruthy();
     for (const b of buttons(bar)) expect(b.classList.contains("min-h-[48px]")).toBe(true);
-    expect(container.firstElementChild.classList.contains("pb-20")).toBe(true);
+    expect(container.firstElementChild.classList.contains("pb-32")).toBe(true);
     await unmount();
 
     setWidth(1280);
     window.localStorage.clear();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     expect(container.querySelector('[data-testid="overseer-action-bar"]')).toBeNull();
-    expect(container.firstElementChild.classList.contains("pb-20")).toBe(false);
+    expect(container.firstElementChild.classList.contains("pb-32")).toBe(false);
     expect(byText("Continue to departure")).toBeTruthy(); // desktop flow unchanged
     await unmount();
   });
 
   it("bar Submit walks to the step Submit needs, then submits from Review; Save draft keeps it on the phone", async () => {
     setWidth(375);
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start"));
     let bar = container.querySelector('[data-testid="overseer-action-bar"]');
     await click(byText("Save draft", bar));
@@ -178,7 +185,7 @@ describe("Walkthrough pinned action bar", () => {
 
     state.wt = { ...state.wt, departure_at: "2026-12-03T18:00:00Z" };
     window.localStorage.clear();
-    await mount(<WalkthroughForm facilityId={FA} />);
+    await mount(<WalkthroughForm sectionsStartOpen facilityId={FA} />);
     await click(byText("Start")); // resumes at Review
     bar = container.querySelector('[data-testid="overseer-action-bar"]');
     await click(byText("Submit", bar));

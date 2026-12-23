@@ -128,12 +128,7 @@ export default function PlacementHome() {
 
       {/* 4. Matching suggestions — coming soon */}
       <HomeCard title="Matching Suggestions" subtitle="Ready to review" icon={Target} to="/facility-matching">
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={Target}
-          title="Suggestion queue coming soon"
-          subtitle="Matches today are computed on demand; a stored ready-to-review queue lands in a later phase."
-        />
+        <MobileEmptyState icon={Target} title="Find homes that fit a lead" />
       </HomeCard>
 
       {/* 5. Backfill alerts */}
@@ -152,15 +147,6 @@ export default function PlacementHome() {
         )}
       </HomeCard>
 
-      {/* 6. Assessments due — coming soon */}
-      <HomeCard title="Assessments" subtitle="Awaiting action" icon={CalendarCheck2}>
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={CalendarCheck2}
-          title="Due / overdue not yet modeled"
-          subtitle="AssessmentSchedule has scheduled / completed states but no SLA field. Coming in Phase 4."
-        />
-      </HomeCard>
     </div>
   );
 }

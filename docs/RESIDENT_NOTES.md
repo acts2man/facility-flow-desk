@@ -73,18 +73,31 @@ The database has its own copy, `public.note_type_allowed(role, note_type)` (migr
 |---|---|
 | 0→1, 1→2, 2→3 | allowed (normal) |
 | 3→4 | allowed **and** notifies the note author (SystemAlert + email), sets `escalation_notified` |
-| 4→5 | **blocked** unless `manager_approval_granted` — then allowed exactly once |
-| 5+ | terminal, never allowed |
+| 4→5, 5→6, ... | **blocked** unless `manager_approval_granted`; one approval covers exactly ONE snooze (the grant is cleared by that snooze). No hard maximum (changed 2026-12-16; it used to be terminal after 5) |
 
 Banner tone/copy escalates by attempt (neutral 1–2 → amber 3 → amber warning 4 →
-red request-approval 5). Enforcement is **server-side**, not just UI.
+red request-approval 5+, amber "Waiting for a manager" while a request is open, amber
+"Manager approved one more snooze" once granted). Enforcement is **server-side**, not just UI.
+
+**Approval flow (migration `20261216010000_note_snooze_manager_approval.sql`, proof
+`supabase/tests/note_snooze_approval/`).** `note_request_snooze_approval` (open follow-up, 4+ snoozes, nothing
+waiting or granted) records who asked in `snooze_history` (`approval_requested`, real login) and writes one in-app
+`system_alert` (`note_snooze_approval_requested`) per approver; no email, no task. Approvers: active logins, not
+excluded from task assignment, not the requester, allowed the note's type, whose PRIMARY role is `executive_director`,
+`app_manager`, or the manager role of the assignee's role (below). `note_decide_snooze_approval(id, approve, note)`
+approves or declines (logged in `snooze_history`, closes the approvers' alerts, alerts the requester). The requester
+can never decide their own request. `note_snooze_approvals_i_can_decide(resident)` tells the Notes tab which cards get
+the Approve / Decline buttons. Before this nothing could set `manager_approval_granted`, so a follow-up snoozed four
+times could never be snoozed again.
 
 ### Manager-approval routing (`managerRoleFor`)
 accounting_manager→executive_director · accounting→accounting_manager ·
-home_admin→home_director · home_director→executive_director ·
+home_admin→home_director · home_overseer→home_director ·
+compliance_manager→home_director · home_director→executive_director ·
 office_manager→executive_director · RSC→executive_director ·
 executive_director→app_manager · caregiver→home_admin. No mapped manager → falls
-back to executive_director.
+back to executive_director. SQL twin: `note_snooze_manager_role()` (drift test
+`snoozeApproval.test.js`). The executive tier may always approve as well.
 
 ---
 

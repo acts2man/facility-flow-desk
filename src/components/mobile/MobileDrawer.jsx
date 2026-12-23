@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import ThemeToggle from "@/components/ThemeToggle";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search, LinkIcon } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -20,6 +21,8 @@ import {
 } from "@/lib/navConfig";
 import { WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
 import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
+import { useCalendarOpen } from "@/hooks/useCalendarOpen";
+import { CALENDAR_PATH } from "@/lib/overseerCalendar";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { displayRoleFor } from "@/lib/permissions";
@@ -84,11 +87,14 @@ export default function MobileDrawer() {
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
   // Security > Policies: shown only to a login the database says can see at least one document.
   const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
+  const { open: calendarOpen } = useCalendarOpen();
   const baseNavGroups = useMemo(() => {
     const groups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
     const withInsurance = weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
-    return securityPoliciesVisible ? withInsurance : hideNavPath(withInsurance, SECURITY_POLICIES_PATH);
-  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible, securityPoliciesVisible]);
+    const withSecurity = securityPoliciesVisible ? withInsurance : hideNavPath(withInsurance, SECURITY_POLICIES_PATH);
+    // Overseer calendar: hidden for an overseer while her page switch is closed (same rule as the desktop sidebar).
+    return calendarOpen ? withSecurity : hideNavPath(withSecurity, CALENDAR_PATH);
+  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible, securityPoliciesVisible, calendarOpen]);
   // Inject the data-driven "My Homes" group under Facilities — gated to
   // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
   const { access: overseerAccess } = useOverseerAccess({ enabled: functionalRole === "home_overseer" });
@@ -218,7 +224,10 @@ export default function MobileDrawer() {
 
         {/* Footer */}
         <div className="px-4 py-3 border-t border-border flex items-center justify-between gap-3">
-          <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          <span className="flex items-center gap-1">
+            <ThemeToggle className="h-9 w-9" />
+            <span className="text-[11px] text-muted-foreground">Sacramento Senior Care</span>
+          </span>
           <button
             type="button"
             onClick={handleLogout}

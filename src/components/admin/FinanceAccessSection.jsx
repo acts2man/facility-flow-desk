@@ -210,7 +210,7 @@ export default function FinanceAccessSection({ users = [] }) {
   return (
     <>
       <Card className="mt-6">
-        <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+        <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0 max-md:flex-col max-md:gap-3">
           <div>
             <CardTitle className="flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-muted-foreground" />

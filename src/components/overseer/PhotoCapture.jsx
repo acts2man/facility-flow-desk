@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Camera, RefreshCw, X, Loader2, AlertTriangle } from "lucide-react";
+import { Camera, RefreshCw, X, Loader2, AlertTriangle, ImagePlus } from "lucide-react";
 import { uploadWalkthroughPhoto, photoUrl } from "@/lib/overseerPortalApi";
 import { NO_RESIDENT_PHOTO_NOTE } from "@/lib/overseerWalkthroughLogic";
 
@@ -17,14 +17,18 @@ export const PHONE_PHOTO_BUTTON = "max-md:min-h-[48px]";
  * Retake / Remove are 44px tap targets set beside the thumbnail instead of floating over its corner. Added by the Stamp chat.
  * `note` is the line under the button. Its default is the text every photo has always had, so a caller that does not pass it (the item
  * photos) renders exactly as before. Added by the Stamp chat for the guided arrival and departure photos.
+ * `allowUpload` (default false) adds an "Upload saved photo" button beside the camera button: its input has no `capture`, so the
+ * phone or iPad opens its photo library. Owner decision 2026-12-22 (overseer feedback): walkthrough ITEM photos may come from the
+ * library; the arrival, departure, pause and resume proof photos stay camera-only, so those callers leave it off.
  */
 // 44px is the smallest tap target the phone rules allow. Used only when size is 'large'.
 const LARGE_ICON_BUTTON = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border bg-white disabled:opacity-50";
 
-export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false, note = NO_RESIDENT_PHOTO_NOTE, size = "default" }) {
+export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false, note = NO_RESIDENT_PHOTO_NOTE, size = "default", allowUpload = false }) {
   const large = size === "large";
   const inputRef = useRef(null);
   const anotherRef = useRef(null);
+  const libraryRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [thumbs, setThumbs] = useState({});
@@ -86,6 +90,7 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
   }, [walkthroughId, paths.join("|"), multiple]);
 
   function pick(idx = null) { replaceIndex.current = idx; inputRef.current?.click(); }
+  function pickSaved() { replaceIndex.current = null; libraryRef.current?.click(); }
   // "Take or choose another photo": the SAME slot (replaceAt) but a different file. This input has no `capture`, so the phone offers
   // its camera AND the photo library; the main input forces the camera.
   function pickAnother() { replaceIndex.current = failed ? failed.replaceAt : null; anotherRef.current?.click(); }
@@ -123,6 +128,12 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
             {busy ? "Uploading..." : label}
           </Button>
         )}
+        {allowUpload && (multiple || paths.length === 0) && !failed && !busy && (
+          <Button type="button" variant="outline" size="sm" data-testid="photo-upload-saved" className={large ? "h-12 px-5 text-base" : PHONE_PHOTO_BUTTON} disabled={disabled} onClick={pickSaved}>
+            <ImagePlus className="h-4 w-4 mr-1" /> Upload saved photo
+          </Button>
+        )}
+        {allowUpload && <input ref={libraryRef} type="file" accept="image/*" className="hidden" onChange={onFile} data-testid="photo-library-input" />}
         <input ref={inputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} />
       </div>
       {failed && failed.needsNew && (

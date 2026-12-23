@@ -318,6 +318,27 @@ export async function confirmIntercompanyTransfer({ ict }) {
   const actor = displayActor(user);
   const today = format(new Date(), "yyyy-MM-dd");
 
+  // NO INVOICE — a cash-only transfer (for example a check deposited into the
+  // wrong company's bank account, drafted by the Check Deposits queue). Nothing
+  // to pay: audit, then flip to confirmed. No payment row, no invoice write.
+  if (!fresh.invoice_id) {
+    await logBillingAudit({
+      resident_id: fresh.resident_id,
+      entity_type: "IntercompanyTransfer",
+      entity_id: fresh.id,
+      action: "intercompany_transfer_confirmed",
+      notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"} (cash transfer only, no invoice, no payment posted)`,
+      performed_by: actor,
+    });
+    const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+      status: "confirmed",
+      confirmed_at: new Date().toISOString(),
+      confirmed_by: actor,
+      matched_by: "manual",
+    });
+    return { ict: updated, cashOnly: true };
+  }
+
   // The target invoice is the source of truth for facility / customer / payer.
   const invoice = await fetchOne("AccountingInvoice", fresh.invoice_id);
   if (!invoice) throw new Error("Target invoice not found.");

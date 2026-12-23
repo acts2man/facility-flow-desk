@@ -39,11 +39,17 @@ export const saveAnswers = (walkthroughId, answers) =>
   rpc("walkthrough_save_answers", { p_walkthrough_id: walkthroughId, p_answers: answers });
 export const getWalkthrough = (walkthroughId) => rpc("walkthrough_get", { p_walkthrough_id: walkthroughId });
 export const submitWalkthrough = (walkthroughId) => rpc("walkthrough_submit", { p_walkthrough_id: walkthroughId });
+/** Who fixes each finding and the caregiver list's own lines (walkthrough_set_fix_plan). Sent right before Submit. */
+export const setWalkthroughFixPlan = (walkthroughId, plan, extras) =>
+  rpc("walkthrough_set_fix_plan", { p_walkthrough_id: walkthroughId, p_plan: plan || [], p_extras: extras || [] });
 export const listForHome = (facilityId, limit = 20) =>
   rpc("walkthrough_list_for_home", { p_facility_id: facilityId || null, p_limit: limit });
 export const overseerToday = (facilityId = null) => rpc("overseer_today", { p_facility_id: facilityId || null });
 // The Tuesday priority-home ranking (migration 20261207055500). Read-only; { ok:false, error } on any failure, which hides the section.
 export const overseerTuesdayRanking = () => rpc("overseer_tuesday_ranking");
+// Duties issued before their due day (migration 20261216091000): walkthrough the Friday before, scorecards the day before.
+// Read-only; { ok:false, error } on any failure, which hides the "Coming up" section.
+export const overseerUpcomingDuties = () => rpc("overseer_upcoming_duties");
 export const photoUrl = (path) => rpc("walkthrough_photo_url", { p_path: path });
 // The guided visit (migration 20261203183000). visit_get answers { ok, visit } (or { ok, practice }); visit_set_over_reason stores the
 // over-time reason on the visit before the departure is stamped.

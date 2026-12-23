@@ -31,7 +31,7 @@ const inv = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** Linda Mendez: $650 on the link, $15,850 across 14 invoices. */
+/** Indy Glenbrook: $650 on the link, $15,850 across 14 invoices. */
 const lindasAccount = () => {
   const older = Array.from({ length: 13 }, (_, i) => inv({
     id: `old-${i}`,

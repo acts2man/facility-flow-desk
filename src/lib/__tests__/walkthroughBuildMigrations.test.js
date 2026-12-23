@@ -107,9 +107,9 @@ describe("N/A with no photo on P21, P22 and P39 (the server rule, read from the 
 
 describe("guided visit: the jump from check-out (source pin)", () => {
   const src = read("src/components/overseer/visit/GuidedVisit.jsx");
-  it("goes back to the walkthrough step, and Back to check-out returns without marking the step again", () => {
-    expect(src).toMatch(/phase === "checkout"[\s\S]{0,200}returnStep\.current = stepIndex[\s\S]{0,120}setPhase\("visit"\)[\s\S]{0,80}setStepIndex\(WALKTHROUGH_STEP\)/);
-    expect(src).toMatch(/returnStep\.current != null[\s\S]{0,400}setPhase\("checkout"\)/);
-    expect(src).toMatch(/Back to check-out/);
+  it("goes back to the map, and the map's Finish returns to check-out (no step screens since 2026-12-18)", () => {
+    expect(src).toMatch(/phase === "checkout"\) \{ setPhase\("visit"\)/);
+    expect(src).toMatch(/function finishItems\(\)[\s\S]{0,300}setPhase\("checkout"\)/);
+    expect(src).not.toMatch(/visitStepMark/);
   });
 });

@@ -19,6 +19,12 @@ export const NOTE_RPC_ERROR_TEXT = {
   assignee_not_found: "That person or role can't be assigned.",
   manager_approval_required: "A manager's approval is needed before this can be snoozed again.",
   max_snoozes: "This follow-up has reached its snooze limit.",
+  approval_not_needed: "This follow-up can still be snoozed without a manager's approval.",
+  approval_already_granted: "A manager has already approved one more snooze. Snooze it now.",
+  approval_already_requested: "A manager has already been asked. Wait for their answer.",
+  no_request_waiting: "There is no snooze request waiting on this follow-up.",
+  invalid_decision: "Choose approve or decline.",
+  note_too_long: "Keep the note under 500 characters.",
   update_failed: "The change could not be saved. Nothing was changed. Please refresh and try again.",
 };
 

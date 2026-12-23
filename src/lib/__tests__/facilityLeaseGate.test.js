@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   ROLE_NAV_ACCESS, FACILITY_LEASE_READ_ROLES, FACILITY_LEASE_WRITE_ROLES,
-  canViewFacilityLease, canWriteFacilityLease, canViewOperationsTab, canAccess,
+  canViewFacilityLease, canWriteFacilityLease, canViewFacilityOpsRecords, canViewOperationsTab, canAccess,
 } from "@/lib/permissions";
 
 const ROOT = path.resolve(__dirname, "../../..");
@@ -213,7 +213,7 @@ describe("who sees the Lease tab and who can change it", () => {
       for (const r of [...ROLES, ...NOBODY]) {
         const licensing = t.id === "licenses" || t.id === "licensing";
         const licensingSeat = ["executive_director", "app_manager", "home_director", "compliance_manager", "office_manager"].includes(r);
-        expect(canViewOperationsTab(t.id, r), `${t.id}/${r}`).toBe(licensing ? licensingSeat : true);
+        expect(canViewOperationsTab(t.id, r), `${t.id}/${r}`).toBe(licensing ? licensingSeat : canViewFacilityOpsRecords(r));
       }
     }
   });

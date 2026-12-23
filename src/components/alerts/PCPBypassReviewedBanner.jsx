@@ -1,3 +1,4 @@
+import { getDualRoles } from "@/lib/dualRoles";
 import React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -40,7 +41,7 @@ export default function PCPBypassReviewedBanner({ resident }) {
 
   const role = (functionalRole || user?.role || "").toLowerCase();
   const isAdmin = user?.role === "admin";
-  const canSee = isAdmin || role === "resident_services_coordinator";
+  const canSee = isAdmin || role === "resident_services_coordinator" || getDualRoles().includes("resident_services_coordinator");
 
   // Find the most recent OPEN pcp_override alert for this resident.
   const { data: openAlert, isLoading } = useQuery({

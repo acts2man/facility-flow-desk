@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback, useRef } from "react";
+import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,9 @@ import SendGroupReminderDialog from "./SendGroupReminderDialog";
 import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
 import RecordArrangementDialog from "./RecordArrangementDialog";
+import CloseItemsDialog from "./CloseItemsDialog";
+import DayReviewDialog, { fetchCollectorDay } from "./DayReviewDialog";
+import { myDayLine } from "@/lib/collectorReport";
 import { SECTION_ORDER, SECTION_META, sumAmount, CARRY_STALE_DAYS } from "@/lib/collectionsWorklist";
 import { sortGroups, DEFAULT_GROUP_SORT } from "@/lib/collectionsGroups";
 import {
@@ -92,6 +96,7 @@ export default function TodayWorklist({
   groupDuplicatesDropped = 0,
   groupsError,
   markDone,
+  closeWithReason,
   markOpen,
   markDoneForCases,
   completionError,
@@ -235,26 +240,77 @@ export default function TodayWorklist({
       : ungroupedItems.filter((i) => i.status === "open").length;
 
   // ── Completion ───────────────────────────────────────────────────────────
+  // Done closes an item only when an attempt was logged on that account today
+  // (or a batch row). Anything else comes back and opens "Close items", where
+  // the collector logs what she did or says why nothing was needed.
+  const [closeOpen, setCloseOpen] = useState(false);
+  const [closeItems, setCloseItems] = useState([]);
+
+  // "My day": the collector's own counts for today, and the end-of-day review
+  // that opens by itself the moment the list is cleared (once per day).
+  const dayQ = useQuery({
+    queryKey: ["collector-day", today],
+    queryFn: () => fetchCollectorDay(today),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const wasClear = useRef(null);
+  const remainingNow = progress.remaining;
+  const totalNow = progress.total;
+  useEffect(() => {
+    const clear = totalNow > 0 && remainingNow === 0;
+    if (wasClear.current === false && clear) {
+      const key = `collections-day-review-shown:${today}`;
+      try {
+        if (!window.localStorage.getItem(key)) {
+          window.localStorage.setItem(key, "1");
+          setReviewOpen(true);
+        }
+      } catch {
+        setReviewOpen(true);
+      }
+    }
+    wasClear.current = clear;
+  }, [remainingNow, totalNow, today]);
+  const itemByRowId = useMemo(() => {
+    const m = new Map();
+    for (const i of items) if (i?.rowId) m.set(i.rowId, i);
+    return m;
+  }, [items]);
+  const requestDone = useCallback(
+    async (rowIds) => {
+      const res = await markDone(rowIds);
+      const need = (res?.needsAttempt || []).map((id) => itemByRowId.get(id)).filter(Boolean);
+      if (need.length > 0) {
+        setCloseItems(need);
+        setCloseOpen(true);
+      }
+      return res;
+    },
+    [markDone, itemByRowId]
+  );
+
   const toggleDone = useCallback(
     (item) => {
       if (item.isDone) return markOpen([item.rowId]);
-      return markDone([item.rowId]);
+      return requestDone([item.rowId]);
     },
-    [markDone, markOpen]
+    [requestDone, markOpen]
   );
-  const markItemDone = useCallback((item) => markDone([item.rowId]), [markDone]);
+  const markItemDone = useCallback((item) => requestDone([item.rowId]), [requestDone]);
 
   const markSectionDone = useCallback(
-    (list) => markDone(list.filter((i) => !i.isDone).map((i) => i.rowId)),
-    [markDone]
+    (list) => requestDone(list.filter((i) => !i.isDone).map((i) => i.rowId)),
+    [requestDone]
   );
 
   const toggleGroupDone = useCallback(
     (group) => {
       if (group.allDone) return markOpen(group.itemIds);
-      return markDone(group.items.filter((i) => !i.isDone).map((i) => i.rowId));
+      return requestDone(group.items.filter((i) => !i.isDone).map((i) => i.rowId));
     },
-    [markDone, markOpen]
+    [requestDone, markOpen]
   );
 
   // ── Selection ────────────────────────────────────────────────────────────
@@ -486,6 +542,19 @@ export default function TodayWorklist({
           <div>
             <h2 className="text-base font-semibold">Today in collections</h2>
             <p className="text-xs text-muted-foreground mt-0.5">{fmtLong(today)}</p>
+            {dayQ.data && (
+              <p className="text-xs mt-1">
+                <span className="font-medium">My day:</span> {myDayLine(dayQ.data)}
+                {" · "}
+                <button
+                  type="button"
+                  className="text-primary hover:underline"
+                  onClick={() => setReviewOpen(true)}
+                >
+                  Review my day
+                </button>
+              </p>
+            )}
           </div>
           <div className="text-right">
             <p className={`text-2xl font-bold ${allClear ? "text-emerald-600" : ""}`}>
@@ -738,7 +807,7 @@ export default function TodayWorklist({
                 size="sm"
                 variant="outline"
                 onClick={async () => {
-                  await markDone(selectedItems.filter((i) => !i.isDone).map((i) => i.rowId));
+                  await requestDone(selectedItems.filter((i) => !i.isDone).map((i) => i.rowId));
                   clearSelection();
                 }}
               >
@@ -761,21 +830,45 @@ export default function TodayWorklist({
           // took are closed out. The ones that failed stay open AND stay
           // selected, so a retry from the bar is still armed.
           const doneRowIds = (succeededItems || []).map((i) => i.rowId).filter(Boolean);
-          if (doneRowIds.length > 0) markDone(doneRowIds);
+          if (doneRowIds.length > 0) requestDone(doneRowIds);
           if (!failed || failed.length === 0) clearSelection();
           else setSelectedIds(new Set(failed.map((f) => f.id)));
         }}
+      />
+
+      <DayReviewDialog
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        day={today}
+        cleared={allClear && progress.total > 0}
+      />
+
+      <CloseItemsDialog
+        open={closeOpen}
+        onOpenChange={setCloseOpen}
+        items={closeItems}
+        onLogWork={(list) => {
+          if (list.length === 1) {
+            setActiveItem(list[0]);
+            setLogContactOpen(true);
+          } else {
+            setBulkItems(list);
+            setBulkScopeLabel(`${list.length} items to close`);
+            setBulkOpen(true);
+          }
+        }}
+        onCloseWithReason={(reason, note) =>
+          closeWithReason(closeItems.map((i) => i.rowId), reason, note)
+        }
       />
 
       <SendGroupReminderDialog
         open={groupEmailOpen}
         onOpenChange={setGroupEmailOpen}
         group={activeGroup}
-        onSent={({ loggedCaseIds }) => {
-          // Only the cases that actually sent AND logged are closed out; a case
-          // whose sends failed stays on the list.
-          if (loggedCaseIds?.length) markDoneForCases(loggedCaseIds);
-        }}
+        // A resend is recorded but is not a collection attempt, so nothing is
+        // closed here: the items stay on the list until someone reaches out.
+        onSent={() => {}}
       />
 
       {activeItem && (
@@ -792,7 +885,7 @@ export default function TodayWorklist({
             onOpenChange={setReminderOpen}
             collectionCase={activeItem.collectionCase}
             residentName={activeItem.residentName}
-            onSent={() => markDoneForCases([activeItem.caseId])}
+            onSent={() => {}}
           />
           <AddPTPDialog
             open={ptpOpen}

@@ -24,6 +24,9 @@ import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import ArrangementCard from "@/components/collections/ArrangementCard";
+import UsualPaymentMethodCard from "@/components/collections/UsualPaymentMethodCard";
+import CollectionsMeetingNotesCard from "@/components/collections/CollectionsMeetingNotesCard";
+import { residentPayerIds } from "@/lib/usualPaymentMethod";
 import RecordArrangementDialog from "@/components/collections/RecordArrangementDialog";
 import { useResidentArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
@@ -594,6 +597,17 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
         )}
       </div>
 
+      {/* Notes typed in the Collections Review meeting (2026-12-16). */}
+      <CollectionsMeetingNotesCard residentId={residentId} />
+
+      {/* Usual payment method (TKT-01039): a payer that always pays on its own
+          is not chased before the due date or inside grace. */}
+      <UsualPaymentMethodCard
+        residentId={residentId}
+        payerIds={residentPayerIds({ invoices, cases })}
+        aliasNameById={aliasNameById}
+      />
+
       {/* Payment arrangement. Above the invoices deliberately: it is the thing
           that explains why this account behaves the way it does, and it used to
           live nowhere but the accountant's memory. */}
@@ -703,9 +717,11 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="font-semibold">{fmt(ptp.amount)}</span>
-                      <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-blue-600 hover:text-blue-700" onClick={() => { setEditingPTP(ptp); setPtpDialogOpen(true); }}>Edit</Button>
+                      {/* Only a pending promise can be edited: a kept or broken
+                          one is history, and a new promise gets its own row. */}
                       {computedStatus === "pending" && (
                         <div className="flex gap-1">
+                          <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-blue-600 hover:text-blue-700" onClick={() => { setEditingPTP(ptp); setPtpDialogOpen(true); }}>Edit</Button>
                           <Button variant="ghost" size="sm" title="Mark promise broken" className="h-6 text-xs px-1.5 text-red-500 hover:text-red-600" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "broken" })}>✗</Button>
                         </div>
                       )}
@@ -738,7 +754,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-medium">{effort.contact_date ? format(parseISO(effort.contact_date), "MMM d, yyyy") : "—"}</span>
                       <Badge variant="outline" className="text-xs py-0">{METHOD_LABELS[effort.contact_method] || effort.contact_method}</Badge>
-                      <span className="text-muted-foreground">{OUTCOME_LABELS[effort.outcome] || effort.outcome}</span>
+                      <span className="text-muted-foreground">{effort.outcome === "note" ? "Collections note" : (OUTCOME_LABELS[effort.outcome] || effort.outcome)}</span>
                       {effort.amount_collected > 0 && <span className="text-emerald-600 font-medium">{fmt(effort.amount_collected)} collected</span>}
                     </div>
                     {effort.notes && <p className="text-muted-foreground mt-0.5 italic">{effort.notes}</p>}

@@ -19,7 +19,11 @@ export const EXTENSION_STATUS_APPROVED = "approved";
 export const EXTENSION_STATUS_DECLINED = "declined";
 
 // Task types with their own fixed due-date rules. Never offered an extension (the database refuses them too).
-export const EXTENSION_EXCLUDED_TASK_TYPES = ["walkthrough_item", "mar_check_item", "recurring_task", "past_due_timesheets"];
+// Walkthrough and MAR-check tasks were taken off this list on 2026-12-16 (owner decision): they follow the ordinary rule.
+export const EXTENSION_EXCLUDED_TASK_TYPES = ["recurring_task", "past_due_timesheets"];
+
+// Task types that may be extended: ordinary tasks and the tasks made from a walkthrough or a MAR check (task_extension_submit).
+export const EXTENSION_ALLOWED_TASK_TYPES = ["task", "walkthrough_item", "mar_check_item"];
 
 const OPEN_STATUSES = ["pending", "rework"];
 
@@ -99,7 +103,7 @@ export function canAskForExtension({ task, userId, isOverseer, pendingRequest })
   if (task.assigned_to !== userId) return false;
   if (!OPEN_STATUSES.includes(task.status)) return false;
   const type = task.task_type || "task";
-  if (type !== "task" || EXTENSION_EXCLUDED_TASK_TYPES.includes(type)) return false;
+  if (!EXTENSION_ALLOWED_TASK_TYPES.includes(type) || EXTENSION_EXCLUDED_TASK_TYPES.includes(type)) return false;
   if (!task.due_date) return false;
   if (pendingRequest) return false;
   return true;

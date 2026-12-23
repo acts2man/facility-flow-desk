@@ -121,6 +121,9 @@ const supabaseAuth = {
       // lib/permissions.js. `undefined` while the column does not exist, which
       // the fallback handles.
       display_role_label: profile.display_role_label ?? null,
+      // The test login is the one marked exclude_from_task_assignment. The overseer calendar's "test" switch opens the calendar for that
+      // login only (calendarOpenFor); without this field on the user object "test" opened it for nobody. Never a permission by itself.
+      exclude_from_task_assignment: profile.exclude_from_task_assignment === true,
     };
   },
 
@@ -997,6 +1000,15 @@ const FUNCTION_ROUTES = {
     rpc: 'note_request_snooze_approval',
     args: (p = {}) => ({
       p_follow_up_id: p.follow_up_id,
+    }),
+  },
+  // A manager approves or declines one more snooze. Returns { success:true, approved } | { error }.
+  decideSnoozeApproval: {
+    rpc: 'note_decide_snooze_approval',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+      p_approve: p.approve === true,
+      p_note: p.note ?? null,
     }),
   },
   // Reassign to a user OR a role (exactly one; the other column is NULLed by the function, which also writes the

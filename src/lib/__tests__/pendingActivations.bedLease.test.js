@@ -196,7 +196,7 @@ describe("Pipeline pendingActivationResidents memo — bed-lease exclusion", () 
 // status "active", already billing, activation_score still NULL from the
 // bed-lease days, and with no profile ever marked billing_setup_complete —
 // reappeared on the Pipeline board as a Pending Activation card with an Activate
-// button. Live examples: Edith Tshimanga and Robert Single.
+// button. Live examples: Ellis Dunmore and Ellis Dunmore.
 //
 // Pipeline.jsx now delegates membership to getPendingActivationResidents, so the
 // board, the Pending Activations page and the RSC dashboard card cannot disagree.

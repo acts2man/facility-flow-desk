@@ -113,14 +113,16 @@ describe("refusal bodies", () => {
 });
 
 describe("emailDeliveryDecision (owner decision 2026-11-29)", () => {
-  it("live sending is NOT approved in this build", () => {
-    expect(LIVE_EMAIL_APPROVED_IN_WRITING).toBe(false);
+  it("live sending IS approved (owner decision 2026-12-14, TKT-01080)", () => {
+    expect(LIVE_EMAIL_APPROVED_IN_WRITING).toBe(true);
+  });
+  it("with the approval, the live reading (sandbox off) is allowed", () => {
+    expect(emailDeliveryDecision("off")).toEqual({ allowed: true, sandbox: false });
   });
   it("sandbox ON (any value but 'off', or no row at all) is allowed and flagged as sandbox", () => {
     for (const v of ["on", "ON", "", "true", null, undefined]) expect(emailDeliveryDecision(v), String(v)).toEqual({ allowed: true, sandbox: true });
   });
   it("sandbox OFF is refused unless approved in writing", () => {
-    expect(emailDeliveryDecision("off")).toEqual({ allowed: false, sandbox: false });
     expect(emailDeliveryDecision("off", false)).toEqual({ allowed: false, sandbox: false });
     expect(emailDeliveryDecision("off", true)).toEqual({ allowed: true, sandbox: false });
   });

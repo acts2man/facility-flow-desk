@@ -16,10 +16,11 @@ import { addMonths, format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { ChevronDown, ChevronRight, Hammer, Link2, Pencil } from "lucide-react";
+import { ChevronDown, ChevronRight, Hammer, Link2, Pencil, Send, X } from "lucide-react";
 import {
-  createRow, humanize, listMaintenance, listVendorsForPicker, optionList, updateRow, vendorLabel,
+  createRow, humanize, listMaintenance, listVendorsForPicker, optionList, requestMaintenancePayment, updateRow, vendorLabel,
 } from "@/lib/facilityOperationsData";
+import { filesFromClipboard, formatFileSize, uploadFacilityDocuments, documentsQueryKey } from "@/lib/facilityDocumentsData";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton, NumberField,
@@ -80,16 +81,40 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
   const vendorById = useMemo(() => new Map(vendors.map(v => [v.id, v])), [vendors]);
 
   const saveMutation = useMutation({
-    mutationFn: ({ id, values }) =>
-      id
-        ? updateRow("facility_maintenance", id, values)
-        : createRow("facility_maintenance", { ...values, facility_id: facilityId }),
+    mutationFn: async ({ id, values, invoiceFiles = [], proofFiles = [] }) => {
+      let rowId = id;
+      if (id) await updateRow("facility_maintenance", id, values);
+      else rowId = (await createRow("facility_maintenance", { ...values, facility_id: facilityId })).id;
+      // The record is saved first; the files go on after it, so a failed upload never loses the record.
+      const failed = [];
+      for (const [files, documentType] of [[invoiceFiles, "invoice"], [proofFiles, "payment_proof"]]) {
+        if (!files.length) continue;
+        try {
+          await uploadFacilityDocuments({ facilityId, entityType: "maintenance", entityId: rowId, files, documentType });
+        } catch (err) { failed.push(`${documentType === "invoice" ? "invoice" : "payment proof"}: ${err.message}`); }
+      }
+      if (failed.length) throw new Error(`The record was saved, but these files did not upload (${failed.join("; ")}). Open the row and upload them again.`);
+      return rowId;
+    },
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey });
+      qc.invalidateQueries({ queryKey: documentsQueryKey(facilityId) });
       setEditing(null);
       toast({ title: vars.id ? "Maintenance record updated" : "Maintenance record added" });
     },
-    onError: (err) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      qc.invalidateQueries({ queryKey });
+      toast({ title: "Save problem", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const payMutation = useMutation({
+    mutationFn: (id) => requestMaintenancePayment(id),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey });
+      toast({ title: r.already ? "Accounting already has this one" : "Sent to accounting", description: "A Pay vendor task was added to the accounting task list." });
+    },
+    onError: (err) => toast({ title: "Could not send to accounting", description: err.message, variant: "destructive" }),
   });
 
   const toggle = (id) => setExpanded(prev => {
@@ -231,6 +256,21 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
                             <DetailItem label="Notes" className="sm:col-span-2 lg:col-span-4">
                               <span className="whitespace-pre-wrap">{text(row.notes)}</span>
                             </DetailItem>
+                            {!row.paid && Number(row.invoice_amount) > 0 && (
+                              <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-3 flex-wrap">
+                                {row.pay_task_id ? (
+                                  <ToneBadge tone="blue">With accounting to pay (task created)</ToneBadge>
+                                ) : (
+                                  <Button size="sm" variant="outline" disabled={payMutation.isPending}
+                                          onClick={() => payMutation.mutate(row.id)}>
+                                    <Send className="w-3.5 h-3.5 mr-1" /> Send to accounting to pay
+                                  </Button>
+                                )}
+                                <span className="text-xs text-muted-foreground">
+                                  Makes one "Pay vendor" task for the accounting seat. The CRM does not pay anyone.
+                                </span>
+                              </div>
+                            )}
                             <div className="sm:col-span-2 lg:col-span-4">
                               <FacilityDocuments
                                 facilityId={facilityId}
@@ -255,7 +295,7 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
         row={editing}
         vendors={vendors}
         onClose={() => setEditing(null)}
-        onSave={(values) => saveMutation.mutate({ id: editing?.id, values })}
+        onSave={(values, invoiceFiles, proofFiles) => saveMutation.mutate({ id: editing?.id, values, invoiceFiles, proofFiles })}
         saving={saveMutation.isPending}
       />
     </div>
@@ -266,12 +306,16 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
   const open = !!row;
   const isNew = open && !row.id;
   const [form, setForm] = useState(BLANK);
+  const [invoiceFiles, setInvoiceFiles] = useState([]);
+  const [proofFiles, setProofFiles] = useState([]);
   // Once the user edits the expiration by hand, the auto-calculation backs off.
   const expirationTouched = useRef(false);
 
   useEffect(() => {
     if (!open) return;
     setForm({ ...BLANK, ...row });
+    setInvoiceFiles([]);
+    setProofFiles([]);
     expirationTouched.current = !!row?.warranty_expiration;
   }, [open, row]);
 
@@ -359,6 +403,9 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
             )}
           </div>
 
+          <AttachmentBox label="Vendor invoice" files={invoiceFiles} onChange={setInvoiceFiles} />
+          <AttachmentBox label="Payment proof (Zelle screenshot or check image)" files={proofFiles} onChange={setProofFiles} />
+
           <div className="sm:col-span-2">
             <CheckboxField label="Repeat issue" hint="Same fault has come back before."
                            checked={form.repeat_issue} onChange={set("repeat_issue")} />
@@ -371,11 +418,49 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={() => onSave(form)} disabled={saving || !form.status}>
+          <Button onClick={() => onSave(form, invoiceFiles, proofFiles)} disabled={saving || !form.status}>
             {saving ? "Saving…" : isNew ? "Log maintenance" : "Save changes"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * A drop zone for pending files. Pick files, or click the box and press Ctrl+V to paste a screenshot. The files are
+ * uploaded after the record is saved.
+ */
+function AttachmentBox({ label, files, onChange }) {
+  const add = (incoming) => incoming.length && onChange([...files, ...incoming]);
+  return (
+    <div
+      tabIndex={0}
+      className="border border-dashed border-border rounded-md p-3 space-y-2 focus:outline-none focus:ring-2 focus:ring-primary/40"
+      onPaste={(e) => {
+        const pasted = filesFromClipboard(e);
+        if (!pasted.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        add(pasted);
+      }}
+    >
+      <div className="text-sm font-medium">{label}</div>
+      <input type="file" multiple className="text-xs w-full"
+             onChange={(e) => { add(Array.from(e.target.files || [])); e.target.value = ""; }} />
+      <p className="text-[11px] text-muted-foreground">Or click this box and press Ctrl+V to paste a screenshot.</p>
+      {files.length > 0 && (
+        <ul className="text-xs border border-border rounded-md divide-y divide-border bg-background">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`} className="px-2 py-1 flex items-center justify-between gap-2">
+              <span className="truncate">{f.name} <span className="text-muted-foreground">({formatFileSize(f.size)})</span></span>
+              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

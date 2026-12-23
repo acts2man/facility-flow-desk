@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, X, AlertTriangle, FileText, Clock, Pill, Kanban, UserCheck, Bed, ClipboardCheck, Target, CalendarCheck2, CreditCard, Receipt, ShieldCheck } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
+import { useCanOpen } from "@/hooks/useCanOpen";
 
 // Role-aware floating action button.
 // Tap opens a bottom-sheet of quick actions appropriate to the user's role.
@@ -45,7 +46,11 @@ ACTIONS_BY_ROLE.executive = ACTIONS_BY_ROLE.administrator;
 export default function HomeFAB({ variant }) {
   const [open, setOpen] = useState(false);
   const { toast } = useToast();
-  const actions = ACTIONS_BY_ROLE[variant] || ACTIONS_BY_ROLE.administrator;
+  const canOpen = useCanOpen();
+  // Only actions the person can actually open: no "coming soon" placeholders
+  // and no page their role is refused (2026-12-15). Nothing left: no button.
+  const actions = (ACTIONS_BY_ROLE[variant] || ACTIONS_BY_ROLE.administrator)
+    .filter((a) => !a.comingSoon && canOpen(a.to));
 
   const handleAction = (action) => () => {
     if (action.comingSoon) {
@@ -56,6 +61,8 @@ export default function HomeFAB({ variant }) {
     }
     setOpen(false);
   };
+
+  if (actions.length === 0) return null;
 
   return (
     <>

@@ -138,7 +138,7 @@ export default function AgentMetrics() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
+        <Card className="max-md:overflow-hidden">
           <CardHeader><CardTitle className="text-base">Placements by Agent</CardTitle></CardHeader>
           <CardContent>
             {agentMetrics.length === 0 ? (
@@ -156,7 +156,7 @@ export default function AgentMetrics() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="max-md:overflow-hidden">
           <CardHeader><CardTitle className="text-base">Resident Status Distribution</CardTitle></CardHeader>
           <CardContent>
             {statusDistribution.length === 0 ? (

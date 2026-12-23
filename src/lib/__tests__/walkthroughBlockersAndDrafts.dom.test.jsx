@@ -27,6 +27,8 @@ const ITEMS = vi.hoisted(() => ([
   { id: "i3", code: "X03", section: "s2", section_label: "Exterior", label: "Walkways and steps", sort: 3, photo_requirement: "required_if_problem", category: "cleaning" },
   { id: "i4", code: "P21B", section: "s2", section_label: "Exterior", label: "Hot water at each bathroom", sort: 4, photo_requirement: "required", per_resident: true, category: "maintenance" },
 ]));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: async () => ({ data: null, error: null }) } })); // no Home Setup saved: one row each
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -37,7 +39,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
   stampArrival: async () => ({ ok: true, arrival_at: "2026-12-03T17:00:00Z" }),
   stampDeparture: async () => ({ ok: true, departure_at: "2026-12-03T18:00:00Z" }),
   saveAnswers: async (id, patch) => { state.saveCalls.push({ id, patch }); return { ok: true }; },
-  submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   visitGet: async () => ({ ok: true, practice: false, visit: { enforce: true, over: false, closed: false, no_checkout: false } }),
@@ -134,7 +136,7 @@ describe("WalkthroughForm: the whole list on screen and the jump", () => {
   afterEach(async () => { if (root) await act(async () => root.unmount()); container?.remove(); root = container = null; document.body.innerHTML = ""; });
   async function toItems() {
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-    await act(async () => { root.render(<WalkthroughForm facilityId={FA} />); });
+    await act(async () => { root.render(<WalkthroughForm sectionsStartOpen facilityId={FA} />); });
     await wait();
     if (!byText("Start")) throw new Error("no Start button: " + container.textContent);
     await click(byText("Start"));
@@ -178,7 +180,10 @@ describe("WalkthroughForm: the whole list on screen and the jump", () => {
     expect(bath.textContent).toContain("One row for each bathroom");
     await click(byText("Add another bathroom", bath));
     expect(rowFor("i4").querySelector('input[placeholder="Bathroom (for example Hall bath)"]')).not.toBeNull();
-    await click(byText("Met", rowFor("i4")));
+    // Since 2026-12-18 the item starts with one row from Home Setup ("Bathroom 1"); the added row is the nameless one.
+    expect(rowFor("i4").querySelector('input[value="Bathroom 1"]')).not.toBeNull();
+    const mets = [...rowFor("i4").querySelectorAll("button")].filter((b) => b.textContent.trim() === "Met");
+    await click(mets[mets.length - 1]);
     expect(container.querySelector('[data-testid="blocker-list"]').textContent).toContain(ROW_WORDING_BY_CODE.P21B.needName);
   });
 });

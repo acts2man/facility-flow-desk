@@ -1,4 +1,5 @@
 import React, { useMemo, useEffect } from "react";
+import { summarizeBeds } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -78,9 +79,11 @@ export default function HomeAdminDashboard({ user }) {
   const todayShifts = shifts.filter(s => s.shift_date === nowPT && myFacilityIds.has(s.facility_id));
   const missedShifts = todayShifts.filter(s => s.status === "missed");
 
-  const occupiedBeds = myActiveAssignments.length;
-  const totalBeds = myBeds.length;
-  const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+  const homeCounts = summarizeBeds(myBeds, myRooms, myActiveAssignments);
+  const occupiedBeds = homeCounts.occupied;
+  const totalBeds = homeCounts.total;
+  const vacantBeds = homeCounts.vacant;
+  const occupancyPct = homeCounts.pct;
 
   return (
     <div>
@@ -96,7 +99,7 @@ export default function HomeAdminDashboard({ user }) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
         <StatCard icon={Bed}   label="Total Beds"   value={totalBeds} />
         <StatCard icon={Users} label="Occupied"     value={occupiedBeds} accent="bg-primary" />
-        <StatCard icon={Bed}   label="Vacant"       value={totalBeds - occupiedBeds} />
+        <StatCard icon={Bed}   label="Vacant"       value={vacantBeds} />
         <StatCard icon={Bed}   label="Occupancy %"  value={`${occupancyPct}%`} sub={`${occupiedBeds} of ${totalBeds}`} />
       </div>
 

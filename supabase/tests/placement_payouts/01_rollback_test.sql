@@ -440,7 +440,7 @@ begin
 
   -- ---- placement fee ---------------------------------------------------------------------
   out := out || E'\n=== 8. Placement fee queue ===\n';
-  -- no-fee Self-generated (in-house): one active profile 6,500 + two inactive duplicates (Nelcha Cross shape)
+  -- no-fee Self-generated (in-house): one active profile 6,500 + two inactive duplicates (N.C. shape)
   prof := pg_temp.profile(r_nofee, 'ASC', 'active', true, 'monthly', 6500, d0 - 3);
   perform pg_temp.profile(r_nofee, 'ASC', 'inactive', false, 'monthly', 6500, d0 - 3, d0 - 3);
   perform pg_temp.profile(r_nofee, 'Private Pay (Full)', 'inactive', false, 'monthly', 6500, d0 - 3, d0 - 3);
@@ -534,7 +534,7 @@ begin
   select * into fi from public.placement_fee_item where resident_id = r_daily;
   out := out || pg_temp.chk('...once it is monthly the page-open sync stamps $3,500', fi.state = 'owed' and fi.fee_amount = 3500, fi.state || ' ' || coalesce(fi.fee_amount::text, '-'));
 
-  -- no profile yet (Nelcha timing) / ended profile
+  -- no profile yet (N.C. timing) / ended profile
   l_wait := pg_temp.mk_lead('WaitsForProfile', 'Self', null, false, null, null, 'placed');
   r_wait := pg_temp.convert(l_wait, d0 - 2, 'main');
   perform public.placement_payout_overview_at(d0);

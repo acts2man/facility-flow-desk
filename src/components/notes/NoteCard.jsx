@@ -61,6 +61,7 @@ export default function NoteCard({
   onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit,
   onAddFollowUp, addingFollowUp, highlighted, scrollRef, roleLabelFor,
   onTogglePin, togglingPin,
+  canDecideSnooze = () => false, onDecideSnooze, decidingSnoozeId = null,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
@@ -247,6 +248,23 @@ export default function NoteCard({
             </button>
           )}
 
+          {/* A snooze waiting for a manager (past four snoozes each one needs an approval) */}
+          {followUp?.status === "open" && followUp.approval_requested && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <span className="flex-1 min-w-[10rem]">Waiting for a manager to approve one more snooze.</span>
+              {canDecideSnooze(followUp) && onDecideSnooze && (
+                <>
+                  <Button size="sm" variant="outline" className="h-7"
+                    disabled={decidingSnoozeId === followUp.id}
+                    onClick={() => onDecideSnooze(followUp, false)}>Decline</Button>
+                  <Button size="sm" className="h-7"
+                    disabled={decidingSnoozeId === followUp.id}
+                    onClick={() => onDecideSnooze(followUp, true)}>Approve one more snooze</Button>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Note thread (completion replies) */}
           {Array.isArray(note.thread) && note.thread.length > 0 && (
             <div className="mt-3 space-y-2 border-l-2 border-muted pl-3">
@@ -270,6 +288,13 @@ export default function NoteCard({
                   <Clock className="w-3 h-3 shrink-0" />
                   {e.event_type === "reassigned" ? (
                     <span>Reassigned to {e.new_assignee_role ? roleOptionLabel(e.new_assignee_role) : userLabel(userMap, e.new_assignee_user_id)} on {fmtDate(e.snoozed_at)}</span>
+                  ) : e.event_type === "approval_requested" ? (
+                    <span>Manager approval requested by {userLabel(userMap, e.by_user_id)} on {fmtDate(e.snoozed_at)}</span>
+                  ) : e.event_type === "approval_granted" || e.event_type === "approval_declined" ? (
+                    <span>
+                      One more snooze {e.event_type === "approval_granted" ? "approved" : "declined"} by {userLabel(userMap, e.by_user_id)} on {fmtDate(e.snoozed_at)}
+                      {e.reason_text ? ` — ${e.reason_text}` : ""}
+                    </span>
                   ) : (
                     <span>
                       Snoozed {e.previous_due_date} → {e.new_due_date}

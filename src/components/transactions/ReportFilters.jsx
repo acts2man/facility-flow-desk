@@ -122,7 +122,7 @@ export default function ReportFilters({ filters, setFilters, onRun, onReset, res
         </div>
 
         {/* Reference search */}
-        <div className="flex flex-col sm:flex-row gap-3 items-end">
+        <div className="flex flex-col sm:flex-row gap-3 items-end max-sm:items-stretch">
           <div className="flex-1">
             <Label className="text-xs mb-1 block">Reference / Search</Label>
             <div className="relative">

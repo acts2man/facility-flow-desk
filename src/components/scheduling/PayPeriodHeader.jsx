@@ -76,7 +76,7 @@ const TIER_STYLES = {
  *          "Current period" / "Last period" quick toggle; the active one is
  *          highlighted off the period's orientation to today.
  */
-// onPrev / onNext are optional: without one, that arrow is not drawn (the overseer's view-only board shows the current period only).
+// onPrev / onNext are optional: without one, that arrow is not drawn (the overseer's view-only board has neither arrow; she switches between Current period and Last period only).
 export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext, onCurrentPeriod, onLastPeriod }) {
   // Re-render every 30s so the countdown stays live without a manual refresh.
   const [, setTick] = useState(0);

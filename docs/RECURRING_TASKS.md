@@ -155,6 +155,15 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 4. `select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);`
 5. After the first run, compare the live rows with the dry run from a separate query.
 
+## Turned on 2026-12-16
+
+Migration `20261216101700_recurring_tasks_turn_on.sql` (owner decision, Troy, 2026-12-16) unpauses all 16 templates by id and turns `recurring-tasks-daily` active. Checked first, on live:
+
+- **Sweep:** the live `task-reminder-sweep` is version 56 and already carries the recurring rules above (no weekend/holiday reminders, none for daily copies, `REMINDED_CADENCES`). Step 2 of "Turning it on" is therefore done.
+- **Recipients (read 2026-12-16):** Esther Waqalala by name for the six office chores; Nina Johnson by name for the three placement tasks; `accounting_manager` role = Desiree Morales + Esther (backup); `resident_services_coordinator` role = Sophia Castro + backups Esther, Desiree, Julie Vunimatana, Nina; `executive_director` role = Javier Castro, Mark Labella, Nina. All shared (first to finish clears it for all), no reviewer.
+- **No back-dated tasks:** the generator looks at today only. This week's caregiver payout prep (created Mon Dec 14) and admin prep for the 20th (created Tue Dec 15) are therefore NOT created; they start with their next dates.
+- **Rolled-back run of every work day 2026-12-16 .. 2027-01-22** (live, one transaction ending in RAISE EXCEPTION; nothing kept): 11 daily copies each work day (Esther 6); Shred Fri Dec 18, Mon Dec 28 (Christmas moved it), Mon Jan 4, Fri Jan 8; Weekly insurance check Mon Dec 21 due Thu Dec 24, Dec 28 due Thu Dec 31, Jan 4 due Fri Jan 8; Replenishments + placement fees every Tuesday; Caregiver payout prep Thu Dec 24 due Tue Dec 29 (payout Thu Dec 31), Mon Jan 11 due Wed Jan 13; Admin prep (5th) Wed Dec 30 due Mon Jan 4; Pay out placement agents Thu Dec 31 due Tue Jan 5; Monthly deep clean Mon Jan 4 due Jan 11; Placement bank account Thu Jan 14; Admin prep (20th) Fri Jan 15 due Tue Jan 19. Unfinished daily copies were replaced each next work day as "superseded (missed)".
+
 ## Notes (not built — listed for later decisions)
 
 - **Same hand-move cancel on two existing task types (NOTE ONLY, not built).** `discharge_billing_review` tasks and the weekly insurance check's PCP tasks (`pcp_crm_correction` / `pcp_followup`, raised by `weekly_insurance_raise_task`) also put `task_id` on their alert. [INFERRED from the function source and the fourth review's count of alerts with `task_id`] If someone reassigns or submits one on the Tasks page, `resolve_alert_tasks()` appears to cancel it the same way. This feature only excludes `recurring_task`. Narrowing the job further (for example to tasks the alert raised, `source_entity_type = 'system_alert'`) needs its own decision and review.

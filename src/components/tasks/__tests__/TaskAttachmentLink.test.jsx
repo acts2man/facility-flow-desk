@@ -14,9 +14,11 @@ const NEW = `${BASE}/task-attachments/a0000000-0000-0000-0000-000000000001/1800-
 const render = (url) => renderToStaticMarkup(<TaskAttachmentLink file={{ name: "f", url }} className="c">label</TaskAttachmentLink>);
 
 describe("TaskAttachmentLink", () => {
-  it("OLD attachment: the same anchor as before (href, new tab, noreferrer)", () => {
+  it("OLD attachment (care-home-files, private since PR B3): a button signed on click, no href to the public link", () => {
     const html = render(OLD);
-    expect(html).toBe(`<a href="${OLD}" target="_blank" rel="noreferrer" class="c">label</a>`);
+    expect(html).toMatch(/^<button type="button" class="c">label<\/button>$/);
+    expect(html).not.toContain("href");
+    expect(html).not.toContain("/object/public/");
   });
   it("NEW attachment: a button, with NO href to the (private, dead) public link", () => {
     const html = render(NEW);

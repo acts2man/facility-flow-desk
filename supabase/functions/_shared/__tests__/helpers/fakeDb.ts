@@ -82,6 +82,13 @@ class Query {
   is(c: string, v: any) { this.filters.push((r) => (v === null ? r[c] == null : r[c] === v)); return this; }
   in(c: string, vs: any[]) { this.filters.push((r) => vs.map(String).includes(String(r[c]))); return this; }
   not(c: string, op: string, v: string) {
+    // PostgREST NULL rules: not.eq drops NULL rows; not.is.<v> keeps rows that are not <v> (NULL included).
+    if (op === "eq") { this.filters.push((r) => r[c] != null && String(r[c]) !== String(v)); return this; }
+    if (op === "is") {
+      const want = v === "null" ? null : v === "true" ? true : v === "false" ? false : v;
+      this.filters.push((r) => (r[c] ?? null) !== want);
+      return this;
+    }
     if (op !== "in") throw new Error("unsupported not op " + op);
     const vals = v.replace(/^\(|\)$/g, "").split(",");
     this.filters.push((r) => r[c] == null || !vals.includes(String(r[c])));

@@ -1,0 +1,10 @@
+create role anon; create role authenticated; create role service_role;
+create schema auth;
+create function auth.uid() returns uuid language sql as $$ select nullif(current_setting('app.uid', true),'')::uuid $$;
+create table user_profile(id uuid primary key, email text, is_active bool, role text, is_admin bool, tab_access jsonb, departments jsonb, department text);
+create table functional_assignment(user_email text, assigned_role text, additional_roles jsonb);
+create function normalize_role(p text) returns text language sql immutable as $$ select p $$;
+create function can_write_facility_lease() returns bool language sql as $$ select false $$;
+create function can_use_facility_ops_records() returns bool language sql as $$ select false $$;
+insert into user_profile values ('00000000-0000-0000-0000-000000000001','jvunimatana@gmail.com',true,'user',false,'[]','[]',null),('00000000-0000-0000-0000-000000000002','vunimatanaratu@gmail.com',true,'user',false,'[]','[]',null);
+insert into functional_assignment values ('jvunimatana@gmail.com','compliance_manager','["resident_services_coordinator"]'),('vunimatanaratu@gmail.com','compliance_manager','[]');

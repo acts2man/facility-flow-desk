@@ -385,8 +385,9 @@ export default function CollectorPerformance() {
                   <span className="inline-flex text-gray-400 cursor-help"><Info className="w-3.5 h-3.5" /></span>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-xs">
-                  Ranked by contact efforts logged. Payments cannot be attributed to a person, so
-                  recovery is reported company-wide only.
+                  Ranked by collection attempts logged. Invoice resends, MasterCare statements and
+                  system entries are shown for the record but never counted as attempts. Payments
+                  cannot be attributed to a person, so recovery is reported company-wide only.
                 </TooltipContent>
               </UiTooltip>
             </CardTitle>
@@ -398,7 +399,7 @@ export default function CollectorPerformance() {
                 <tr className="border-b border-gray-200 bg-gray-50">
                   <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Rank</th>
                   <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Person</th>
-                  {["Efforts", "Cases touched", "Calls", "Emails", "Statements", "Promises"].map((h) => (
+                  {["Attempts", "Cases touched", "Calls", "Emails", "Statements (not counted)", "Resends (not counted)", "Promises"].map((h) => (
                     <th key={h} className="text-right py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -428,13 +429,14 @@ export default function CollectorPerformance() {
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.cases_touched)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.calls)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.emails)}</td>
-                      <td className="py-3 px-3 text-right tabular-nums">{count(row.statements)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums text-gray-400">{count(row.statements)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums text-gray-400">{count(row.resends)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.promises)}</td>
                     </tr>
                 ))}
                 {leaderboardRows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-gray-400">
+                    <td colSpan={9} className="py-10 text-center text-gray-400">
                       {isLoading ? "Loading…" : "No contact efforts logged in this period"}
                     </td>
                   </tr>

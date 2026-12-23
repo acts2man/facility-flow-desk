@@ -130,7 +130,7 @@ export default function BillingProfileImport() {
 
         // ─── billing_type DERIVATION (no silent fallback) ──────────────────
         // Resolve the PayerAlias and derive billing_type from it. A blank cell
-        // bypassing Day-90 auto-stop (the Dennis Scollard production incident)
+        // bypassing Day-90 auto-stop (the D.S. production incident)
         // is no longer possible: a row that cannot produce a valid, alias-backed
         // billing_type is REJECTED rather than written as "other".
         const alias = findAlias(row.payer_name, aliases, row.payer_type);

@@ -149,7 +149,7 @@ export default function EmailOperationsSetup() {
         </Card>
 
         {/* Department Setup Cards */}
-        <div className="grid gap-4">
+        <div className="grid gap-4 max-md:grid-cols-[minmax(0,1fr)]">
           {getConfiguredDepartmentKeys().map((deptKey) => {
             const config = DEPARTMENT_EMAIL_CONFIG[deptKey];
             const isConfigured = forwardingStatus[deptKey];
@@ -173,11 +173,11 @@ export default function EmailOperationsSetup() {
 
                 <CardContent className="space-y-4">
                   {/* Email Addresses */}
-                  <div className="grid md:grid-cols-2 gap-4">
+                  <div className="grid md:grid-cols-2 gap-4 max-md:grid-cols-[minmax(0,1fr)]">
                     <div>
                       <Label className="text-xs text-muted-foreground uppercase">Public Email (Customers Email This)</Label>
                       <div className="mt-2 p-3 bg-muted rounded-lg flex items-center justify-between">
-                        <code className="font-mono text-sm">{config.public_email}</code>
+                        <code className="font-mono text-sm min-w-0 break-all">{config.public_email}</code>
                         <Button
                           size="icon"
                           variant="ghost"
@@ -195,7 +195,7 @@ export default function EmailOperationsSetup() {
                     <div>
                       <Label className="text-xs text-muted-foreground uppercase">CRM Inbound Email (Forwarding Destination)</Label>
                       <div className="mt-2 p-3 bg-muted rounded-lg flex items-center justify-between">
-                        <code className="font-mono text-sm">{config.reply_to_email}</code>
+                        <code className="font-mono text-sm min-w-0 break-all">{config.reply_to_email}</code>
                         <Button
                           size="icon"
                           variant="ghost"

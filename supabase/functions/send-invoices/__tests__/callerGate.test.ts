@@ -45,7 +45,7 @@ const queued = {
 function installSeats(seats: Seat[]) {
   h.db.tables.user_profile = seats.map((s) => ({ id: s.id, email: s.email, is_active: s.active !== false }));
   h.db.tables.functional_assignment = seats.flatMap((s) => s.roles.map((r) => ({ user_email: s.email, assigned_role: r })));
-  h.db.auth.getUser = async (t: string) => {
+  h.db.auth.getUser = async (t?: string) => {
     const s = seats.find((x) => x.token === t);
     return s ? { data: { user: { id: s.id, email: s.email, banned_until: s.bannedUntil ?? null } }, error: null }
              : { data: { user: null }, error: { message: "bad jwt" } } as any;
@@ -68,7 +68,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   h = await makeHarness(() => import("../index.ts"), () => import("../../send-collections-reminders/index.ts"));
   h.db.tables.accounting_invoice = [invoice(queued)];
-  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }]; // REAL sends, so a leak would be visible
+  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }]; // REAL sends, so a leak would be visible
   installSeats([]);
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -302,7 +302,7 @@ describe("each check fails when its guard is broken", () => {
   async function load(file: string) {
     h = await makeHarness(() => import(/* @vite-ignore */ pathToFileURL(file).href), () => import("../../send-collections-reminders/index.ts"));
     h.db.tables.accounting_invoice = [invoice(queued)];
-    h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }];
+    h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }];
     installSeats([]);
   }
   const brokenIndex = (label: string, ...m: Mutation[]) => load(writeMutant(INDEX, m, label));

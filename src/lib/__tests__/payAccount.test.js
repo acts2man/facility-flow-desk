@@ -19,7 +19,7 @@ import {
   skippedOlderInvoice,
 } from "@/lib/payAccount";
 
-/** Linda Mendez's quote: $650 on the link, $15,850 across 14 invoices. */
+/** Indy Glenbrook's quote: $650 on the link, $15,850 across 14 invoices. */
 const lindasQuote = (over = {}) => ({
   balance_cents: 65000,
   account_balance_cents: 1585000,

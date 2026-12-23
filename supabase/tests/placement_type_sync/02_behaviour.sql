@@ -14,7 +14,7 @@ begin
 end $$;
 
 -- 0. The one-time correction ran: Robert (already at #10) is in_house.
-select pg_temp.expect('Robert Single corrected by the migration (at ' || pg_temp.home('0443cb07-fb93-46d9-af28-71d83ab9f9d0') || ')',
+select pg_temp.expect('R.S. corrected by the migration (at ' || pg_temp.home('0443cb07-fb93-46d9-af28-71d83ab9f9d0') || ')',
                       pg_temp.pt('0443cb07-fb93-46d9-af28-71d83ab9f9d0'), 'in_house');
 
 -- CASE 1: bed lease home -> regular home => in_house

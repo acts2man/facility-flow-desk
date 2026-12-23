@@ -106,7 +106,9 @@ export default function SendReminderDialog({
         const resp = await base44.functions.invoke("logCollectionEffort", {
           collection_case_id: collectionCase.id,
           contact_method: "email",
-          outcome: "other",
+          // A resend is recorded on the account but is not a collection attempt:
+          // it does not move the follow-up date or close the queue item.
+          outcome: "reminder_resent",
           notes: `Invoice reminder resent: ${numbers}.${sandboxed ? " Email sandbox was ON — delivered to bookkeeping, not the payer." : ""}`,
           follow_up_date: followUpDate || undefined,
           performed_by: displayActor(actor),
@@ -134,7 +136,9 @@ export default function SendReminderDialog({
       }
       toast({
         title: sent.length === 1 ? "Reminder sent" : `${sent.length} reminders sent`,
-        description: sandboxed ? "Email sandbox is on — sent to bookkeeping, not the payer." : undefined,
+        description:
+          (sandboxed ? "Email sandbox is on — sent to bookkeeping, not the payer. " : "") +
+          "A resend is not a collection attempt, so the item stays on your list until you reach out.",
       });
       onSent?.({ sent, failed });
       onOpenChange(false);

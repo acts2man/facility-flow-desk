@@ -11,6 +11,7 @@ import {
   agingBucketWeight,
   isCurrentBucket,
 } from "@/lib/collectionsAging";
+import { buildPayerOptions, makePayerMatcher } from "@/lib/collectionsPayer";
 
 const STATUS_OPTIONS = [
   { value: "all",                  label: "All statuses" },
@@ -85,8 +86,10 @@ export default function CollectionCaseList({
 
   const today = useMemo(() => format(new Date(), "yyyy-MM-dd"), []);
 
-  // Build the payer dropdown options from the cases currently loaded. We use
-  // distinct payer_name values (denormalized on every CollectionCase) rather
+  // Payer dropdown options come from the cases currently loaded, grouped by
+  // payer_alias_id (falling back to trimmed, case-insensitive payer_name), plus
+  // a "No payer" option for cases with neither. Original note: we use
+  // denormalized case fields rather
   // than fetching PayerAlias.list separately — that way the dropdown shows
   // only payers actually represented in the worklist, and new payers
   // automatically appear when their first case opens.
@@ -96,22 +99,16 @@ export default function CollectionCaseList({
   // several payers. That makes this filter precise: selecting Kaiser surfaces
   // every Kaiser case and nothing else, with no caveat needed about which
   // invoice the name came from.
-  const payerOptions = useMemo(() => {
-    const names = new Set();
-    for (const c of cases || []) {
-      const n = (c.payer_name || "").trim();
-      if (n) names.add(n);
-    }
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [cases]);
+  const payerOptions = useMemo(() => buildPayerOptions(cases), [cases]);
 
   const filteredSorted = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const matchPayer = makePayerMatcher(cases);
     const rows = cases.filter(c => {
       if (statusFilter !== "all" && c.status !== statusFilter) return false;
       if (priorityFilter !== "all" && c.priority !== priorityFilter) return false;
       if (agingFilter !== "all" && c.aging_bucket !== agingFilter) return false;
-      if (payerFilter !== "all" && (c.payer_name || "") !== payerFilter) return false;
+      if (!matchPayer(c, payerFilter)) return false;
 
       const casePTPs = ptpsByCase[c.id] || [];
       if (ptpFilter === "with" && casePTPs.length === 0) return false;
@@ -206,8 +203,8 @@ export default function CollectionCaseList({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All payers</SelectItem>
-            {payerOptions.map(name => (
-              <SelectItem key={name} value={name}>{name}</SelectItem>
+            {payerOptions.map(o => (
+              <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
             ))}
           </SelectContent>
         </Select>

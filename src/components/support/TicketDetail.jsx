@@ -382,7 +382,7 @@ export default function TicketDetail() {
 
   return (
     <div className="max-w-3xl mx-auto">
-      <Button variant="ghost" size="sm" className="mb-4" onClick={() => navigate("/support")}>
+      <Button variant="ghost" size="sm" className="mb-4 max-md:hidden" onClick={() => navigate("/support")}>
         <ArrowLeft className="w-4 h-4 mr-2" /> Back to Support
       </Button>
 

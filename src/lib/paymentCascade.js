@@ -55,16 +55,18 @@ export function isCascadedRow(payment) {
 }
 
 /**
- * "Applied from the $650.00 payment on Oct 3" — what a cascaded row IS.
+ * "Applied from the payment received on Oct 3" — what a cascaded row IS.
  *
- * Where the parent row could not be loaded the sentence still says the row is a
- * cascade, because the flag on the row is enough to know that much. Claiming a
- * figure we do not have would be worse than saying less.
+ * No figure: since migration 20261216104500 a parent row keeps only what stayed
+ * on its own invoice (its children carry the rest), so the parent's amount is no
+ * longer the amount received. Older parents still carry the full amount. Rather
+ * than print a number that is right for one kind and wrong for the other, the
+ * label names the date only; the parent row's own line shows its figures.
  */
 export function cascadeFromLabel(parent) {
   if (!parent) return "Applied from an earlier payment";
   const when = shortPaymentDate(parent.payment_date);
-  return `Applied from the ${money(parent.amount)} payment${when ? ` on ${when}` : ""}`;
+  return `Applied from the payment received${when ? ` on ${when}` : " earlier"}`;
 }
 
 /**
@@ -78,7 +80,7 @@ export function cascadeToSummary(children = []) {
   return {
     count: rows.length,
     total,
-    text: `${money(total)} of this payment was applied to ${rows.length} older invoice${
+    text: `${money(total)} more from this payment was applied to ${rows.length} older invoice${
       rows.length === 1 ? "" : "s"
     }`,
   };

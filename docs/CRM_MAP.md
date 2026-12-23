@@ -1,0 +1,1521 @@
+# How the Sacramento Senior Care CRM works (the map)
+
+**Read this first.** It is the end-to-end map of the CRM: what the business does, how the code is laid out, where the data
+lives, how each main flow runs from screen to database to background job, and the rules that make a change safe. Every
+Claude session and the in-CRM AI developer reads it before deciding how to build or fix anything.
+
+- **Last checked against the code and live Supabase:** 2026-12-14 (project `ntkmjjfjlipdqxkykrtw`, read-only queries).
+- **What this file is not:** the full rule book. `CLAUDE.md` holds the binding rules and a dated log of every owner
+  decision; the topic documents under `docs/` hold the detail. This map tells you where things are and how they connect,
+  and points to the right detail document.
+- **Keep it true.** A pull request that changes how the CRM behaves (a new screen or module, a new table or RPC that a flow
+  depends on, a change to a flow, a role rule, a scheduled job, or a business rule) updates the affected section of this
+  file **in the same pull request**. If something here turns out to be wrong, fix it here when you find it.
+
+---
+
+## 1. What the business is
+
+A group of **Residential Care Facilities for the Elderly (RCFE)** in the Sacramento area, run through **20 LLCs**
+(`llc`). Each care home ("facility") belongs to one LLC; money is always booked to an LLC.
+
+Live counts (2026-12-14): 29 active `main` care homes plus 1 inactive, 17 `bed_lease` homes (partner homes where the
+company leases beds), 1 `room_and_board`. Residents: 187 active, 81 discharged, 21 deceased, 1 pending. 290 resident rows,
+571 billing profiles, about 4,400 invoices and 4,500 payments.
+
+The business lifecycle the CRM covers:
+
+```
+lead (prospect) -> assessments -> placement decision -> resident + assignment to a bed -> activation (billing profiles)
+  -> daily care operations (notes, MAR, appointments, walkthroughs, documents, licensing)
+  -> recurring invoices -> delivery -> payments -> collections
+  -> transfers / holds / discharge / reactivation
+Staff side: staff -> schedule -> timesheet links -> timecards -> payout runs -> contractor payments / check register -> 1099s
+Office side: tasks, alerts, inbox (email), Help & Support tickets, AI developer, reports, bank activity and accounting
+```
+
+Main payers (`payer_alias.canonical`): `private_pay` (resident's portion), `private_pay_full_private_pay`,
+`mastercare_recuperative`, `mastercare_long_term`, `kaiser`, `sutter`, `dignity_health`, `alta`, `ils`, `asc`, `calaim`,
+`charity_subsidy`, and a county payer. Each alias says whether billing is `calendar_based` or `usage_based`.
+
+---
+
+## 2. Platform and how a change reaches production
+
+| Layer | What it is | How it changes in production |
+|---|---|---|
+| Frontend | React + Vite + Tailwind + shadcn/ui + TanStack Query + React Router (`src/`) | Netlify builds and publishes `main` on every merge (site `sacramentocrm`, https://sacseniorcarecrm.com). Every PR gets a deploy preview. The build's Node.js version is set in `netlify.toml` (24 since 2026-12-16); a production build writes it to `/release-commit.json` (`node`). |
+| Database | Supabase Postgres: 316 public tables, about 1,180 functions, 51 pg_cron jobs (40 active) | Only by a migration file in `supabase/migrations/` merged to `main`; the Supabase GitHub integration applies it. Never `apply_migration` or DDL over MCP. New version must be later than the live ledger max. See CLAUDE.md §0A. |
+| Edge functions | Deno, `supabase/functions/<slug>` (42 in repo, 46 on live) | Only the slugs declared in `supabase/config.toml` deploy on merge (today: `hold-notification-check`, `set-user-lock`, `ai-dev-github`, `sensitive-doc-access`). Every other function is deployed by hand, so `main` and live can differ. Read live with `get_edge_function` before assuming. |
+| Storage | Supabase buckets (resident documents, care-home files, private proof buckets) | Created by migration; new buckets private (CLAUDE.md §0B). Every bucket is private since 2026-12-16 (`communication-attachments` last, migration `20261216013000`; the email composers sign attachment links for Resend) and the screens sign links on read (`SIGN_ON_READ_BUCKETS` in `src/lib/storageUrls.js`). |
+| Pull requests | GitHub `acts2man/facility-flow-desk` (public since 2026-06-05) | Every PR from this Claude project (a `claude/` branch whose body carries the project's thread link) is merged by `.github/workflows/pr-automation.yml` once every check is green, unless it is a draft or labelled `hold` (rules in `scripts/agent/lib/autoMergePolicy.mjs`; CLAUDE.md §1 "Auto-merge"). Workflow changes and AI Developer assignments (release gate) are excluded. The same workflow publishes the protected-code review check, because `pull_request_target` no longer runs in a public repository. |
+
+**Base44 is retired.** The names `base44`, `base44.entities.*` and `base44.functions.invoke(...)` survive only as a
+compatibility layer (see §3).
+
+---
+
+## 3. Code layout and the data access layer
+
+```
+src/
+  main.jsx, App.jsx, PreAuthBoot.jsx      boot, auth gate
+  AuthenticatedApp.jsx, AuthenticatedRoutes.jsx   every route (about 220)
+  api/base44Client.js                     legacy-named adapter: entities, auth, functions
+  api/supabaseEntities.js                 entity name -> Postgres table read/write (protected file)
+  pages/            ~218 page components, one per route
+  components/<area>/  UI by area (billing, residents, leads, pipeline, tasks, overseer, payroll, ...)
+  lib/              ~460 pure helpers and *Api.js call wrappers; tests in lib/__tests__
+  hooks/, contexts/ (AuthContext = user, functional role, impersonation "view as")
+supabase/migrations/   ~635 files (the schema history; 83 older tables predate it, see §5)
+supabase/functions/    edge functions; shared code in _shared/
+scripts/               lints and proof scripts (lint-migrations, lint-secure-by-default, lint-definer-grants, ...)
+infra/agent, scripts/agent, .claude/   the AI developer's harness (protected paths)
+docs/                  topic documents; docs/agent/ = AI developer docs and the knowledge system
+```
+
+**How a screen talks to the database.** Almost all code imports `base44` from `@/api/base44Client`:
+
+- `base44.entities.EntityName.list/filter/get/create/update/delete` goes through `src/api/supabaseEntities.js`. The entity
+  name becomes a table by snake_case (`BillingProfile` -> `billing_profile`) or an alias (`User` -> `user_profile`).
+  **An entity whose table is not in `KNOWN_TABLES` reads as empty and throws on write.** Supabase returns at most 1,000
+  rows per request without saying so: anything that can exceed it must use `listAll` / `filterAll` / `paginate` from
+  `src/lib/paginatedFetch.js`.
+- `base44.functions.invoke("legacyName", payload)` is looked up in `FUNCTION_ROUTES` in `base44Client.js`, which sends it
+  to a Postgres RPC, an edge function (`{ edge: "crm-send-messages" }`) or a browser-side port (`fn`). **A name with no
+  route throws** ("no RPC route"); it never silently does nothing. So the old Base44 names in CLAUDE.md §13
+  (`crmSendMessage`, `claimInvoiceNumber`, `resendInvoice`, ...) are route keys, not functions that exist anywhere.
+- Newer code calls `supabase.rpc(...)` directly through a small `src/lib/<feature>Api.js` wrapper, with the rules in a
+  sibling pure file `src/lib/<feature>.js` so tests can import them.
+
+**Sign-in and the second step (MFA).** `PreAuthBoot.jsx` asks Supabase for the session's assurance level before the app
+loads: aal2 = in; a verified factor but aal1 = code screen (`MfaVerify`); no factor = forced enrollment
+(`ForceMfaEnroll`, for every login; `user_profile.mfa_required` no longer decides it); the check itself failing = a
+"try again / sign out" screen, never the app. **The database enforces the same rule** (migration
+`20261216061000_mfa_enforced_in_database.sql`): `public.mfa_request_gate()` is PostgREST's pre-request function
+(`pgrst.db_pre_request` on role `authenticator`) and refuses every Data API request running as `authenticated` whose
+token is not aal2 (42501), tables and RPCs alike; restrictive `mfa_aal2_required` policies do the same on
+`storage.objects` and on the two realtime tables (`communication_message`, `ticket_message`). anon (sign-in page, AI
+developer worker scripts) and service_role (edge functions, cron) are not gated. So a new table, view or function is
+covered automatically; a NEW table added to the realtime publication needs its own `mfa_aal2_required` policy.
+Removing the last authenticator on Account Security signs the device out.
+
+**Where authorization lives.** Mostly in the database, in SECURITY DEFINER functions and RPC gates, not in row security:
+about 112 tables still carry an open `authenticated_all` policy (any signed-in login can read and write). Never justify a
+change with "RLS will stop it" without reading the table's policies. Screen gates live in `src/lib/permissions.js`
+(`canAccess`, `ROLE_NAV_ACCESS`) and `src/lib/navConfig.js` (sidebar). A database gate and its JavaScript twin are kept in
+sync by drift tests in `src/lib/__tests__`.
+
+**Finding things fast.** `node scripts/agent/arch-index.mjs --search "<words>"` (files by topic),
+`docs/agent/context/domains.json` (which files belong to which area, and the docs to read), and the knowledge system
+(`docs/agent/KNOWLEDGE_SYSTEM.md`: `node scripts/agent/knowledge.mjs query --text "<words>"`, and
+`node infra/agent/tools/arch.mjs db <table> | fn <name> | users <table>` for columns, policies, triggers and functions,
+including the 83 tables no migration creates).
+
+---
+
+## 4. Modules (sidebar groups -> main routes)
+
+| Group | Routes | What it does |
+|---|---|---|
+| Top level | `/` Dashboard (role dashboards: caregiver, home director, home admin, overseer), `/team-hub`, `/support`, `/tasks`, `/links`, `/licensing` | Home screen, knowledge base, help desk, tasks, licensing items |
+| Alerts | `/alerts?category=...` | `system_alert` feed by category; many alerts are promoted to tasks |
+| Placement | `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill`, `/outside-placements` | Lead pipeline (Kanban + Work list), lead detail, vacancies and room types; one-time placement fees billed to outside facilities (6.1a) |
+
+**MasterCare referral form from the lead card (added 2026-12-20).** The Referral packet block on a MasterCare Long-Term lead has "Fill out the referral form", which opens Documents > MasterCare ECM Referral for that lead (`/documents?generator=mc_ecm_referral&lead=<id>`), pre-filled from the lead's assessments. Staff fill the gaps; "Generate & Save" fills MasterCare's own fillable PDF (edge function `fill-mc-ecm-referral`, now declared in `config.toml`; it also finds the blank form at its real storage name) and, for a lead that is not yet a resident, saves it on the lead as document type `mc_referral`, the file the "Preview and send" button emails. Real sends are still off until `MC_REFERRAL_LIVE_SEND` is turned on.
+
+**Steps to Placed and the Wrap packet checklist (added 2026-12-19).** The lead page shows a "Steps to Placed" strip (`PlacementStepsGuide`, rules in `src/lib/placementSteps.js`): Pre-Assessment, Full Assessment, Submit for approval (Decision stage, Placement review card), approval by a Home Director or Executive Director, then Placed. On a MasterCare Long-Term lead the Wrap packet block shows "What is left" (`wrapApprovalChecklist`): packet submitted, Navigator entered, Wrap approved, moved to Approved, approved SBA uploaded. The SBA upload (lead document type `approved_sba`) turns on once the Wrap approval is recorded.
+
+**Bed counts: one rule everywhere (added 2026-12-18, owner rule).** Every screen that shows Total / Occupied / Vacant beds (main Dashboard, Executive, Placement, Home Admin, Home Director and Caregiver dashboards, mobile home via `useOccupancyData`, the Vacancy Tracker) uses `src/lib/occupancyCounts.js`: main care homes only (`facility_type 'main'`; bed-lease and room-and-board beds are left out), occupied = bed with an ACTIVE assignment, vacant = bookable opening (no active assignment, `bed.status 'vacant'`, active resident-type room), total = every bed in scope. Do not write a new `beds.length - occupied` anywhere. On the Vacancy Tracker card, On Hold (orange) now wins over Needs Billing Review (grey); the card lists the billing-review reason as a pill.
+
+**Bed lease program retired (2026-12-19, owner decision).** The program ended 11/30/2026. Migration `20261219172000` sets the 17 `facility_type 'bed_lease'` homes to `status 'inactive'` and every `bed_lease_facility` with `arrangement_type 'bed_lease'` to `outreach_status 'program_closed'` (nothing deleted). Invoices, payout obligations / payments / rates, vendors and 1099 data keep pointing at those homes, so A/R, collections, MasterCare reports, payout history and 1099-MISC still see them. Work dropdowns (transfer, convert lead, tasks, shifts, staff, receipts, scheduling, compliance / PCP / who-is-where filters, admin certificates, backfill) build their list with `pickableFacilities()` (`src/lib/facilityPicker.js`: active homes plus the record's current value); finance and report pickers are unchanged. `/bed-lease` is now "Room & Board": it lists live room and board homes (Dorothy Hisatake, `facility_type 'room_and_board'`, untouched) and shows the closed bed lease homes only under "Closed bed lease (history)"; `/facilities` has "Room & Board" and "Closed bed lease" tabs. The route, tab-grant key (`Facilities:bed-lease`) and tables keep their old names.
+| Residents | `/residents`, `/residents/:id`, `/residents-on-hold`, `/assignments`, `/roster`, `/transfers`, `/activation/:residentId` | Resident record (tabs: profile, billing, care, MAR, insurance, transportation, documents, notes), placement, holds |
+| Facilities | `/facilities`, `/facilities/:id`, `/care-home`, `/bed-lease`, `/partner-facilities` | Care homes (rooms, beds, leases, licensing, staff, reports tabs), bed-lease program Operations records (utility accounts, insurance, service contracts, maintenance log, associations) and Partner Facilities are limited to accounting_manager, executive tier, home_director, compliance_manager by `can_use_facility_ops_records()` (2026-12-17); resident_services_coordinator keeps database READ on utilities, insurance and partner facilities only so Reserve Planning stays correct. |
+| Workforce | `/staff`, `/scheduling`, `/scheduling/board`, `/timelogs`, `/timesheets`, `/timecard-approval`, `/unavailability`, `/time-off`, `/training-dashboard`, attendance pages | Staff records, schedule board, time cards |
+| Payroll | `/payout-preview`, `/payout-runs`, `/payments`, `/loans`, `/payroll-dashboard`, `/contractors`, `/form-1099-report`, `/form-1099-filing`, `/payout-statements`, `/transportation-payouts`, `/placement-payouts`, `/ach-setup` | Contractor payouts (`PayrollAccessGuard`: app_manager, executive_director, office_manager) |
+| Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/check-deposits`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
+| Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
+| Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
+| Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
+| Office Files | `/office-files` (sidebar Documents) | Office-wide documents that belong to no home and no one person (imported Trello office boards). Table `office_file`, private bucket `office-files`, read/insert/update only for primary or backup role `accounting_manager`, `office_manager`, `executive_director`, `app_manager` (`public.can_use_office_files()` / `canUseOfficeFiles()`, migration `20261222144500`); no delete grant; list is read-only, files open through a signed link made at click time. |
+| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. **Upload folder / Upload files** (same seats, browser upload to the private bucket, 3 at a time, progress bar): each file keeps its folder path in `dropbox_folder` / `dropbox_path`; the storage key is deterministic (`src/lib/dropboxImportPaths.js`), so re-picking the same folder skips files already stored (resume after a dropped connection); the bucket limit is 50 MB per file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
+| Executive | `/admin-personnel`, `/lawsuits`, `/permits-projects` | Executive-only sections, each with its own SQL gate |
+| Security / System | `/security-policies`, `/access-reviews`, `/user-management`, `/AdminUsers`, `/system-health`, `/ai-developer`, `/audit-log`, `/admin/impersonation-audit` | Users, roles, audit, AI developer |
+| Overseer portal | `/care-home?facility_id=...` with tabs (today, walkthrough, MAR check, scorecard, staff, reports) | Administrator Overseers (`home_overseer`) see only their own homes; see `docs/overseer-portal/` |
+| Communications | `/communications`, `/call-recordings`, IVR setup pages | Email inbox by department and person |
+
+Roles (`functional_assignment.assigned_role`, the **primary** role decides almost every gate): `app_manager` (Troy),
+`executive_director`, `office_manager` (owner tier), `accounting_manager`, `resident_services_coordinator`,
+`placement_agent`, `home_director`, `compliance_manager` (Team Lead), `home_overseer` (Administrator Overseer),
+`home_admin`, `caregiver`, `it_department`. Platform role `user_profile.role = 'admin'` is separate. The full access
+rules are CLAUDE.md §10.
+
+### 4.1 Phone layout (below 768px)
+
+**Email links open in a new tab (added 2026-12-21).** Links inside a rendered email body (`GHLThreadPanel`) go through `openEmailLinksInNewTab()` in `src/lib/emailLinks.js`: http(s) links get `target="_blank" rel="noopener noreferrer"`; mailto, tel, anchors and in-app links are untouched. **Installing the CRM as an app:** `public/manifest.webmanifest` (standalone, 512px icon) is linked from `index.html` on the live host, so Chrome/Edge show an Install icon on desktop and Safari offers Add to Dock / Home Screen; there is no offline cache (`/sw.js` is only the kill switch).
+
+**Staying on the newest deploy (added 2026-12-15).** A home-screen copy on an iPhone is resumed from memory, not reloaded, so it can keep running an old build. `src/lib/appUpdate.js` (started from `src/main.jsx` on the live host only) fetches `/` with no cache and compares its hashed entry script with the running one: at launch a newer build reloads the page once (a sessionStorage guard stops loops); later, on a return to the app or every 15 minutes, the next in-app navigation becomes a full page load and `AppUpdateBar` offers "Refresh". Nothing typed is thrown away. `public/_headers` keeps `/`, `/index.html`, `/sw.js` and the manifest uncached and the hashed `/assets/*` files cacheable. `/sw.js` is still only the kill switch for the retired offline cache.
+
+Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,
+page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `MobileBottomTabBar`, and `MobileDrawer`
+(the full menu, built from the same `navConfig.js` groups as the sidebar; the light/dark switch is in its footer).
+History of the earlier build: `MOBILE_CHANGELOG.md`.
+
+- **Tab bar by primary role** (`tabsForRole` / `visibleTabs` in `MobileBottomTabBar.jsx`): executives and office_manager
+  Home, Tasks, Inbox, Residents; accounting_manager Home, Tasks, Collections, Inbox; placement_agent Home, Leads, Inbox,
+  Tasks; resident_services_coordinator Home, Residents, Leads, Tasks; home_director, home_admin, compliance_manager and
+  unknown roles Home, Residents, Tasks, Occupancy; caregiver and home_overseer have their own sets. Every set ends with
+  More. A tab the person's `canAccess` refuses is swapped for one they can open (Tasks, Alerts, Residents, Occupancy,
+  Timecards, Attendance, in that order), so a tab never leads to Access Denied.
+  Tabs are navigation only; no access changes there.
+- **Top bar title** is the page's `useMobileTitle("...")`, else its menu name or a detail-page name from
+  `src/lib/mobileTitles.js`. Detail pages listed there (`/residents/:id`, `/leads/:id`, `/staff/:id`, `/support/:id`, ...)
+  show a Back arrow instead of the menu button.
+- **Shared components adapt by themselves** with `max-md:` classes, so desktop is untouched: `ui/dialog` opens as a
+  bottom sheet (full width, at most 92% of the screen tall, scrolls inside, `DialogFooter` sticks to the bottom);
+  `ui/alert-dialog` is a centred card with a margin; `ui/sheet` right-side panels go full width; `ui/tabs` rows of
+  six or more tabs turn into a section picker on phones (`PhoneSectionPicker`: "Section N of M" plus a menu of every
+  section), shorter rows wrap; inputs and selects are 44px tall with 16px text (no iOS zoom on focus); tables become stacked cards on phones
+  (`PhoneTableStacker`, mounted once in `Layout.jsx`, labels each cell with its column heading and adds `.phone-stack`;
+  the first column reads as the card's heading). A real data grid (a heatmap, a calendar) opts out with
+  `data-phone-table="grid"` on a wrapper. A new screen built from these gets the phone behaviour for free. `src/styles/mobile.css`
+  also wraps toolbar rows of two or more buttons and page-header button rows onto a second line on phones; chip and filter
+  rows wrap. **No primary navigation swipes sideways on a phone** (owner decision 2026-12-15): the care-home page uses
+  the section picker, the pipeline shows a stage picker grid, the Full Assessment form uses its own step list sheet (PR 1286), and Backfill Planning offers an "Assign a candidate" picker on each vacancy instead of drag and drop (it opens the same confirm step). Grid children get
+  `min-width: 0` on phones so long text wraps instead of pushing a card past the screen edge, and no item in a
+  wrapping (`flex-wrap`) row may be wider than the row. `PhoneFitText` (mounted beside `PhoneTableStacker`) shrinks a
+  large figure (`text-xl` to `text-4xl`, e.g. "$582,538.00" in a stat tile) a pixel at a time until it fits its box,
+  never below 14px; text that fits is untouched, `data-phone-fit="off"` opts out. A page root's own `p-4` / `p-6` /
+  `p-8` side padding is dropped on phones because the shell's `<main>` already pads the page.
+- **`PhoneCollapse`** (`src/components/mobile/PhoneCollapse.jsx`) folds long notices into one tappable line on phones and
+  renders its children unchanged on wider screens (Tasks uses it for the routing warnings). Task cards on phones stack
+  their action buttons under the text, full width.
+- **The resident page is the same on every screen size.** `/residents/:id` renders `ResidentDetail` on phones (the old
+  `MobileResidentDetail` had six tabs, a Billing tab that ignored the placement-agent rule, a care-note button that wrote
+  the unused `care_note` table and "More" links that led back to itself; it is no longer routed). On phones the top bar
+  shows the resident's name, the in-page Back link is hidden, the quick actions are a two-column button grid
+  (`.phone-action-grid` in `mobile.css`, reusable for any action row), and the pinned identity bar keeps name, status and
+  Edit. Incidents are still reported from the care home's Incidents tab and the caregiver home screen.
+- **Phone home screen** (`MobileHome.jsx` `pickVariant`, by primary role): caregiver, placement (placement_agent,
+  resident_services_coordinator), accounting (accounting_manager, office_manager), executive (app_manager,
+  executive_director, it_department), administrator (home_admin, home_director, compliance_manager, unknown roles), and
+  the overseer's Today. A home card links only when the person's role may open that page, and the + button lists only
+  pages they may open (no "coming soon" items or placeholder cards); both ask `useCanOpen()` (`src/hooks/useCanOpen.js`, the router's
+  `canAccess`). Display only.
+- **Full-height desktop pages on phones.** A page that sizes itself to the window and scrolls inside its own boxes
+  (Collections: `h-[calc(100vh-4rem)]` + `overflow-auto` panes) drops that on phones (`max-md:h-auto`,
+  `max-md:overflow-visible`) so the shell's `<main>` scrolls it like every other page. A two-pane list + detail shows one
+  pane at a time on phones with a back link to the list (Collections "View all cases").
+- **Pipeline and lead pages are the same on every screen size.** `/pipeline` and `/leads/:id` render `Pipeline` and
+  `LeadDetail` on phones too (the old `MobilePipeline` / `MobileLeadDetail` were read-only summaries and are no longer
+  routed). So a placement agent on a phone has the stage menu, SLA chips, Work list / Focus / Board, Call / Text / Email,
+  Next best action, pre-assessment, updates and the MasterCare Long-Term card. Work list rows give the name its own line
+  on phones through `mobile.css` (the row's markup is pinned by a hash test, so do not restyle it in the JSX).
+  Checkboxes, switches and radios keep their own size (the 44px tap rule skips them).
+- **Conventions for new screens:** nothing may make `<main>` scroll sideways; header button rows use `flex-wrap`; long
+  lists on phones are cards, not wide tables; a page whose phone layout is truly different uses
+  `<ResponsiveContainer mobileView desktopView>` (as `/` and `/residents` do). The help assistant has no
+  floating button on phones (the top bar's Ask AI opens it full screen).
+- **Scheduling board (`schedulerV7`) on phones:** the side rail drops under the board, the controls take the full width and
+  keyboard hints are hidden (CSS block at the end of `schedulerV7.css`). The week grid still scrolls inside its own box,
+  because it is a data grid.
+- **Checking a screen at phone width:** open the Netlify deploy preview of the PR in a phone-sized window (390 px
+  wide) and make sure no page scrolls sideways.
+
+---
+
+## 5. Data model (the tables that matter)
+
+**Placement truth (never break this chain):** `resident` -> `assignment` (start_date, end_date, bed_id) -> `bed` -> `room`
+-> `facility` (`llc_id`, `home_number`, `facility_type`) -> `llc` (`llc_id` like `LLC-0013`).
+A resident's current home is the active assignment's facility. `resident.assigned_facility_id`, `resident.llc_id` and
+`bed.status` are convenience copies only. `resident_stay` records each stay; `resident_hold_event` records ER / hospital /
+SNF holds (one row per hold, history appended).
+
+**People:** `lead` (pipeline; `status` is one of 8 values, CLAUDE.md §12), `lead_event`, `resident`, `resident_note`,
+`staff`, `staff_role_assignment` (per-home role and optional pay rate), `user_profile` (logins), `functional_assignment`
+(role, `additional_roles`), `user_facility_access` (which homes a login belongs to).
+
+**Billing:** `payer_alias` (rules per payer), `billing_profile` (one per resident per payer: rate, `next_invoice_date`,
+`recurring_enabled`, `status`, `billing_active`), `accounting_invoice` (number, LLC, facility, period, `total`, `balance`,
+`status`, `delivery_status`), `invoice_line_item`, `accounting_payment` (**one row per invoice**; a multi-invoice payment
+is several rows sharing `reference_number`), `payment_allocation`, `collection_case` / `collection_effort` /
+`promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe), `check_deposit` / `check_deposit_payment` /
+`check_deposit_event` (mobile deposit + audit queue for posted checks, §6.4).
+
+**Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
+`check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
+`docs/PAYMENT_1099_ARCHITECTURE.md`), `intercompany_transfer`, `staff_loan`.
+The 1099 report (`form_1099_report_rows`) and the payout statements count each payout as `net_amount + loan_deduction` (paid before loan installments; 2026-12-22), so the two always agree.
+
+**1099 Filing (`/form-1099-filing`, added 2026-12-24, draft, migration `20261224210000`).** Payroll nav, same screen gates as `/form-1099-report` (`PAYROLL_PATHS` + `PayrollAccessGuard`; `has_finance_access()` on the filing rows in the database). Read-only: one tab per paying company (`llc_id`). `form_1099_filing_rows(year)` (SECURITY DEFINER) splits the same 1099 sum (`form_1099_report_rows`, its `by_llc`) by paying company and applies the reporting floor to what THAT company paid (each company files its own 1099s; the 1099 Report applies the floor to the payee's total across companies, so the two pages can differ for a payee paid by several companies). It returns last four of the TIN only. Each recipient shows amount, form, TIN on file (masked), W-9, address and a "Ready" / "Missing: ..." chip; the company's own gaps (EIN, legal name, address) are listed above. Copy B PDFs are built in the browser (`src/lib/form1099CopyBPdf.js`, masked TIN, "Copy B - For Recipient", says it is not the official Copy A), only for a ready recipient of a ready company (the button is disabled with the reason otherwise; "Print all" prints the ready ones). A recipient is ready with a TIN, a TIN type, a W-9 and a complete address whose ZIP is 5 digits or ZIP+4 and whose state is two letters. The IRIS data file needs full TINs: `form_1099_iris_export(pin, year, llc)` (SECURITY DEFINER; `has_finance_access()` AND `_can_access_ssn()` AND `can_run_payout()` (the page's payroll seats, so an accounting or resident-services seat with finance and SSN access is refused) AND the 6-digit PIN through `_check_sensitive_doc_pin`; one company and year; refuses before the PIN a company with no `llc` row such as `UNASSIGNED` (`company_unknown`) and any year from 2027 (`threshold_not_set`); one `ssn_access_log` row `iris_1099_export` per number returned; recipients missing a TIN, a TIN type or a well-formed address are skipped and listed). The data-file button is disabled for an unknown or not-ready company. Files download one at a time. A file without TINs can be downloaded and is named "not uploadable". **The column order is NOT the official IRIS template** (that template is only downloadable inside the IRIS portal); copy the columns into the official template before upload. Rules: `src/lib/form1099Filing.js`; format notes and sources: `docs/IRIS_1099_FORMAT.md`. The shared SQL floor (`form_1099_threshold`) is $2,000 for every year from 2026; the IRS adjusts it for inflation from 2027, so this page treats 2027 on as having no floor and blocks those years (screen message, `threshold` NULL in the filing rows, export refused) until the published amount is added.
+- **In-transit transfer task (2026-12-16, migration `20261216231500`).** When an `intercompany_transfer` becomes
+  `in_transit`, trigger `trg_intercompany_transfer_transit_task` opens one task (`intercompany_in_transit`, department
+  accounting) for the oldest active primary `accounting_manager`, due the transfer's `expected_by` (today when blank). A new
+  expected date moves it; `confirmed` closes it as approved; `canceled` or back to `pending` cancels it. One open task per
+  transfer; a fault only warns and never blocks the save. Transfers already in transit then were not backfilled.
+- **Transfer with no invoice (2026-12-18).** Confirm on Intercompany Transfers works for a transfer with no
+  `invoice_id` (cash transfer only, e.g. a check deposited into the wrong company's account): it writes the audit row and
+  flips the transfer to `confirmed`, with no payment and no invoice change (`confirmIntercompanyTransfer`).
+- **Card Checkout labels (2026-12-16).** Each card reads "nickname ••last4 · company name" (`cardDisplayLabel` in
+  `src/lib/cardCheckout.js`, company from `card_holder.llc_id` -> `llc.name`).
+
+**Staff time:** `pay_period`, `schedule_assignment` (shifts), `timesheet_link` / `timesheet_link_dispatch` (texted or
+emailed links), `timecard`, `time_off`, `payout_run`.
+
+**Operations:** `task` (one table for every task type; policies branch on `task_type`), `task_event`, `task_comment`,
+`system_alert`, `communication_thread` / `communication_message` / `communication_attachment`, `audit_log` (universal,
+append-only), `walkthrough*`, `mar*`, `resident_transportation` (appointments / rides), `resident_document`,
+`care_home_file` (staff files), `insurance_policy`, `weekly_insurance_check`.
+
+**Help desk and AI developer:** `support_ticket`, `ticket_message`, `ai_developer_thread`, `ai_developer_assessment`,
+`ai_developer_github_link` (one row per GitHub run: issue, PR, `release_state`), `ai_developer_message`,
+`ai_developer_activity`, `ai_developer_followup`, `ai_developer_github_config` (switches).
+
+**Config:** `app_config` (key/value; **any signed-in user can write it**, so never put a security switch there),
+`overseer_rule` (feature switches for the overseer portal, `page_open.*`), `holidays`.
+
+**Schema reality check.** 83 of the live tables have no `CREATE TABLE` in any committed migration (they predate the
+ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `arch.mjs db <table>` or a read-only
+`information_schema` query. Never infer columns from client code.
+
+---
+
+## 6. Key flows, end to end
+
+### 6.1 Lead to resident
+1. A lead is created on `/pipeline` or `/leads/:id` (`LeadFormDialog`). BEFORE INSERT trigger `guard_duplicate_person`
+**Search bar (added 2026-12-21).** `useGlobalSearch` has a Leads group (`/leads/:id`, stage in the sub-line) for every login that can open `/pipeline`. Converted leads are left out (they show as Residents); leads are not home-scoped.
+
+**Search bar pages (changed 2026-12-21).** The Pages group is `SEARCHABLE_PAGES` (`src/lib/searchablePages.js`) = a hand-written `CURATED_PAGES` list (extra keywords, optional) PLUS every item of the sidebar config (`ALL_NAV_ITEMS`, `SECURITY_NAV_ITEMS`, `IT_COMMUNICATIONS_NAV_ITEMS` in `navConfig.js`) the curated list does not cover, added automatically by path. A page added to the sidebar is therefore searchable with no second edit (Check Deposits had been missing because the list was hand-kept and nobody added it; Outside Placements, `/vacancy-tracker`, `/contractors` and the Task/Finance alert links were missing too). Access = `canAccess()` AND `navHardGate()` (exported from `navConfig.js`, the per-page rules the sidebar uses for Check Deposits, Outside Placements, Lawsuits, Licensing, Permits, Administrator Certificates, Care Home Reports, Weekly Insurance Check, ACH Setups, Administrative Personnel, AI Developer, Birthday Report), so search never offers a page the sidebar refuses a seat. `globalSearchPages.test.js` fails if a sidebar page is not searchable.
+
+   refuses a strong duplicate of a resident or open lead unless a reason is given; `trg_lead_intake_required` enforces
+   intake fields: a Source from the offered list (`LEAD_SOURCE_OPTIONS` in `src/lib/leadCardFields.js`) and a Primary
+   Payer or "Not known yet". The Source decides the placement payout rule (`placement_payout_rule()`): MasterCare,
+   Self-generated and Call / Walk-in pay the internal agents $500; an outside company (Pearl's Placements, All About
+   Seniors, My Heart for Seniors, A Senior Connection (ASC), A Voice for Seniors, APFM, Caring.com, Care First, Other)
+   pays them $300 plus a line for that company's fee. The two lists live in the newest migration that redefines
+   `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216064500`) and in
+   `leadCardFields.js`; the drift tests fail if they differ.
+2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
+   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment, Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
+   and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
+   track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
+   the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
+   greyed with the reason on the card; migration `20261216065000`).
+   **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
+   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
+   role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
+   functional role at run time (`lead_followup_recipients()`; department map placement -> placement_agent,
+   resident_services -> resident_services_coordinator, accounting -> accounting_manager, admin -> executive_director),
+   one copy each, reviewer = assignee; one copy done closes the rest. A new update replaces the open ones, no date
+   cancels them, and a lead that becomes placed / closed_lost cancels them. The choice is saved on the lead
+   (`followup_route_kind` / `_value`, NULL = placement). Pipeline seats only (`can_access_pipeline()`). No alert or email
+   from here; the usual task reminders apply. MasterCare Long-Term follow-ups stay on their own engine (below).
+   **Auto-start (2026-12-18):** opening a MasterCare Long-Term lead whose pre-assessment is complete and that has no track starts the track by itself (card effect calls the idempotent `mc_lt_track_start`, once per page load).
+   **Follow-up tasks (migration `20261215193500`):** `mc_lt_followup_sync()` (weekday cron `mc-lt-followup-daily`
+   15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
+   referral sent but not accepted is due 2 work days after the step or the newest logged attempt; Wrap submitted with
+   no Navigator is due 10 work days after (migration `20261216080000`, Troy 2026-12-15); Navigator known but Wrap not
+   approved is due 5 work days after. When due, every active
+   `placement_agent` gets a `mc_lt_followup` task and every active `resident_services_coordinator` a "Chase placement"
+   copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
+   Marking a placement agent's copy done (not the chase copy) while its follow-up is still current logs a
+   `followup_attempt` with the review note (`trg_mc_lt_followup_task_done`), so the next follow-up is scheduled from
+   that day. The Wrap approval (`mc_lt_record_decision 'wrap_approved'`) is refused until the Navigator is entered.
+   2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
+   `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
+   **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
+   the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
+   `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of
+   income required; discharge paperwork, medications list and "Other" optional; several proof-of-income and Other files
+   allowed) and sends them with `packet: "wrap"`, recorded by `mc_lt_record_wrap_send` (kind `wrap` in `mc_lt_send_log`,
+   stamps `wrap_submitted_at/by`, event `wrap_sent`). Same To / CC / Reply-To, 18 MB split, per-lead lock, owner test
+   mode and live switch (`MC_REFERRAL_LIVE_SEND`) as the referral. The MasterCare Score is a check-off with a Pacific
+   date and time (`mc_lt_record_mc_score`, columns `mc_score_completed_at/_by/_recorded_at`), not an upload. A MasterCare
+   Long-Term lead no longer shows the generic Wrap Packet checklist on the lead page.
+3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
+   returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
+   `reactivate_resident`; it never inserts a second resident row.
+   **Carry-over:** the moment either route first sets `lead.converted_resident_id`, trigger
+   `trg_lead_carry_over_on_convert` runs `lead_carry_over()` (migration `20261215181000`), which copies onto the resident:
+   one Administrative note (lead notes, working updates, pre-assessment summary and agent notes), every lead document
+   (a `resident_document` pointing at the same stored file, named "From lead: ..."), the MasterCare Long-Term Navigator
+   (a `mastercare_navigator` contact) and the pre-assessment flags / present lead conditions as health flags (missing
+   catalog flags are added; mapping in `lead_carry_over_flag_name()`). Each item is logged once in
+   `lead_carry_over_item` (RLS on, no client grant), so nothing is copied twice; it acts only when the resident's
+   `source_lead_id` is that lead (or the lead took the returning-resident route), and a failure only warns.
+   When the lead's track says the Wrap packet was submitted, trigger `trg_lead_wrap_submitted_on_convert` also sets the
+   resident's `wrap_packet_submitted` / `_at` / `_by` (only if not already set); the carried-over Wrap documents keep
+   their types, so they fill the resident's Wrap packet section.
+   Leads converted earlier are carried over only by an owner-run `lead_carry_over(lead, false, true)`.
+   **Admission packet from the lead** (added 2026-12-15): the lead page's "Admission packet (LIC 604 + forms)" card
+   (`LeadAdmissionPacketCard`, shown while the lead is open and not converted) calls edge function
+   `generate-admission-document` with `{ lead_id }` (lead mode; the resident path from Documents > Admission Packet is
+   unchanged). The same card also opens from Document Generators > Admission Packet > "For a lead" (`LeadPacketPicker`,
+   open unconverted leads by name). The caller must pass `can_generate_lead_packet()` (= `can_access_pipeline()` plus
+   primary role `accounting_manager` / `home_director`, and `home_overseer` since migration `20261216082000`; migration `20261216073000`, which also lets those seats read the
+   five packet `lead_document` types only; asked of the database with the caller's token. The Home Director's sidebar
+   and route list include `/documents` since 2026-12-16. An Administrator Overseer reaches
+   `/documents` through `OVERSEER_ROUTE_ALLOW_LIST` and sees the full Documents page (owner decision 2026-12-17; before that only the lead packet picker, `src/lib/overseerDocuments.js`, now unused);
+   `overseer_can_read_object` lets her open those five packet files under the lead's folder and nothing else of the lead's). It fills
+   the current `document_template` files from the lead card: home = `lead.target_facility_id` (required), date of
+   birth, admission/effective date = `expected_move_in_date` (optional since 2026-12-17: with none, those dates print blank and the packet is still generated), Private Pay vs Program-Funded from the lead's Primary +
+   Secondary Payer (rules in `supabase/functions/_shared/leadAdmissionPacket.ts`). Each form is saved as a
+   `lead_document` (types `lic_604a`, `admission_agreement_addendum`, `optional_fees_and_services`,
+   `rate_change_addendum`, `house_rules`) under `<lead_id>/` in `resident-documents`, so the carry-over above copies
+   them to the resident with the same types. The function is declared in `config.toml` (a merge deploys it).
+   **Rate form dialog** (added 2026-12-15): picking the Rate Disclosure & Change Addendum, on the lead card or in
+   Documents > Admission Packet, first opens `RateFormDialog` (type of addendum, correction details, responsible party,
+   original admission date, reasons for that version of the form, effective date, previous and new rate with per day /
+   month, program portion and funding source on Program-Funded, basis for the new rate). Its answers go to the
+   function as `rate_form`; `supabase/functions/_shared/rateForm.ts` checks them (the dialog runs the same checks
+   first) and ticks the boxes / fills the blanks of the rendered document by matching each line's label text, before
+   the signature-name patch. If any answer cannot be placed (a template was changed), the form is refused, never
+   saved half-filled. "Generate it blank instead" sends no `rate_form` (the old behaviour). Answers are not stored
+   anywhere: leads and residents have no rate columns for them.
+   **Initial admission reason (2026-12-18):** the reason list starts with "Initial admission / move-in rate" (default when type is Initial Rate Disclosure). It is a screen-only choice: `toRateFormPayload` sends it as the form's "Other" with the text "Initial admission rate" (plus any other typed reason after a semicolon), so the Word template and server checks are unchanged.
+   **Fee wording (2026-12-17, owner decision, new agreements only).** `_shared/admissionFeeWording.ts` rewrites "Credit/Debit Card 3%" to "Credit card up to 3% (no fee on debit or prepaid cards)" and "ACH 1%" to "ACH up to 1%" in the rendered `word/document.xml` (same line or label and percentage in two cells of one row); idempotent, no template row changes, agreements already on file are untouched. Matches the pay portal rules in `_shared/paymentFees.ts`.
+   **Downloads (2026-12-17).** Under the results of the resident generator and the lead packet card, `PacketDownloadButtons` offers each generated form as a Word file, or all of them as ONE PDF (`src/lib/packetPdf.js`: the saved .docx files are drawn in the browser with `docx-preview`, photographed with html2canvas and put into one letter-size PDF with jsPDF; pages taller than a letter page are cut into letter-height slices). Nothing is saved to the CRM and no server runs; the saved .docx files are unchanged. The PDF is page pictures, so text in it cannot be selected.
+   (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
+   2026-12-15; it returned resident data.)
+   **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
+   the form's `word/document.xml` (resident and lead packets alike; no template or `document_template` row changes):
+   a "Resident Name: ____" line gets the name (underlined), a "Resident Signature" line with no printed name above it
+   (Rate Disclosure) gets a "Resident Name: <name>" line inserted, the LIC 604 signatures-table "RESIDENT:" cell gets
+   the name beside the label, and every checkbox character goes in its own run in "MS Gothic" (Word's own checkbox font; changed from "Segoe UI Symbol" on 2026-12-17 because that font is missing on Macs and phones, which showed "?"; which boxes are
+   ticked is unchanged). No real name (blank or the "Resident" fallback) = only the checkbox step runs. Generated
+   files are now saved DEFLATE-compressed.
+   The resident's **Assessments** tab shows a read-only "From the lead" section (`LeadPhaseAssessments`): the lead's
+   Pre-Assessment (`pre_assessment`, still keyed by the lead id) and Full Assessment (`in_person_assessment`, re-pointed to
+   the resident at conversion, looked up under both ids). Summary fields only; the full forms stay on the lead page.
+   Who sees it is decided by those tables' read gate, `can_read_placement_assessment_documents()`.
+4. **Activate** (`/activation/:residentId`, `ActivationWizard`): the wizard creates the `billing_profile` rows in the
+   browser, updates the resident, then calls edge function `triggerCatchUpOnProfileCreate`, which writes catch-up
+   invoices for a mid-cycle start (payer-specific rules in that file's header). MasterCare wrap packets go out through
+   `submit-wrap-packet`. Only the LIC 602A, Rate Justification and POI are required to send (wizard, resident Billing
+   and Compliance cards; `WRAP_PACKET_REQUIRED_TYPES` in `src/lib/wrapPacket.js`, same rule as the lead card); the MC
+   Scorecard and discharge paperwork are optional slots, and a medications list goes under Other. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
+   `calendar_based` is refused by `billing_profile_billing_type_check`; #1075). If the catch-up call fails, activation
+   still stands, and the wizard shows a red "Catch-up billing did not run" notice (primary, or a billable secondary) so
+   the first invoice is checked by hand (`src/lib/catchUpFailureNotice.js`); before that it went only to the console. The function is declared in `supabase/config.toml` (deployed on merge) and sends CORS headers on every answer
+   (2026-12-23): before that only its preflight did, so the browser could not read the answer and the notice showed on
+   every activation even though the catch-up invoice had been created.
+   **Activated before move-in:** the catch-up at activation refuses a future start date. Daily cron
+   `admission-catchup-retry-daily` (12:40 UTC) runs `run_pending_admission_catchups()`, which calls the same
+   `generate_admission_catchup_for_profile` once the move-in date arrives (calendar-based, automatic payers, profile
+   created before its start date, start within the last 45 days, no invoice yet, placed, not on hold). Each invoice it
+   makes gets a `billing_audit_log` row and an info alert (`admission_catchup_retried`).
+   **Move-in date:** the wizard reads it only from the active assignment's `start_date` (billing start for a new
+   move-in, recoup start, the MC notice). The resident profile Edit writes `resident.move_in_date` only and never the
+   assignment, and shows a note saying so. To correct it before activation, Billing Setup has "Wrong date? Correct it"
+   (`MoveInDateCorrection`), which calls `correct_move_in_before_activation(resident, date, reason, dry_run)`: gate
+   `can_write_billing_data()`, moves `assignment.start_date` and `resident.move_in_date` together, one `audit_log`
+   row; refused once the resident has any billing profile or invoice, more than one assignment (transfer/readmission,
+   where the two dates are meant to differ), a date outside a year back / 90 days ahead, or an earlier still-open
+   assignment on the same bed. The resident update re-runs the placement payout
+   trigger, so `placement_payout.move_in_date` and its ready date follow the new date. After activation it is an
+   accounting correction, not done here.
+   **Private-pay first month (owner decision 2026-12-15):** the old "$500 Deposit Collected" box is gone. A new
+   private-pay move-in shows "Collect the first month's rent" (the full monthly rate) with a required "I understand"
+   box (the only thing that blocks Next); how it was paid (card, check + number, ACH, Zelle, cash, other, note) is
+   optional and, when filled, is saved at activation as one Billing note on the resident. It records no payment.
+   Rules: `src/lib/firstMonthRent.js`; card: `FirstMonthRentCard`.
+   **"Activation incomplete" alert:** pressing "Exit to Pipeline" in the wizard raises one open `system_alert`
+   (`activation_incomplete`, Placement, Resident Services Coordinator) via `fire_activation_incomplete_alert`.
+   A later successful activation closes it (`resolved_by 'System'`, since 2026-12-19; before that it stayed open after
+   the resident was fully activated). Still-open ones mean the wizard was never finished (no billing profile).
+5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
+   Placement Payouts).
+   **Who is paid (Troy, 2026-12-15; migration `20261216075000`):** move-in through 2026-12-31, every placement is a
+   50/50 pair of lines for Mike Her and Jose Aranda. Move-in from 2027-01-01 (`placement_payout_individual_start()`),
+   ONE line for the full amount ($500, or $300 with an outside company) to the Senior Advisor on the lead
+   (`lead.assigned_agent`, snapshotted), matched case-insensitively by `placement_payout_individual_payee()` to
+   Mike Her, Jose Aranda or Cortney Hunley. A blank or other advisor makes the record Needs review with no amount
+   until the lead card is fixed and rechecked. Cortney Hunley is a 1099 contractor (vendor row, ACH only, LLC-0014),
+   like Jose; Mike stays an owner draw. Payable at move-in + 8 days, unchanged. Page twin: `PLACEMENT_PAYEES` /
+   `SPLIT_PAYEES` / `PLACEMENT_INDIVIDUAL_START` in `src/lib/placementPayouts.js`. A move-in corrected across
+   2027-01-01 re-makes the unpaid lines (`trg_placement_payout_era_change`); once any line is paid nothing changes.
+   **How each outside company is paid, per paying LLC** (added 2026-12-16): `placement_company_payment_method` (Zelle,
+   ACH, check, invoice link or other, with details and a note; RLS on, no client grant; soft remove only), read and
+   written through `placement_company_payment_methods` / `_save` / `_remove` (payout seats, `can_run_payout()`).
+   Edited under "Edit saved terms"; shown read-only in the Pay dialog with the paying company first. Reference only:
+   it never records or changes a payment. Rules: `src/lib/placementPaymentMethods.js`.
+
+### 6.1a Outside placements (one-time placement fees; added 2026-12-19)
+
+Placement places a resident at a facility that is NOT one of our homes; **Sacramento Senior Placement LLC (`LLC-0014`)**
+bills that facility a one-time fee. We do not track the resident after the fee is paid. Page `/outside-placements`
+(Placement sidebar; `src/pages/OutsidePlacements.jsx`, rules `src/lib/outsidePlacements.js`, calls
+`src/lib/outsidePlacementsApi.js`, PDFs `src/lib/outsidePlacementPdf.js`). Migration `20261219170500_outside_placements.sql`,
+local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.sh`.
+
+- **Separate from resident billing on purpose.** Tables `outside_placement_partner` (the outside facility or company,
+  contacts, contract status + signed copy), `outside_placement` (resident name, move-in, monthly rate, fee, plan,
+  resident agreement), `outside_placement_bill` (numbered `SSP-YYYY-NNNN`, due date, late date, balance),
+  `outside_placement_payment`, `outside_placement_event` (append-only history). None of them touches
+  `accounting_invoice`, `accounting_payment`, `collection_case` or any billing engine object (a test pins that):
+  every resident invoice has a resident and an A/R / collections path that assumes one.
+- **Fee plans** (`outside_placement_plan_schedule()`, twin `FEE_PLANS`; from the master agreement): Pay in full (100% due
+  day 30, late after 40), 70/30 (70% day 30/40, 30% day 60/70), Hospice 30/50/20 (days 30/40, 60/70, 90/100), all
+  counted from move-in. Saving a placement makes every bill at once; the last bill takes the leftover cents. Fee
+  defaults to 100% of the monthly rate. **Left in the first 30 days:** the facility owes 30% of the fee; unpaid bills are
+  voided, a part-paid bill closes at what was paid, and one new bill covers the rest.
+- **Contract gate:** a placement can be added only for a partner whose contract is `signed` with an uploaded copy.
+  PandaDoc is not integrated: "Sent for signature" is a marker, the signed PDF is uploaded by hand.
+- **No card pay link:** LLC-0014 has no Stripe account (`stripe_connect_account_id` null, read 2026-12-19), so the
+  bill PDF prints the company's remit-to check instructions. Bills are downloaded and sent outside the CRM, then
+  marked sent.
+- **Late = the collections chase.** Cron `outside-placement-late-daily` (15:25 UTC) runs
+  `outside_placement_late_sweep(false)`: one `outside_placement_late` task (department accounting, high) per bill past
+  its late date, to the oldest active primary `accounting_manager`; paying, voiding or an early departure closes it;
+  a task closed by hand without payment comes back 7 days later.
+- **Access:** view and add partners / placements: `can_view_outside_placements()` (primary or backup role
+  `placement_agent`, `accounting_manager`, `office_manager`, `executive_director`, `app_manager`; twin
+  `canViewOutsidePlacements`). Payments, voids, fee changes, early departure, cancel:
+  `can_manage_outside_placement_money()` (the same list without `placement_agent`). A placement agent can add a placement only at the standard fee (100% of the monthly rate) and cannot remove or
+  replace a signed contract. Every money action locks the placement, then its bills, so a payment and an early departure
+  cannot cross. A payment counted in an early-departure settlement cannot be voided (that would re-bill past 30%);
+  any overpayment is kept on `outside_placement.early_departure_overpaid`. All tables RLS on with no client
+  grant; every write is a SECURITY DEFINER function; files in private bucket `outside-placement-docs`
+  (`<partner>/contract|agreement/<uuid>.ext`).
+- **From a lead card (added 2026-12-20, migration `20261220060000`).** `/leads/:id` shows "Place at outside facility"
+  (seats of `can_view_outside_placements()`; hidden once converted or closed-lost), which opens
+  `/outside-placements?lead=<id>` with the name and expected move-in filled in (`outside_placement_for_lead()`).
+  Saving links `outside_placement.lead_id` (FK, one live placement per lead, unique index), copies the lead's
+  `assigned_agent` to `lead_agent_snapshot`, moves the lead to `placed` and writes one `lead_event`. The lead's Convert
+  button is hidden while it has an outside placement. A converted, closed-lost or already-placed-outside lead is refused.
+  Cancelling the placement does not move the lead back. **No agent payout is created for an outside placement** (rule
+  pending the owners): converting a lead with a live outside placement is refused in the database (BEFORE INSERT on
+  `resident` with `source_lead_id`, BEFORE UPDATE of `lead.converted_resident_id`; trigger
+  `outside_placement_block_conversion`, 23514), so the in-house payout trigger never sees it. The pipeline's Placed
+  column and `placement_payout_overview_at()` leave outside-placed leads out (`outside_placement_lead_ids()`, ids only,
+  pipeline or Outside Placements seats). Deleting the lead keeps the placement and its bills (`on delete set null`).
+  The mobile lead page has no button yet.
+- **Legacy partnership.** `outside_placement_partner.legacy_agreement` (+ note, who, when), set or cleared only through
+  `outside_placement_partner_set_legacy()` by `can_manage_outside_placement_money()` seats, with a reason. A legacy
+  partner can take placements with no contract on file; the created event records it.
+
+### 6.2 Recurring billing (automatic; do not change without Troy's approval)
+- **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every
+  `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
+  (Pacific), with a time budget (unfinished profiles keep their date for the next run). Bed-lease residents' private-pay
+  portion is skipped and logged.
+- **Activation checklist tasks and the proration guard (added 2026-12-22; migration `20261222171730`).** The activation wizard
+  still writes its two alerts (`accountant_verify_new_resident_billing`, `rsc_verify_new_resident_setup`); an AFTER INSERT trigger
+  on `system_alert` now also makes a task with a step list for the accounting manager (`activation_verify_billing`, includes
+  "back-prorate from the approval/start date") and for the RSC (`activation_verify_setup`), due in 2 days, one per alert, never
+  back-filled. A fault only raises a WARNING. Daily cron `proration-gap-daily` (15:48 UTC) runs `proration_gap_sweep()`, **warn-only**:
+  an active, primary, billable profile (not Kaiser/Sutter/charity) whose authorization/start date is within the last 60 days but
+  not covered by any invoice period gets ONE high-priority `proration_gap` task for the accountant naming the uncovered days.
+  It never creates, changes or blocks an invoice or profile. Proof: `scripts/verify-activation-verify-proration-sql.sh`.
+- Each profile goes to `generate_invoices_for_profile(profile)`:
+  - `kaiser` / `sutter`: LOA invoices via `generate_loa_invoice`, up to the profile's `max_invoices`.
+  - **calendar_based:** one full-period invoice. The facility and LLC come from the assignment active on `period_start`.
+    If a non-void invoice already overlaps the period, it only advances `next_invoice_date` (idempotent).
+  - **usage_based:** the period is split into segments per assignment (`derive_usage_based_segments`), each with its own
+    facility and LLC. Holds from `resident_hold_event` are applied per segment by `apply_hold_adjustment` (recuperative
+    and long-term rules), the recuperative 90-day cap is applied (`recuperative_stop_date`), and a segment with an
+    existing invoice for the same exact period is skipped. `next_invoice_date` advances **only when every segment is
+    either created or already covered**. A segment that only PARTLY overlaps an existing invoice is not created; it
+    raises an `invoice_period_overlap` alert and the date does not advance.
+  - **Overlap guard (2026-12-15, migration `20261215174500`).** Every generator (recurring, transfer final, discharge
+    final, admission catch-up) asks one rule, `invoice_period_overlap(profile, payer, start, end)`: any non-void,
+    non-soft-deleted, non-credit-memo invoice on the profile with `start <= other_end AND end >= other_start`. A blocked
+    invoice is not created; `invoice_overlap_alert_raise` writes one `invoice_period_overlap` alert per profile and
+    period to `accounting_manager`. Since migration `20261215184500` the daily `promote_alerts_to_tasks` (cron 37) turns
+    that alert into a task for the first active accounting manager, so a skipped month cannot sit unseen. Transfer final
+    invoices still auto-send (`transfer_invoice_delivery_mode()` = `'auto_send'`, owner decision 2026-12-13).
+  - **Stall fixes (2026-12-16, migration `20261216071500`).** (a) usage_based: when the whole period ends before the
+    profile's `start_date` (e.g. first date set to the month before a Nov 1 start), the date now steps forward one
+    period instead of finding zero segments and staying put forever with no alert. (b) The roll-forward guard
+    `enforce_no_unbilled_skip` (trigger on `billing_profile`, `app_config billing_roll_forward_guard`) now counts a
+    period as "skipped" only when it starts BEFORE the period the new `next_invoice_date` itself bills; before this, a
+    date one day off its schedule (the 21st on a 20th schedule) was held every night because the not-yet-due next period
+    looked skipped. A real skip of an unbilled period is still refused and alerted.
+  - Invoice numbers always come from `claim_invoice_number(llc, year)`. Each invoice gets a line item, then
+    `apply_held_cash_to_invoice` applies any unapplied cash.
+  - Delivery status is set at creation: `portal_required` (portal payers / manual-only), `queued` with
+    `scheduled_send_at = now + 15 min` (has an email), or `manual_delivery_required`.
+- Other daily money jobs: `billing-date-reconcile` (11:30 UTC), `run-recuperative-autostop-daily` (12:30),
+  `run-late-fees-daily` (15:15), `check-wrapped-unbilled-mc-lt-daily`, `stage-mastercare-weekly-friday`.
+- One-off invoices: `generate_transfer_final_invoice` (transfer), `generate_discharge_final_invoice` (discharge),
+  `generate_loa_invoice`. `transfer_resident` and `discharge_resident` are SECURITY INVOKER RPCs that also end or move
+  assignments and profiles; `reactivate_resident` restarts a discharged resident.
+- **Discharge billing review survives the discharge (2026-12-16, migration `20261216234700`).** `discharge_resident`
+  resolves every open alert for the resident, and the daily `resolve_alert_tasks()` cancels tasks whose alert was
+  resolved. That cancelled the `discharge_billing_review` task the morning after the discharge it was raised for
+  ("Auto-resolved: resident discharged"). `resolve_alert_tasks()` now skips that task type, like `recurring_task` and
+  `walkthrough_item`; accounting closes it. Tasks cancelled before this were not reopened.
+- **Credit memo rows show $0 once applied (2026-12-16, screen only).** A credit memo is stored with
+  total = balance = -amount; once `applied_to_invoice_id` is set the credit already sits on that invoice's
+  `credits_applied`. The resident's invoice list and the invoice drawer now show such a memo as $0.00 "Fully applied"
+  (an unapplied one as "Unapplied credit $X") via `src/lib/invoiceDisplayBalance.js`. Stored values and A/R are unchanged.
+- **Bookkeeping inbox removed from billing profiles (2026-12-16, migration `20261216225500`).** The internal
+  bookkeeping Gmail was on three private-pay profiles as the payer's address; it was cleared (guarded by id and value),
+  so two of them now land in the manual delivery queue and the third keeps sending to its real billing contact.
+- Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
+
+### 6.3 Invoice delivery
+- Edge function `send-invoices` is the only sender (Resend email with PDF from `render-invoice-pdf` and a Stripe pay link
+  from `invoice_pay_link`). It claims queued invoices whose `scheduled_send_at` has passed, or sends one invoice on
+  demand (`base44.functions.invoke("resendInvoice")` routes there).
+- Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
+  (`notify_delivery_queues` cron reminds the team three times a day).
+- The scheduled sweep cron `invoice-resend-sweep` (every 10 min, 10 invoices a run) is **active again since migration
+  `20261224162300`** (owner decision 2026-12-22). It was off from 2026-10-28 (after that day's double send) until then, so
+  the 2026-12-20 private-pay invoices sat in `queued` unsent. The sweep never emails a `void` or soft-deleted invoice.
+- **Send watchdog (2026-12-22).** `invoice_send_watchdog()` (cron `invoice-send-watchdog`, hourly at :37) raises one
+  critical `invoice_send_stalled` billing alert (accounting_manager + executive_director) when any invoice has waited in
+  `queued` more than 3 hours past its send time while sending is not moving (sweep off, pause on, or no invoice email in the last hour), naming whether the sweep job is on and the pause switch value; it
+  resolves the alert once the queue is clear.
+- **Auto-send kill switch (2026-12-15, migration `20261215175000`, doc `docs/INVOICE_AUTO_SEND_KILL_SWITCH.md`).**
+  `app_config.invoice_auto_send_paused`; fails closed. While `'true'` the blanket sweep, automatic reminders and every
+  real `send-collections-reminders` batch run (also one a person starts, since that run sends with the service key) send
+  nothing. A person's single send from an invoice is never blocked. Trigger `invoice_auto_send_watch` sets it when one
+  invoice is accepted twice by automation within 24 h and alerts `accounting_manager`; only an executive_director /
+  app_manager can set it back (`can_write_app_config()`). `send-invoices` and `send-collections-reminders` are declared
+  in `supabase/config.toml`, so a merge that touches them deploys them.
+
+### 6.4 Payments, deposits and A/R
+- A payment is entered from the invoice / resident billing screens or `/post-payment` (mobile). Code writes
+  `accounting_payment` rows (one per invoice) and recomputes the invoice with `src/lib/invoiceBalance.js`:
+  `balance = total - amount_paid - credits_applied - write_offs_applied`, always from scratch, never by delta.
+  Spreading one deposit across invoices: `applyDepositAcrossInvoices.js` / `paymentCascade.js` (oldest first).
+- **P&I posting check (added 2026-12-16, screen only).** When Post Payment carves money out as P&I, or a new P&I
+  deposit is saved, the screen asks for a yes first if that resident has an active payment arrangement
+  (`collection_payment_plan`) or will still owe a past-due balance after this posting ("Confirm this money is really P&I
+  and not a payment toward the past-due balance"). It never blocks. Rules: `src/lib/pniPostingCheck.js`; reads:
+  `src/hooks/usePniPostingCheck.js`. Nothing in the database changed.
+- **Overpayment cascade (fixed 2026-12-16, migration `20261216104500_cascade_no_double_count.sql`).** When a payment
+  is larger than what its invoice still owes, the AFTER INSERT trigger `trg_payment_clears_collections` runs
+  `cascade_payment_to_oldest()`, which moves the excess to the payer's older open invoices (oldest first): it inserts a
+  child row per target (`cascaded_from_payment_id` = the parent), credits that invoice's `amount_paid` / `balance` /
+  `status`, and **reduces the parent row's amount by what it moved**. Before this, the parent kept the full amount and
+  nothing credited the targets, so the excess was counted twice (a negative "credit" on the source invoice that was
+  not real money, e.g. one resident showed -$7,502). Rules for callers: after inserting a payment, **add the RE-READ
+  payment row's amount** to the invoice, never the typed amount (INSERT ... RETURNING does not show the trigger's
+  reduction). Screens do this through `creditInvoiceForPostedPayment()` (`src/lib/postedPaymentBump.js`:
+  MobilePostPayment, `applyDepositAcrossInvoices`); `stripe-webhook` re-reads the row the same way (hand-deployed,
+  not in `config.toml`). Reports that need the whole deposit use `payment_cascade_total(id)` (parent + its live
+  children, only for parents the cascade marked `cascade_reduced = true`; older parents already carry the full
+  amount). The cascade only reaches invoices of the SAME company (`llc_id`) as the paid invoice, runs once per payment,
+  and only from the insert trigger; the pay page's account list and the invoice past-due block
+  (`_shared/accountPayment.ts`, `_shared/invoiceArrears.ts`, `sameCompany()`) follow the same company rule. Voiding a
+  reduced parent asks for its moved rows to be voided first (`PaymentHistory.jsx`). `check_deposit_expected_amount`, `_collector_work`, `_collector_report` and
+  `record_returned_payment` use it. The migration changes no existing row. The four historical double counts were corrected separately the
+  same day, after a rolled-back dry run and a second review (`billing_audit_log` action `payment_cascade_correction`).
+  Known follow-up: `edit_payment_amount` on a reduced parent writes a new row without `cascade_reduced`, so its
+  children are no longer added to that payment's total. Proof: `scripts/verify-cascade-no-double-count-sql.sh`.
+- Online payments: `pay-portal` and `stripe-webhook` -> `record_portal_payment`.
+- Receipts: Email Receipt dialog -> edge function `render-payment-receipt` (PDF; callers must pass
+  `can_use_billing_money_tables()`). Since 2026-12-14 (TKT-01080) it emails the address typed in the dialog with a
+  bookkeeping BCC (`LIVE_EMAIL_APPROVED_IN_WRITING = true` in `_shared/receiptAccess.ts`); while
+  `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
+- Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
+  matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+  On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
+  box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
+  first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
+- **Card receipt requests (fixed 2026-12-23).** Corporate cards live on `/cardholders` (`card_holder`: LLC, last 4,
+  homes, nickname = who carries it; `cardholder_contact`: who is emailed, `notification_email`). When `/bank-import`
+  or the manual-transaction dialog CREATES a row (never a deduped one), `src/lib/cardReceiptMatch.js` finds that row by
+  the call's `import_batch_id` (one row per call), reads `card_last_four` (set by `ingest_bank_transactions` from
+  "CARD ####"), matches an active card holder (prefer the row's LLC), opens one `receipt_pending` request with a random
+  token, and emails each active email contact through `crm-send-messages` (from the accounting address, signed with the
+  card's company): amount, merchant, date, card ending last 4, and a link to `/submit-receipt/:token` (needs a CRM
+  login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. Unique index
+  `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
+  result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
+  (needs a finance seat) for CSV / manual imports. **Plaid rows:** `plaid-bank` runs the same loop server-side after
+  every real sync (`supabase/functions/_shared/cardReceipts.ts`), only for posted debits dated on/after the date in
+  `app_config 'plaid_card_receipts_from'` (no row or no date = off). The skip list, last-4 rule and email text live in
+  one shared file, `supabase/functions/_shared/cardReceiptRules.ts`, imported by both sides. SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
+  CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction. **Recurring bills get
+  no request (owner rule 2026-12-23):** a charge the bank marks "RECURRING PAYMENT" (autopay, subscriptions,
+  memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
+  `isRecurringBill()`) stays in Expense Coding with no email; only store and online purchases go to the card holder.
+  The import result screen counts them. Add a pattern there to exempt another kind of bill.
+  **Missing Receipts start on 2026-12-22 (owner rule 2026-12-23):** every "Missing Receipts" count and list (Finance
+  dashboard, Finance Alerts, Alert Center, Daily Operations, the sidebar badge, the phone Accounting home and phone
+  Expense Coding) uses `isMissingReceipt()` in `src/lib/receiptRequired.js`: coded, no receipt, charged on/after
+  `RECEIPTS_REQUIRED_FROM` and not a recurring bill. Older charges are not chased; nothing about them was changed.
+  Receipt requests still open from before that date were closed as `cancelled` (migration `20261225081700`), which the
+  submit function refuses.
+- **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
+  administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
+  back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
+  Plaid's window). Each bank account is mapped to one CRM `bank_account` (suggested by last four; "Do not import" for any
+  other) with a start date (default: the day after the last manual import row). A new login imports nothing until a
+  person looks at the preview (a dry run) and presses Start importing (`plaid_item.sync_enabled`). Rows reach
+  `bank_transaction` only through `plaid_ingest_transactions()` (service role): posted rows only, nothing before the
+  start date, a Plaid id is never written twice, and a same-account / same-date / same-amount / same-direction manual row
+  that has no Plaid id yet is CLAIMED (stamped with the Plaid id, its coding untouched; one Plaid row per manual row)
+  instead of adding a copy. A transaction the bank later removes gets a note and is never deleted; one it changes gets a note (the
+  amount is not overwritten); one it removes and re-sends under a new id is matched back to the existing row. Once a
+  login is importing, a manual (csv) row dated on or after its start is refused, on insert or on a date / account
+  change (trigger `bank_transaction_block_csv_over_plaid`), because Plaid's wording differs from the download file.
+  After a disconnect only the days the feed already wrote are refused, so downloads can take over again. A re-sent row
+  is matched back only while the old row is still `pending_coding`. A login's accounts are saved by `plaid_save_mapping()` (one
+  transaction), which refuses a start date on or before the last day the feed already wrote for that account, since a
+  reconnected login gets new Plaid ids. New rows land as
+  `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
+  production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
+  matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
+  **Add accounts (migration `20261224201500`):** a login that is already importing gets more accounts through "Add
+  accounts", which opens Plaid Link in update mode on the SAME login with the bank's account picker shown again
+  (`update.account_selection_enabled`; no second connection). Only accounts not yet on the login are offered;
+  `plaid_add_accounts()` inserts them (same checks as `plaid_save_mapping()`, never touches the existing rows). The
+  page shows a dry-run preview of the new accounts first. On confirm: every check runs first, an account already
+  importing that was unticked at the bank is refused, the NEW accounts alone are read once from the start (saved
+  position untouched, so the accounts already importing are never re-read), then they are saved and the normal sync
+  runs. Since migration `20261225043000` the function first reads the new accounts' Plaid transaction ids and sends
+  them as `own_ids`; the "feed already wrote this account" check leaves those rows out, so the history read (or an
+  earlier try whose save failed) never blocks the save. Rows from any other read still block.
+- **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
+  "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
+  `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
+  ONE `check_deposit` item per physical check (key: `check_group_id`, else LLC + check number + date, else the payment
+  id) and one task for the depositor (oldest active primary `office_manager`, `task_type` / `source_entity_type`
+  `check_deposit`, due today). She mobile deposits it, photographs the bank's receipt (private bucket
+  `check-deposit-receipts`) and types the account's last 4, the amount and the confirmation number
+  (`check_deposit_record`), which closes her task; her task cannot be marked done any other way. The CRM compares the
+  last 4 against the active `bank_account` of the company the check paid and the amount against the live payment rows
+  (plus PNI rows in the same group), and flags wrong account / amount / several companies / duplicate confirmation.
+  The audit tab (`check_deposit_audit`: approve, approve-anyway with a note, problem, resolve) refuses the depositor
+  auditing her own deposit; "Approve all that match" approves only unflagged items. A check that is voided before it is
+  deposited drops off by itself; "Not mobile depositing this check" removes one with a reason
+  (`check_deposit_remove`). Who: active login whose PRIMARY role is `accounting_manager`, `office_manager`,
+  `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
+  `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
+  (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
+- **Wrong-account check deposit drafts the transfer (2026-12-18, migration `20261218144100`).** When an item is marked a
+  problem and its receipt's last 4 is an active bank account of ANOTHER company (exactly one company paid, exactly one
+  account matches), `check_deposit_draft_transfer` creates a `pending` `intercompany_transfer` (`check_deposit_id` set, no
+  invoice, amount = receipt amount, from the company that owns the deposited account to the company the check paid; the
+  receiving account is filled only when that company has one active account) and an `intercompany_send` task for the
+  sender: the holder of the `operations` token (else the oldest active `executive_director`), due today. That task closes
+  by itself when she presses Transfer (in transit) and cannot be marked done while the transfer is pending. In transit
+  then opens the accountant's `intercompany_in_transit` task (above); confirmed resolves the check-deposit problem
+  automatically. Resolve is refused while the linked transfer is pending or in transit; re-recording the deposit cancels a
+  pending draft and is refused once it is in transit. One live transfer per deposit (unique index). The Check Deposits
+  screen shows the transfer on the card (`check_deposit_transfers()`). Existing problem items were backfilled once.
+- **AI reads the deposit receipt photo (2026-12-22, migration `20261222093700`, edge function `read-deposit-receipt`).**
+  On the To deposit tab the photo uploads as soon as it is picked and the function reads it (account last 4, amount, date,
+  confirmation number). It fills only the boxes that are still empty (a date only if within the last 60 days) and shows "Read from the photo: ..."; if what she
+  then types differs from the photo the form says so (amber). A blurry or non-receipt photo (confidence low) fills and
+  flags nothing; a failed read changes nothing (she types by hand as before). Who may ask, which photo (same path rule
+  and uploader check as `check_deposit_record`) and the cost limit (30/hour per login, 10/day per deposit, 300/day) are
+  decided in SQL by `check_deposit_receipt_read_start`, called with the caller's own token; the answer is saved by
+  `check_deposit_receipt_read_finish` (service role only) in `check_deposit_receipt_read` (RLS on, no client grant), so a
+  browser cannot fake what the AI read. The audit tab shows the latest clear (high/medium) AI read of each deposit's
+  SAVED photo (`check_deposit_receipt_reads`, the same read the flag uses) and flags a photo that disagrees with what was typed (last 4, amount, or confirmation
+  when both have letters or digits); `check_deposit_ai_mismatch` makes `check_deposit_audit` treat that like a wrong account or amount
+  (approve needs a note, never in "Approve all that match"). The AI never records or approves a deposit and writes no
+  payment. Declared in `config.toml` (merge deploys it); uses the existing `ANTHROPIC_API_KEY` secret, model overridable
+  by the `DEPOSIT_RECEIPT_MODEL` secret. Proof: `bash scripts/verify-check-deposit-ai-read-sql.sh`.
+- **Outstanding A/R = sum of `invoice.balance` where status is open/overdue and balance > 0.** Never sum `total`.
+- Collections: daily `run_collections_automation` (cases for overdue invoices), `carry_forward` / `build` /
+  `notify_collections_worklist`, `resolve_promises_to_pay`; trigger `trg_payment_clears_collections` closes items when
+  paid. Reminder emails (`send-collections-reminders`) are currently inactive.
+- Logging "Payment received" (migration `20261216012000`): closes the case only when nothing OVERDUE is left for the
+  case's payer (`collections_case_overdue_balance(case)`, same overdue test as `log_collection_effort`); a partial
+  payment keeps it open and sets the next follow-up like "Spoke to them" (3 days). `log_collection_effort` never writes a
+  stale status back over a case the follow-up trigger just closed (that bug left open cases with `closed_at` set).
+  `ensure_collection_case` (resident Collections tab, no open case yet) creates the case with the payer when the
+  resident's open invoices have exactly one payer, its ON CONFLICT matching `uq_open_case_per_resident_payer`.
+  Posting a payment (`trg_payment_clears_collections`) is unchanged: it still closes on zero open balance.
+- Queue "Payment received" -> Post Payment (2026-12-15): the Log Contact dialog's "Payment received" disposition has a
+  "Post the payment" button that opens the normal `PostPaymentSplitDialog` (via `PostPaymentFromCaseDialog`) with the
+  case's resident and the case payer's open invoices pre-allocated, oldest first (`caseInvoicesToPrefill` in
+  `src/lib/collectionsPostPayment.js`; every open invoice when the case has no payer). Posting is unchanged. After it
+  posts, the dialog logs ONE `payment_received` effort for applied + held (PNI excluded) with the posted method and
+  reference, credited to the signed-in collector; `payment_clears_collections_queue` writes no effort, so it is one effort
+  per payment. Typing the amount by hand still works for payments posted elsewhere.
+- Billing-side payments credit the collector (2026-12-17, migration `20261217041500`, window confirmed by the owner: 21
+  days). AFTER INSERT trigger `trg_payment_credits_collector` on `accounting_payment` (`credit_collector_for_payment`)
+  writes ONE `payment_received` effort per payment event (rows sharing a reference number and date are one event),
+  `performed_by` = the collector whose latest real attempt on that case is within 21 days before the payment date
+  (`collections_credit_window_days()`; resends, statements, system rows and earlier payment efforts do not count).
+  MasterCare (`collections_track = 'mastercare'`) is never credited; no recent collector = no effort. A fault only raises
+  a WARNING; the payment still posts. Limit: effort amount is the first row of the event (efforts are append-only).
+  `log_collection_effort` returns the existing effort instead of a second one when the queue's own post-then-log call
+  matches an auto-credited effort (same case, day, amount).
+- Billing - Collections notes in the history (2026-12-16, migration `20261216222000`): saving a resident note of type
+  "Billing - Collections" also writes one `collection_effort` with outcome `note` (method `other`, amount 0, notes = the
+  note, `performed_by` = the author's name, `contact_date` = the Pacific day, `source_note_id` = the note, unique) on the
+  resident's case: an open case first, same company, non-MasterCare, largest balance, newest; no case = nothing. Trigger
+  `trg_resident_note_collections_history` (SECURITY DEFINER, no client grant; a fault only WARNs, the note always saves).
+  A `note` effort is HISTORY, not work: `collection_effort_is_attempt()` / `isAttemptEffort()` are false for it, and
+  `apply_collection_effort_followup()` returns before touching the case (no dates, counters or queue items). The
+  Collections Review report lists it but it never clears "no effort", sets the last-effort date or counts for Recently
+  Recovered, and a note written from the report's meeting box is shown once (under Meeting notes). Not backfilled;
+  a later edit or delete of the note does not change the history row (efforts are append-only). Proof:
+  `bash scripts/verify-collections-notes-history-sql.sh` (throwaway PG16).
+- Log Contact prefill (2026-12-16): the dialog fills empty Contact name / Phone / Email from the resident's billing
+  profile for the case payer (active first; billing contact, else payer name / email), else the responsible party
+  (`src/lib/collectionsContact.js`). `log_collection_effort` stores only the name, so the relationship, phone and email
+  used are appended to the effort notes as "Contact: ...".
+- Bill for the record only (2026-12-16, migration `20261216223000`): for an account that will not pay where Leadership
+  knows why. Billing and invoice delivery are unchanged (the unpaid ledger is the record). `collection_case`
+  `record_only_since / _review_on / _reason / _set_by`, written only by `collection_case_record_only(case, start|renew|end,
+  reason, review_on, dry_run)` (seat = `can_use_billing_money_tables()`; reason required; review defaults to 3 months,
+  within a year; each action writes one `note` history row; start/renew defer the case's open queue items).
+  `collections_case_stood_down()` is true until the review date, so the queue builder, the performance page and the
+  payment trigger leave it alone; on the review date it is back on the normal ladder until someone renews or ends it.
+  Case screen: `RecordOnlyCard`; Collections Review report tags it "Billed for the record only". Proof:
+  `bash scripts/verify-collections-record-only-sql.sh`.
+- Promise history (2026-12-16): only a PENDING promise can be edited (`editablePromise` in `src/lib/ptpStatus.js`, the
+  resident Collections tab's Edit button). A kept, partial or broken promise stays as history and a new promise is a new
+  row.
+- Honest queue (2026-12-15, migration `20261215061500`): an **attempt** is a person-made effort that is not a resend
+  (`reminder_resent`, or a note starting "Invoice reminder resent") and not the MasterCare `statement_sent`
+  (`collection_effort_is_attempt()`). A resend is recorded but moves no follow-up date, counts no attempt and closes no
+  queue item. A worklist item closes only through `collections_worklist_close(ids, reason, note)`: worked (attempt logged
+  on that account since the item's day), batch, or a skip reason (`collections_skip_reasons()`: paid / plan / hold /
+  someone else / other + note). Trigger `collections_worklist_close_guard` refuses a signed-in direct Done with no attempt
+  and records `closed_reason` / `closed_note`. Each resident of a shared contact (CEPS, Kaiser) is still logged one by one.
+- Collector Report: `get_collector_report(start, end)` (queue seats, up to 186 days): attempts, calls, queue due vs worked,
+  items closed without an attempt, collected (non-MasterCare, and the part paid within 30 days after an attempt), past due
+  start/end (approximate: credits and write-offs carry no date), every effort with notes. MasterCare is a separate block
+  and never credited. The collector's end-of-day note: `collections_daily_review` via `collections_daily_review_save`.
+  `get_collections_performance` counts attempts only (resends shown separately). Friday 23:30 UTC cron
+  `collections-weekly-owner-summary` writes one in-app alert per week to executive_director / app_manager.
+- My day / end-of-day review: `get_collector_day(date)` (queue seats, own login only, last 31 days) returns the
+  collector's attempts by type, queue due / worked / closed with a reason / still open, the carried-to-tomorrow list,
+  and her other CRM work from `_collector_work()` (payments she posted by `accounting_payment.created_by_id`, MasterCare
+  split out; invoice total changes and invoice creates/deletes from `audit_log`; tasks she closed). The worklist header
+  shows a "My day" line (printable report at `/collector-report`, same seats as `/collector-performance`) and
+  `DayReviewDialog` opens once when the list is cleared. No grade is stored. The Friday summary adds the week-before
+  comparison, workdays with no attempts, open non-MasterCare accounts with no attempt in 14+ days and that work.
+- When an account first reaches the queue: `build_collections_worklist` follows `collections_cadence` per
+  `payer_alias.collections_track`. private_pay is queued from day 1 past due; program_fast (Alta, ASC, Sutter) from day
+  14; program_slow (Kaiser, ILS, CalAIM) and mastercare from day 45 (`contact_floor_days`). Before that floor an
+  account has no queue item by design. The Collections Review report (`buildCollectionsReview`, `contactFloorByTrack`
+  from `collections_cadence`) shows such an account as grey "First contact due <date>" instead of red "NO EFFORT LOGGED".
+  Done on a queue item requires an attempt or a skip reason (`collections_worklist_close_guard`, since #1537).
+- Queue timing (2026-12-16, migration `20261216214900`): the queue is **Monday to Friday**. The sweep still runs
+  daily (every ladder matches an exact day), but a Saturday, Sunday or holiday (`is_work_day`) writes its items onto
+  the NEXT work day's list with "(found Sat Dec 19)", and `carry_forward_collections_worklist` does nothing on those
+  days (the old body is `carry_forward_collections_worklist_any_day`). Pre-due reminders move EARLIER instead: a
+  work day also covers the pre-due dates up to the next work day. Follow-up repeats count **business days** where
+  `collections_cadence.repeat_in_work_days` is true (private_pay, program_fast, program_slow: every 3 business days
+  from the end of grace, or from the contact floor); MasterCare keeps 14 calendar days on its Friday batch. A payer
+  with a record of paying late (`collections_late_payers`: 3+ invoices due in the last 180 days paid after grace,
+  or still unpaid past grace) also gets a "Pays late" call (`pre_due_late_payer`) the day before and the day of the
+  due date; the day after is the existing due-now item. Contact-floor-0 tracks only.
+- Collections Review layout: one card per resident (`groupAccountsByResident`), one row per payer with its own past-due
+  amount, invoices and status (`payerWorkStatus`: red "Not worked", grey "first contact <date>", green "Worked - last
+  attempt"), and an "Also billed" line for the resident's other open payers (`otherOpenPayers`). Screen and print match;
+  the CSV stays one row per payer effort. Display only.
+- Collections Review, meeting fixes (2026-12-16):
+  - Arrangements load: `collection_payment_plan` was missing from `KNOWN_TABLES` in `src/api/supabaseEntities.js`, so the
+    report's `listAll("CollectionPaymentPlan")` returned [] and no arrangement ever showed. With an active arrangement the
+    card shows its own status (`planStatus`: on track / missed N in a row / starts on, from `consecutive_misses` and
+    `last_met_period`), and promises dated before the arrangement (`agreed_on`, else `starts_on`) move under "promises
+    from before the arrangement".
+  - Promises go by the payer they name (`promise_to_pay.payer_alias_id`); only a promise with no payer falls back to its
+    case. A promise saved on another payer's case says so. The same promise saved several times (same payer, amount,
+    date) shows once with "saved N times" (`dedupePromises`). Statuses are in plain words (`promiseStatusWords`).
+  - Effort ↔ payment check (`matchEffortPayment`): one payment of that amount, or one day's payments added together, or
+    that day's payments plus that day's P&I deposits (`pni_transaction` deposit). An effort whose money went to another
+    payer's invoice is labelled (`paidToOtherPayerId`). Efforts themselves are never changed.
+  - Each payer row lists payments received in the last 60 days for that payer, marking payments on a past-due invoice;
+    names who pays (`billing_profile.billing_contact_name`); and tags CEPS / payee service (orange), conservator (pink),
+    trustee (violet) from the resident and the billing profile (`accountTags`).
+  - "Not worked" also covers a NEW past-due invoice with only older attempts (`newInvoiceNotWorked`, after the payer's
+    contact floor). A "Not worked only" filter narrows the list.
+  - Meeting notes: a box on each resident card saves a `resident_note` (Billing - Collections) starting
+    "Collections review meeting: "; they show on the card, in print / CSV, and on the resident's Collections tab
+    (`CollectionsMeetingNotesCard`). This is the report's only write.
+  - Back from a resident page returns to the same report (`?report=` is kept in the address bar), the same filters and
+    MasterCare toggle (sessionStorage, this tab only: `src/lib/collectionsReviewState.js`) and that resident's card.
+- Usual payment method (TKT-01039): `collection_usual_payment_method` (resident + payer -> none / zelle / ach /
+  recurring; finance-read, written only by `collections_set_usual_payment_method`, set from the resident's Collections
+  tab). `build_collections_worklist` skips such a payer's pre-due and inside-grace rows; past grace it is chased as usual.
+  Not on the billing profile, and it changes no invoice, due date or late fee.
+- Bounced check (TKT-01068): the payment row's **Payment returned** action calls `record_returned_payment(...)` (money
+  seats, `can_use_billing_money_tables()`; dry run by default). It soft-voids the payment and every row it was cascaded
+  into (`soft_deleted_*` columns plus a `[VOIDED ...: returned unpaid MM/DD/YYYY (...)]` marker, so statements show it
+  as a returned check), recomputes each invoice's balance from its parts, optionally adds one "Returned Check Fee" line
+  ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
+  (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
+  leaves the bank deposit reconciled.
+- Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
+  it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
+  so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
+  invoice that carries its own copy of a payment is the usual cause (2026-12-18 legacy re-entries 155232 / 155018 were
+  removed with their duplicate payments by guarded migration `20261221231000`). Never move the payment onto the kept
+  invoice: that pays it twice.
+- Cash on account = a resident's `accounting_payment` rows with `invoice_id` null, not soft-deleted, status not
+  `reversed`; `apply_held_cash_to_invoice` draws it onto new invoices oldest first. **Refund Cash on Account**
+  (TKT-01057, resident billing tab, finance seats = `has_finance_access()`): `refund_cash_on_account(...)` (dry run by
+  default) refuses more than is held, marks the refunded part `reversed` oldest first (splitting like the apply path:
+  the original row keeps its deposit link), writes one `check_register` refund (category 970, no vendor, payee in memo
+  and allocation) and a `billing_audit_log` row; links in `resident_cash_refund(_part)`. Voiding that check puts the
+  money back on account (`trg_check_register_void_cash_refund`). The billing engine is unchanged.
+- PNI (personal needs) account, resident Billing -> PNI tab (`PniTab.jsx`, rules in `src/lib/pniStatement.js`):
+  balance = deposits - reimbursable purchases, voided and soft-deleted rows never count (`computePniTotals`, the same
+  rule as `get_pni_outstanding()`). Two PDFs: the **PNI Account Ledger** (every row, running balance, informational)
+  and the **PNI Reimbursement Statement** (owed cycle, creates a `pni_statement` row). Both print one contact line,
+  "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
+  (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
+  zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
+  Balance. The Admin Settings > Maintenance "Backfill card receipts" button follows the same rule: it offers only charges dated on/after that day.
+
+Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
+
+### 6.5 Staff time to payout
+Staff profile photo (2026-12-17): the camera button on `/staff/:id` uploads to `care-home-files` at `<staff id>/<ms>-<name>`
+(the staff-files lock covers that folder) and saves the link on `staff.profile_image_url`; the profile header and the
+care-home Staff tab show it through `SignedImage` (the bucket is private). Before this the button called an unrouted
+`uploadStaffPhoto` function and no staff had a photo.
+1. Shifts are planned on the scheduling board (`schedule_assignment`).
+2. `issue-timesheet-links` (hourly) creates `timesheet_link` rows and `drain_timesheet_link_dispatch` sends them; a signed-in call (Send / Resend buttons) must pass `can_manage_timesheet_links()` (declared in `config.toml` 2026-12-16, so a merge deploys it);
+   caregivers submit through the public `timesheet-portal` edge function, which writes `timecard`. The portal refuses
+   a link that was revoked, or whose caregiver / home no longer match the shift on the board ("reassigned"); it is
+   declared in `supabase/config.toml` (`verify_jwt = false`, the link token is the authentication), so a merge deploys it.
+   Board edits after a time report is filed: a staff / home change revokes unused links and raises
+   `timesheet_link_submitted_by_other` if one was used; a DATE change raises `timecard_shift_date_moved` when a filed
+   time report for that shift carries another date (warn only, nothing is moved; it closes itself when the dates agree).
+   `check_mismatched_timesheet_links` runs hourly at :32.
+3. Timecards are approved (`/timecard-approval`; a trigger requires the shift to be on the board). Pay periods are
+   created weekly (`ensure_pay_periods`) and locked by `close_lapsed_pay_periods` (held open while shifts are past due).
+4. Payout preview and runs price each day with `payout_rate_at_home()` (home rate, else the staff default rate).
+   Since 2026-12-17 the preview's amounts (and the check list / run figures built from it) count only days with an APPROVED time report. A scheduled day with no report is listed in red ("on the schedule, no time report") but is in no amount; a pending report is listed in amber; a REJECTED report is not shown at all and does not mark a day open. `app_config.payout_require_approved_timecard` now only decides whether a run may start with no-report days outstanding.
+   Recording a payout writes `contractor_payment` + `check_register`; triggers stamp the settled timecards, release
+   them on void, and flag 1099 status. Read `docs/PAYMENT_1099_ARCHITECTURE.md` before touching this.
+5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
+   by `can_manage_ach_enrollment()`). A worker has one bank account, so the account last 4 and the bank name are set
+   for ALL of the worker's companies at once, only through `save_ach_account_last4` / `save_ach_bank_name`
+   (migration `20261216041000`; dry run by default, one `audit_log` row per changed record, actor via
+   `effective_actor_uuid`). The staff profile's ACH Payees card and `/ach-setup` "Mark submitted" both use them; the
+   upsert on submit never writes those two columns.
+6. Holiday / special day pay from an approval request (since 2026-12-23, migration `20261223050000`). An approval request
+   of category `holiday_pay` names the worker (`task.regarding_staff_id`), a day rate (`approval_day_rate`) and 1-14 dates
+   (`approval_pay_dates`). When an `executive_director` / `app_manager` approves it (checked once, at approval, and kept in
+   `approval_pay_decision`), triggers add ONE `staff_payroll_adjustment` (addition) per approved/paid time report on those
+   dates: (day rate - usual home day rate from `payout_rate_at_home()`) x pay days, pay days capped at 2 per report, one
+   premium per worker per day. The adjustment rides into the next payout run like any other; no payout function changed.
+   `approval_pay_application` (RLS on, no client grant) is the pay-once record per time report. A report that arrives
+   later is picked up when it is approved; a report rejected / moved / deleted, or the request taken back, takes the
+   unpaid adjustment back; an already-paid one is flagged `paid_needs_review` (never deleted); a discarded payout run
+   re-checks it at once. Hourly staff, no usual rate, no home company or a rate not above the usual one: nothing added,
+   shown on the request. Guard `task_approval_day_pay_guard`: a request cannot be created approved, the approval is
+   recorded only as the approving login, only an executive can take an approval back, and rate / dates / worker are
+   fixed once approved. Read: `approval_pay_rate_preview(task)` (amounts for payroll seats only, nothing for overseers);
+   payroll can re-run `approval_pay_rate_apply(task, dry_run)`. Proof: `bash scripts/verify-approval-day-pay-sql.sh`.
+   **Several workers on one request (migration `20261223101500`):** the form asks for each person's TOTAL pay for the
+   day (team leads do not know the usual rate); extra workers on the same dates go in `task.approval_pay_staff_ids` with
+   their own totals in `approval_pay_staff_rates` (same order; CHECK `task_approval_pay_workers_check`: pairs match, up
+   to 25 workers, each total 0-5000, the main worker not repeated). Every rule above applies per worker with that
+   worker's own total (`approval_pay_rate_for`); the extra lists are fixed once approved too. The request shows on each
+   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`.
+
+### 6.6 Tasks and alerts
+- `task` holds every kind of task (manual, approval requests, walkthrough items, recurring, legal / permit / licensing,
+  insurance follow-ups, ...). `task_type` decides the row security branch and which guard triggers apply (about 28
+  triggers on `task`). Read `docs/TASK_ROUTING_AND_VERIFICATION.md` and `docs/TASK_ERROR_FOUND_ROUTING.md` before changing
+  assignment or routing. Only `executive_director`, `app_manager` or the `operations` token holder may reassign.
+  Licensing deadline / target-date tasks (assigned to a CRM person) are ticked done with `licensing_task_mark_done()` (assignee or executive); the licensing review task is never ticked, it ends on Resolve / Remove.
+- Approval requests (since 2026-12-23): `task.regarding_kind` (caregiver, overseer, office_staff, leadership, resident) +
+  `regarding_staff_id` / `regarding_user_id` say who a request is about; the staff record shows "Approval requests about
+  this person". The Tasks page has an **Approval history** tab (search by person, staff or subject; quick filters for
+  status, who it is about and type; dropdowns for who submitted and who approved; rules in `src/lib/approvalHistory.js`).
+  **Money approvals are readable by the accountant role** by role: `task_select` has an `approval_request` branch =
+  `can_see_task(...)` OR (`approval_is_money(category, amount)` AND `can_view_money_approvals()` = active login holding
+  `accounting_manager`, primary or backup). Read only; deciding is unchanged. Money = every category except
+  `policy_exception` / `other` without a dollar amount and `task_extension`. Comments and events on those tasks follow.
+- `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
+  `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
+  alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
+- **Task alerts clear themselves (since 2026-12-24, migration `20261224164300`).** Task alerts carry
+  `source_entity_id` = the task id. Before this only the browser (`src/lib/taskAlerts.js` `resolveTaskAlerts`) resolved
+  them, so a task closed or deleted any other way left its alerts open. Triggers `trg_task_resolve_own_alerts_upd` /
+  `_del` (`task_resolve_own_alerts()`, SECURITY DEFINER) now resolve, as `System`: every open task-domain alert of a
+  deleted task, and the action alerts (assigned, reminder, overdue, escalated, review, rework, comment, question,
+  approval, reassign, error, due today) when a task becomes `approved` or `cancelled`. FYI notices stay. A failure only
+  raises a WARNING, never blocks the task save.
+- **Billing gap alerts clear themselves.** `billing_gap_detected` (raised by the 11:30 UTC reconcile, before the 13:00
+  billing run) never resolved its own rows. `resolve_cleared_billing_gap_alerts(p_dry_run default true)` (cron
+  `resolve-cleared-billing-gap-alerts`, 13:40 UTC, after the billing run) resolves an open one once
+  `billing_expected_periods()` shows no due, unbilled period for that profile. It writes `system_alert` only.
+- `sync_payer_auth_tasks()` now assigns its tasks to `weekly_insurance_rsc_assignee()` (the active RSC) instead of a
+  hard-coded inactive login, and uses the Pacific date.
+- `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
+  reminders for any open task with an assignee; it has a skip list (`SKIP_SWEEP_TASK_TYPES`) and no other task-type filter.
+  **One run sends at most 25 emails** (`MAX_EMAILS_PER_RUN`): measured 2026-12-23, after exactly 30 `crm-send-messages` calls in one
+  invocation every further call fails at once ("Failed to send a request to the Edge Function"; 15 to 49 emails a day failed from
+  Dec 12 to Dec 22, all single-task reminders and escalations, never the walkthrough summaries, which go first). The overflow is
+  recorded as `reminder_deferred` and goes first on the next run (jobs `task-reminder-sweep-daily` and `-daily-2` to `-5`); a task
+  already reminded today is skipped, so a repeat run never double-sends. Failures are listed in `task_sweep_send_failure`.
+
+### 6.7 Communications
+- Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
+  routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
+- Outbound: `crm-send-messages` (Resend email; declared in `supabase/config.toml` with `verify_jwt = false`, so a merge
+  deploys it). When the send names a thread it writes the `communication_message` row and then one
+  `communication_attachment` row per attached file (`_shared/outboundAttachments.ts`: bucket-relative `storage_path`,
+  the filename the recipient saw), so sent files show on the thread like received ones. A failure writing those rows is
+  logged and never fails the send. **SMS is not connected**: a text is answered `sms_not_enabled` until the
+  `SMS_SEND_ENABLED` function secret is `true`; past that, `_shared/smsProvider.ts` is a Telnyx-shaped adapter that
+  refuses with `sms_provider_not_configured` when it has no credential.
+- **Signatures follow the From mailbox** (`src/lib/mailboxSignatures.js`, pinned by `mailboxSignatures.test.js`):
+  Resident Services (and Alyssa Kerswell's mailbox) sign "Thank you, / Resident Services / (916) 538-6066 Office";
+  Billing, Accounting and Desiree Morales's mailbox sign "Thank you, / Accounting Department / (916) 538-6066 Office";
+  other departments sign "Thank you," + their display name; LLC mailboxes use `buildLlcSignatureHtml()` (LLC name);
+  any other address uses the sender's saved signature. No signature says "Sacramento Senior Care" and none carries
+  the old Resident Services cell number (owner rule 2026-10-20; checked live 2026-12-15: no saved signature or draft
+  holds it). The MasterCare Outstanding Report email (sent from billing@) signs with the Accounting block too.
+- Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by
+  `email_recipient_access()`; the thread tables themselves are open to any signed-in login. CLAUDE.md §8.
+- **New-email alerts and the menu badge.** `NewEmailNotificationsProvider` (mounted once in `Layout.jsx`) toasts each
+  inbound email the person may see (`src/lib/newEmailAlerts.js`, per-inbox checkboxes on the Emails page, workforce off by
+  default). The Communications menu group and its Emails item carry a red count (`CommunicationsNavBadge`, added
+  2026-12-16): threads with an inbound email since this person last opened Emails (kept in the browser,
+  `comms-emails-last-seen:<user>`) that they have not opened since, summed over the inboxes they left ticked, capped at
+  "99+". The count comes from `communication_new_email_counts(p_since)` (SECURITY INVOKER, read only, same visibility
+  rule as `email_recipient_suggestions()`, own read state, window clamped to 14 days, no anon). Hidden on the Emails
+  page, while "view as" is on, and for any seat the Emails route refuses; refreshed every minute and on each alert.
+- **Emails screen readability (2026-12-22, screens only, no database change).** Rules live in `src/lib/emailTimes.js`
+  (pinned by `emailTimes.test.js`). Every thread row and every message card shows date AND time in Pacific ("Today, 9:41
+  AM", "Dec 10, 9:41 AM"; hover for the weekday and year). The list search matches name, subject, preview, the sender
+  address and the date text ("dec 22", "12/22"), so a code email with no resident name can be found by sender or day.
+  The right-hand Details panel (links and contacts) remembers open/closed per browser (`comms_contact_panel_open_v1`,
+  `usePersistedBoolean`); the folder rail already collapsed. **"Emails around this one"** (`RelatedEmails.jsx`, under the
+  thread header on email threads): other threads within 2 hours (or a day on click), same sender first, one click to open.
+  It is built only from the threads already loaded for that person, so it never reveals a thread they may not open. No
+  table, policy or function was touched; the 2026-12-22 email-table gate is unchanged.
+- IVR (Telnyx voice): only the configuration screens are in the repo. There is no `telnyxVoiceWebhook` or call-recording
+  edge function in the repo or on live, so CLAUDE.md §9's endpoints describe the retired Base44 setup.
+
+### 6.8 Help & Support tickets and the AI developer
+0. **Who can read a ticket (since 2026-12-22):** the person who filed it, its assignee, executives, Operations Manager, IT and the existing support admins (`can_manage_support_tickets()`); messages and attachments follow the ticket (`can_see_support_ticket()`). Edge functions use the service role and are unaffected.
+1. Staff file a ticket on `/support` or through the assistant bubble (`ai-help-assistant`). `support_ticket` gets a
+   number (`TKT-NNNNN`) by trigger; replies are `ticket_message`. `ai-triage-ticket` writes the legacy `ai_diagnosis`.
+2. **Assess:** cron `ai-dev-assess-tickets` (every 10 min) calls edge function `ai-dev-assess`, which picks eligible
+   tickets (`ai_dev_assess_candidates()`), redacts them (resident names become initials, then a fail-closed privacy
+   scan), and opens a GitHub issue through `ai-dev-github` (the CRM's GitHub App). Both functions are declared in
+   `supabase/config.toml` (ai-dev-assess since 2026-12-14), so a merge deploys the brief they bundle
+   (`_shared/githubHandoff.ts`).
+   **Live data rides along:** the agent has no database connection, so `ai_dev_assess_prepare` attaches a
+   `LIVE CRM DATA` block from `ai_dev_ticket_live_facts(ticket)`: for the residents the ticket names
+   (`support_ticket.resident_id`, else a first + last name match in subject/description) their status, move-in,
+   assignments, every billing profile with its billing fields and payer rules, every invoice (voided and hand-made
+   included, "made by a person / the system") and the last 10 `billing_audit_log` notes. Labels only (R1, R1P1,
+   invoice numbers), never uuids, names or contact fields. The agent must reason from it and never ask the reporter
+   what a record holds; questions are only for intent, what was seen, or the wanted outcome.
+3. The GitHub issue starts the Claude Code scheduled task running the `crm-engineer` agent (`.claude/agents/`,
+   `.claude/skills/crm-assignment/`). An `assess` run answers a structured assessment; an `implement` run writes code and
+   opens a draft PR on a `claude/` branch with `care-hub-ref:` in the body.
+4. `github-engineering-webhook` records issue comments, labels and PR events into `ai_developer_message` /
+   `ai_developer_github_link`; `ai-dev-supervisor` (every 5 min) and `ai_dev_recover_stalled_runs` (every 15 min) keep
+   runs moving; `ai_dev_ask_reporters_sweep` (every 10 min) sends the agent's questions to the reporter.
+5. Assessments that ask for a code change, are not protected and have no open questions become implement candidates
+   (`ai_dev_implement_candidates()`). The release gate (`scripts/agent/lib/releasePolicy.mjs`) decides whether a PR may
+   be released automatically; billing objects and destructive migrations are always held.
+6. When the PR merges, a trigger closes the ticket and sends the reporter one "fixed and live" reply.
+- **Sidebar badges on Help & Support.** Blue (admin) = `get_admin_unread_support_count()`: tickets assigned to the
+  viewer (or unassigned, for the `support_default_admin_id` admin) with a reporter message newer than their
+  `ticket_seen.last_seen_at`, counting a resolved / closed ticket only when that message came after it was resolved
+  (a reply does not reopen a ticket). Opening a ticket (`mark_ticket_seen`) clears it. The reporter badge
+  (`SupportNotificationsProvider`) counts the viewer's own tickets with an unseen staff / system reply, never an archived ticket (the My Tickets list hides those, so counting them left a badge with nothing behind it; fixed 2026-12-17).
+- **Manage Queue** (`/support?tab=queue`, admins only, `ManageQueue.jsx`) opens showing only tickets that still need
+  work: Open, In Progress, Waiting on reporter, Escalated. Resolved and Closed start unchecked in the status filter
+  (owner decision 2026-12-16); tick them, or "All", to see finished tickets. Archived tickets have their own view.
+- Detail: `docs/agent/README.md`, `TICKET_ASSESSMENT.md`, `AUTO_IMPLEMENT.md`, `ACTIVITY_AND_FOLLOWUPS.md`,
+  CLAUDE.md "AI Developer" sections.
+
+#### 6.8a The in-app AI assistant ("Ask AI", `ai-help-assistant`)
+
+Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since 2026-11-27, so every question ended in "I hit a snag").
+
+- **Where:** the Ask AI panel (`src/components/assistant/AssistantContext.jsx`) calls edge function `ai-help-assistant`. It is declared in
+  `supabase/config.toml` (`verify_jwt = true`), so a merge deploys it. It still refuses any caller that is not an active staff login (401 / 403).
+- **What it knows:** step-by-step how-tos (`docs/assistant/HOW_TO_GUIDES.md`), this map (§4, 5, 6, 8) and the screen list, compiled into
+  `supabase/functions/_shared/helpKnowledge.generated.ts` by `src/lib/__tests__/helpAssistantKnowledge.test.js`. **The generated file is checked
+  in and a test fails when it is stale:** after changing a nav list, `ROLE_PERMISSIONS`, `canAccess`, this map or the how-to file, run
+  `UPDATE_HELP_KNOWLEDGE=1 npx vitest run src/lib/__tests__/helpAssistantKnowledge.test.js`. It also searches Team Hub articles (`kb_article`) and
+  `security_policy` live, **through the caller's own client**, so those tables' row security decides what comes back.
+- **Role limits are enforced on the server.** The caller's role is read from `functional_assignment` (exactly one row; none, several or an unknown role =
+  only the screens every login has; a platform admin with no row = the administrator set). The screens a role can open are the app's own `canAccess()`
+  run for every role at build time. Each guide carries the screen needed to be told it; a guide the role cannot open is never returned, and a question
+  whose best answer sits behind such a screen gets exactly "You do not have access to this data at this time." Additional roles and tab grants are
+  ignored (conservative). `open_page` only opens catalogued routes the role can open, and the app's route guard re-checks on arrival.
+- **Never names the owner:** replies are post-processed ("Troy" becomes "Leadership"), and the prompt says to say "Leadership" or "the system".
+- **Resident / billing tools are unchanged** (billing only when `can_read_billing_data()`; home-limited seats see only their own homes; IT seat none).
+- **Model:** default in the function, overridable with `app_config` key `ai_assistant_model` (no deploy). Needs the `ANTHROPIC_API_KEY` function secret.
+
+### 6.9 Care operations (overseer portal and care records)
+- Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),
+  MAR checks, scorecards, the Today tab ranking, staff tab, reports. Their homes come from `overseer__my_homes()`; every
+  restrictive policy asks `overseer_lock_applies()`. Many features ship behind `overseer_rule` switches that are off.
+- **Home info and hold history (2026-12-16).** An overseer edits the Overview of her own homes (care_home admin staff / address / notes / region,
+  facility phone / `facility_email`); name and licence number stay read only. Enforced in the database by per-command restrictive policies and a
+  column guard (`overseer_home_info_column_guard`, migration `20261216224500`); insert and delete stay refused. Overview saves the real
+  `facility.phone` column (it used to write a non-existent `facility_phone`). **Hold History is its own resident tab** (staff page and overseer
+  page), no longer a Billing sub-tab; hers is read only (`HoldHistory readOnly`), and she still changes a hold with Update Hold / Mark Returned.
+  Assignment History was already on her resident page. Proof: `bash scripts/verify-overseer-home-info-sql.sh`.
+- **Schedule board: current and last pay period (owner decision 2026-12-18).** The overseer's view-only board (`/scheduling`, `readOnly`) shows the Current period / Last period toggle and nothing else to move dates (no arrows, no day/week/month). `Scheduling.jsx` reads any anchor she sets as today minus 14 days, so she can never go further back or forward. Rows come from `schedule_assignment_overseer` (her homes, no date limit). Caregiver names come from `staff_directory`, whose overseer rule 3 (on a shift at her home) now covers the current AND last pay period (migration `20261218134500`, rollback in `supabase/rollbacks/`, local proof `supabase/tests/overseer_staff_directory_last_period/`).
+- **Walkthrough sections (owner decision 2026-12-17, starts Mon Dec 21).** The walkthrough is a stack of tap-to-open bars, one per part of the home (Exterior Front, Mandatory Compliance Postings & Sign-in sheet, Kitchen and Dining Room, Hallway(s), Living Room(s) with an add-a-second button, Bedroom 1..N, Bathroom(s), Laundry, Garage, Rear and Side Exterior, Toxins/Chemicals/Hygiene/Medications locked, Staff Room, then the old Forms, Resident Care and Resident Check). Bars start closed, can be done in any order, and turn green when every item is answered (`barState`, `src/lib/walkthroughSections.js`). The sections are `walkthrough_item.section` values (migration `20261217071000_walkthrough_sections_redesign.sql`; the old Physical Plant items were re-sectioned by code, P21, P35 and P36 switched off). **Bedroom N bars follow the home's own room list**: `room` rows of type private / shared_male / shared_female, status not inactive (the same rooms the Vacancy Tracker uses), max 10; an unreadable list or a practice walkthrough gets 4. Living Room 2 shows only after she adds it. Migration `20261217071500_walkthrough_week_dec14_reset.sql` removed the ten walkthroughs of the week of Dec 14 (with their answers, 63 repair tasks, urgent/repair rows) and set `walkthrough_late_start_week` to 2026-12-21.
+- **Phone layout: section map (2026-12-18, owner chose "Option B").** On the overseer's own walkthrough screen the bars are replaced by a numbered section map (navy header with "done / N" and a segment bar; each row shows its state and a problem count; Continue opens the first unfinished section; Finish goes to check-out). One section is open at a time with "All sections" / "Next". On a phone the bottom bar slides away while she scrolls and comes back when she stops. Numbers stay fixed per section and nothing tells her what order to work in. Resident Check, Resident Care and the resident form rows are grouped **per resident** (names from who lives there today, collapsed until tapped): "All met", or tick only what needs work (a bottom sheet asks Needs attention / Not met / N/A, who fixes it, unsafe); one notes box and one "Add photos" per resident (written to every row of that resident in the section); "Not here today? Mark the rest N/A". Showers, meals, activities and clothing stay whole-home items. An unticked "Everything else is met" box flashes once when she presses Next. Unticking a ticked item saves Met (never blank, so an older server answer cannot survive). The employee file (F02) and bathroom (P21B) rows are never filled with resident names. Saving, submit rules and the database are unchanged; leadership and tests still see the older bar layout (`sectionsStartOpen`). Rules: `src/lib/walkthroughResidents.js`; screens: `src/components/overseer/walkthroughMap/`. Wording (migration `20261218145500`): C13, C06, SR01 and F02 say "caregiver" instead of "staff", the Staff Room section is "Caregiver Room" (key `staff_room` unchanged) and the toxins title uses "&".
+- **End of a walkthrough: who fixes it, caregiver list, print (2026-12-18, migration `20261218153500`).** After the departure photo a walkthrough with any Needs attention / Not met answer goes to a **Summary**: each finding with a chip Caregiver / I'll fix it / Leadership (cleaning, resident care and safety start on Caregiver; a repair follows the route she picked while walking; anything else starts on I'll fix it). Then the **caregiver list**: the whole list is due the next Thursday unless she changes it (Tomorrow / Wed / Thu / Fri / pick a date), each line can have its own date, and she can add up to 30 lines of her own. Then Review and Submit. Submit first calls `walkthrough_set_fix_plan(walkthrough, plan, extras)` (owner only, draft only; stores `walkthrough_answer.fix_by` / `fix_due`, keeps `maintenance_route` in step, stores her own lines in `walkthrough.caregiver_extras`; due dates today to +60), then `walkthrough_submit`, which now routes by `fix_by`: Caregiver -> a task for her titled "Caregivers: ..." due that line's date (she checks it was done); I'll fix it -> her task (her date if she picked one, else the usual Thursday); Leadership -> a repair goes to the repair owner as before (with its repair-review row), any other item to the first active Home Director (else the first Executive Director, else her). Each own line becomes a "Caregivers: ..." task too. A walkthrough submitted without a plan (older screen) routes exactly as before. The done screen shows the printable caregiver list grouped by due date, soonest first, with no overseer name. Rules: `src/lib/walkthroughWrap.js`; screens: `src/components/overseer/walkthroughWrap/`; proof `supabase/tests/walkthrough_fix_plan/`. Not built yet (held until after the first live week): showing last week's caregiver list at the start of the next walkthrough.
+- **Who gets walkthrough tasks, LIC 602 / 603A / 625, guided visit (2026-12-18, migration `20261218163500`; replaces the routing above).** The Summary offers **Caregiver / I'll fix it** on every finding, and **Leadership only on a repair** (category `maintenance`; `choicesFor` in `walkthroughWrap.js`). A repair sent to Leadership (Summary chip, or the item's "Forward to leadership") goes to the Maintenance Primary (`overseer__repair_owner()`, today the primary active `maintenance_group_member`) with its `overseer_repair_state` row, so it shows on the home's Maintenance tab where the overseer follows his updates and messages him (`home_task_post_message`). Every other task, Caregiver included, goes to the overseer: a caregiver task says the caregivers do it and she is responsible. **The Home Director never gets a walkthrough task** (`walkthrough__leadership_owner()` is no longer called; an old draft's Leadership on a non-repair is read as I'll fix it). A repair with no pick is still refused at submit. **602 / 603A / 625:** the row shows the CRM date (`lic602_record` / `lic603_record` / `lic625_record`, newest record per resident, `src/lib/walkthroughFormDates.js`); a form the CRM shows as expired starts marked Out of date; the task says to renew it in the resident's Compliance tab (Renew + Upload asks for the new expiration date) and is due the first Thursday at least 14 days after the walkthrough (Thursday 2 weeks after a Monday) unless she picked a date; she can move it one more week herself with the free extension (`task_extension_submit` takes `walkthrough_item`). **The guided visit** (`GuidedVisit.jsx`, what overseers see while `page_open.visit_guide` is on) now uses the same section map, Summary, caregiver list and Print as `WalkthroughForm` (shared hooks `useHomeWalkthroughItems`, `useWalkthroughWrap`); the map's Finish moves to the next step (or back to check-out). Proof `supabase/tests/walkthrough_lic_forms_renew/` (local PG16).
+- **A started walkthrough opens on any phone (2026-12-22, front end only).** The answers live in `walkthrough_answer`; the copy on the phone is only a draft. When the phone has no copy (another phone, a cleared browser), the guided visit asks `overseer_today(home)` and, if that home has a draft this week, opens it by itself (no visit plan pop-up) and loads the saved answers from `walkthrough_get` under any on the phone (`withServerAnswers` in `walkthroughAnswers.js`, `loadServerAnswers` in `useWalkthroughAnswers`; the plain `WalkthroughForm` loads them too). Before this, "Finish it" on a visit with a recorded departure opened as a new visit with nothing answered (Home #28, Dec 22).
+- **Visit plan pop-up, 2-hour cap, Practice Home for all overseers (2026-12-18, migration `20261218171500`).** The guided visit no longer has five "Next step" screens: "Start visit" opens a visit plan pop-up (allowed time plus the five parts with guide minutes) before the clock, then she goes straight to the section map and its Finish goes to check-out; no step time is stored (`docs/GUIDED_VISIT.md`). The allowed time counts at least 3 homes (`walkthrough_visit__create`, `visit_get`'s practice branch, `allowedMinutes`): four homes 90 minutes, three or fewer 120, never more (the test login with one home had 360). Every active `home_overseer` got an `overseer_practice_access` row, so Practice Home shows on her phone. Proof `supabase/tests/visit_two_hour_cap/` (local PG16).
+- **Walkthrough test fixes (2026-12-18, migration `20261218180500`).** Every active maintenance item has `photo_requirement = 'required_if_problem'` (photo only on Needs attention / Not met; owner rule). The reason code `staff_shortage` now reads "Caregiver shortage" on screen (`OVER_REASON_LABELS`) and in `overseer_accountability_report` / `overseer_my_reports` (code unchanged). Pause / stop: any number of pauses, 60 minutes excused in total; one stop per walkthrough. The pause / stop panel names why its button is grey. `PullToRefresh` has no transform at rest: a transform made the fixed walkthrough bottom bar on the phone's Home tab scroll away with the page.
+- **Walkthrough screen fixes from overseer feedback (2026-12-22, front end only).** Next / tapping a section opens it at its header (`SectionView` scrolls its top into view when the section changes). Item photos (question cards, the Needs attention / Not met sheet, per-resident "Add photos", the bar layout row) offer **Upload saved photo** beside the camera button, a file picker with no `capture` so the phone or iPad can choose from its library (`PhotoCapture` `allowUpload`); arrival, departure, pause and resume proof photos stay camera-only. The Needs attention / Not met sheet (`TickSheet`) is drawn on `document.body` above the phone tab bar, scrolls inside itself, keeps Done in a sticky footer, and closes from the dark area, an X button or Escape (before, the tab bar covered its lower part and nothing outside it closed it).
+- **Forms: one item per form, Missing / Out of date / Worn / N/A (2026-12-18, migration `20261218160500`).** The old one-question items F01 (resident files) and F02 (employee files) are switched off (kept, `active = false`) and replaced by one per-person item per form: residents' files `F01-604A, F01-601, F01-602, F01-603A, F01-625, F01-605A, F01-627C, F01-613C, F01-621, F01-9158, F01-406, F01-PUB325` and caregivers' files `F02-ID, F02-501, F02-CPR, F02-503, F02-TB, F02-9163, F02-9182, F02-508, F02-SOC341A, F02-9052, F02-40HR, F02-W4, F02-308` (category `files`). The phone groups them as **Resident files** (names from the CRM, like Resident Check) and **Caregiver files** (everyone on shift at the home today, from `schedule_assignment_overseer`, plus 2 more of the home's active caregivers from `staff_directory`, picked at random but fixed per walkthrough; names are "First L."; she can add more). F04 / F05 / F06 stay whole-home under "Other paperwork". Ticking a form offers Missing / Out of date (saved Not met) / Worn (saved Needs attention) / N/A, and the choice is stored in the new `walkthrough_answer.form_issue` (CHECK `missing`, `out_of_date`, `worn`; `walkthrough_save_answers` keeps it only on a `files` item answered Needs attention or Not met, and clears it on any other save). `walkthrough_get` returns it; `walkthrough_submit` titles the task "Resident file: LIC 602 (Out of date)" / "Caregiver file: CPR (Missing)", and the Summary and printout use the same words. Scorecards are unaffected (no scorecard source maps F01 / F02). Rules: `src/lib/walkthroughResidents.js` (`FORM_CHOICES`, `caregiverFileNames`), read `src/lib/caregiverFileApi.js`; proof `supabase/tests/walkthrough_forms_choices/`.
+- **Hint button (2026-12-17).** Every walkthrough item that has hint text shows a separate "Hint" button beside Met / Needs attention / Not met, whatever the answer; it opens and closes the hint. The hint still opens by itself on a problem answer. `WalkthroughItemRow.jsx`.
+- **Ask for more time (since 2026-12-16 also on walkthrough and MAR-check tasks).** An overseer cannot edit her own task's due date. On any ordinary task, or a task made from a walkthrough (`walkthrough_item`) or MAR check (`mar_check_item`), she gets ONE free extension (a date up to 7 days later, applied at once, heads-up alerts to Team Lead / Home Director / Operations); every later request, or a date more than 7 days out, creates an approval task that the approvers decide on the Tasks page ("Requests for more time"). Recurring, past-due-report, make-up and approval tasks stay fixed. `task_extension_submit()` / `task_extension_decide()`, `docs/OVERSEER_TASK_EXTENSIONS.md`.
+- **Compliance Docs tab (2026-12-17).** The care-home page has a "Compliance Docs" tab (every role that sees the page; the overseer sees it for her own homes only, once resident pages are open, through the existing `*_overseer_home_lock` policies) listing, for the residents living in that home, each expired or soon-to-expire (30 days) LIC 602 / 603 / 625 **and TB test** (2026-12-23), with counts and a link to the resident's Compliance tab. Reads `lic602_record` / `lic603_record` / `lic625_record` / `tb_test_record` (latest record per resident; TB newest by test date); rules in `src/lib/complianceDocsSummary.js`. A resident with no TB test on file is not counted or flagged (most have none yet); LIC forms still count "none on file". The tab shows only the TB test date and status, never the result.
+- **LIC 602 / 603 / 625 reminder routing and escalation (2026-12-23, migration `20261224000500`, owner rule 2026-12-22: same as the TB reminders).** The reminders are still raised, updated and auto-resolved by `sync_compliance_system_alerts()` (30-day window, context keys `lic602_expiry_<resident>` / `lic603_expiry_` / `lic625_expiry_`). A new step `sync_lic_alert_routing()` runs right after it inside `refresh_compliance_alerts()` (own exception block): each open reminder is assigned to the one Administrator Overseer of the resident's home (`appointment_task_home()` / `appointment_task_overseer()`), otherwise it stays with the `resident_services_coordinator` role (also when the home has none or two overseers); a reminder open 7 days raises a `lic_form_escalated` alert (key `lic602_escalated_<resident>` etc.) to the `compliance_manager` role (Team Leads), closed with the reminder. Alert Center only, no task, no email. **No day-one flood:** 273 reminders were open when this shipped (about 270 older than a week, 122 in an overseer's home), so at most 10 reminders per overseer move to her per daily run (oldest first, the rest wait with the RSC role), at most 20 escalations are raised per run, and the 7 days count from the later of the reminder's creation and 2026-12-23, so no escalation appears before 2026-12-30. Live rolled-back dry run: first run routed 40 (10 per overseer), later runs 30 more each, 20 escalations a run.
+- **Health flag colors (2026-12-23).** Flag colors are not stored in the database; `STANDARD_HEALTH_FLAGS` in `src/lib/healthFlags.js` maps each exact flag name to a Tailwind color, used by the resident Health Flags section and the Occupancy bed cards. Every catalog flag now has its own distinct color (a test fails if two share one). A flag created later with a new name shows gray until it is added to that list.
+- **TB test and the HIV/AIDS health flag (2026-12-22, migration `20261223143900`).** The resident Compliance tab has a **TB Test** card under LIC 625 (`TbTestSection`, rules `src/lib/tbTest.js`): date the TB test was read, expiration date, **Negative / Positive** (stored as `pass` / `fail`, so the alerts, Compliance Docs and exports are unchanged), and a scanned document, with Expired / Expiring Soon (30 days) / Current; **Renew + Upload** (yearly) adds a new row with the scanned file (also saved on the resident's Documents tab as type "TB Test"; expiration defaults to a year after the read date); Edit can attach a file to an existing row (`tb_test_record.document_url` / `document_id`, migration `20261223152500`); earlier tests stay as history. Table `tb_test_record` (RLS on; same seats as the LIC tables, `can_open_resident_records()`; read, add, edit, no delete). **Expiry reminders (2026-12-23, migration `20261223151500`):** `sync_tb_test_alerts()` runs inside the daily `refresh_compliance_alerts()` job (own exception block, so a failure never stops the other reminders) and keeps one open in-app `system_alert` per active resident whose latest test is expired or expires within 30 days (types `tb_test_expired` / `tb_test_expiring_1/3/7/15/30`, context key `tb_test_expiry_<resident_id>`, link to the resident's Compliance tab, updated in place, auto-resolved when a newer test is entered or the resident leaves). **Routing (migration `20261223163000`, owner rule 2026-12-22):** the reminder goes to the one Administrator Overseer of the resident's home (home = active Assignment -> Bed -> Room -> Facility, via `appointment_task_home()` / `appointment_task_overseer()`); no overseer, or more than one, falls back to the `resident_services_coordinator` role; routing is refreshed every run. **Escalation:** a reminder still open 7 days after it was first raised also raises a `tb_test_escalated` alert (context key `tb_test_escalated_<resident_id>`) to the `compliance_manager` role (Team Leads), closed with the reminder. Alert Center alerts only, no task, no email. (The LIC 602 / 603 / 625 reminders follow the same routing and escalation, see the next bullet.) The alert text says only that a TB test on file expires or expired on a date; it never says the result and never mentions any flag. The care-home Compliance Docs tab lists TB too (see above). **"HIV/AIDS"** is a new catalog health flag. Restrictive policies `hiv_aids_flag_gate` on `health_flag` and `resident_health_flag` hide every HIV/AIDS row, and refuse writing one, unless `can_manage_sensitive_resident_data()` (app_manager, it_department, executive_director, office_manager, compliance_manager, home_admin, home_director, resident_services_coordinator). Everyone else (caregivers, overseers, placement, accounting) gets zero such rows, so it never reaches bed cards, face sheets or lists for them. Nothing writes the flag into an alert, task, email or note. Proof: rolled-back dry run on live as exec, home director, overseer and placement seats.
+- **Overseer Maintenance tab (2026-12-17).** The care-home Maintenance tab now opens for the Administrator Overseer as a read-only list of her home's repairs (status, who is on it, latest message, link to the task to write back), from `home_repairs_read(facility, status)` (migration `20261217073000`; gate `maintenance_review_scope_ok()`, so she only gets her own homes; reads only). Everyone else's Maintenance tab is unchanged. The maintenance log stays role-gated.
+- **Repair plan (2026-12-17, migration `20261217090000`).** On a walkthrough repair a Maintenance member (or leadership) can tick "Large item (30 days)" (deadline = 30 days from the day it is ticked, stored as `overseer_repair_state.large_due`; the repair task's own due date and guards are untouched) and choose "Fix it" or "Buy new". "Buy new" opens ONE follow-up task "Buy new: <item> - Home N" for the person holding the repair (due the large-item deadline, else 7 days). Written only by `maintenance_set_repair_plan`; shown in the repair queue and the overseer Maintenance tab (`maintenance_repair_list` and `home_repairs_read` carry the new fields). Open: the buy task is a plain task; who actually purchases is not modelled.
+- **Who fixes a repair: Maintenance or an outside vendor (2026-12-21, migration `20261221201500`).** On every open walkthrough repair in the Maintenance repair queue, a Maintenance member (or leadership) picks "Who's fixing this?": **I'll handle it**, a vendor from `maintenance_vendor` (seeded: CJ the bug guy and Tru Solution Pest Control, paid by Zelle; Jose Resendiz, Zelle from the SSC Main account only; Cesar Salas, appliances, check only, linked to his `vendor` row) or **Other** with a typed name (`maintenance_set_fixed_by`; stored on `overseer_repair_state.fixed_by` / `maint_vendor_id` / `vendor_other_name`). A vendor is suggested per item (`maintenance__suggest_vendor`: `maintenance_vendor_suggestion` patterns, appliances to Cesar, pest checks to CJ, else the vendor last used for that item). The queue groups open vendor jobs by vendor; **Make work order** lets him tick jobs and Download or Share one PDF (homes with address and phone, each job with its note and plan, and the walkthrough photos; never the payment note) built in the browser (`src/lib/vendorWorkOrderPdf.js`). The CRM records the work order (`maintenance_work_order`, `maintenance_work_order_record`), marks the jobs "Sent to vendor" and gives the sender a follow-up task due 7 days later listing the jobs. **Nothing is emailed to a vendor by the CRM**: sending is his own Download / Share. When the vendor finishes, **Vendor finished: send bill** takes the cost per home (`maintenance_vendor_bill_record`, one bill per work order, $0 to $100,000 a line) and gives the accounting task assignee (`coverage_lapse_accounting_assignee()`) a "Pay vendor" task with the cost per home, total and how that vendor is paid; it writes no payment or check table. The overseer Maintenance tab shows "Vendor: X (sent Dec 21)" or "Maintenance is fixing this in house." (`home_repairs_read`), never how the vendor is paid. **Task photos:** `walkthrough_task_photos(task)` returns the walkthrough photos of a `walkthrough_item` task to anyone who can see the task; the Tasks page and the repair queue show them as thumbnails (signed links from the private `walkthrough-photos` bucket). Tables RLS on with no client grant; every function SECURITY DEFINER, PUBLIC and anon revoked, gated by Maintenance membership / leadership / `maintenance_review_scope_ok`. On the Tasks page, a walkthrough task shows a **Who's fixing this?** chip to Maintenance members and leadership (`canSeeRepairQueue`) that opens that repair in the Repairs list (`repairReviewUrl`). Proof: `bash scripts/verify-maintenance-vendor-routing-sql.sh` (local PG16). Rules: `src/lib/vendorRouting.js`; screens: `src/components/overseer/VendorRouting.jsx`, `src/components/tasks/WalkthroughTaskPhotos.jsx`.
+- **Maintenance requests in the same flow, and which walkthrough tasks are repairs (2026-12-21, migration `20261221220500`).** A hand-made `maintenance_request` task (not from a walkthrough) is listed in the Repairs list (marked "Maintenance request", "No home picked" when it has none) and can be routed and put on vendor work orders like a walkthrough repair. Its routing lives in `maintenance_request_route` (one row per task; RLS on, no client grant); `maintenance_set_fixed_by` takes either kind, `maintenance_request_route_get` reads one, and its picture attachments (`task.attachments`, signed from `task-attachments`) appear as `request_photo_urls` in the list, the jobs and the work order PDF. A bill line with no home is allowed once when the order has a no-home request. The request is still closed on its own task page; the task page shows **Who's fixing this?** inline (`RequestRoutingPanel`). **Only walkthrough tasks with an `overseer_repair_state` row are repairs**: resident files (LIC 602 / 603A / 625), caregiver lists and the other walkthrough follow-ups stay with the overseer. `maintenance_repair_task_ids(ids)` (SECURITY INVOKER, so row security on `task` decides) answers which ids are repairs; the Tasks page shows the Maintenance tab / Who's fixing this? chips only on those (`useIsRepairTask`), the care-home Maintenance tab lists only those plus maintenance requests, and the Checklist / To-Do tabs group them as "Walkthrough repairs" vs "Walkthrough follow-ups" (`src/lib/repairTaskIds.js`). Proof: `bash scripts/verify-maintenance-request-vendor-routing-sql.sh`. The Team Hub SOP for Maintenance is under Team Lead (migration `20261221220600`).
+- **Level 10 Admin Overseer Playbook in Team Hub (2026-12-23, migration `20261224050900`).** New Team Hub category **Level 10 Playbook** (slug `level-10-playbook`, visible to `home_overseer`, `compliance_manager`, `home_director`, `executive_director`, `app_manager`) holds the playbook as a start-here index article plus 34 page-sized articles (`level-10-NN-...`; maintenance, CRM workflow, priorities, small fixes, HVAC, plumbing, power, alarms, appliances, Wi-Fi, pest control, purchasing, decorating, vendors, references). One topic per article on purpose: the Help assistant (`ai-help-assistant`) reads only the first 3,500 characters of each matching `kb_article`, so page-sized articles answer whole. Content only; read access follows the existing `kb_category_visible` / `kb_article` policies. The full PDF is attached to the start-here article as a download link (uploaded through the Team Hub editor).
+- **Level 10 Caregiver Playbook, full packet (2026-12-24, migration `20261224150500`).** The same Team Hub category (slug `level-10-playbook`, now named **Level 10 Caregiver Playbook**, child of the Administrative Overseer role box) also holds the complete caregiver packet: 219 page-sized articles `level-10-cg-PPP-...` titled `<Chapter>: <page title>` (resident care, rights, activities, dementia care, family communication, belongings, food service, oral care, infection prevention, medication assistance, mobility, nighttime care, incident response, abuse reporting, emergency preparedness, hospital transfers, transportation, handoffs, staffing, upkeep, training, licensing visits). The earlier maintenance / purchasing / pest control / decorating articles were retitled `Maintenance & Decorating: ...`, and the start-here article lists every chapter. Visibility unchanged. Content only; the PDF download is attached to the start-here article by hand in the Team Hub editor.
+- **Modivcare ride SOP in Team Hub (2026-12-24, migration `20261224071700`).** New Team Hub category **Modivcare Rides** (slug `modivcare-rides`, visible to `home_overseer`, `resident_services_coordinator`, `accounting_manager`, `executive_director`, `app_manager`) with 7 short articles: start here, add a member, book a ride, the four legs / Leg B pickup, PCS form, what Modivcare asks and where it is in the CRM, ride types and errors. Content only (kb rows). The Modivcare login is deliberately NOT in the articles (public repo); they say to ask the office for it.
+- **Level 10 Admin Overseer Playbook in Team Hub (2026-12-23, migration `20261224050900`).** New Team Hub category **Level 10 Playbook** (slug `level-10-playbook`, a child of the Administrative Overseer role box `your-role-administrative-overseer`, which gained `home_overseer` in migration `20261224090500`; visible to `home_overseer`, `compliance_manager`, `home_director`, `executive_director`, `app_manager`) holds the playbook as a start-here index article plus 34 page-sized articles (`level-10-NN-...`; maintenance, CRM workflow, priorities, small fixes, HVAC, plumbing, power, alarms, appliances, Wi-Fi, pest control, purchasing, decorating, vendors, references). One topic per article on purpose: the Help assistant (`ai-help-assistant`) reads only the first 3,500 characters of each matching `kb_article`, so page-sized articles answer whole. Content only; read access follows the existing `kb_category_visible` / `kb_article` policies. The full PDF is attached to the start-here article as a download link (uploaded through the Team Hub editor).
+- **Modivcare ride SOP in Team Hub (2026-12-24, migration `20261224071700`).** New Team Hub category **Modivcare Rides** (slug `modivcare-rides`, visible to `home_overseer`, `resident_services_coordinator`, `accounting_manager`, `executive_director`, `app_manager`) with 7 short articles: start here, add a member, book a ride, the four legs / Leg B pickup, PCS form, what Modivcare asks and where it is in the CRM, ride types and errors. Book at least 6 days ahead (migration `20261224130500`). Content only (kb rows). The Modivcare login is deliberately NOT in the articles (public repo); they say to ask the office for it.
+- **Maintenance log: invoice and payment-proof files, and Send to accounting (2026-12-23, migration `20261223131700`).** Two ways a maintenance job exists: the **Repairs list** (walkthrough repairs and hand-made maintenance requests; Who's fixing this? -> vendor work order -> Vendor finished: send bill -> a "Pay vendor" task for the accounting assignee) and the home's **Operations > Maintenance log** (`facility_maintenance`, a record book for jobs already done or paid: vendor, invoice number and amount, warranty, paid, notes). Start new jobs in Repairs; use the log to keep the record. On the log, **Log maintenance** now has an **Invoice** box and a **Payment proof (Zelle screenshot or check image)** box: pick files or click the box and press Ctrl+V to paste a screenshot (`filesFromClipboard`, also works in every Upload dialog). The record saves first, then the files upload to the private `facility-documents` bucket as `facility_document` rows (`entity_type 'maintenance'`, type `invoice` or the new `payment_proof`). A log row with an unpaid invoice amount has **Send to accounting to pay** (`maintenance_log_request_payment`, gate `can_use_facility_ops_records()`): it makes one "Pay vendor" task for `coverage_lapse_accounting_assignee()` (stored in `facility_maintenance.pay_task_id`; a second press returns the same task) and writes no payment, check or billing table. Accounting pays by Zelle or check outside the CRM, ticks Invoice paid on the row and attaches the proof. Proof: `bash scripts/verify-maintenance-log-pay-request-sql.sh` (local PG16). Not built: the log row is not linked to a Repairs work order, so the same job can have both a work-order Pay vendor task and a log one if both buttons are used.
+- **Work order / vendor bill cast fix (2026-12-22, migration `20261223013000`).** `maintenance_work_order_record` and `maintenance_vendor_bill_record` wrote `task.source_entity_id` (uuid) as `<work order id>::text`, so Share / Download PDF on the Repairs list failed with "column source_entity_id is of type uuid but expression is of type text" and no work order was saved. The cast is removed; nothing else changed. The old proof fixture declared that column as text (why it passed); it is now uuid like live, and `bash scripts/verify-maintenance-request-vendor-routing-sql.sh` fails on the old functions (`SKIP_FIX=1`) and passes with the fix.
+- **Work order PDF: readable layout, English or Spanish, heading = what needs fixing (2026-12-22, no migration).** The Repairs list's work order dialog now has a **Language of the PDF** choice (English / Español). The PDF is larger and plainer: the header names the home and its address (one home) or counts the homes, each home sits in a shaded block with address and phone, and each job is headed by **what needs to be fixed**: the overseer's own note on a walkthrough repair (first line; a very long one is cut and the full text goes in Details), or a hand-made request's title (`jobHeading()` in `src/lib/workOrderLanguage.js`). The walkthrough question label is now only the small "Area:" line, so nothing saved in a walkthrough changed; the walkthrough note box now says "What needs to be fixed, and where (e.g. wall painting needed)" so overseers write the fix there. **Spanish:** fixed labels come from `STRINGS`; the free text (headline, details, area, plan note, vendor specialty) is translated by the edge function `translate-work-order` (declared in `supabase/config.toml`, verify_jwt ON, also requires `maintenance__can_route()` as the caller, uses the existing `ANTHROPIC_API_KEY`, reads and writes nothing in the database; rules in `supabase/functions/_shared/translateWorkOrder.ts`). The English original is printed small under each Spanish job. If the translation fails, no PDF is made and the dialog says so (the work order is already saved; Download again retries, and English still works). Nothing else about work orders, the follow-up task or the bill flow changed. Tests: `workOrderLanguage.test.js`.
+- **Home setup (2026-12-17, migration `20261217080000`).** Care-home tab "Home Setup" (overseers see it for their own homes): bathrooms, living rooms and staff rooms counts (`home_setup`, no client grant) and a per-bedroom "hospice or bedridden" tick (`room.hospice_bedridden`). Read and saved only through `home_setup_read` / `home_setup_save`, gated by `maintenance_review_scope_ok(home)` (leadership and Maintenance members every home, an overseer her own). The walkthrough draws Living Room 2 from the start when the home has two or more living rooms. **Since 2026-12-18 (migration `20261218150500`) the room counts drive the walkthrough too:** the hot-water check P21B (Bathroom(s), photo required) starts with one row per bathroom ("Bathroom 1", "Bathroom 2", ...), and the new SR02 "Caregiver room is locked" starts with one row per caregiver room; setup not filled in = one row each, caregiver rooms 0 = no Caregiver Room section. SR01 (one answer for the whole home) is switched off, its past answers kept. Rows are filled by the screen (`useSeedSetupRows`, `setupRowNames` in `walkthroughSections.js`) only when the item has no rows yet; she can still add or remove rows. If the setup read does not answer in 8 seconds the defaults are used.
+- **Home setup update (2026-12-17, migrations `20261217103000`, `20261217104000`).** Each special bedroom is picked as a hospice room or a bedridden room (`room.care_kind`; `room.hospice_bedridden` is kept equal to "has a kind"), the labels ask for a number and say "caregiver rooms" (the `home_setup.staff_rooms` column keeps its name), and there is an "Other notes about this home" box (`home_setup.other_notes`). `home_setup_save` now takes `(facility, bathrooms, living, caregiver rooms, room kinds jsonb, notes)`. The overseer Maintenance tab also lists the home's other maintenance tasks (`home_maintenance_tasks`: tasks at the home assigned to a Maintenance member, plus the "Buy new" tasks) and has a message box on every repair and task (`home_task_post_message`; same `maintenance_review_scope_ok` gate). Words shown to overseers avoid "staff" and "contractor"; everyone is a 1099 caregiver.
+- **Home setup: ambulatory rooms (2026-12-18, migration `20261218140500`).** Each bedroom also gets Ambulatory or Non-ambulatory (`room.mobility`, NULL = not set), separate from hospice / bedridden; a bedridden room is always stored non-ambulatory. Saved through a new seven-argument `home_setup_save(..., p_room_mobility jsonb)` with the same `maintenance_review_scope_ok` gate; the six-argument save stays and leaves mobility alone (the screen falls back to it if the new one is not there yet). `home_setup_read` returns `mobility`. Nothing else reads it yet; the walkthrough redesign will.
+- **Resident Roster page date sort and filters (2026-12-22).** `/roster` (`src/pages/Roster.jsx`, rules `src/lib/rosterSort.js`): click any column header (Resident, Facility, Room, Since, Move-in, Date of birth) to sort ascending/descending; empty dates always sort last. Filters: name search, home, and a From/To range on a chosen date (Since = current bed start, Move-in, Date of birth); rows with no date are left out of a date range. Read-only screen, no database change, access unchanged.
+- **Resident Roster generator (2026-12-17).** Document Generators > "LIC 9020A - Resident Roster" (`src/components/documents/RosterGenerator.jsx`, rules `src/lib/rosterForm.js`): pick a home and the register of facility residents fills from current residents (Assignment -> Bed -> Room, active residents only; physician from the resident's current PCP, representative from the responsible party). Language read and ambulatory status come from `resident.language_read` / `ambulatory_status` (migration `20261217113500`, edited on the resident's PCP & Transportation tab in the Language & Mobility card, `LanguageMobilitySection.jsx`), every cell is editable, rows can be added or removed, and it prints landscape with the header on each page. Nothing is saved; reprint after any move-in or move-out. Column layout follows the CDSS description of the form, not a copy of the official PDF.
+- **Document Generators regrouped + ASC CalAIM invoice (2026-12-17).** `/documents` sidebar now has four headed groups: Licensing & Admission, Assessments & Placement, Letters & Rates, Accounting (CEPS form, both auto-pay letters, ASC CalAIM Invoice). "Staff Documents" is now "Team Member Documents" (label only; `?category=staff_document` unchanged) and there is an `accounting_document` category for uploads. **ASC CalAIM Invoice** (`CalAIMInvoiceGenerator.jsx`, rules `src/lib/calaimInvoice.js`): one member, one billing period; charge = count x cost; flags missing fields, mixed periods and future periods the way ASC rejects them; print / Save as PDF to email to accounting@aseniorconnection.com. Nothing is posted to billing. The accountant SOP is a Team Hub article in the new Accountant category (migration `20261218023000`, visible to accounting_manager, office_manager and executives).
+- **Home filter (2026-12-17).** The Tasks page has a "Home" dropdown next to "Show snoozed" that narrows My Queue, Review inbox, Finished and Created-by-me to one home (`facility_id` on the task). It lists only homes that appear on a task. Screen-only; rules in `src/lib/taskHomeFilter.js`.
+- **Where an overseer is recorded (owner decision, 2026-12-16).** An Administrator Overseer is a worker, so she is a **Staff** record
+  (`staff.role = 'administrator_overseer'`, role rows per home in `staff_role_assignment`, a linked `vendor` row when she is paid
+  as a 1099 contractor, `status = 'inactive'` when she leaves). Her portal login is separate: a `functional_assignment` row with
+  `home_overseer` plus `user_facility_access` homes (Admin Users). The executive-only **Administrative Personnel** directory
+  (`admin_personnel`: executive / owner / administrator / consultant / other) is for owners and consultants and does not hold overseers.
+- **Guided visit check-out (2026-12-15, migration `20261215054500`).** A first departure needs at least one saved answer:
+  `walkthrough_stamp_departure` and `visit_skip_departure` return `no_answers` ("Answer at least one item first.") while the
+  walkthrough has no `walkthrough_answer` row, and the screen blocks Record departure and Finish the same way. "Back to items"
+  returns from check-out before the departure; after it, "Add or change answers" is LATE ENTRY (answers added once the clock has
+  stopped; arrival and departure never change). `walkthrough_get` reports `entered_after_checkout` (derived: answers created after
+  `departure_at`; nothing stored) and the leadership walkthrough viewer shows it. Every greyed check-out button shows one plain
+  reason line; the save before the departure stamp waits 20 seconds, then shows "Try again". The sign-in code screen's
+  "Back to login" signs out this device only.
+- **Guided visit steps can go back (2026-12-15).** "Previous step" on steps 2-5 returns one step on the screen only (no step
+  time is saved or changed; `visit_step_mark` keeps each step's first start and first end, so tapping Next again is safe).
+  A second Next tap within 1.5 seconds of a step change is ignored, so a double tap cannot skip a step.
+- **A tap outside a box never throws away typing (2026-12-15).** The walkthrough itself is not a pop-up (it saves every answer on
+  the device and to the server as it goes). Every pop-up an overseer can type into (MAR, repair close, Tasks create / edit,
+  Add Care Note, document upload) uses `BLOCK_OUTSIDE_CLOSE` + `useDiscardGuard` (`src/components/common/DiscardGuard.jsx`):
+  an outside tap or Escape does nothing, and X / Cancel asks "Discard?" once something is typed. New typing pop-ups follow it.
+- **7-day grace (2026-12-15, `20261215070000`).** Taking a home off an overseer in Admin Users is logged in
+  `user_facility_access_removal`; for 7 days `overseer__my_homes()` still returns it, so she can finish open work there.
+  Duty, appointment, past-due time-report, birthday and ranking functions use `overseer__current_homes()` (no grace).
+- **Monthly filter task and weekly birthday heads-up (2026-12-16, migration `20261216093000`, owner rule).**
+  `generate_overseer_filter_tasks(p_dry_run default true, p_date)`, cron `overseer-filter-tasks-daily` (weekdays 15:24 UTC,
+  acts only on the first business day, `recurring_task_occurs_on('monthly_first_work_day')`): one task per overseer per home
+  from `overseer__duty_homes()` (active `main` homes, numeric number, not home 5), task_type `overseer_filter_change`,
+  `facility_id` = the home, due 2 work days later, reviewer = assignee, unique per (month+home key, assignee). The same file
+  switched `birthday-heads-up-daily` ON (generator `generate_birthday_heads_up_tasks`, unchanged: Monday, covers the next week).
+- **Duties are issued before their due day (2026-12-16, migration `20261216091000`, owner rule).** `rhythm.<duty>.issue_work_days_before`
+  (work days, 0-5; missing = 0) says when a duty is issued: walkthrough = 1 (due Monday, issued the Friday before), scorecard = 1
+  (due Friday, issued Thursday); MAR check has none (shown on its due day). `overseer_upcoming_duties(p_today)` (read-only, overseers
+  only) lists every issued, not-yet-submitted duty for her work homes from its issue date through its due date, with `usable_from`
+  (a walkthrough counts for the week of the day it is done, so next Monday's can only be started Monday; scorecards any day of their
+  week; MAR from its window day). Her Today tab (desktop all-homes view and phone) draws it as "Coming up" above the home list
+  (`UpcomingDutiesSection`, wording in `src/lib/overseerUpcomingDuties.js`); a failed call draws nothing. The duty engine is
+  unchanged: its due-day reminder and the Team Lead / Home Director late alerts still count from the DUE date. Note: the engine's
+  alerts are `system_alert` rows, and the overseer's route list has no Alert Center, so she does not see those alerts herself.
+- **Today tab day sections (`TodayRhythmSection`, switch `page_open.today_rhythm`).** Above the plain home list it draws the
+  order `overseer_tuesday_ranking()` computed. Which day it is comes from `todayLA()` (Pacific), rules in
+  `src/lib/overseerTodayRhythm.js` (`rhythmDay`): on Monday a "Today - Monday" block comes first and lists the homes whose
+  walkthrough is still not submitted ("Walkthroughs are due today"; "All walkthroughs are in" when none), and the Tuesday block
+  then does not repeat them; on Tuesday / Wednesday that day's heading reads "Today - Tuesday" / "Today - Wednesday". Thursday
+  to Sunday: Tuesday and Wednesday headings as before. Front end only; the ranking function is unchanged.
+- **Switches turned on 2026-12-15 (owner):** `page_open.my_reports`, `duty_alerts_enabled` + cron `overseer-duty-engine-daily`,
+  `walkthrough_escalation_enabled` + cron `walkthrough-task-escalation-daily` (in-app alerts only). Still off:
+  `document_requirements_enabled` (every requirement row is an unreviewed proposal) and `page_open.verify` (not built).
+- **Care-home Checklist and To-Do tabs (2026-12-15).** Both read the live `task` table by the home's `facility_id` (row
+  security decides which rows a login sees; cancelled tasks hidden). Checklist = every task grouped by kind; To-Do = open
+  tasks, oldest due first. "Add photo" uploads to `care-home-files` at `care-home/<task id>/<ms>-0.<image ext>` (the path
+  `care_home_task_photo_can_add()` accepts) and appends the URL to `task.attachments`; it never closes the task (done on
+  `/tasks?task=<id>`). Rules: `src/lib/careHomeTasks.js`; screen `CareHomeTaskList.jsx`.
+- **Other old care-home tabs rewired (2026-12-15).** They all read the retired `ComplianceTask` table and showed nothing:
+  Meals & Diet Menus = `facility_document` (entity `general`) of types `meal_plan` / `diet_order` (overseer views only; the
+  table refuses her inserts); Staff Association = types `staff_association` / `lic500` (migration `20261215073200` added the
+  three types); Appointments = `resident_transportation` for residents placed in the home (`residentsInHome`, Assignment
+  chain), filters Upcoming / Needs outcome / Completed / Cancelled; Maintenance = walkthrough repair tasks + the
+  `facility_maintenance` log; Daily Operations = tasks due today, today's appointments, incidents reported today
+  (`incident_report`). Facility Licensing = this home's licensing items
+  (`licensing_item_summary` by `facility_id`, Licensing seats only, linked to `/licensing/:id`); Facility Information's
+  attachments box = files on this home's live tasks (`task.attachments`). The old Weekly Walkthrough tab is offered nowhere
+  (care-home page and caregiver portal); the guided visit replaced it. No care-home screen reads `ComplianceTask` any more;
+  nothing was deleted.
+- **Licensing & Ombudsman Visits tab (2026-12-22, migration `20261222093100`).** Care-home tab `visits` (`FacilityVisitsTab.jsx`, rules
+  `src/lib/facilityVisits.js`, calls `facilityVisitsApi.js`; deep link `/care-home?facility_id=..&tab=visits`). It REUSES the CCLD visit
+  tables (`facility_licensing_visit` + `facility_licensing_deficiency`), so a visit logged here also shows in Operations > Licensing and
+  the header chips. New columns: visit `visit_agency` ('licensing' | 'ombudsman'), `cited` (NULL on older rows), `leadership_notified_at`;
+  citation `responsible_user_id` / `responsible_name` / `task_id` / `leadership_notified_at`. A citation's "Cited for" is a starter list of
+  Title 22 reasons (unchecked against the official text; section number only where well known) plus "Other" write-in, stored in
+  `regulation_title` / `section_cited`; plan of action = `poc_text`; correction due date = `poc_due_date`. **Who:** executive_director,
+  app_manager, home_director, compliance_manager, office_manager (`is_facility_licensing_access()`) for any home, and an Administrator
+  Overseer for her OWN homes (`can_use_facility_visits(facility)`). The overseer gets home-scoped READ on the two tables (the old blanket
+  overseer lock on the visit table is now a restrictive read lock that lets her homes through, plus unchanged insert / update / delete
+  locks) and writes only through the RPC; she cannot upload documents, open allegations / penalties / licenses, or remove a citation.
+  **Every write is `facility_visit_save()`** (SECURITY DEFINER, one transaction): it saves the visit and citations, keeps ONE task per
+  citation (`task_type 'facility_visit_correction'`, assigned to the responsible CRM person, due the DAY BEFORE the correction due date,
+  high priority; re-dating moves the same task, clearing / overturning / removing the citation or the person cancels it) and writes one
+  in-app `system_alert` per active Team Lead / Home Director / executive the first time a citation is recorded (once per citation,
+  no names, no email). Responsible people are chosen from `facility_visit_responsible_candidates()` (executive / home director / team lead /
+  office manager, or an overseer of that home) or typed ("Other": no task). An overseer cannot change the date or person on a task assigned
+  to her (the existing task guard; she uses "Ask for more time"). Proof: `bash scripts/verify-facility-visits-sql.sh`.
+- **Overseer calendar, Phase A: database (2026-12-22, migration `20261223093700`; screens follow; switch `page_open.calendar` ships `"false"`).** Kristine's idea, owner rule: the calendar is a **view of the CRM, one source of truth**. `calendar_read(from, to, people)` reads, live from where they already live: holidays, her walkthrough visits (`walkthrough` + `walkthrough_visit`: real arrival / departure, minutes, location result, photos; practice and cancelled left out), her open duties (walkthrough / MAR check / scorecards from `overseer__duty_due` / `_submitted`, MAR and scorecards only while their `page_open` switch is on; a submitted walkthrough shows as its visit), her tasks by due date, resident appointments at her homes (`resident_transportation` via `appointment_task_home`), birthdays at her homes (`weekly_birthday_rows`), licensing visits (only for a viewer `is_facility_licensing_access()` lets in, so not overseers), time off (`time_off` via `staff.contact_email`) and cover (`overseer_cover`). Only what had no home before is stored: `calendar_entry` (activities she adds: caregiver training, resident visit, doctor call, meeting, purchasing, admin work, other; and meetings Leadership adds) and `calendar_entry_person` (whose calendar it is on; one meeting can be on several). What they produce goes back to the CRM: a follow-up is a real task (`calendar_entry_followup`, type `calendar_followup`, hers, due the date she picks), "put it in her queue" is a real task per overseer (type `calendar_entry`, Leadership only; moving the day moves it, removing the meeting cancels it), a resident-visit note is a normal resident note written by the screen and then linked (`calendar_entry_link_note`: her own note on that resident, made in the last 30 minutes), a resident appointment is made on the existing PCP & Transportation tab. Check-in / out (`calendar_entry_check`) is on the day only and saves location or "location off" (homes have no coordinates, so no distance check). **Who sees whom (`calendar__relation`):** herself; Leadership (`overseer__is_leadership()`) any active overseer; another overseer only after she turns sharing on (`calendar_share_set`), and then times, kinds and homes only (no tasks, appointments, birthdays, overdue count, and a resident name / note only where `overseer_can_access_resident` allows). An overseer adds only to her own calendar, at her own homes and residents; she cannot edit or remove an entry Leadership added. Entries are cancelled, never deleted. `overseer__role()` now calls a new `overseer__role_of(user)` (same body; same answer for every login); homes per person use the existing `overseer__own_homes_of`. Three tables RLS on, no client grant; every function SECURITY DEFINER, PUBLIC and anon revoked. The Add activity resident list is `calendar_home_residents(home)` (who lives in that home today via Assignment -> Bed -> Room; an overseer only for her own or covered homes). Proof: `bash scripts/verify-overseer-calendar-sql.sh` (local PG16, 82 checks). Rollback: `supabase/rollbacks/20261223093700_rollback_overseer_calendar.sql`. `task-reminder-sweep` reminds on the two new task types like any task.
+- **Overseer calendar, Phase A: screens (2026-12-22).** Page `/my-calendar` (`src/pages/OverseerCalendar.jsx`, parts in `src/components/calendar/`, rules in `src/lib/overseerCalendar.js`, every call in `src/lib/calendarApi.js`). Day / Week / Month, Today and back / forward; a Mon-Fri strip on Day; tap an empty hour to add there. Tags: walkthrough and done duty = Auto-logged, her own activity = Manual, Leadership's = Assigned, tasks = Assigned, everything else = Reminder. Opening an item shows the **Connected CRM records** panel (walkthrough, photos, minutes, the home's history; or the resident, the note, the follow-up task, the queue task, check-in / out), each a link into the CRM. After a resident visit is saved the page asks "Add this note to the resident's account?" (never automatic); yes writes a care note through the usual `ResidentNote` path and links it. **Who:** route and sidebar item (Facilities > Overseer Calendar) for primary role `home_overseer` plus Leadership (`executive_director`, `app_manager`, `home_director`, `compliance_manager`; `canViewOverseerCalendar`, twin of `calendar__is_seat`). Leadership always sees it; an overseer only while `overseer_rule` `page_open.calendar` is `"true"`, or `"test"` for the login marked `exclude_from_task_assignment` (`calendarOpenFor`); while closed her sidebar item and phone tab are hidden and the page says it is not turned on. With it open her phone tabs are Today, My Homes, Calendar, Tasks, More (Residents moves to More). **On for every overseer since 2026-12-23** (test mode `20261224013700`, then `20261224043100` sets the switch to `"true"`). The sidebar item sits directly under Care Homes (Facilities); an overseer, who has no Facilities section, gets it as its own top-level "Calendar" item right after Tasks (`buildNavGroups`). Adding or changing an activity first reads that day for everyone it is for and, if one of them already has an activity, meeting or walkthrough visit overlapping the time, or a day off, shows an "already scheduled ... double-book?" pop-up (`findConflicts` / `conflictHeading`); "Book it anyway" saves, nothing is blocked, and a failed read never stops the save. Leadership's "For" list has a Select all box. Leadership picks Everyone (side-by-side Team day) or one overseer and may add an activity to one or more overseers' calendars, optionally into their task queue. "View as" does not change what it shows (the database answers for the real login) and blocks adding.
+- **Overseer calendar, round 2: places, Doctor's appointment, Other reason, requests to join, moving a task (2026-12-23, migration `20261224180700`, Kristine's feedback via the owner).** Rollback `supabase/rollbacks/20261224180700_rollback_calendar_locations_invites_task_plans.sql`, proof `bash scripts/verify-calendar-round2-sql.sh` (local PG16: the round-1 checks again plus the round-2 checks). **Kinds** gain `doctor_appointment` ("Doctor's appointment", besides "Doctor call"); "Other" needs a reason (`calendar_entry.other_reason`, 200 characters). **Where** (`location_type` care_home / hospital / emergency_room / doctor_office / other, `location_name`, `location_address`, `location_facility_id`): a care home picked from the list stores its id and the database fills "Home #N Name" and the home's address; any other place is typed or picked from `calendar_places(type, resident)`, which suggests, from the CRM only: the active numbered homes (hers first), the resident's own doctor (`resident.current_pcp_name` / `pcp_address`, only where she may see that resident), places used before on the calendar, and ride destinations with an address (`resident_transportation`, hospital / ER / doctor only). There is no separate address book. The item shows the place with an "Open in Maps" link. A doctor's appointment points to the resident's PCP & Transportation tab for the ride or Modivcare (the existing ride form; nothing is booked from the calendar). **Requests to join** (`p_invites` on `calendar_entry_save`, `calendar_invitable()`, `calendar_entry_respond(id, accept)`): anyone with a calendar seat may ask any other active, non-excluded seat (overseers and the four Leadership roles; never a caregiver). Each person asked gets a `calendar_entry_person` row with `response 'invited'` and one task (`calendar_invite`, "Calendar request from <name>", due within 2 days, **no resident on it** because a colleague may work at another home); the request shows dashed on her calendar and in a "requests to join" list at the top of the page; Accept keeps it on her calendar and closes the task, Decline takes it off and closes the task; the creator sees each answer. Only someone who accepted may check in or add a follow-up; only the creator changes the entry. Taking a person off the list withdraws the request and cancels its task; moving the day moves an open request task; removing the entry cancels them. An invited overseer from another home sees time, title and place, never the resident or the notes. Leadership's "For" (straight onto an overseer's calendar) is unchanged, and now also offers "Me"; Leadership also has a "Mine" view. **Moving a task** (`calendar_task_plan`, `calendar_task_plan_set(task, date)`): the task's own assignee may show an open task on another day of her calendar (today to a year ahead); the task's due date never moves (the overseer due-date guard and extension rules still apply), it stays late after its due date, and the calendar says so. Three new tables/columns RLS-on with no client grant; every new function SECURITY DEFINER, PUBLIC and anon revoked. `task-reminder-sweep` reminds on `calendar_invite` tasks like any task.
+- **Overseer calendar: phone notifications (2026-12-23, migration `20261224223500`, owner rule "Let's try it #2").** A real phone notification (Web Push, the same kind any app sends, shown at the top of the screen even with the CRM closed) the **morning of an activity** (from 7:00 AM Pacific, for activities starting at 8:00 AM or later, more than an hour away, when the person was on it before 7:00) and **one hour before it** (when the person was on it more than an hour before). Who: every person on the activity whose `calendar_entry_person.response` is `accepted` (their own, one Leadership put on their calendar, or a request they accepted), still an active calendar seat (`push__can_use` = active login + `calendar__is_seat`), on an activity that is not cancelled. Unanswered or declined requests, caregivers and inactive logins get nothing. The text is the kind of activity, the time and the place (`location_name`, else the home name without `#NN`), **never the title, the notes or a resident's name** (it shows on a locked screen); tapping it opens `/my-calendar?date=<day>`. A moved activity (new start time) gets new reminders; each reminder goes out once (`calendar_push_sent`, claimed before sending). **Turning it on:** the "Phone notifications" card on the calendar page (`PhoneNotificationsCard`, rules `src/lib/calendarPush.js`, calls `src/lib/calendarPushApi.js`): "Turn on for this phone" asks the phone once, registers `/push-sw.js` at its own scope `/push-sw/` (so the `/sw.js` kill switch at `/` is untouched; the push worker has no fetch handler and no cache) and saves the phone through `push_subscribe` (at most 10 phones per person; a shared phone signed up by someone else moves to them); "Send a test" (sent 15 seconds later, so the person can go to the Home Screen or lock the phone first: an iPhone shows nothing from the CRM while the CRM is open; the function answers at once and finishes the send with `EdgeRuntime.waitUntil`) and "Turn off for this phone". On a phone, toasts sit below the status bar (`ToastViewport` top padding `env(safe-area-inset-top)`). **A phone only gets its signed-in person's own reminders:** the browser records which login turned it on (`localStorage` `crm.calendarPush.owner`, set before subscribing); every sign-in and sign-out (`AuthContext` `runForSession` -> `syncPhonePushOwner`) makes the phone let go of the subscription when nobody or a different login is signed in (the push service then refuses that address and the next send turns it off on the server), and Log out first removes the phone on the server (`releasePhonePushBeforeSignOut`, at most 2 seconds). Leadership gets reminders only for activities they are on and accepted, never for others' calendars they can view. An iPhone shows notifications only for the CRM added to its Home Screen (the card says so). **Sending:** edge function `calendar-push` (declared in `supabase/config.toml`, `verify_jwt` on; pure rules in `calendar-push/rules.ts`) run every 5 minutes by cron `calendar-push-reminders` (`body.cron_token` from Vault `timesheet_cron_token` = its `CRON_TOKEN`); it reads `calendar_push_due()`, claims each reminder, sends with the `jsr:@negrel/webpush` library and records each phone's answer (`calendar_push_record`: a 404 / 410, or 5 failures in a row, turns that phone off). The Web Push signing key is made by the function on first use and kept in Vault (`web_push_vapid_public` / `_private`, through `push_vapid_init`, which keeps the first pair if two runs race); it is never in the repository. A signed-in caller must pass `push_status()` (42501 for anyone who cannot open the calendar). Tables `push_subscription` / `calendar_push_sent`: RLS on, no client grant; the sign-up functions are `authenticated` only, the sender's functions `service_role` only. Overseers get these notifications by owner decision (their other reminders stay tasks). Proof: `bash scripts/verify-calendar-push-sql.sh` (local PG16: round 1 + round 2 + notification checks).
+- **Calendars for placement, office and executives; "Block out" on every calendar (2026-12-24, migration `20261225031500`, owner request).** Same calendar, extended: no second one. Rollback `supabase/rollbacks/20261225031500_rollback_calendar_groups_and_blocks.sql`, proof `bash scripts/verify-calendar-groups-sql.sh` (local PG16: the round-1 and round-2 checks on the old functions, then the migration applied twice, then 60 more checks). **Groups** (`calendar__group_of(role)`, one place; JS twin `calendarGroupOf`, drift-tested): `overseer` = `home_overseer`; `placement` = `placement_agent`; `office` = `office_manager`, `accounting_manager`, `resident_services_coordinator`; `executive` = `executive_director`, `app_manager`; `leadership` = `home_director`, `compliance_manager` (unchanged: they see overseers only). `calendar__is_seat` now includes every one of those roles (so `calendar_people`, `calendar_read`, the save functions and the phone-notification eligibility `push__can_use` follow it; the push code was not touched). **Who sees whom (`calendar__relation`):** herself; an **executive sees every calendar of every group** (`calendar__is_exec`) and may put an activity on any of them (the 'leadership' relation, with the same task-queue option); Home Director / Team Lead see overseers only, as before; a person in overseer / placement / office sees a colleague **in the same group** only after that colleague turns sharing on (`calendar_share_set`, same-group only; times, kinds and homes, never tasks or residents they cannot open), never another group. A non-overseer seat may pick any active home on an activity (she has no home list); an overseer is still limited to her own and covered homes. **Screens:** placement and office seats open `/my-calendar` by role (no page switch; the overseer's `page_open.calendar` switch is unchanged, and they get "Calendar" as a top-level sidebar item after Tasks, like the overseer). An executive sees the item as "Calendar" under Facilities and picks a view with buttons: **Everyone, Mine, Overseers, Placement, Office** or one person (`group:<name>` focus). **Block out** (all calendars, button on the toolbar): a person marks days she is away (vacation, out sick, personal day, other, up to a year, optional note) in table `calendar_block` (RLS on, no client grant), written only by `calendar_block_save` / `calendar_block_cancel` on her own calendar (cancelled, never deleted; a block can start up to 31 days back). It shows as a day out (`source 'time_off'`, so the double-booking warning counts it); **everyone else sees only "Out"**, she and executives (and Home Directors / Team Leads for overseers) also see the reason and note. A block-out does not reassign tasks, change due dates or notify anyone; when someone asks colleagues to join an activity, the dialog says "(out that day)" next to anyone blocked out or on approved time off (`calendar_out_on`: ids and names only, never the reason), and still lets her ask. Placement / office calendars show their own entries, tasks, holidays and block-outs; no lead-pipeline or placement-referral source is read yet (a later step).
+- **Staff Association documents name their worker (2026-12-21, migration `20261221183700`).** `facility_document.staff_id`
+  (nullable FK to `staff`, set null on delete). The care-home Staff Association tab's upload asks "Worker this document is about"
+  and requires it for types `staff_association` / `lic500` (screen rule, `src/lib/staffAssociationDocs.js`; older rows stay
+  NULL so there is no database CHECK). Each row shows the worker's name linked to `/staff/:id`, or "No worker linked" with a
+  "Link worker" action, and the same file is listed on that worker's profile (`StaffLinkedDocuments`). The migration linked the
+  2026-12-21 Golden Legacy upload and the Trello-imported confirmations whose notes name a worker, only where exactly one staff
+  record has that full name. Reads fall back to the old column list until the column exists. No policy or grant changed.
+- **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
+  Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
+  `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with
+  entity `fire_extinguisher`); the home's current expiration is the latest on file. Read / write:
+  `can_use_fire_extinguisher_records()` = primary role app_manager, executive_director, office_manager, compliance_manager,
+  home_director, accounting_manager, resident_services_coordinator, or an active platform admin, and never an overseer
+  login (`overseer_lock_applies()`); delete: platform admins only. Reminder: when the current expiration is 60 days out,
+  `fire_extinguisher_sync_facility()` makes one task (`task_type 'fire_extinguisher_service'`, due 14 days before expiry,
+  never before today) per Administrator Overseer of the home, else per active Team Lead, else the first app_manager. It
+  runs on every save (AFTER trigger) and daily (`fire-extinguisher-reminders-daily`, 15:35 UTC). One task per person per
+  record (unique index); saving a later expiration closes it as approved with a `task_event`; `task_fire_extinguisher_guard`
+  refuses Mark done / submit before that, a hand-made copy, and a cancel by anyone but a platform admin. The overseer cannot
+  open Operations, so her task tells her to send the receipt to her Team Lead or the office. No alert or email of its own;
+  `task-reminder-sweep` reminds like any assigned task. Proof: `supabase/tests/fire_extinguisher/verify_local.sh`.
+- **My Homes at any width.** `/care-home` with no `id` / `facility_id` / `practice` shows the overseer's My Homes list on a phone
+  and on a computer (`OverseerCareHomeRoute`); it used to say "Care home not found." on a computer.
+- Resident care records: notes (`resident_note`, written only through `note_*` RPCs; a follow-up snoozed 4 times needs a
+  manager's approval for each further snooze, `note_request_snooze_approval` / `note_decide_snooze_approval`, see
+  `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
+  (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
+  weekly check).
+- **Medication list upload, AI read, compare to the MAR (2026-12-24, migration `20261224041700`, edge function `read-med-list`).**
+  On a resident's MAR tab (desktop and phone) the "Medication list" card lets an edit-level login upload an updated list (PDF or
+  photo, one file per upload) and say whether it is the whole current list or only changes. The AI only READS the sheet
+  (`_shared/medListRead.ts`: name, dose, how often, times, route, prescriber, the printed line, how sure); the comparison with the
+  resident's active `medication` rows is plain code (`compareToMar`), and SQL re-validates it. The result is one proposed line per
+  medication: **add / change / stop / already matches / unclear**, each showing the line of the sheet it came from. **The AI never
+  changes the MAR.** A person presses Apply or Reject on each line (`med_list_line_decide`); Apply writes `public.medication` only
+  then, refuses when the MAR row changed after the read, never deletes (stop = `status 'discontinued'`), never applies an unclear
+  line, and never invents a start date or prescriber (left blank unless on the sheet). Times go in brackets at the end of
+  Frequency, as the hand-entered MARs do. A medication missing from a "whole list" upload is proposed as a stop (medium
+  confidence), but only when every row of the sheet was readable; a "changes only" upload never proposes a stop on absence.
+  Tables `med_list_import` (also the cost log) and `med_list_import_line` (RLS on, SELECT only for the 'edit' level and for an
+  overseer on her own homes' residents, no client write grant); private bucket `medication-lists`; functions `med_list_read_start`
+  (caller; limits 20/login/hour, 15/resident/day, 200/day), `med_list_read_finish` (service_role only), `med_list_line_decide`,
+  `med_list_import_close`. One gate, `med_list_can_review()` = `medication_access_level() = 'edit'` (client
+  `canReviewMedList`, `src/lib/medListReview.js`); the Administrator Overseer sees the list read-only because her MAR is view-only
+  (phase 1) and will approve only if that one function is changed. No resident name goes to the model and no alert, email or log
+  carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
+  deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
+  `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.
+- **Medi-Cal mailing address (Insurance tab).** "Verify Mailing Address" (card button, and now also inside the policy's Edit
+  window) saves through `save_insurance_mailing_address` only (one save path: address, confirmed date and alert clearing).
+  Who sees it: `canVerifyInsuranceAddress()` in `permissions.js` = primary role OR a backup role in `additional_roles` of
+  `resident_services_coordinator`, `accounting_manager`, `home_admin`, `executive_director`, `app_manager` (so a Team Lead
+  holding Resident Services as an additional role, e.g. Julie Vunimatana, has it). The RPC has no role list of its own
+  (active login; overseers only for their homes). An executive / app manager save is recorded as "Leadership" in
+  `address_verified_by`, never by name. No migration.
+- **Insurance coverage lapse (MasterCare / Anthem).** A lapse is a `coverage_lapse_event` row, written by "Mark Coverage
+  Lapsed" on the Insurance tab or by a Lapsed save on `/weekly-insurance-check`. **Saving a lapse never pauses billing**
+  (owner decision 2026-10-28; migration `20261216051500_coverage_lapse_notice_tasks.sql`). The 30-day clock runs from
+  `notice_received_date` (the date the breach/lapse notice came in), entered in the dialog, on the weekly check, or later on
+  the Insurance tab banner. `coverage_lapse_sync()` (trigger on save + cron `coverage-lapse-daily` 15:35 UTC, active
+  residents only) raises: a high-priority `coverage_lapse_followup` task for the RSC (`weekly_insurance_rsc_assignee()`),
+  due today and recreated the next day while the lapse is open (one open copy, unique index); an executive alert when no
+  notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
+  `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
+  untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
+  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
+  (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
+  tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
+  was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
+  columns are refused to a direct signed-in write (trigger). Not built: deciding whether lapse months are billed after a
+  backdated reinstatement, and skipping lapse-paused profiles in discharge/transfer final invoices.
+- **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
+  `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
+  such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
+  refuses those objects to every signed-in login (read, sign, overwrite, delete). `SensitiveDocLink` opens them through
+  `sensitive-doc-access` (view only), which checks the one PIN and `can_open_pin_locked_doc(type)` on the server and
+  returns a 60-second signed link. A direct retype / repoint of such a row is refused (`_guard_ssn_resident_document`).
+  Deleting the row leaves the file locked. No file was moved or copied. Proof: `supabase/tests/ssn_documents_storage_lock/`.
+- **Staff PIN-locked documents** (staff profile > Documents card, lock icon). Types `w9`, `ach`, `social_security_card`,
+  `passport`, `photo_id` (passport / photo ID / SS card added 2026-12-16, migration `20261216084500`), in the private
+  `staff-sensitive-documents` bucket, opened only through `sensitive-doc-access` after the PIN. Who opens which type:
+  `can_open_pin_locked_doc(type)`: the document seats open all five; Team Leads and Home Directors open W-9, Social
+  Security Card, passport and photo ID (owner 2026-12-16), never ACH. Type list in three synced places:
+  `src/lib/staffSensitiveDocTypes.js`, the edge function's `STAFF_DOC_TYPES`, the `doc_type` CHECK
+  (`staffSensitiveDocs.test.js`). The older "ID / Passport" tab (`care_home_file`, unlocked, 19 files) is kept, labelled
+  "old, unlocked"; its files were not moved.
+- Rides a home pays for itself with no PNI account behind it (TKT-01086): payer `home_covered` ("Home covers (no PNI)")
+  on `resident_transportation.who_pays`, with the charge typed in `covered_charge` (required, > 0) and
+  `covered_recovered_on` / `_note` set by "Mark recovered" on the resident's Transportation tab. No driver, no payout
+  (`payout_status` excluded) and no PNI entry. The tab shows "Home is covering $X on N rides, still to recover" and
+  groups those rides first. Rules: `isHomeCovered` / `ridesToRecover` / `amountToRecover` in `src/lib/transportRides.js`;
+  CHECK `resident_transportation_home_covered_check` keeps the charge and recovery fields to this payer only.
+- Resident charge vs driver pay (2026-12-15): `ride_total` (= `coalesce(override_total, calculated_total)`) is what
+  the RESIDENT is charged and drives the PNI charge (`transport_ride_pni_sync`). `driver_pay_amount` is what WE pay
+  the driver; NULL means "same as `ride_total`" (every ride before this change). Generated `payout_amount` =
+  `coalesce(driver_pay_amount, override_total, calculated_total)` is what Transportation Payouts lists, totals and pays
+  (`record_transport_payout`, `transport_payout_allocations`, the void-restore guard, `transport_payout_history`).
+  A write-in driver's ride form asks "Who drove?": outside driver (pay = ride total), our overseer / staff (typed pay,
+  e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
+  still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
+  `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
+- Two questions on every driver ride (2026-12-23, replaces the "Who drove?" choice): "Are we paying this driver?"
+  (yes + amount -> `driver_pay_amount`, Transportation Payouts and the driver's 1099 payout history; no -> 0,
+  `excluded`) and "Are we charging the resident?" (yes + amount -> `who_pays` resident_rp / backbill and the PNI back
+  bill through `ride_total`, `override_total` holding the typed charge when it differs from the calculated rate;
+  no -> `who_pays` llc, no PNI charge). Listed drivers (Jim $65) and write-ins (a caregiver $50) work the same way,
+  so the typed pay never becomes the resident charge. A write-in's rate is the pay on a new ride and kept on edit; an
+  unchanged re-save leaves money and payer columns out (paid-ride lock); a ride whose payer was set to Modivcare /
+  pays company directly / home covers keeps its payer and amounts. Rules: `rideFormError` / `buildRidePayload` /
+  `payChargeFromRecord` in `src/lib/transportRides.js`, fields in `TransportRideDriverFields.jsx`. Completion gate
+  (owner decision 2026-12-23, migration `20261224123500`): `transport_ride_pni_sync` creates a NEW PNI charge only
+  once the ride's status is `completed` (the overseer's day-after "mark completed", or a ride entered as completed);
+  a charge that already exists keeps its old behaviour. Until then the ride card says "charged after the ride is
+  marked completed". Driver payouts have no such gate (some old rides were paid while still "scheduled").
+- Family / responsible party appointments (2026-12-23): third "Who is driving?" choice. `transport_type` 'family',
+  `who_pays` 'family': a reminder only, no driver, pay, charge or Modivcare fields, never on payouts (`excluded`) or the
+  PNI back bill, no payer dialog. The overseer's day-before / day-after tasks are made as for any appointment. CHECK
+  `resident_transportation_family_no_money_check` (migration `20261224110700`) refuses a family row with a driver,
+  pay, payout or PNI link.
+- Modivcare notice (2026-12-23): the 6-day date floor, the "Pre-scheduled 6+ days in advance" switch and the "Date
+  booked with broker" box are gone. A Modivcare date fewer than 6 business days (Mon-Fri) out shows a soft warning
+  ("Don't forget: Modivcare requires a minimum of 6 business days notice for appointments.") and still saves.
+  `prescheduled_6_days` / `scheduled_on` are no longer written; saved values stay. Rule:
+  `needsModivcareNoticeWarning` in `src/lib/transportationType.js`.
+- Card payouts (2026-12-15): Record Payout offers "Credit / debit card" for a driver paid by a company card (Square,
+  Stripe and the like). Only the card's last 4 digits are kept (reference `Card ending NNNN`); no bank account and NO
+  `check_register` row, because no money leaves a CRM bank account. The `contractor_payment` row is method `other`,
+  `taxable_1099 = false` (the card processor reports it, so it stays out of the 1099-NEC total), and its rides are
+  marked paid like any other payout; voiding it puts them back to unpaid. Rule: `isCardLast4` in
+  `src/lib/transportPayouts.js`; migration `20261215183000`.
+- Correct this payout (2026-12-15): on the Paid tab, a recorded payout has "Correct this payout". Type the corrected
+  driver pay on any of its rides and a reason, Preview, then Save. `correct_transport_payout(payment, ride_pay, reason,
+  dry_run default true)` (payroll seats, `can_run_payout()`) changes the rides' `driver_pay_amount`, the payment's
+  gross / net and ride snapshot, and the check register entry's amount and coding together, and stamps a dated note
+  on the payment and the check memo. The resident charge and PNI charge never change. Refused once the check is
+  cleared, matched to a bank line or void (record a separate correcting entry then), for $0 pay (void and re-record
+  instead), and for a ride not on the payout. The paid-ride guards allow exactly those fields only while the
+  transaction-local flag `app.transport_payout_correct` is on. Migration `20261215190000`.
+
+### 6.10 Security records, incident report clock and security logging
+
+Added 2026-12-15 (migration `20261216004000_security_records_and_logging.sql`, rollback in `supabase/rollbacks/`,
+rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `securityRecordsAndLogging.test.js`).
+
+- **Records.** `/security-incidents`, `/access-reviews` and `/hipaa` (BAA and risk assessment tabs) now have their
+  tables: `security_incident`, `access_review`, `business_associate_agreement`, `risk_assessment`. Read, add and edit:
+  `can_read_security_logs()` only (it_department, app_manager, executive_director, or a platform admin with no
+  functional role). No delete for anyone signed in. `created_by` / `created_at` are stamped by the database.
+- **Incident report clock.** An incident marked "Must be reported to a partner" gets `external_report_due_at` =
+  detected time + the window (default 24 hours, editable). `security_incident_clock_sweep()` (cron
+  `security-incident-clock`, every 15 minutes) raises a `security_alert` and a personal `system_alert` to every security
+  seat at "logged", "due within 6 hours" and "overdue"; recording `external_reported_at` (who is stamped by the
+  database) or closing the incident resolves them. **The CRM never sends the report.** A person sends it and records
+  the time. Alerts carry no incident detail, only a link.
+- **Resident record views.** `/residents/:id` and the phone resident page call `record_resident_record_view()`: one
+  `audit_log` row (`event_category 'access'`, action `record_viewed`) per person + resident + screen every 15 minutes.
+- **Access changes.** Changes to the access columns of `user_profile`, `functional_assignment` and
+  `user_facility_access` write one `audit_log` row (`event_category 'security'`, `access_granted / access_changed /
+  access_removed`). PIN hashes and attempt counts are never copied. A PIN lockout also raises a `security_alert`.
+- **Security Ops feed.** `activity_log` is append-only for signed-in logins (two restrictive policies).
+- **Access report.** The Access Reviews page shows "Who has access right now" from `security_access_report()`: every
+  login with roles, two-step enrolment, ban and last sign-in, plus database roles that bypass row security; CSV export.
+  It cannot see who holds the Supabase dashboard or a service key.
+
+---
+
+## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
+
+Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `run-recuperative-autostop-daily` 12:30,
+`admission-catchup-retry-daily` 12:40,
+`refresh-compliance-alerts-daily` 14:00, `sync-payer-auth-tasks-daily` 14:10, `run-collections-automation-daily` 14:30,
+`check-wrapped-unbilled-mc-lt-daily` 14:35, `resolve-promises-daily` 14:40, collections worklist 14:44-14:50,
+`notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00 (+ `-2` to `-5` at 15:10/15:20/15:30/15:40), `close-lapsed-pay-periods` 15:15,
+`run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
+`check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
+`fire-extinguisher-reminders-daily` / `coverage-lapse-daily` 15:35,
+timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promote-alerts-to-tasks` 15:45, `send-alert-task-emails` 15:50,
+`escalate-stale-unavailability-daily` 16:00, `bed-lease-obligation-rollforward-daily` 08:00,
+`ensure-pay-periods-weekly` Mon 09:00, `stage-mastercare-weekly-friday` Fri 19:00, `issue-timesheet-links-hourly`,
+`send-timesheet-reminders-5min`, `drain-timesheet-link-dispatch` (5 min), `drain-period-recaps` (2 min),
+`deactivate-paid-payment-links-10min`, AI developer: `ai-dev-assess-tickets` (10 min), `ai-dev-supervisor` (5 min),
+`ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min), `security-incident-clock` (:03/:18/:33/:48).
+
+Registered but **inactive** (each waits on an owner decision): `invoice-resend-sweep`, `send-collections-reminders-daily`,
+`accounting-exceptions-digest-daily`, `payout-check-list-daily`, `insurance-verification-daily` (replaced by the weekly
+check), `past-due-timesheet-tasks-daily`, `pcp-followup-chase-daily`.
+Active since 2026-12-15/16 (overseer go-live): `overseer-duty-engine-daily`, `walkthrough-task-escalation-daily`,
+`birthday-heads-up-daily` (Mondays), `overseer-filter-tasks-daily` (first business day of the month).
+Active since 2026-12-16: `recurring-tasks-daily` 14:07 Mon-Fri, with all 16 office recurring task templates unpaused
+(migration `20261216101700`; list and first dates in `docs/RECURRING_TASKS.md`).
+Added 2026-12-21 (migration `20261221160300`): template "Pay the Florin County Water District bills (both homes)" (accounting_manager role, backups on, shared, monthly on the 5th, due 5 work days later, first copy 2027-01-05) and two `facility_utility_account` water rows (#15 Abounding Peace acct 158905-0, #30 Loving Legacy acct 194102-1, manual payment, due the 20th). Login and password are entered in the Utilities tab, never in the repo.
+
+Active since 2026-12-18: `llc-annual-fee-tasks-daily` 14:12 UTC Mon-Fri (migration `20261218052200`,
+`generate_llc_annual_fee_tasks()`). On the first Monday work day of January that is not Jan 1 (Jan 4 2027) the active
+accounting_manager gets one `llc_annual_fee` task per ACTIVE LLC (sole proprietorships are left out; a new LLC is picked up
+automatically; a missed day is caught up until April 1), due April 1 (the state deadline is April 15). On April 1, if any of
+that year's fee tasks is open, each active executive_director gets one `llc_annual_fee_escalation` task listing the unpaid
+companies; it closes itself once all are paid. Tasks only, no alert or email of its own. Proof: `supabase/tests/llc_annual_fee/`.
+The care-home **Taxes** tab (`taxes`, `TaxesTab.jsx`) stores tax returns, payments and confirmations as `facility_document`
+rows with `entity_type 'tax'` (types `tax_return`, `tax_payment`, `tax_notice`); read and write only for
+`can_use_facility_ops_records()` seats (restrictive policy on the table and on the `<facility_id>/tax/` storage folder);
+overseers and every other role neither see the tab nor get a row.
+
+The care-home **Company Filings** tab (`company-filings`, `CompanyFilingsTab.jsx`, added 2026-12-21, migration `20261221223000`)
+holds the company's formation and state paperwork (Articles of Organization, Statement of Information, EIN letter, operating
+agreement, CDSS application / submission) as `facility_document` rows with `entity_type 'company_filing'`. Same gate and same
+restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
+per home, so a company with several homes keeps its filings on each home it should appear under.
+
+**Company offices (added 2026-12-22, migration `20261223080900`, `src/lib/officeFacility.js`).** Sacramento Senior Care's main office A "Company Offices" item under Facilities in the sidebar opens `/facilities?tab=offices` (the same page and gate as Care Homes, landing on the Company Offices tab).
+(7000 Franklin Blvd Ste 140, LLC-0013) and Sacramento Senior Placement's office (Ste 145, LLC-0014) are `facility` rows with
+`facility_type 'office'`, so they hold the same Operations records (utilities, insurance, services, maintenance, associations),
+Documents, Taxes and Company Filings as a home, under the same `can_use_facility_ops_records()` gate. They are NOT care homes: no
+rooms, beds, residents, staff roster or walkthroughs, not in My Homes (`isCareHomeFacility` is `main` only), not in the scheduler,
+occupancy or billing lists, and `office` is in `NON_OPERATING_FACILITY_TYPES` and `NON_LICENSED_FACILITY_TYPES`. Open them from
+Facilities > "Company Offices" tab; the care-home page shows only the `OFFICE_TAB_IDS` tabs for them. Known side effect:
+`get_reserve_targets()` lists any facility with a utility account or lease as a row, so an office with an Xfinity account appears in Reserve Planning with its own costs.
+
+Document lists on every care-home tab (`FacilityDocuments.jsx`, changed 2026-12-21): each row's big heading is the document TYPE (for
+example "Articles of Organization"), the file name is the small line under it. A dated document is shown grey as "Replaced by a newer
+one" when another document on the same record has the same type (and same worker) and a later expiration date, so it no longer reads
+red and is not counted as expiring (`replacedByNewer`). An expiring or expired, not-replaced row has a "Renew / upload new" button that
+opens the upload dialog with that type and title filled in.
+
+Care-home **Operations > Insurance** (added 2026-12-21): the Add / Edit policy form has an "Insurance documents" file picker; files upload
+when the policy is saved as `facility_document` rows (`entity_type 'insurance_policy'`, `entity_id` = the policy). Each policy card's
+"Documents" section is open by default. A failed upload still saves the policy and says so.
+
+`outside-placement-late-daily` (15:25, added 2026-12-19): late outside-placement bills -> accountant task (6.1a).
+
+Cron jobs that call edge functions send `cron_token` read from Vault at run time (CLAUDE.md §11). Refresh this list with
+`select jobname, schedule, active from cron.job order by jobname`.
+
+---
+
+## 8. Business rules to apply when deciding how to build something
+
+1. **Placement comes from Assignment -> Bed -> Room -> Facility.** Never from `resident.assigned_facility_id` or
+   `bed.status`. LLC comes from `facility.llc_id`.
+2. **Billing never controls occupancy**, and billing is assignment-driven (profiles are not cloned on transfer).
+3. **One payment row per invoice.** Balance is recomputed from scratch. A/R sums `balance`.
+4. **Invoice numbers only from `claim_invoice_number`.** Invoices are never regenerated for a covered period.
+5. **Dates are Pacific.** SQL: `(now() at time zone 'America/Los_Angeles')::date`; client: `todayLA()`; never a UTC
+   ISO slice (an ESLint rule errors on it).
+6. **Facility names in PDFs drop the `#NN` prefix.**
+7. **Secure by default (CLAUDE.md §0B):** a new table has RLS on with real per-command policies; a new SECURITY DEFINER
+   function revokes PUBLIC and anon; new views are `security_invoker`; new buckets are private. Say in the PR who can
+   read and write it and how that was tested.
+8. **Gates use the PRIMARY functional role** unless a rule says otherwise; `additional_roles`, tab grants and platform
+   admin widen only where a rule says so. A database gate and its JavaScript twin change together.
+   **Backup roles (owner rule 2026-12-17):** a backup role (`additional_roles`) gets the same access, reminders and tasks
+   as the primary holder. Check Deposits honors it (`can_use_check_deposits()` / `canUseCheckDeposits(role, additionalRoles)`).
+   Task generators: recurring tasks and the collections worklist task include backups; the MasterCare follow-up fan-out
+   includes backup placement agents; the single-person accountant picks (coverage-lapse pause task, intercompany in transit,
+   LLC annual fee tasks, collector of the weekly summary) use `public.role_holder_ids(role)` = primary holders, else
+   backups as a fallback. **Follow-up (not built):** "shared role tasks" - everyone in the role (backups too) gets a copy
+   of those single-person tasks and the first to finish clears it for all.
+   **Dual-role holders (owner decision 2026-12-18):** a person who is half one job and half another holds the second role
+   IN FULL, not as a backup. Table `public.functional_dual_role` (RLS on, no client grant, changed only by a migration;
+   seeded: Julie Vunimatana, Team Lead, holds `resident_services_coordinator`). `public.dual_role_holder(roles[])` /
+   `public.my_dual_roles()` answer for the signed-in login. Database gates that read the primary role for RSC (`batch_c_seat`,
+   weekly insurance check, MC-LT track, room type, income pathways, lease read, reserve records, inbox grants in
+   `email_recipient_access()`) also say yes to her. Client twin: `src/lib/dualRoles.js` (set by AuthContext, cleared during
+   "view as"), used by `canAccess`, the gates in `permissions.js`, `mcLongTermTrack.js`, `getAccessibleDepartments`, the
+   Team Lead trimmed alert view and three RSC banners. **Not covered (follow-up):** single-person RSC tasks (the weekly
+   insurance PCP tasks go to one RSC, Sophia, see `weekly_insurance_rsc_assignee()`), role dashboards and mobile home, which stay
+   on her primary (Team Lead) layout. To give someone else the same, add a row by migration.
+   **Admin team inbox for named people (2026-12-23):** `public.admin_inbox_member` (RLS on, no client grant, migration only; seeded with one login by id) lets a non-owner-tier login open the Admin inbox without any role change. `my_admin_inbox_access()` answers for the
+   caller; `email_recipient_access()` and the client flag `src/lib/adminInboxGrant.js` (read by `getAccessibleDepartments`, cleared
+   during "view as") add `admin`. Nothing else about her access moves. To add someone, add a row by migration.
+9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
+10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
+    inactive) and are turned on by the owner.
+11. **`system_alert` and `app_config` are readable / writable by every signed-in login.** Put no private detail in an
+    alert and no security switch in `app_config`.
+12. **Changes that directly affect automatic billing or the billing cycle need Troy's approval** (billing tables,
+    invoice generation, the billing schedule, Stripe and payment settings).
+
+---
+
+## 9. Known gaps found while building this map (2026-12-14)
+
+1. **(Resolved 2026-12-22, migration `20261224162300`: sweep back on + watchdog.) Queued invoices were not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
+   queued invoices) last ran 2026-10-28 and is inactive. Since then a send happens only when someone clicks send. Effect:
+   `run_late_fees` adds a late fee and sets `delivery_status = 'queued'` with a send time 15 minutes out, so the updated
+   invoice is never re-sent. On 2026-12-14, 16 invoices dated 2026-11-20 were in that state (fee added Dec 11; 2 already
+   paid, 3 with no email). Six MasterCare Long-Term invoices were moved to a send date a year out in one change on
+   2026-12-01, apparently to keep them from being emailed. Whether to send them or turn the sweep back on is Troy's
+   decision (billing delivery).
+2. **CLAUDE.md §9 and §13 describe Base44-era functions** (`telnyxVoiceWebhook`, `processCallRecording`,
+   `recurringBillingRun`, ...) that exist neither in the repo nor on live. The real equivalents are in §6 of this map.
+3. **CLAUDE.md §7 "known bugs" items 1, 2 and 4** (hold clipping, early `next_invoice_date` advance, duplicate-invoice
+   check) are handled in the live `generate_invoices_for_profile` as described in §6.2. Item 3 (multi-payer atomicity)
+   is per profile: one payer's profile can advance while another's fails. Items 5-14 were not re-checked here.
+4. Edge functions on live but not in the repo: `deactivate-paid-payment-links`, `migrate-files`,
+   `migrate-resident-photos`, `send-mc-notification`, `send-contact`, `stripe-ping`, `alert-portal-invoices`,
+   `send-support-notification`. Their source can only be read from live.
+5. **Password reset emails come from Supabase Auth's built-in sender** (`noreply@mail.app.supabase.io`, seen in the auth
+   logs on 2026-11-30), which has a low hourly limit. Several requests in a row hit "email rate limit exceeded", and each
+   new request cancels the earlier links. Sign-in (`Login.jsx`, "Forgot password") and the reset page
+   (`ResetPassword.jsx`, shown by `PreAuthBoot.jsx` for a recovery link) now say this in plain words: a rejected link
+   (`#error=...` in the URL, or "Auth session missing" on save) shows "This reset link no longer works" with a "Send a
+   new reset link" button (`/?forgot=1`), never a password form that cannot save. Rules: `src/lib/passwordReset.js`.
+   Moving Auth email to the CRM's Resend domain (custom SMTP) is a Supabase dashboard setting, not in the repo.
+
+- **Tasks to Maintenance tab link (2026-12-17).** A walkthrough task on the Tasks page carries a "Maintenance tab" chip that opens `/care-home?facility_id=<home>&tab=maintenance` (`maintenanceTabUrl` in `src/lib/repairReviewLink.js`); the Maintenance tab already links back to the task.
+- **Maintenance tab filter fix (2026-12-17).** Migrations `20261217131000` and `20261217131500`: the overseer Maintenance tab's "other tasks" card and its message box now cover only walkthrough repairs and a repair plan's purchase task, not every task assigned to a Maintenance member; it also lists tasks created by hand with the Maintenance choice (`maintenance_request`). The LIC 9020A roster is first in Document Generators.
+- **Viewer watermark (2026-12-17).** Administrator Overseers (primary role home_overseer, real login) see a faint tiled watermark with their own name over every screen, and the page is hidden when printing (`ViewerWatermark.jsx`, `src/lib/viewerWatermark.js`). A web page cannot block phone screenshots; this only makes one traceable. No screenshot-blocking code existed before.
+- 2026-12-17: Administrator Overseer gets the full Documents page (all generators incl. LIC 9020A roster); data reads stay limited by the existing overseer locks.
+- **Viewer watermark (2026-12-17).** Added in #1674 and removed the same day at the owner's request (a permanent mark on every screen). No screenshot blocking exists in the CRM; a website cannot stop phone screenshots.
+- 2026-12-17: Administrator Overseer sees no alert bell or alert count (she has no Alert Center; the count was every open company alert).
+- **Walkthrough phone fixes (2026-12-17, migration `20261218060000`).** Walkthrough sections now start closed and draw as colored bars (grey nothing answered, yellow started, green all answered, orange all answered with problems; `barState` / `BAR_CLASS` in `walkthroughSections.js`) in both the guided visit and the plain checklist. Sections follow the walking order in `SECTION_ORDER` (Resident Care and Resident Check near the end; labels "Exterior of home", "Caregiver room", "Rear Exterior of Home"). Resident Check and Resident Care fill in every active resident of the home by name (`mar_check_home_residents`, `useSeedResidentRows`); the five resident-by-resident Resident Care items became per-resident (migration). Each open section has an "All met" button (`markSectionMet`). Write It Down and Send is capped at a 15-minute guide (`stepGuides`; the extra time goes to the walkthrough step). The phone action bar leaves more room at the bottom of the page. The same migration cancels the old system-made walkthrough tasks (type `walkthrough_item`, source `auto`, pending, due before today) of Administrator Overseers, except any tied to a repair plan; tasks people made or were given are untouched.
+- **Continuity fixes (2026-12-18, migrations `20261218130500`, `20261218130600`).** (1) The derived "Out of Facility" billing flag is now kept by `sync_billing_flags_from_hold_event()` through `_sync_resident_billing_flags_core()` (no login check; not executable by signed-in roles), so a hold recorded by an Administrator Overseer sets the flag; before, the guard on `sync_resident_billing_flags()` refused her and the trigger only logged a warning (4 of 8 active holds had no flag; back-filled). `sync_resident_billing_flags()` keeps its guard for direct calls. The flag is display only: no invoice or late-fee logic reads it. (2) `user_profile.display_role_label` now exists (the app read it since #703 and logged an error on every page load); only an account administrator may set it from a signed-in session (`guard_user_profile_display_role_label`). (3) The chart of accounts (`expense_category`, entity `ChartOfAccounts` / `ExpenseCategory`) is global, with no `llc_id`: the Post Payment split dialog and Recurring Expenses now read it unfiltered by company, so their GL Code lists are no longer empty.
+- **2026 payout import hold (2026-12-18, migration `20261218142500`).** The 1,585 timecards (198 staff/company/pay-period groups, Jun 27 - Aug 21 2026) marked paid with no payment record are listed in `payout_import_hold` (payroll tier reads, nobody writes) and left out of `check_unbacked_paid_timecards()` until `review_by` (2027-03-31); their alerts were resolved. **The 2026 payout import must link each imported payment to its timecards (`timecard.contractor_payment_id`)**, then run `payout_import_hold_reconcile(false)` after each batch and `payout_import_hold_reconcile(false, true)` once finished: a group whose linked payments' gross is within $1 of the estimate (days x the staff member's CURRENT default rate) is `matched`; otherwise `amount_differs`, or `still_unpaid` on the final run, each raising one `payout_import_discrepancy` alert. Proof: `scripts/verify-payout-import-hold-sql.sh`.
+- **2026 pre-CRM bank payouts, batch 1 (2026-12-22, migration `20261223234500`, owner approved 2026-12-22).** Pay sent from the bank in 2026 before the CRM recorded it (checks, Direct Pay, Zelle) is recorded as `contractor_payment` rows: `source 'manual'`, `status 'cleared'`, `taxable_1099` true, notes `2026 bank payout import (bank_txn <bank_transaction id>), split k/n` (the marker the migration's guard and any later batch search for), id `md5('payout_import_2026:<bank_txn>:<split>')::uuid`, no `check_register` row. Rows that pay a `payout_import_hold` group list its time cards in `covered_timecard_ids`, so the existing stamp trigger links them; when two bank lines together pay one group, each covers the days its amount pays. 156 rows, $181,247.66, 554 time cards, 74 hold groups. Left out until the owner answers: the 159 online-payroll office-staff lines (W-2 or 1099) and 4 lines the review excluded. All-or-nothing, quiet on a second run. The hold check ran once by migration `20261223235500` (74 groups matched, $92,360.00, no alert). Proof: `supabase/tests/payout_import_2026/`.
+- **Licensee pay from their own company is an owner draw (owner decision 2026-12-23, migration `20261224152300`).** A licensee paid by the company they are licensee for is taking an owner draw, not 1099 pay; pay from any other company stays 1099. The migration sets `taxable_1099 = false` (and adds a dated note) on exactly 71 existing 2026 payments at LLC-0005, LLC-0007 and LLC-0009, $106,477.78; nothing else on those rows changes. It warns and changes nothing if the rows differ from what was read on live, and is quiet on a second run. New payouts are not yet defaulted this way: whoever records a licensee's own-company pay must untick 1099.
+
+
+### Time cards: who can read and write (since 2026-12-22)
+
+`timecard` follows the scheduling-row seats (migration `20261222101500_timecard_role_gate.sql`). Write: workforce seats or an approver for that home. Read: those plus Home Directors, payout seats and the accounting manager. Caregivers, placement agents and other roles get nothing; the overseer lock is unchanged. Proof: `supabase/tests/timecard_gate/`.
+
+### System alerts, activity log and task reassignment requests: who can read and write (since 2026-12-22)
+
+`system_alert`, `activity_log` and `task_reassignment_request` each had a policy that let any signed-in login read and write every row. Migration `20261222131500_alerts_activity_reassign_role_gate.sql` alters those policies in place so read and write need `can_file_incident_report()` (an active login that holds a functional role). Anonymous callers and inactive or role-less logins get zero rows and cannot write. The restrictive legal / licensing / permit guards and the activity log's no-update / no-delete policies are unchanged. This is a minimal gate: finer per-row limits (an alert only for its addressee) need the client to stop reading back rows it just wrote, which is a later change. Proof: `supabase/tests/alerts_gate/`; rollback in `supabase/rollbacks/`.
+
+### Logins and roles (`user_profile`, `functional_assignment`): who can read and write (since 2026-12-22)
+
+Both tables had one policy that let any signed-in login read and write every row. Migration `20261222134700_logins_roles_read_gate.sql` alters it in place: a login needs an active functional role (`can_file_incident_report()`) OR the row must be its own (`user_profile.id = auth.uid()`, `functional_assignment.user_email` = the token email), so first login, the under-construction screen and own-profile edits still work. A role-less or inactive login sees only its own row. The BEFORE triggers that decide who may change roles, emails and account fields, and the overseer restrictive policies, are unchanged. Known limit: an active role-holder can still write non-guarded columns of another person's profile at the policy level (as before); narrowing that needs an audit of every client writer. Proof: `supabase/tests/logins_gate/`; rollback in `supabase/rollbacks/`.
+
+### Leads (`lead`): who can read and write (since 2026-12-22)
+
+The `lead` table had one policy that let any signed-in login read and write every row. Migration `20261222140500_lead_role_gate.sql` alters it in place so read and write need `can_file_incident_report()` (an active login with a functional role). Anonymous, inactive and role-less logins get nothing. The duplicate-person guard, stage check and tentative-hold triggers are unchanged. A tighter per-role split (for example billing roles not reading leads) is a later owner decision. Proof: `supabase/tests/lead_gate/`; rollback in `supabase/rollbacks/`.
+
+### Email inbox tables: who can read and write (since 2026-12-22)
+
+`communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
+
+### Resident records, placements and homes: who can read and write (since 2026-12-22)
+
+Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.

@@ -47,3 +47,19 @@ export function licensingItemHref(task, { log = false } = {}) {
   if (!id) return LICENSING_BASE;
   return `${LICENSING_BASE}/${id}${log ? "?log=1" : ""}`;
 }
+
+/**
+ * A deadline or target-date task (as opposed to the rolling review task): the
+ * database names them "<nickname> - deadline" / "<nickname> - target date". Only
+ * these can be ticked done; the RPC licensing_task_mark_done is the real check.
+ */
+export function isLicensingDatedTask(task) {
+  return isLicensingTask(task) && /( - deadline| - target date)$/.test(String(task?.title || ""));
+}
+
+/** Show Mark done: an open dated task assigned to this person (admins may also, via the RPC). */
+export function canMarkLicensingTaskDone(task, userId) {
+  return isLicensingDatedTask(task)
+    && ["pending", "rework"].includes(task?.status)
+    && Boolean(userId) && task?.assigned_to === userId;
+}

@@ -35,9 +35,12 @@ describe("isCascadedRow", () => {
 });
 
 describe("cascadeFromLabel", () => {
-  it("names the payment the money actually arrived as", () => {
-    expect(cascadeFromLabel({ amount: 650, payment_date: "2026-10-03" }))
-      .toBe("Applied from the $650.00 payment on Oct 3");
+  it("names the payment by its date, never by the parent row's amount", () => {
+    // Since 20261216104500 the parent row keeps only what stayed on its own
+    // invoice, so its amount is not the amount received.
+    expect(cascadeFromLabel({ amount: 600, payment_date: "2026-10-03" }))
+      .toBe("Applied from the payment received on Oct 3");
+    expect(cascadeFromLabel({ amount: 600 })).toBe("Applied from the payment received earlier");
   });
 
   it("claims no figure it does not have", () => {
@@ -53,12 +56,12 @@ describe("cascadeToSummary", () => {
     ]);
     expect(s.count).toBe(2);
     expect(s.total).toBe(75.5);
-    expect(s.text).toBe("$75.50 of this payment was applied to 2 older invoices");
+    expect(s.text).toBe("$75.50 more from this payment was applied to 2 older invoices");
   });
 
   it("uses the singular for one invoice", () => {
     expect(cascadeToSummary([{ id: "a", amount: 50 }]).text)
-      .toBe("$50.00 of this payment was applied to 1 older invoice");
+      .toBe("$50.00 more from this payment was applied to 1 older invoice");
   });
 
   it("ignores voided cascade rows — that money went nowhere", () => {

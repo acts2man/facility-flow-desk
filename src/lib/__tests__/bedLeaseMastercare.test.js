@@ -103,7 +103,7 @@ describe("matchedMargin — INNER join MC invoices × payout obligations on (res
   });
 
   it("(b) excludes an R&B/PP resident who has a payout but no MC invoice", () => {
-    // r1 = MasterCare (matches), r2 = Edward Harrison-style R&B/PP (payout, no MC).
+    // r1 = MasterCare (matches), r2 = Gale Rookwood-style R&B/PP (payout, no MC).
     const invoices = [{ resident_id: "r1", period_start: "2026-03-01", total: 5000 }];
     const obligations = [
       { resident_id: "r1", service_month: "2026-03-01", amount_owed: 3000 },
@@ -256,7 +256,7 @@ describe("buildPayoutQueue — unpaid obligations grouped home → resident → 
   });
 
   it("(e) keeps a DISCHARGED resident's unpaid month and tags it", () => {
-    // Tung Dao's June: moved out, still owed. Must never be filtered away.
+    // Reese Thornbury's June: moved out, still owed. Must never be filtered away.
     const q = buildPayoutQueue([], [
       { id: "o1", facility_id: "f1", resident_id: "r3", service_month: "2026-06-01", amount_owed: 1800, status: "pending_mc" },
     ], { homeNameFor, residentNameFor, isDischarged: (rid) => rid === "r3" });

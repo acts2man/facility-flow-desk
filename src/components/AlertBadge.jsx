@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { differenceInDays, parseISO } from "date-fns";
 import { filterVisibleAlerts, canSeeAlertCategory } from "@/lib/alertVisibility";
 import { todayLA } from "@/lib/dateLA";
+import { filterAllColumns } from "@/lib/paginatedFetch";
+import { isMissingReceipt, MISSING_RECEIPT_COLUMNS, RECEIPT_DATE_FILTER } from "@/lib/receiptRequired";
 
 /**
  * AlertBadge component
@@ -30,7 +32,8 @@ export default function AlertBadge({ category = null, showZero = false }) {
   // billing_setup / finance / placement categories — nav entry, badge, and the
   // computed finance branch alike (STEP 1). Suppress the whole component for
   // those (category, role) pairs before any fetch or render.
-  const categoryHiddenForRole = category != null && !canSeeAlertCategory(functionalRole, category);
+  // Administrator Overseer has no Alert Center, so she gets no company-wide count (owner 2026-12-17).
+  const categoryHiddenForRole = functionalRole === "home_overseer" || (category != null && !canSeeAlertCategory(functionalRole, category));
 
   // For "finance" category, fetch financial data
   const { data: financeData = null } = useQuery({
@@ -43,14 +46,15 @@ export default function AlertBadge({ category = null, showZero = false }) {
     //                      rows as the old differenceInDays(today, due) > 0;
     //                      a NULL due_date never matches, as before.
     //   uncoded          = status pending_coding
-    //   missingReceipts  = status coded AND receipt_url IS NULL (no row stores
-    //                      an empty string — 0 on 2026-10-31)
+    //   missingReceipts  = status coded, receipt_url IS NULL, charged on/after
+    //                      RECEIPTS_REQUIRED_FROM and not a recurring bill
+    //                      (src/lib/receiptRequired.js)
     queryFn: async () => {
       if (category !== "finance") return null;
       const [overdueCount, uncodedCount, missingReceiptCount, collections] = await Promise.all([
         base44.entities.AccountingInvoice.count({ status: { $nin: ["paid", "void"] }, due_date: { $lt: todayLA() } }),
         base44.entities.BankTransaction.count({ status: "pending_coding" }),
-        base44.entities.BankTransaction.count({ status: "coded", receipt_url: null }),
+        filterAllColumns("BankTransaction", MISSING_RECEIPT_COLUMNS, { status: "coded", receipt_url: null, ...RECEIPT_DATE_FILTER }).then(rows => rows.filter(isMissingReceipt).length),
         base44.entities.CollectionCase.list("-created_date", 500),
       ]);
       return { overdueCount, uncodedCount, missingReceiptCount, collections };

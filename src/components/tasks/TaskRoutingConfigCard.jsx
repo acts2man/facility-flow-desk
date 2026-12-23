@@ -167,7 +167,7 @@ export default function TaskRoutingConfigCard() {
               return (
                 <div key={row.key} className="flex flex-wrap items-start gap-3 rounded-lg border px-4 py-3">
                   <Icon className="w-5 h-5 text-muted-foreground mt-0.5" />
-                  <div className="flex-1 min-w-[16rem]">
+                  <div className="flex-1 min-w-[16rem] max-md:min-w-0">
                     <p className="text-sm font-medium">{row.title}</p>
                     <p className="text-xs text-muted-foreground">{row.subtitle}</p>
                     {h && h.status !== "ok" && (
@@ -179,13 +179,13 @@ export default function TaskRoutingConfigCard() {
                       <p className="text-xs text-emerald-700 mt-1">Currently {displayName(h.user)} ({h.email}).</p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 max-md:w-full max-md:flex-wrap">
                     <Select
                       value={current}
                       onValueChange={(v) => setDraft((d) => ({ ...d, [row.key]: v }))}
                       disabled={!canWrite}
                     >
-                      <SelectTrigger className="w-64 h-9 text-sm"><SelectValue placeholder="Choose a person" /></SelectTrigger>
+                      <SelectTrigger className="w-64 h-9 text-sm max-md:w-full max-md:flex-1"><SelectValue placeholder="Choose a person" /></SelectTrigger>
                       <SelectContent>
                         {options.map((u) => (
                           <SelectItem key={u.id} value={u.id}>

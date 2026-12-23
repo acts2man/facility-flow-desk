@@ -5,6 +5,7 @@ import { format, addDays } from "date-fns";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import { normalizeStatus, STAGE_MAP, SIDE_LANE_KEYS } from "@/lib/assessmentPipeline";
+import { checkStageMove } from "@/lib/stageMoveGate";
 
 // Shared hook that encapsulates advancing a lead's pipeline stage and moving a
 // lead into a side lane (On Hold – Recheck / Closed – Lost). This REPLICATES the
@@ -110,8 +111,18 @@ export function useLeadStageMove(options = {}) {
     else moveStage(lead, targetKey);
   };
 
-  const moveStage = (lead, toStage) => {
+  const moveStage = async (lead, toStage) => {
     if (!lead || normalizeStatus(lead.status) === toStage) return;
+    try {
+      const block = await checkStageMove(lead, toStage);
+      if (block) {
+        toast({ title: "Can't move this lead yet", description: block, variant: "destructive" });
+        return;
+      }
+    } catch (err) {
+      toast({ title: "Couldn't check this move", description: err.message, variant: "destructive" });
+      return;
+    }
     stageMoveMutation.mutate({ lead, toStage });
   };
 

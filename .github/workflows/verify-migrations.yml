@@ -147,7 +147,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-transportation-rides-sql.sh
 
-      - name: placement_type follows the destination home on a move (bed lease <-> regular, through the real transfer_resident) + Robert Single correction proofs
+      - name: placement_type follows the destination home on a move (bed lease <-> regular, through the real transfer_resident) + R.S. correction proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-placement-type-sync-sql.sh
 

@@ -60,9 +60,11 @@ export function isNotInUseBed(bed) {
  *   2. RESERVED       — assignment.status === 'reserved', OR (no active
  *                       assignment AND bed.status === 'reserved')
  *   3. VACANT         — no active assignment (and not 1 or 2)
- *   4. BILLING REVIEW — active assignment + billingReview reason (grey). Wins
- *                       over ON HOLD; the card still shows the hold.
- *   5. ON HOLD        — active assignment + isOnHold
+ *   4. ON HOLD        — active assignment + isOnHold (orange). Wins over
+ *                       BILLING REVIEW (owner decision 2026-12-18): a resident
+ *                       who is out of the home must show orange; the card
+ *                       still lists the billing-review reason.
+ *   5. BILLING REVIEW — active assignment + billingReview reason (grey)
  *   6. RECUPERATIVE   — active assignment + isRecuperative
  *   7. ILS/KAISER     — active assignment + payerColor === 'blue'
  *   8. ASC            — active assignment + payerColor === 'forest'
@@ -98,8 +100,8 @@ export function getBedStatus({ bed, assignment, isOnHold, isRecuperative, payerC
   if (!hasActive) return "vacant";
 
   // 4–9. Occupied substates (an active assignment exists).
-  if (billingReview) return "billing_review";
   if (isOnHold) return "on_hold";
+  if (billingReview) return "billing_review";
   if (isRecuperative) return "recuperative";
   if (payerColor === "blue") return "ils_kaiser";
   if (payerColor === "forest") return "asc";

@@ -1,0 +1,5 @@
+Live, rolled back (2026-12-15): migration 20261215213000 + 01_rollback_test.sql in one batch
+(assemble.sh). Result: "ROLLBACK lead_followup_routing proof: 14 passed, 0 failed".
+Checked afterwards: lead.followup_route_kind does not exist on live (nothing persisted).
+First run failed on task_department_check (department 'placement' is not allowed there);
+the migration now sets task.department only for resident_services / accounting.

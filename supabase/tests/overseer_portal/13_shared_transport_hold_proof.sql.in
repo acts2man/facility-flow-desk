@@ -2,7 +2,7 @@
 -- Built by assemble_shared_transport_hold_proof.sh (inlines migrations 20261204013000 + 20261204013100 VERBATIM, DROP lines included:
 -- the Supabase MCP asks a person to confirm any statement containing DROP; approve it). The block always ends in RAISE EXCEPTION,
 -- so nothing is kept. The raise message is the report.
--- Actors: overseer Kristine Griffis, and the RSC login (sophi.3c09, inactive on live, switched on INSIDE this transaction only).
+-- Actors: overseer Kristine Griffis, and the RSC login (inactive on live, switched on INSIDE this transaction only).
 -- Same resident, same statements; rows compared apart from actor, ids and timestamps.
 do $proof$
 declare
@@ -10,7 +10,7 @@ declare
   rsc  uuid := '2d118e7e-a3c5-43d1-930e-699a13c570e0';
   cg   uuid := '0591e9bb-18d4-41e9-857d-5457b8c0260f';
   hd   uuid := '56e8c703-491b-4d22-98b5-cb982d92dd1a';
-  res  text := 'c7fdf289-7c6d-48c9-964b-a66ed59c390d';  -- Serjio Alvarado, Legacy Lane Senior Living (Kristine's home)
+  res  text := 'c7fdf289-7c6d-48c9-964b-a66ed59c390d';  -- S.A., Legacy Lane Senior Living (Kristine's home)
   outr text := '7815fbb8-a37b-44e6-9abb-66eb55874f1b';  -- Golden Heritage Senior Care II (NOT her home)
   compass text := '8714d50d-c4aa-43f5-9d0c-3b9baa78a7ca';
   writein text := 'ae7debd3-5f56-4b0f-8bbc-d36dcd038784';

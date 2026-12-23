@@ -81,3 +81,64 @@ export function resolveChildPayer({ invoice = null, aliasNameById = {}, casePaye
   // Rule 3 — zero or many payers: leave it null rather than guessing.
   return NONE;
 }
+
+// ── Payer filter on the Collections case list ──────────────────────────────
+// A case is matched by payer_alias_id when it has one, falling back to its
+// trimmed, case-insensitive payer_name, so a spelling or blank-name mismatch
+// can never hide it. A case with neither is reachable via NO_PAYER_VALUE.
+
+export const NO_PAYER_VALUE = "__no_payer__";
+export const NO_PAYER_LABEL = "No payer";
+
+const normName = (n) => String(n || "").trim().toLowerCase();
+
+/** name (normalised) → payer_alias_id, from cases that carry both. */
+function nameToIdMap(cases) {
+  const map = new Map();
+  for (const c of cases || []) {
+    const n = normName(c?.payer_name);
+    if (n && c?.payer_alias_id && !map.has(n)) map.set(n, c.payer_alias_id);
+  }
+  return map;
+}
+
+function payerKey(c, nameToId) {
+  if (c?.payer_alias_id) return `id:${c.payer_alias_id}`;
+  const n = normName(c?.payer_name);
+  if (!n) return NO_PAYER_VALUE;
+  const id = nameToId.get(n);
+  return id ? `id:${id}` : `name:${n}`;
+}
+
+/** Dropdown options [{ value, label }], sorted by label, plus "No payer" when needed. */
+export function buildPayerOptions(cases, aliasNameById = {}) {
+  const nameToId = nameToIdMap(cases);
+  const labels = new Map();
+  let hasNone = false;
+  for (const c of cases || []) {
+    const key = payerKey(c, nameToId);
+    if (key === NO_PAYER_VALUE) { hasNone = true; continue; }
+    const name = String(c.payer_name || "").trim();
+    if (!labels.has(key) || (!labels.get(key) && name)) {
+      labels.set(key, name || (c.payer_alias_id ? aliasNameById[c.payer_alias_id] || "" : ""));
+    }
+  }
+  const opts = Array.from(labels, ([value, label]) => ({ value, label: label || "Unnamed payer" }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  if (hasNone) opts.push({ value: NO_PAYER_VALUE, label: NO_PAYER_LABEL });
+  return opts;
+}
+
+/**
+ * Build a matcher (case, selectedValue) => boolean once per case set.
+ * "all" matches everything.
+ */
+export function makePayerMatcher(cases) {
+  const nameToId = nameToIdMap(cases);
+  return (c, value) => !value || value === "all" || payerKey(c, nameToId) === value;
+}
+
+/** One-off form of makePayerMatcher. */
+export function caseMatchesPayer(c, value, cases) {
+  return makePayerMatcher(cases)(c, value);
+}

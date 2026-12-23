@@ -113,7 +113,12 @@ describe("migration — safety properties", () => {
     expect(ROLLBACK.replace(/--.*$/gm, "").trim()).toBe("drop function if exists public.task_approval_notify_executives(uuid);");
   });
   it("its category labels equal the screen's list (no drift)", () => {
-    const sqlPairs = [...MIG.matchAll(/when '([a-z_]+)' then '([^']+)'/g)].map((m) => [m[1], m[2]]);
+    // The NEWEST migration that redefines the function carries the current label list.
+    const latest = readdirSync(MIG_DIR).filter((f) => f.endsWith(".sql")).sort()
+      .filter((f) => readFileSync(join(MIG_DIR, f), "utf8").includes("create or replace function public.task_approval_notify_executives")).pop();
+    const LATEST = readFileSync(join(MIG_DIR, latest), "utf8").replace(/^--.*$/gm, "");
+    const fn = LATEST.slice(LATEST.indexOf("create or replace function public.task_approval_notify_executives"));
+    const sqlPairs = [...fn.slice(0, fn.indexOf("$$;")).matchAll(/when '([a-z_]+)' then '([^']+)'/g)].map((m) => [m[1], m[2]]);
     const jsPairs = APPROVAL_CATEGORIES.map((c) => [c.value, approvalCategoryLabel(c.value)]);
     expect(sqlPairs.sort()).toEqual(jsPairs.sort());
   });

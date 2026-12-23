@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { base44 } from "@/api/base44Client";
 import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -44,6 +45,7 @@ import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActi
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
+import HoldHistory from "@/components/billing/HoldHistory";
 import BedLeasePrivatePayBanner from "@/components/billing/BedLeasePrivatePayBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
@@ -58,6 +60,7 @@ import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import { useMobileTitle } from "@/contexts/MobileTitleContext";
 
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
@@ -66,6 +69,7 @@ const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
 
 function FullResidentDetail() {
   const { id } = useParams();
+  useResidentRecordViewAudit(id, "resident_detail");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -127,6 +131,8 @@ function FullResidentDetail() {
 
   const [activeTab, setActiveTab] = useState(() => {
     const requested = searchParams.get("tab") || "notes";
+    // Hold History used to be a Billing sub-tab (?tab=billing&sub=holds); old links land on its own tab now.
+    if (requested === "billing" && searchParams.get("sub") === "holds") return "holds";
     return requested === "billing" && !canSeeBilling ? "notes" : requested;
   });
   // Keep the visible outer tab in sync with ?tab so deep-links / assistant
@@ -371,6 +377,13 @@ function FullResidentDetail() {
     }
   };
 
+  // Phone top bar shows the resident's name (no-op on desktop).
+  useMobileTitle(
+    resident
+      ? (resident.full_name || `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident")
+      : "Resident",
+  );
+
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
@@ -399,7 +412,7 @@ function FullResidentDetail() {
         canTransfer={canTransferDischarge && !!activeAssignment && !isInactiveResident(resident.status)}
       />
 
-      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
@@ -420,15 +433,12 @@ function FullResidentDetail() {
 
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
-        onViewHistory={() => {
-          if (!canSeeBilling) return;
-          setActiveTab("billing");
-          setBillingFocus(prev => ({ tab: "holds", nonce: (prev?.nonce || 0) + 1 }));
-        }}
+        onViewHistory={() => setActiveTab("holds")}
       />
 
-      {/* Quick Actions Bar */}
-      <div className="flex flex-wrap items-center gap-2 mb-5">
+      {/* Quick Actions Bar. On phones it is a grid of small tiles, four
+          across (phone-action-grid in mobile.css), so every action shows. */}
+      <div className="flex flex-wrap items-center gap-2 mb-5 phone-action-grid">
         <Button size="sm" variant="outline" onClick={() => document.getElementById("photo-input")?.click()} disabled={uploading}>
           <Upload className="w-3.5 h-3.5 mr-1.5" />{uploading ? "Uploading..." : "Change Photo"}
         </Button>
@@ -533,6 +543,7 @@ function FullResidentDetail() {
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
           <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
+          <TabsTrigger value="holds">Hold History</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
 
@@ -593,6 +604,10 @@ function FullResidentDetail() {
 
         <TabsContent value="transportation">
           <TransportationTab residentId={id} resident={resident} />
+        </TabsContent>
+
+        <TabsContent value="holds">
+          <HoldHistory residentId={id} resident={resident} billingProfiles={billingProfiles} />
         </TabsContent>
 
         <TabsContent value="history">

@@ -23,7 +23,10 @@
 //                              v_outside) enforced on INSERT.
 //
 // Stored values are the existing ones where they exist ('Self', 'walk_in',
-// 'APFM', 'Caring.com', 'other'); 'Care First' is a new value.
+// 'APFM', 'Caring.com', 'other'); 'Care First' was added in 20261115230000,
+// 'A Senior Connection (ASC)' and 'A Voice for Seniors' in 20261216064500
+// (the newest migration that redefines lead_source_check / lead_intake_required /
+// placement_payout_rule is the one the drift tests read).
 export const SOURCE_OTHER = "other";
 export const SOURCE_GROUP_NO_FEE = "no_fee";
 export const SOURCE_GROUP_OUTSIDE = "outside_company";
@@ -36,6 +39,8 @@ export const LEAD_SOURCE_OPTIONS = [
   { value: "Pearl's Placements", label: "Pearl's Placements", group: SOURCE_GROUP_OUTSIDE },
   { value: "All About Seniors", label: "All About Seniors", group: SOURCE_GROUP_OUTSIDE },
   { value: "My Heart for Seniors (Judith)", label: "My Heart for Seniors (Judith)", group: SOURCE_GROUP_OUTSIDE },
+  { value: "A Senior Connection (ASC)", label: "A Senior Connection (ASC)", group: SOURCE_GROUP_OUTSIDE },
+  { value: "A Voice for Seniors", label: "A Voice for Seniors", group: SOURCE_GROUP_OUTSIDE },
   { value: "APFM", label: "APFM (A Place For Mom)", group: SOURCE_GROUP_OUTSIDE },
   { value: "Caring.com", label: "Caring.com", group: SOURCE_GROUP_OUTSIDE },
   { value: "Care First", label: "Care First", group: SOURCE_GROUP_OUTSIDE },

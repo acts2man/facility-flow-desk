@@ -14,13 +14,14 @@ const st = vi.hoisted(() => ({
   access: { portal_open: true, is_overseer: true }, accessLoading: false,
   rules: { "page_open.visit_guide": "false" }, rulesLoading: false, rulesCalls: 0,
 }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: st.accessLoading, access: st.access }) }));
 vi.mock("@/hooks/useOverseerRules", () => ({ useOverseerRules: () => { st.rulesCalls += 1; return { rules: st.rules, loading: st.rulesLoading }; } }));
 vi.mock("@/lib/overseerPortalApi", async (orig) => ({
   ...(await orig()),
   newClientKey: () => "ck", walkthroughItemsList: async () => ({ ok: true, items: [] }), walkthroughStart: async () => ({ ok: false, error: "x" }),
-  saveAnswers: async () => ({ ok: true }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
+  saveAnswers: async () => ({ ok: true }), setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
 }));
 vi.mock("@/components/overseer/visit/GuidedVisit", () => ({ default: (p) => <div data-testid="guided" data-facility={p.facilityId} data-practice={String(!!p.isPractice)} /> }));
 

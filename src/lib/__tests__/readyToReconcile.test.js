@@ -237,7 +237,7 @@ describe("unambiguousReconcileCard — grouped checks score on the GROUP total",
 describe("unambiguousReconcileCard — legacy multi-resident checks grouped by check number", () => {
   const AP = "LLC-0002"; // Abundant Peace
   // The observed live case: deposit $2,901.53 on 2026-05-13. Two candidate rows
-  // — Richard Peltier $1,481.46 and Linda Golsong $1,420.07 — same date, same
+  // — Vale Westbrook $1,481.46 and Harper Zeller $1,420.07 — same date, same
   // ref 1416149, both check_group_id NULL (legacy import). Neither matches the
   // deposit alone; together they match it exactly.
   const LIVE_2901 = {
@@ -320,7 +320,7 @@ describe("unambiguousReconcileCard — legacy multi-resident checks grouped by c
     const result = await runReadyToReconcileBatch({
       items,
       selectedIds: [LIVE_2901.deposit.id],
-      // Fresh pool: Golsong's row got reconciled to another deposit meanwhile.
+      // Fresh pool: Res090's row got reconciled to another deposit meanwhile.
       loadPool: async () => ({ payments: [LIVE_2901.peltier, { ...LIVE_2901.golsong, bank_transaction_id: "bt-x" }], pniTransactions: [] }),
       reconcile,
     });
@@ -611,7 +611,7 @@ const mcDeposits = () => ["d-mc-1", "d-mc-2", "d-mc-3"].map(id =>
 const mcPayments = () => ["p-mc-1", "p-mc-2", "p-mc-3"].map(id =>
   pay({ id, amount: 4356.46, payment_date: "2026-01-12", llc_id: AP2, reference_number: "Acct 1364", resident_id: "r-mc" }));
 
-// The live 2026-02-25 case: two $4,288.00 Richard Peltier deposits whose
+// The live 2026-02-25 case: two $4,288.00 Vale Westbrook deposits whose
 // descriptions carry Bill.com ids that the two payments carry as references.
 const bcDeposits = () => [
   dep({ id: "d-bc-a", amount: 4288, transaction_date: "2026-02-25", llc_id: AP2,
@@ -840,7 +840,7 @@ describe("balancedClusterMatch — pairing by reference, arbitrary only when not
     expect(blank?.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
   });
 
-  it("TWO residents never qualify as arbitrary, whatever the references look like (live Golden Heritage 2026-07-03 $1,216.20, Lopez / Swindell)", () => {
+  it("TWO residents never qualify as arbitrary, whatever the references look like (live Golden Heritage 2026-07-03 $1,216.20, Lopez / Res229)", () => {
     const deposits = [
       dep({ id: "d-gh-1", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996UZFOMJ133WXK Mastercare Bill.com 996UZFOMJ133WXK Inv E" }),
       dep({ id: "d-gh-2", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996MTQKZX133WXJ Mastercare Bill.com 996MTQKZX133WXJ Inv V" }),
@@ -963,7 +963,7 @@ describe("balancedClusterMatch — route 4b: one resident, no usable reference",
   });
 
   it("the runner executes a same-resident cluster like any other, and re-derives it with the same pairing at run time", async () => {
-    const c = LIVE_SIX[4]; // Yates, 3 × $5,128.50
+    const c = LIVE_SIX[4]; // Res250, 3 × $5,128.50
     const items = planReadyToReconcile(c);
     expect(items).toHaveLength(1);
     const reconcile = rpcOk();

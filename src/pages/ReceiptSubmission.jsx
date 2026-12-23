@@ -19,6 +19,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2, Sparkles, UserPlus, User, Check, ChevronsUpDown, HandCoins } from "lucide-react";
 import { format } from "date-fns";
 import { byResidentName } from "@/lib/codingSort";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 // Media types the analyze-receipt Edge Function (and Claude vision) accepts. A
 // file outside this set skips analysis entirely and falls back to manual coding.
@@ -335,7 +336,7 @@ export default function ReceiptSubmission() {
   // home in the LLC, so we don't narrow to a single assigned facility — the
   // caregiver picks the home each portion was for, which drives per-facility P&L.
   const facilityOptions = useMemo(
-    () => [...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    () => [...pickableFacilities(facilities)].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
     [facilities],
   );
 

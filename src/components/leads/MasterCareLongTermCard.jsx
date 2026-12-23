@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Check, ChevronRight, Phone, Mail, User, Clock, AlertTriangle, Loader2, PlusCircle,
@@ -14,6 +14,7 @@ import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { useMcLtTrack, mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { useUserNamesById } from "@/hooks/useUserNamesById";
 import MasterCareReferralBlock from "@/components/leads/MasterCareReferralBlock";
+import MasterCareWrapBlock from "@/components/leads/MasterCareWrapBlock";
 import {
   startTrack, advanceStage, previewAdvance, recordNavigator, logAttempt, recordDecision,
 } from "@/lib/mcLongTermTrackApi";
@@ -232,8 +233,10 @@ export function MasterCareLongTermTrackView({
   isLoading = false, loadError = null, actionError = null, pending = null,
   confirmAdvance = null,
   referralSlot = null,
+  wrapSlot = null,
   onStart, onRequestAdvance, onCancelAdvance, onConfirmAdvance,
   onSaveNavigator, onLogAttempt, onDecision,
+  preAssessmentDone,
 }) {
   const shell = (body) => (
     <Card className="mt-4 border-teal-200 bg-teal-50/30">
@@ -283,7 +286,7 @@ export function MasterCareLongTermTrackView({
   }
 
   // ── (b) the track exists ──────────────────────────────────────────────────
-  const advance = advanceOption(track);
+  const advance = advanceOption(track, { preAssessmentDone });
   const decisions = decisionStates(track);
   const turnaround = wrapTurnaround(track);
 
@@ -336,6 +339,9 @@ export function MasterCareLongTermTrackView({
 
       {/* the referral document, the send and its log (stage-gated inside the block) */}
       {referralSlot}
+
+      {/* the Wrap packet uploads, the MasterCare Score check-off, the send and its log (stage-gated inside the block) */}
+      {wrapSlot}
 
       <NavigatorBlock
         track={track}
@@ -411,7 +417,7 @@ export function MasterCareLongTermTrackView({
  * role) and is computed by the caller; false renders nothing and fetches
  * nothing.
  */
-export default function MasterCareLongTermCard({ leadId, enabled }) {
+export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentDone }) {
   const qc = useQueryClient();
   // `enabled` is passed to BOTH reads. useUserNamesById reads user_profile, so
   // without the gate this card would fire that select on every lead page —
@@ -435,9 +441,19 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
   const decisionM = useMutationFor((kind) => recordDecision(leadId, kind), { onDone: refresh, setActionError });
   const previewM = useMutationFor((toStage) => previewAdvance(leadId, toStage), { setActionError: () => {} });
 
+  // Owner rule 2026-12-18: a finished pre-assessment starts the track by itself (the start RPC is idempotent).
+  // Tried once per page load; a refusal shows in the card's normal error line and the manual Start button stays.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!enabled || isLoading || error || exists || !preAssessmentDone || autoStarted.current) return;
+    autoStarted.current = true;
+    startM.mutate();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, isLoading, error, exists, preAssessmentDone]);
+
   if (!enabled) return null;
 
-  const advance = advanceOption(track);
+  const advance = advanceOption(track, { preAssessmentDone });
 
   const pending =
     (startM.isPending && "start") ||
@@ -472,6 +488,7 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
       pending={pending}
       confirmAdvance={confirm}
       referralSlot={exists ? <MasterCareReferralBlock leadId={leadId} track={track} names={names} /> : null}
+      wrapSlot={exists ? <MasterCareWrapBlock leadId={leadId} track={track} names={names} /> : null}
       onStart={() => startM.mutate()}
       onRequestAdvance={requestAdvance}
       onCancelAdvance={() => setConfirm(null)}
@@ -479,6 +496,7 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
       onSaveNavigator={(v) => navigatorM.mutate(v)}
       onLogAttempt={(note) => attemptM.mutate(note)}
       onDecision={(kind) => decisionM.mutate(kind)}
+      preAssessmentDone={preAssessmentDone}
     />
   );
 }

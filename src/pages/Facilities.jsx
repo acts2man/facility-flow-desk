@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { isOfficeFacility } from "@/lib/officeFacility";
 import { Building2, Plus, Pencil, Trash2, BedDouble } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +30,7 @@ const FACILITY_TYPE_OPTIONS = [
   { value: "main", label: "Main" },
   { value: "bed_lease", label: "Bed Lease" },
   { value: "room_and_board", label: "Room and Board" },
+  { value: "office", label: "Company Office" },
 ];
 
 // Changing a facility's type reshapes billing, occupancy, and roster behavior
@@ -43,7 +45,7 @@ export default function Facilities() {
   const [form, setForm] = useState(emptyFacility);
   const [deleteId, setDeleteId] = useState(null);
   // "main" = our care homes; "bed_lease" = outside homes we rent beds in.
-  const [activeTab, setActiveTab] = useState("main");
+  const [activeTab, setActiveTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "offices" ? "offices" : "main"));
   const qc = useQueryClient();
 
   // Exec-only gate for viewing/editing facility_type. Uses ACTUAL identity so an
@@ -97,8 +99,28 @@ export default function Facilities() {
   // === 'main') so this page and the My Homes sidebar switcher can never drift
   // apart. Behavior is unchanged — this page already tested facility_type === 'main'.
   const mainFacilities     = useMemo(() => sortedFacilities.filter(isCareHomeFacility), [sortedFacilities]);
-  const bedLeaseFacilities = useMemo(() => sortedFacilities.filter(f => f.facility_type === "bed_lease"), [sortedFacilities]);
-  const displayedFacilities = activeTab === "bed_lease" ? bedLeaseFacilities : mainFacilities;
+  // Second tab = outside homes still in use: room and board (and any bed lease
+  // home still marked active). The bed lease program ended 11/30/2026; its
+  // homes are marked inactive and listed under "Closed bed lease" as history.
+  const isOutsideHome = (f) => f.facility_type === "bed_lease" || f.facility_type === "room_and_board";
+  const bedLeaseFacilities = useMemo(
+    () => sortedFacilities.filter(f => isOutsideHome(f) && (f.status ?? "active") === "active"),
+    [sortedFacilities],
+  );
+  const closedBedLeaseFacilities = useMemo(
+    () => sortedFacilities.filter(f => f.facility_type === "bed_lease" && (f.status ?? "active") !== "active"),
+    [sortedFacilities],
+  );
+  // Company offices (SSC main office, SSP office): operations records only, no beds. Not a care home, not in My Homes.
+  const officeFacilities = useMemo(
+    () => sortedFacilities.filter(f => isOfficeFacility(f) && (f.status ?? "active") === "active"),
+    [sortedFacilities],
+  );
+  const displayedFacilities =
+    activeTab === "offices" ? officeFacilities :
+    activeTab === "bed_lease" ? bedLeaseFacilities :
+    activeTab === "closed_bed_lease" ? closedBedLeaseFacilities :
+    mainFacilities;
 
   const occupancyByFacility = useMemo(() => {
     const map = {};
@@ -194,8 +216,24 @@ export default function Facilities() {
           onClick={() => setActiveTab("bed_lease")}
           className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "bed_lease" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
         >
-          Bed Lease ({bedLeaseFacilities.length})
+          Room &amp; Board ({bedLeaseFacilities.length})
         </button>
+        {officeFacilities.length > 0 && (
+          <button
+            onClick={() => setActiveTab("offices")}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "offices" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+          >
+            Company Offices ({officeFacilities.length})
+          </button>
+        )}
+        {closedBedLeaseFacilities.length > 0 && (
+          <button
+            onClick={() => setActiveTab("closed_bed_lease")}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "closed_bed_lease" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+          >
+            Closed bed lease ({closedBedLeaseFacilities.length})
+          </button>
+        )}
       </div>
 
       <Card>
@@ -205,8 +243,8 @@ export default function Facilities() {
           ) : displayedFacilities.length === 0 ? (
             <EmptyState
               icon={Building2}
-              title={activeTab === "bed_lease" ? "No bed-lease facilities" : "No care homes yet"}
-              description={activeTab === "bed_lease" ? "Outside homes we rent beds in will appear here." : "Add your first care home to get started."}
+              title={activeTab === "main" ? "No care homes yet" : activeTab === "offices" ? "No offices yet" : "No homes here"}
+              description={activeTab === "main" ? "Add your first care home to get started." : "Outside room and board homes will appear here."}
             />
           ) : (
             <Table>
@@ -228,7 +266,9 @@ export default function Facilities() {
                       <TableCell>
                         <div>
                           <Link to={`/care-home?facility_id=${f.id}`} className="font-medium text-primary hover:underline block">{f.name}</Link>
-                          <Link to={`/facilities/${f.id}`} className="text-xs text-muted-foreground hover:text-foreground">Beds & Rooms →</Link>
+                          {!isOfficeFacility(f) && (
+                            <Link to={`/facilities/${f.id}`} className="text-xs text-muted-foreground hover:text-foreground">Beds & Rooms →</Link>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="hidden md:table-cell text-muted-foreground text-sm">{f.address || "—"}</TableCell>

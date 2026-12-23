@@ -75,7 +75,11 @@ export function SupportNotificationsProvider({ children }) {
       const { data: myTickets, error: tErr } = await supabase
         .from("support_ticket")
         .select("id")
-        .eq("reporter_id", userId);
+        .eq("reporter_id", userId)
+        // Archived tickets are hidden from the reporter's list (MyTicketsList),
+        // so they must not count toward the badge either; otherwise the badge
+        // shows a number for items the person cannot see or open.
+        .is("archived_at", null);
       if (tErr) throw tErr;
       const ticketIds = (myTickets || []).map((t) => t.id);
       if (ticketIds.length === 0) {

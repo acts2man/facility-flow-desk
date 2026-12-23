@@ -22,6 +22,7 @@ import AddPTPDialog from "./AddPTPDialog";
 import EditFollowUpDialog from "./EditFollowUpDialog";
 import RecordArrangementDialog from "./RecordArrangementDialog";
 import ArrangementCard from "./ArrangementCard";
+import RecordOnlyCard from "./RecordOnlyCard";
 import ResidentIncomeLine from "./ResidentIncomeLine";
 import { useCaseArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
@@ -212,6 +213,8 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
             </Button>
           )}
         </div>
+
+        <RecordOnlyCard collectionCase={collectionCase} />
 
         {/* What was agreed. Sits with the case's own facts rather than behind a
             tab: an arrangement is the reason this case behaves differently from

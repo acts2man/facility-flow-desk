@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
+import LeadPhaseAssessments from "@/components/care/LeadPhaseAssessments";
 
 const ASSESSMENT_TYPES = [
   { value: "pre_assessment",   label: "Pre-Assessment" },
@@ -73,6 +74,7 @@ export default function AssessmentsTab({ residentId }) {
 
   return (
     <div className="space-y-4">
+      <LeadPhaseAssessments residentId={residentId} />
       <div className="flex items-center">
         <span className="text-sm text-muted-foreground">{assessments.length} assessment{assessments.length !== 1 ? "s" : ""} on record</span>
         <Button size="sm" className="ml-auto" onClick={openNew}>

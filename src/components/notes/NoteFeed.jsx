@@ -11,6 +11,7 @@ export default function NoteFeed({
   canDeleteNote, onOpenFollowUp, onDeleteNote, focusNoteId,
   canEditNote, editingNoteId, savingEdit, onStartEditNote, onCancelEditNote, onSaveEditNote,
   onAddFollowUp, addingFollowUp, roleLabelFor, onTogglePin, togglingPinId,
+  canDecideSnooze = () => false, onDecideSnooze, decidingSnoozeId = null,
 }) {
   const focusRef = useRef(null);
 
@@ -84,6 +85,9 @@ export default function NoteFeed({
               addingFollowUp={addingFollowUp}
               onTogglePin={onTogglePin}
               togglingPin={togglingPinId === note.id}
+              canDecideSnooze={canDecideSnooze}
+              onDecideSnooze={onDecideSnooze}
+              decidingSnoozeId={decidingSnoozeId}
               highlighted={focusNoteId === note.id}
               scrollRef={focusNoteId === note.id ? focusRef : null}
             />

@@ -1,7 +1,7 @@
 // A discharge ends every active billing profile and mints the final invoices,
 // and until this module existed it wrote NOTHING to billing_audit_log — the
 // table the resident's Billing Audit Trail card renders. (58 discharges in
-// audit_log, zero here. Loring Young was discharged in error on 08/24/2026 and
+// audit_log, zero here. Lane Copperton was discharged in error on 08/24/2026 and
 // the billing trail showed nothing at the moment of discharge.)
 //
 // Two things are under test: the rows are the shape the trail renders, and the

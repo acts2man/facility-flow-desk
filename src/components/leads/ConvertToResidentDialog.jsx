@@ -19,6 +19,7 @@ import { returningResidentMatches, canConvertReturningResident, describeReturnin
 import { convertReturningResident } from "@/lib/returningResidentApi";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [facilityId, setFacilityId] = useState("");
@@ -284,7 +285,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
                 <Select value={facilityId} onValueChange={handleFacilityChange}>
                   <SelectTrigger><SelectValue placeholder="Choose facility" /></SelectTrigger>
                   <SelectContent>
-                    {[...facilities].sort((a, b) => {
+                    {[...pickableFacilities(facilities, [facilityId])].sort((a, b) => {
                       const numA = parseInt((a.name || "").match(/^\#?(\d+)/)?.[1] || "9999");
                       const numB = parseInt((b.name || "").match(/^\#?(\d+)/)?.[1] || "9999");
                       if (numA !== numB) return numA - numB;

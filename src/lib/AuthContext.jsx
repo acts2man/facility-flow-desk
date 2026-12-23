@@ -7,6 +7,10 @@ import { supabase } from '@/lib/supabaseClient';
 // would create a circular dependency. permissions.js has no such back-edge.
 import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
+import { setDualRoles } from '@/lib/dualRoles';
+import { setAdminInboxMember } from '@/lib/adminInboxGrant';
+import { clearAllDrafts } from '@/lib/assessmentDraft';
+import { releasePhonePushBeforeSignOut, syncPhonePushOwner } from '@/lib/calendarPushApi';
 
 const AuthContext = createContext();
 
@@ -102,6 +106,10 @@ export const AuthProvider = ({ children }) => {
   // instead of empty data.
   const [isRoleResolved, setIsRoleResolved] = useState(false);
   const [isFacilityAccessResolved, setIsFacilityAccessResolved] = useState(false);
+  // Roles this login holds in full besides its primary one (public.my_dual_roles()). See src/lib/dualRoles.js.
+  const [actualDualRoles, setActualDualRoles] = useState([]);
+  // Named Admin team inbox member (public.my_admin_inbox_access()). See src/lib/adminInboxGrant.js.
+  const [actualAdminInbox, setActualAdminInbox] = useState(false);
   const [authLoadError, setAuthLoadError] = useState(null);
 
   // The user being impersonated (or null when not impersonating).
@@ -134,6 +142,8 @@ export const AuthProvider = ({ children }) => {
     const runForSession = async (session) => {
       if (!mounted) return;
       const userId = session?.user?.id || null;
+      // a phone's calendar notifications belong to the login that turned them on; another login lets go of them
+      syncPhonePushOwner(userId);
       if (userId) {
         if (lastBootstrappedUserId.current === userId) return; // already bootstrapped this session
         lastBootstrappedUserId.current = userId;
@@ -141,6 +151,7 @@ export const AuthProvider = ({ children }) => {
       } else {
         // SIGNED_OUT / no session — clear auth state.
         lastBootstrappedUserId.current = null;
+        clearAllDrafts(); // device-only assessment drafts must not outlive the session
         setActualUser(null);
         setIsAuthenticated(false);
         setIsLoadingAuth(false);
@@ -273,6 +284,24 @@ export const AuthProvider = ({ children }) => {
         }
       }
 
+      // Dual roles (best effort: a failed lookup leaves the primary role only - never widens access).
+      try {
+        const { data: dualData } = await supabase.rpc('my_dual_roles');
+        setActualDualRoles(Array.isArray(dualData) ? dualData : []);
+      } catch (dualErr) {
+        console.warn('[AuthContext] my_dual_roles lookup failed:', dualErr);
+        setActualDualRoles([]);
+      }
+
+      // Admin team inbox membership (best effort: a failed lookup means no Admin inbox - never widens access).
+      try {
+        const { data: adminInboxData } = await supabase.rpc('my_admin_inbox_access');
+        setActualAdminInbox(adminInboxData === true);
+      } catch (adminInboxErr) {
+        console.warn('[AuthContext] my_admin_inbox_access lookup failed:', adminInboxErr);
+        setActualAdminInbox(false);
+      }
+
       setActualFunctionalRole(resolvedFunctionalRole);
       setActualAdditionalRoles(resolvedAdditionalRoles);
       setIsRoleResolved(true);
@@ -341,8 +370,9 @@ export const AuthProvider = ({ children }) => {
     setImpersonationLogId(null);
     setIsAuthenticated(false);
 
-    // Supabase sign-out + redirect home (where the <Login/> gate renders).
-    base44.auth.logout(true);
+    // Supabase sign-out + redirect home (where the <Login/> gate renders). First this phone stops getting this
+    // person's calendar notifications (capped at 2 seconds), so the next person to sign in here never gets them.
+    releasePhonePushBeforeSignOut().finally(() => base44.auth.logout(true));
   };
 
   // Load a user record + their functional role + facility access into the
@@ -470,6 +500,9 @@ export const AuthProvider = ({ children }) => {
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
   setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
+  setDualRoles(isImpersonating ? [] : actualDualRoles);
+  setAdminInboxMember(isImpersonating ? false : actualAdminInbox);
   // Adjustment AMOUNTS ride a separate flag: an expense against a worker is not
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.

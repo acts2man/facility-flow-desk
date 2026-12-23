@@ -967,7 +967,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess, ytd = n
               onChange={(next) => set("payment_aliases", next)}
             />
 
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-4 gap-4 max-md:grid-cols-2">
               <div className="col-span-2">
                 <label className="text-sm font-medium">Street</label>
                 <Input name={`street_${fieldNonce}`} autoComplete="off" value={form.address_street} onChange={(e) => set("address_street", e.target.value)} className="mt-1" />

@@ -1,0 +1,94 @@
+Local PG16 proof, 2026-12-18 (throwaway cluster, stub tables; NOT run on live). Command:
+  runuser -u postgres -- env PSQL="psql -h /tmp -p <port> -d scratch" bash supabase/tests/walkthrough_lic_forms_renew/run_local.sh
+Limits: stub repair owner / thursday / portal functions, not the live bodies; no concurrency; the live walkthrough_submit md5 before this migration was 2b5592e6a678e6310f7bf5bf60570363 (read 2026-12-18).
+
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_lic_forms_renew/00_stubs.sql:1: NOTICE:  drop cascades to 29 other objects
+DETAIL:  drop cascades to table facility
+drop cascades to table user_profile
+drop cascades to table functional_assignment
+drop cascades to table maintenance_group_member
+drop cascades to table holidays
+drop cascades to table walkthrough_item
+drop cascades to table walkthrough
+drop cascades to table walkthrough_answer
+drop cascades to table task
+drop cascades to table task_event
+drop cascades to table overseer_repair_state
+drop cascades to table system_alert
+drop cascades to table overseer_urgent_outbox
+drop cascades to function effective_actor_uuid(uuid)
+drop cascades to function overseer__today()
+drop cascades to function overseer__week_start(date)
+drop cascades to function overseer__thursday(date)
+drop cascades to function overseer__home_ok(uuid)
+drop cascades to function overseer__portal_open()
+drop cascades to function overseer__setting(text)
+drop cascades to function overseer__repair_owner()
+drop cascades to function overseer__photo_ok(text,uuid)
+drop cascades to function overseer__is_leadership()
+drop cascades to function overseer__wt_json(walkthrough)
+drop cascades to function walkthrough__leadership_owner()
+drop cascades to function walkthrough_set_fix_plan(uuid,jsonb,jsonb)
+drop cascades to function walkthrough_submit(uuid)
+drop cascades to function walkthrough_save_answers(uuid,jsonb)
+drop cascades to function walkthrough_get(uuid)
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_lic_forms_renew/00_stubs.sql:1: NOTICE:  drop cascades to function auth.uid()
+              set_config              
+--------------------------------------
+ 00000000-0000-0000-0000-0000000000b1
+(1 row)
+
+ saved 
+-------
+ t
+(1 row)
+
+                         result                         
+--------------------------------------------------------
+ PASS a repair with no pick is refused, nothing created
+(1 row)
+
+ plan_ok 
+---------
+ true
+(1 row)
+
+ created 
+---------
+ 8
+(1 row)
+
+                title                 |  due_date  |             assigned_to              | says_renew 
+--------------------------------------+------------+--------------------------------------+------------
+ Door closes and latches              | 2026-12-24 | 00000000-0000-0000-0000-0000000000a1 | f
+ Faucet drips                         | 2026-12-24 | 00000000-0000-0000-0000-0000000000b1 | f
+ Fridge dated                         | 2026-12-24 | 00000000-0000-0000-0000-0000000000b1 | f
+ Resident file: LIC 602 (Missing)     | 2026-12-31 | 00000000-0000-0000-0000-0000000000b1 | t
+ Resident file: LIC 602 (Out of date) | 2027-01-07 | 00000000-0000-0000-0000-0000000000b1 | t
+ Resident file: LIC 603A (Worn)       | 2027-01-07 | 00000000-0000-0000-0000-0000000000b1 | t
+ Resident file: LIC 604A (Missing)    | 2026-12-24 | 00000000-0000-0000-0000-0000000000b1 | f
+ Resident file: LIC 625 (Out of date) | 2027-01-07 | 00000000-0000-0000-0000-0000000000b1 | t
+(8 rows)
+
+            result             
+-------------------------------
+ PASS due dates and renew line
+(1 row)
+
+                                             result                                              
+-------------------------------------------------------------------------------------------------
+ PASS repair sent to Leadership goes to the Maintenance Primary and shows on the Maintenance tab
+(1 row)
+
+                           result                            
+-------------------------------------------------------------
+ PASS repair she keeps (I'll fix it) stays with the overseer
+(1 row)
+
+                              result                               
+-------------------------------------------------------------------
+ PASS non-repairs go to the overseer, nothing to the Home Director
+(1 row)
+
+--- rollback
+PASS rollback restores the 20261218160500 walkthrough_submit (2b5592e6a678e6310f7bf5bf60570363)

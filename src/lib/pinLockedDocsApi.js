@@ -75,6 +75,8 @@ export function describePinError(res) {
       return PIN_NOT_SET_MESSAGE;
     case "PIN_TOO_SIMPLE":
       return PIN_TOO_SIMPLE_MESSAGE;
+    case "file_missing":
+      return "The file for this document could not be found. Upload it again.";
     case "not_authorized":
       return "You don't have permission to open sensitive documents.";
     default:

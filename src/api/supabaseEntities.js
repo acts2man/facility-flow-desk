@@ -72,6 +72,7 @@ const ENTITY_ALIASES = {
   LIC602Record: "lic602_record",
   LIC603Record: "lic603_record",
   LIC625Record: "lic625_record",
+  TbTestRecord: "tb_test_record",
   LIC602Alert: "lic602_alert",
   LIC603Alert: "lic603_alert",
   LIC625Alert: "lic625_alert",
@@ -307,9 +308,17 @@ const KNOWN_TABLES = new Set([
   "insurance_alert",
   "insurance_policy",
   "security_alert",
+  // Security records behind /security-incidents, /access-reviews and /hipaa (migration
+  // 20261216004000_security_records_and_logging.sql). Row security limits all four to the security seats
+  // (can_read_security_logs()); there is no delete. snakeCase() yields these names.
+  "security_incident",
+  "access_review",
+  "business_associate_agreement",
+  "risk_assessment",
   "lic602_record",
   "lic603_record",
   "lic625_record",
+  "tb_test_record",
   "lic602_alert",
   "lic603_alert",
   "lic625_alert",
@@ -370,6 +379,11 @@ const KNOWN_TABLES = new Set([
   // sorted by -created_date (covered by the global FIELD_ALIASES) and never read
   // created_date as a rendered property, so no exposeCreatedDate entry is needed.
   "promise_to_pay",
+  // Payment arrangements (pay-down / split / agreed date). CollectionPaymentPlan
+  // snake_cases to this name. Missing from this list until 2026-12-16, so the
+  // Collections Review report's listAll() got [] and never showed an
+  // arrangement.
+  "collection_payment_plan",
   "billing_exception",
   // PNI / resident trust ledger — per-resident personal-needs transactions
   // (deposits in, purchases out). PniTransaction snake_cases to this name.
@@ -434,6 +448,10 @@ const KNOWN_TABLES = new Set([
   // allowed_roles simply does not get that row back, so the page never has to
   // filter for visibility itself.
   "external_link",
+  // Office Files (/office-files): office-wide documents (migration 20261222144500). OfficeFile -> office_file.
+  "office_file",
+  // Dropbox import landing page (/dropbox-import): migration 20261224171500. DropboxImportFile -> dropbox_import_file.
+  "dropbox_import_file",
   // Time-boxed finance access grants (Finance access section on
   // /user-management). FinanceAccessGrant snake_cases cleanly to
   // finance_access_grant, so no ENTITY_ALIASES pin is needed. The table is
@@ -598,6 +616,10 @@ const ENTITY_FIELD_MAP = {
   // FIELD_ALIASES / mapWrite needed.
   insurance_policy: exposeCreatedDate,
   security_alert: exposeCreatedDate,
+  security_incident: exposeCreatedDate,
+  access_review: exposeCreatedDate,
+  business_associate_agreement: exposeCreatedDate,
+  risk_assessment: exposeCreatedDate,
   // Compliance LIC records: LIC602/603/625Section pick the latest record by
   // sorting on a `created_date` PROPERTY of each row; the column is created_at,
   // so expose it on read. (The global FIELD_ALIASES only rewrites inbound
@@ -605,6 +627,7 @@ const ENTITY_FIELD_MAP = {
   lic602_record: exposeCreatedDate,
   lic603_record: exposeCreatedDate,
   lic625_record: exposeCreatedDate,
+  tb_test_record: exposeCreatedDate,
   // Care-home detail screen: CareHomeDetail sorts/reads by created_date; the
   // column is created_at. Mirrors care_home_file / functional_assignment.
   care_home: exposeCreatedDate,

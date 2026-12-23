@@ -15,7 +15,7 @@
 // (which would put "#10" before "#2").
 
 /** Facility types that are not operating homes we run. */
-export const NON_OPERATING_FACILITY_TYPES = ["bed_lease", "room_and_board"];
+export const NON_OPERATING_FACILITY_TYPES = ["bed_lease", "room_and_board", "office"];
 
 function homeNumberSortValue(f) {
   const n = parseInt(String(f?.home_number ?? "").replace(/[^0-9]/g, ""), 10);
@@ -42,4 +42,23 @@ export function getOperatingFacilities(facilities = [], { includeInactive = fals
       if (diff !== 0) return diff;
       return String(a?.name || "").localeCompare(String(b?.name || ""), "en");
     });
+}
+
+/**
+ * Homes a person may pick for NEW work: every facility whose status is active
+ * (a row with no status counts as active), plus any ids passed in keepIds so a
+ * record that already points at a retired home still shows its value.
+ * Retired homes (status "inactive", e.g. the bed lease homes closed in
+ * December 2026) are left out. Finance and report pickers that must reach old
+ * history do not use this.
+ *
+ * @param {object[]} facilities
+ * @param {Array<string|null|undefined>} [keepIds]
+ * @returns {object[]}  same order as given
+ */
+export function pickableFacilities(facilities = [], keepIds = []) {
+  const keep = new Set((keepIds || []).filter(Boolean));
+  return (facilities || []).filter(
+    (f) => f && ((f.status ?? "active") === "active" || keep.has(f.id)),
+  );
 }

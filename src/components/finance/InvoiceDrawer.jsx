@@ -7,12 +7,13 @@
  * CASCADED PAYMENTS SAY WHERE THEY CAME FROM.
  * `cascade_payment_to_oldest()` writes a row against an older invoice when a
  * payment exceeded the one it was posted to. Unlabelled, that row reads as a
- * second payment somebody made — so it says "Applied from the $650.00 payment
+ * second payment somebody made — so it says "Applied from the payment received
  * on Oct 3" and links to the payment it came out of, and a parent row says how
  * much of it went elsewhere. Both carry the same warning: it is one deposit
  * seen twice, not extra money received.
  */
 import React, { useState } from "react";
+import { invoiceDisplayBalance } from "@/lib/invoiceDisplayBalance";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -252,8 +253,9 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                   </div>
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>Remaining</span>
-                    <span className={`font-mono font-semibold ${(invoice.balance || 0) > 0 ? "text-red-600" : "text-emerald-600"}`}>
-                      {formatCurrency(invoice.balance || 0)}
+                    <span className={`font-mono font-semibold ${invoiceDisplayBalance(invoice).balance > 0 ? "text-red-600" : "text-emerald-600"}`}>
+                      {formatCurrency(invoiceDisplayBalance(invoice).balance)}
+                      {invoiceDisplayBalance(invoice).label && <span className="ml-1 font-sans font-normal text-purple-700">({invoiceDisplayBalance(invoice).label})</span>}
                     </span>
                   </div>
                 </div>
@@ -384,7 +386,7 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                         <span className="font-medium">{safeFormat(e.contact_date)}</span>
                         <div className="flex gap-1">
                           <Badge variant="outline" className="text-xs h-4 px-1">{METHOD_LABELS[e.contact_method] || e.contact_method}</Badge>
-                          <Badge variant="outline" className="text-xs h-4 px-1">{OUTCOME_LABELS[e.outcome] || e.outcome}</Badge>
+                          <Badge variant="outline" className="text-xs h-4 px-1">{e.outcome === "note" ? "Collections note" : (OUTCOME_LABELS[e.outcome] || e.outcome)}</Badge>
                         </div>
                       </div>
                       {e.notes && <p className="text-muted-foreground mt-0.5 truncate">{e.notes}</p>}

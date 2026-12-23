@@ -49,3 +49,11 @@ export function explainCheckoutError(err) {
   if (/receipt/i.test(msg)) return "Attach at least one receipt to check the card in.";
   return "Something went wrong. Nothing was changed.";
 }
+
+/** "Una ••1234 · Legacy Senior Care LLC": nickname (the person), last four, and the company. */
+export function cardDisplayLabel(card, llcNames = {}) {
+  if (!card) return "Card";
+  const base = `${card.card_nickname || "Card"} ••${card.card_last_four || "????"}`;
+  const company = card.llc_id ? (llcNames[card.llc_id] || card.llc_id) : null;
+  return company ? `${base} · ${company}` : base;
+}

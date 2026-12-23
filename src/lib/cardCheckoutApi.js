@@ -12,6 +12,12 @@ export async function fetchCards() {
   return unwrap(await supabase.from("card_holder").select("id, card_last_four, card_nickname, active, llc_id")) || [];
 }
 
+// Company names by llc_id code (e.g. "LLC-0007"), so a card shows whose card it is.
+export async function fetchLlcNames() {
+  const rows = unwrap(await supabase.from("llc").select("llc_id, name")) || [];
+  return Object.fromEntries(rows.filter((r) => r.llc_id).map((r) => [r.llc_id, r.name]));
+}
+
 export async function fetchCheckouts() {
   return (
     unwrap(

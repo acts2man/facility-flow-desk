@@ -16,6 +16,9 @@ import PhotosTab from "@/components/carehome/PhotosTab";
 import TimeCardsTab from "@/components/carehome/TimeCardsTab";
 import ChecklistTab from "@/components/carehome/ChecklistTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
+import ComplianceDocsTab from "@/components/carehome/ComplianceDocsTab";
+import HomeSetupTab from "@/components/carehome/HomeSetupTab";
+import { residentsInHome } from "@/lib/careHomeAppointments";
 import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
 import MealsTab from "@/components/carehome/MealsTab";
@@ -30,7 +33,12 @@ import OperationsTab from "@/components/carehome/operations/OperationsTab";
 import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
 import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
-import { canViewFacilityLicensing } from "@/lib/permissions";
+import { canViewFacilityLicensing, canViewIncidentReports, canViewFacilityOpsRecords } from "@/lib/permissions";
+import TaxesTab from "@/components/carehome/TaxesTab";
+import CompanyFilingsTab from "@/components/carehome/CompanyFilingsTab";
+import FacilityVisitsTab from "@/components/carehome/FacilityVisitsTab";
+import { isOfficeFacility, officeTabIds } from "@/lib/officeFacility";
+import { canUseFacilityVisits } from "@/lib/facilityVisits";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useOverseerRules } from "@/hooks/useOverseerRules";
@@ -40,7 +48,7 @@ import LeadershipScorecardMount from "@/components/overseer/LeadershipScorecardM
 import MyReportsMount from "@/components/overseer/MyReportsMount";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  portalOpensText, isOverseerRole, OVERSEER_OVERVIEW_LOCKED_FIELDS, careHomeBackLink, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
   canEditMaintenanceGroup, isMaintenanceGroupOnly, OVERSEER_MAR_CHECK_TAB, OVERSEER_SCORECARD_TAB,
   LEGACY_WALKTHROUGH_TAB, OVERSEER_WALKTHROUGH_TAB,
   LEADERSHIP_SCORECARD_TAB, needsOverseerRules, canSeeMyReports,
@@ -49,6 +57,8 @@ import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
 import { parseRepairReviewParams } from "@/lib/repairReviewLink";
 import MaintenanceGroupSettings from "@/components/overseer/MaintenanceGroupSettings";
+import PhoneSectionPicker from "@/components/mobile/PhoneSectionPicker";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -61,6 +71,7 @@ const TABS = [
   { id: "overseer-scorecard",   label: "Scorecard" },
   { id: LEADERSHIP_SCORECARD_TAB, label: "Scorecards" },
   { id: "residents",   label: "Residents" },
+  { id: "compliance-docs", label: "Compliance Docs" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
   { id: "daily-ops",   label: "Daily Operations" },
@@ -73,15 +84,20 @@ const TABS = [
   { id: "maintenance",         label: "Maintenance" },
   { id: "appointments",        label: "Appointments" },
   // The old "Weekly Walkthrough" tab (id "walkthrough", components/carehome/WeeklyWalkthroughTab.jsx) is hidden for every role.
-  // It read the retired compliance_task table. The component file is kept (the caregiver portal still imports it).
+  // It read the retired compliance_task table; the guided visit (Walkthrough tab) replaced it. Since 2026-12-15 the
+  // caregiver portal no longer offers it either (?section=walkthrough falls back to Overview). Nothing was deleted.
   { id: "licensing",           label: "Facility Licensing" },
+  { id: "visits",              label: "Licensing & Ombudsman Visits" },
   { id: "training",            label: "Training" },
   { id: "meals",               label: "Meals & Diet Menus" },
   { id: "staff-association",   label: "Staff Association" },
   { id: "blank-forms",         label: "Blank Forms" },
   { id: "checklist",   label: "Checklist" },
   { id: "reports",     label: "Reports" },
+  { id: "home-setup",  label: "Home Setup" },
   { id: "documents",   label: "Documents" },
+  { id: "taxes",       label: "Taxes" },
+  { id: "company-filings", label: "Company Filings" },
   { id: "settings",    label: "Settings" },
 ];
 
@@ -106,6 +122,7 @@ export default function CareHomeDetail() {
   // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
   const reviewLink = parseRepairReviewParams(window.location.search);
   const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
+  const isPhone = useIsMobile();
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
   // "Insurance" on a Documents-tab row. Cleared once the target tab has used it.
@@ -267,6 +284,12 @@ export default function CareHomeDetail() {
     return { occupied, total, pct, roomIds, facilityBeds, facilityBedIds };
   }, [rooms, allBeds, activeAssignments]);
 
+  // Residents placed in this home (Assignment -> Bed -> Room -> Facility), for Appointments and Daily Operations.
+  const homeResidents = useMemo(
+    () => residentsInHome(facilityResidents, activeAssignments, occupancyStats.facilityBedIds),
+    [facilityResidents, activeAssignments, occupancyStats],
+  );
+
   const isLoading = loadingCareHome || loadingFacility || loadingLinked || creating;
 
   if (isLoading) {
@@ -298,24 +321,37 @@ export default function CareHomeDetail() {
     }
   }
   const practiceMode = overseerDecision.restricted && overseerDecision.practice;
-  const visibleTabIds = visibleCareHomeTabIds({
+  const roleTabIds = visibleCareHomeTabIds({
     role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
+  // A company office (facility_type 'office') shows only its operations / documents / filings tabs; the care-home tabs about
+  // residents, staff and walkthroughs do not apply to it. Role rules above still decide which of those the person may open.
+  const visibleTabIds = isOfficeFacility(facility) ? officeTabIds(roleTabIds) : roleTabIds;
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
   const portalClosedForOverseer = isOverseerRole(functionalRole) && !practiceMode && !overseerAccess?.portal_open;
-  // The overseer sees the Overview as read-only: no onUpdate means no editable fields and no Save button.
-  const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
+  // The overseer edits the Overview contact facts of her own home (name and licence number stay read only, see
+  // OVERSEER_OVERVIEW_LOCKED_FIELDS), but only while her portal is open and never on the practice home. No onUpdate = read only.
+  const isOverseer = isOverseerRole(functionalRole);
+  const overviewReadOnly = isOverseer && (practiceMode || portalClosedForOverseer || OVERSEER_READ_ONLY_TAB_IDS.includes("overview"));
 
-  const tabButtons = (
-    <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
+  const tabButtons = isPhone ? (
+    <PhoneSectionPicker
+      className="mb-4"
+      value={currentTab}
+      onChange={setActiveTab}
+      // The Settings section is an empty "coming soon" page: not offered on phones.
+      items={visibleTabs.filter(t => t.id !== "settings" || currentTab === "settings").map(t => ({ value: t.id, label: t.label }))}
+    />
+  ) : (
+    <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0">
       {visibleTabs.map(t => (
         <button
           key={t.id}
           onClick={() => setActiveTab(t.id)}
-          className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px ${
+          className={`px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors -mb-px ${
             currentTab === t.id
               ? "border-primary text-primary"
               : "border-transparent text-muted-foreground hover:text-foreground"
@@ -453,15 +489,15 @@ export default function CareHomeDetail() {
         {currentTab === LEADERSHIP_SCORECARD_TAB && visibleTabIds.includes(LEADERSHIP_SCORECARD_TAB) && (
           <LeadershipScorecardMount facilityId={resolvedFacilityId} />
         )}
-        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
+        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} lockedFields={isOverseer ? OVERSEER_OVERVIEW_LOCKED_FIELDS : undefined} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
         {currentTab === "schedule"   && (isOverseerRole(functionalRole)
           // Overseer: the existing scheduling board for this home (view only), not the old placeholder.
           ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
           : <ScheduleTab careHome={resolved} />)}
-        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
-        {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
+        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} residents={homeResidents} />}
+        {currentTab === "incidents" && canViewIncidentReports(functionalRole) && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
         {currentTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
         {currentTab === "operations"          && (
@@ -481,8 +517,10 @@ export default function CareHomeDetail() {
         )}
         {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
         {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
-        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
-        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
+        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} residents={homeResidents} />}
+        {currentTab === "compliance-docs"     && <ComplianceDocsTab residents={homeResidents} />}
+        {currentTab === "home-setup"          && <HomeSetupTab facilityId={facilityId} />}
+        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} onOpenOperationsLicensing={showLicensingChips ? openLicensing : undefined} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
@@ -499,6 +537,9 @@ export default function CareHomeDetail() {
             onOpenRecord={openOperationsRecord}
           />
         )}
+        {currentTab === "taxes" && canViewFacilityOpsRecords(functionalRole) && <TaxesTab careHome={resolved} />}
+        {currentTab === "visits" && canUseFacilityVisits(functionalRole) && <FacilityVisitsTab careHome={resolved} />}
+        {currentTab === "company-filings" && canViewFacilityOpsRecords(functionalRole) && <CompanyFilingsTab careHome={resolved} />}
         {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>

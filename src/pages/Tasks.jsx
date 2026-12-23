@@ -12,8 +12,13 @@ import {
   ArrowUpCircle, RotateCcw, HelpCircle, CalendarClock,
   User, Home, Check, ChevronsUpDown,
   UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
-  Eye, Shuffle, Building2, ClipboardCheck,
+  Eye, Shuffle, Building2, ClipboardCheck, Wrench,
 } from "lucide-react";
+import { maintenanceTabUrl, repairReviewUrl } from "@/lib/repairReviewLink";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useIsRepairTask } from "@/hooks/useIsRepairTask";
+import { RequestRoutingPanel } from "@/components/overseer/VendorRouting";
+import { canSeeRepairQueue } from "@/lib/overseerAccess";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +38,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import {
   AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
   AlertDialogDescription, AlertDialogFooter,
@@ -53,8 +59,10 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
-import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
+import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
+import { markDatedTaskDone } from "@/lib/licensingItemsData";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
 import { uploadTaskAttachment, attachFilesToCreatedTask } from "@/lib/taskAttachmentUpload";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -77,6 +85,7 @@ import {
   statusLabelFor,
   residentDisplayName,
 } from "@/lib/taskDisplay";
+import { pickableFacilities } from "@/lib/facilityPicker";
 import {
   postTaskComment,
   editTaskComment,
@@ -93,6 +102,7 @@ import {
 } from "@/lib/taskSnooze";
 import SnoozeMenu, { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
 import AuthRenewalPanel from "@/components/tasks/AuthRenewalPanel";
+import LapsePausePanel, { isLapsePauseTask } from "@/components/tasks/LapsePausePanel";
 import {
   billingAuthorizationHref,
   isAuthRenewalTask,
@@ -107,12 +117,14 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import PhoneCollapse from "@/components/mobile/PhoneCollapse";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
 import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
+import { filterTasksByHome, homeFilterOptions, HOME_FILTER_ALL } from "@/lib/taskHomeFilter";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
 import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
@@ -139,6 +151,11 @@ import {
   selfClosesOnSubmit,
 } from "@/lib/taskApprovals";
 import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
+import {
+  canViewMoneyApprovals, isMoneyApprovalForReader, approvalHistoryRows, regardingPayload, dayPayFormError, extraPayRows,
+} from "@/lib/approvalHistory";
+import ApprovalHistory, { DayPayStatus, ApprovalAboutLine, useApprovalStaffNames } from "@/components/tasks/ApprovalHistory";
+import ApprovalRegardingFields from "@/components/tasks/ApprovalRegardingFields";
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
@@ -231,6 +248,7 @@ import {
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
 import MaintenanceProofPanel from "@/components/overseer/MaintenanceProofPanel";
+import WalkthroughTaskPhotos from "@/components/tasks/WalkthroughTaskPhotos";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
@@ -402,6 +420,8 @@ export default function Tasks() {
   // One switch for the whole page, so a task cannot be visible on one tab and
   // invisible on the next.
   const [showSnoozed, setShowSnoozed] = useState(false);
+  // One home at a time across every list on this page (an overseer works one home at a time).
+  const [homeFilter, setHomeFilter] = useState(HOME_FILTER_ALL);
 
   // ── Data ────────────────────────────────────────────────────────────────
   const { data: fetchedTasks = [], isLoading: tasksLoading } = useQuery({
@@ -720,10 +740,16 @@ export default function Tasks() {
   // already withholds them from the real login; this re-applies the rule to the
   // "Viewing as" identity. See src/lib/legalTasks.js.
   const canSeeLawsuits = canViewLawsuits(functionalRole);
+  // Accountant seats (accounting_manager, primary or additional) also READ every
+  // money approval request, the twin of the database's task_select branch
+  // (can_view_money_approvals). Read only: they still cannot decide or edit one.
+  const moneyApprovalReader = canViewMoneyApprovals({ functionalRole, additionalRoles });
   const tasks = useMemo(() => {
     const base = withLegalTaskVisibility(allTasks, canSeeLawsuits);
-    return canSeeAllTasks ? base : base.filter((t) => canSeeTask(t, user?.id, coveredIds));
-  }, [allTasks, canSeeAllTasks, canSeeLawsuits, user?.id, coveredIds]);
+    return canSeeAllTasks
+      ? base
+      : base.filter((t) => canSeeTask(t, user?.id, coveredIds) || isMoneyApprovalForReader(t, moneyApprovalReader));
+  }, [allTasks, canSeeAllTasks, canSeeLawsuits, user?.id, coveredIds, moneyApprovalReader]);
   // Author names on lawsuit tasks ONLY: a system-role author renders as
   // "CRM Admin" (the Lawsuits label rule). Every other task keeps nameFor.
   const legalNameFor = useMemo(() => makeLegalAuthorLabel(userMap, assignments), [userMap, assignments]);
@@ -734,15 +760,15 @@ export default function Tasks() {
   // because they created it, review it, or were named its approver. Execs
   // (seesAllTasks) get the full list unchanged.
   const ownTasks = useMemo(
-    () => (canSeeAllTasks
+    () => filterTasksByHome(canSeeAllTasks
       ? tasks
-      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
-    [tasks, canSeeAllTasks, user?.id, coveredIds],
+      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds)), homeFilter),
+    [tasks, canSeeAllTasks, user?.id, coveredIds, homeFilter],
   );
   // "Created by me": tasks the effective user assigned (even to someone else).
   const createdByMeTasks = useMemo(
-    () => tasks.filter((t) => isCreatedByMe(t, user?.id)),
-    [tasks, user?.id],
+    () => filterTasksByHome(tasks.filter((t) => isCreatedByMe(t, user?.id)), homeFilter),
+    [tasks, user?.id, homeFilter],
   );
   // Per-person performance rollup: an exec sees everyone; a regular staffer sees
   // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
@@ -852,6 +878,7 @@ export default function Tasks() {
               // "" from the Approver select means "any executive" — store NULL,
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
+              ...regardingPayload(form),
             }
           : isError
             ? {
@@ -874,7 +901,7 @@ export default function Tasks() {
       // The task exists now, so its files can go into its own folder. A failure here must NOT read as "the report was not filed" (a retry
       // would file it twice): the report stays, the files that did upload are saved on it, and the failed ones are named to the person.
       let attachmentFailures = [];
-      if (isError && attachmentFiles.length > 0) {
+      if (attachmentFiles.length > 0) {
         const saved = await attachFilesToCreatedTask({
           task: created,
           files: attachmentFiles,
@@ -884,6 +911,13 @@ export default function Tasks() {
         });
         attachmentFailures = saved.failed;
         if (saved.attachments.length > 0) created.attachments = saved.attachments;
+        if (saved.failed.length > 0) {
+          toast({
+            title: "Task created, but not every file was attached",
+            description: `Could not attach: ${saved.failed.map((f) => f.name).join(", ")}. Open the task and use Attach to add ${saved.failed.length === 1 ? "it" : "them"} again.`,
+            variant: "destructive",
+          });
+        }
       }
 
       if (isError) {
@@ -1074,13 +1108,6 @@ export default function Tasks() {
         // Operations holder (routingReasonMessage). Routing problems are shown
         // to admins / Operations by the banner and System Health, not here.
         toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
-        if (res.attachmentFailures?.length) {
-          toast({
-            title: "Report filed, but not every file was attached",
-            description: `Could not attach: ${res.attachmentFailures.map((f) => f.name).join(", ")}. Open the report and use Attach to add ${res.attachmentFailures.length === 1 ? "it" : "them"} again.`,
-            variant: "destructive",
-          });
-        }
       } else if (res?.isMaintenance) {
         toast({
           title: "Maintenance task created",
@@ -2343,6 +2370,27 @@ export default function Tasks() {
               `approver ${task.requested_approver_id ? nameFor(task.requested_approver_id) : "any executive"} → ${nextApprover ? nameFor(nextApprover) : "any executive"}`,
             );
           }
+          // Who it is about + holiday pay: only while the request still waits
+          // (the database refuses a change to the pay fields once approved).
+          const nextRegarding = regardingPayload(form);
+          // Clearing every extra worker sends nulls, but only once the row carries the columns.
+          if ("approval_pay_staff_ids" in task && !("approval_pay_staff_ids" in nextRegarding)) {
+            nextRegarding.approval_pay_staff_ids = null;
+            nextRegarding.approval_pay_staff_rates = null;
+          }
+          const sameDates = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+          if (
+            nextRegarding.regarding_kind !== (task.regarding_kind || null) ||
+            nextRegarding.regarding_staff_id !== (task.regarding_staff_id || null) ||
+            nextRegarding.regarding_user_id !== (task.regarding_user_id || null) ||
+            Number(nextRegarding.approval_day_rate ?? -1) !== Number(task.approval_day_rate ?? -1) ||
+            !sameDates(nextRegarding.approval_pay_dates, task.approval_pay_dates) ||
+            !sameDates(nextRegarding.approval_pay_staff_ids ?? null, task.approval_pay_staff_ids ?? null) ||
+            !sameDates(nextRegarding.approval_pay_staff_rates?.map(Number) ?? null, task.approval_pay_staff_rates?.map(Number) ?? null)
+          ) {
+            Object.assign(patch, nextRegarding);
+            parts.push("who it is about / holiday pay updated");
+          }
         }
       }
 
@@ -2583,12 +2631,12 @@ export default function Tasks() {
   // tab badges — until its date passes or "Show snoozed" is switched on. It is
   // never dropped from the underlying data, so nothing can be lost behind one.
   const myQueue = useMemo(
-    () => filterSnoozed(myQueueAll, { showSnoozed }),
-    [myQueueAll, showSnoozed],
+    () => filterTasksByHome(filterSnoozed(myQueueAll, { showSnoozed }), homeFilter),
+    [myQueueAll, showSnoozed, homeFilter],
   );
   const reviewInbox = useMemo(
-    () => filterSnoozed(reviewInboxAll, { showSnoozed }),
-    [reviewInboxAll, showSnoozed],
+    () => filterTasksByHome(filterSnoozed(reviewInboxAll, { showSnoozed }), homeFilter),
+    [reviewInboxAll, showSnoozed, homeFilter],
   );
   const hiddenSnoozedCount = useMemo(
     () => (showSnoozed ? 0 : snoozedCount(myQueueAll) + snoozedCount(reviewInboxAll)),
@@ -2597,8 +2645,8 @@ export default function Tasks() {
   // The viewer's own approved / cancelled rows, for the queue's "Show finished" switch. Picked out of `tasks` (already
   // permission-filtered); no second fetch. Rules: src/lib/taskQueueGrouping.js.
   const finishedMine = useMemo(
-    () => finishedForQueue({ tasks, userId: user?.id, coveredIds }),
-    [tasks, user?.id, coveredIds],
+    () => filterTasksByHome(finishedForQueue({ tasks, userId: user?.id, coveredIds }), homeFilter),
+    [tasks, user?.id, coveredIds, homeFilter],
   );
 
   // ── Recently decided (approval outcomes for the requester) ─────────────────
@@ -2690,6 +2738,13 @@ export default function Tasks() {
   // platform role (admin/user). The two tabs are gated independently and a user
   // may qualify for one, the other, both, or neither — see the PR notes.
   const mayApprove = isApprovalGeneralTier || pendingApprovals.length > 0;
+
+  // Approval history: every approval request this person can see (task
+  // visibility rules above), decided or not, with filters. Shown whenever there
+  // is at least one, or the person approves / reads money approvals.
+  const historyApprovals = useMemo(() => approvalHistoryRows(tasks), [tasks]);
+  const showApprovalHistory = historyApprovals.length > 0 || isApprovalGeneralTier || moneyApprovalReader;
+  const staffNameFor = useApprovalStaffNames(showApprovalHistory);
 
   // The Error Found reports waiting on Operations. Visible on the Errors tab
   // to whoever may close them (mayCloseErrors); everyone else sees their own
@@ -2810,6 +2865,12 @@ export default function Tasks() {
           the operations token. Shown to whoever can fix it (platform admins)
           and whoever works the reports, so a broken route is never just an
           event row nobody reads. Same check as System Health. */}
+      {(seesRoutingWarning || seesTaskRoutingWarning) && (
+        <PhoneCollapse
+          tone={seesRoutingWarning ? "red" : "amber"}
+          summary={`Task routing needs attention (${(seesRoutingWarning ? 1 : 0) + (seesTaskRoutingWarning ? routingRowIssues.length : 0)})`}
+        >
+        <>
       {seesRoutingWarning && (
         <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
@@ -2835,10 +2896,26 @@ export default function Tasks() {
         </div>
       )}
 
+        </>
+        </PhoneCollapse>
+      )}
+
       {/* One switch for the whole page. Off (the default), a snoozed task is
           hidden from every list, count and badge here; on, it comes back with a
           "Snoozed until …" mark so it is obvious why it is in the list. */}
-      <div className="flex items-center justify-end gap-2 mt-2">
+      <div className="flex items-center justify-end gap-3 mt-2 flex-wrap">
+        <div className="flex items-center gap-2" data-testid="tasks-home-filter">
+          <Label className="text-xs">Home</Label>
+          <Select value={homeFilter} onValueChange={setHomeFilter}>
+            <SelectTrigger className="w-56 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={HOME_FILTER_ALL}>All homes</SelectItem>
+              {homeFilterOptions(tasks, facilities).map((f) => (
+                <SelectItem key={f.id} value={f.id}>{f.home_number ? `#${f.home_number} ` : ""}{facilityLabel(f)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
           <input
             type="checkbox"
@@ -2874,6 +2951,11 @@ export default function Tasks() {
               {pendingApprovals.length > 0 && (
                 <Badge className="ml-1 bg-amber-100 text-amber-700 border-0">{pendingApprovals.length}</Badge>
               )}
+            </TabsTrigger>
+          )}
+          {showApprovalHistory && (
+            <TabsTrigger value="approval-history" className="gap-1.5">
+              <ShieldCheck className="w-4 h-4" /> Approval history
             </TabsTrigger>
           )}
           {/* Operations seat (or the platform owner) only — the people who
@@ -3015,6 +3097,18 @@ export default function Tasks() {
                 declineApprovalMutation.isPending ||
                 askApprovalQuestionMutation.isPending
               }
+            />
+          </TabsContent>
+        )}
+
+        {showApprovalHistory && (
+          <TabsContent value="approval-history" className="mt-4">
+            <ApprovalHistory
+              approvals={historyApprovals}
+              nameFor={nameFor}
+              staffNameFor={staffNameFor}
+              residentNameFor={residentNameFor}
+              onOpen={(id) => setDetailTaskId(id)}
             />
           </TabsContent>
         )}
@@ -3522,6 +3616,7 @@ function sourceEntityRoute(type, _id, task) {
     const week = weekForTaskDueDate(task?.due_date);
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
+  if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
   return null;
 }
 
@@ -3540,14 +3635,20 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open the Weekly Birthday Report for this task's week",
     plain: "Weekly birthday list task",
   },
+  check_deposit: {
+    label: "Check deposit",
+    linked: "Open this check in Check Deposits",
+    plain: "Mobile deposit a posted check",
+  },
 };
 
 function SourceChip({ task }) {
-  const { functionalRole } = useAuth();
+  const { functionalRole, additionalRoles = [] } = useAuth();
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
   // Never offer a link straight into an Access Denied panel.
-  const to = task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole)
+  const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
+    || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
     : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
@@ -3648,9 +3749,24 @@ function AutoChip({ task }) {
 // navigates to the record it names. A home is shown by NAME ("Golden
 // Residence") — never "#21", never its LLC code. Names come from the page-level
 // resolvers via TaskLinkNames, so no card has to carry the lookup maps.
+// "Who's fixing this?" on a hand-made Maintenance request, for Maintenance members and leadership (the database checks again).
+function MaintenanceRequestRouting({ taskId }) {
+  const { access } = useOverseerAccess({ enabled: true });
+  return <RequestRoutingPanel taskId={taskId} canRoute={canSeeRepairQueue(access)} />;
+}
+
 function TaskLinkChips({ task }) {
   const { residentNameFor, facilityNameFor, canOpenResident, canOpenFacility } =
     React.useContext(TaskLinkNames);
+  // Maintenance members and leadership pick who fixes a walkthrough repair (and make vendor work orders)
+  // in the Repairs list on the care-home Today tab; this chip takes them straight to this repair there.
+  // Only walkthrough tasks that went to Maintenance are repairs; resident files (LIC 602 / 603A / 625), caregiver lists and the other
+  // walkthrough follow-ups stay with the overseer and get no Maintenance chips.
+  const isRepairTask = useIsRepairTask(task?.facility_id ? task : null);
+  const isWalkthroughRepairLink = !!(task?.facility_id && task?.task_type === "walkthrough_item" && isRepairTask);
+  // A hand-made Maintenance request with a home is in the same Repairs list.
+  const isRequestLink = !!(task?.facility_id && task?.task_type === "maintenance_request");
+  const { access: repairAccess } = useOverseerAccess({ enabled: isWalkthroughRepairLink || isRequestLink });
   if (!task?.resident_id && !task?.facility_id) return null;
   // A link whose record hasn't loaded (or was deleted) still renders — the chip
   // is the evidence the task IS linked, so it never silently disappears.
@@ -3676,6 +3792,16 @@ function TaskLinkChips({ task }) {
           title={canOpenFacility ? "Open this home" : "Linked to this home"}
         >
           <Home className="w-3 h-3" /> {facilityName}
+        </LinkChip>
+      )}
+      {isWalkthroughRepairLink && (
+        <LinkChip to={maintenanceTabUrl(task.facility_id)} tone="bg-amber-100 text-amber-800" hoverTone="hover:bg-amber-200" title="Open this home's Maintenance tab">
+          <Wrench className="w-3 h-3" /> Maintenance tab
+        </LinkChip>
+      )}
+      {(isWalkthroughRepairLink || isRequestLink) && canSeeRepairQueue(repairAccess) && (
+        <LinkChip to={repairReviewUrl(task.facility_id, task.id)} tone="bg-orange-100 text-orange-800" hoverTone="hover:bg-orange-200" title="Pick who fixes this repair, or add it to a vendor work order">
+          <Wrench className="w-3 h-3" /> Who's fixing this?
         </LinkChip>
       )}
     </>
@@ -4202,6 +4328,23 @@ function PermitQueueCard({ task, focused, onOpen }) {
 // Remove close it.
 function LicensingQueueCard({ task, focused, onOpen }) {
   const overdue = isOverdue(task);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { user } = useAuth();
+  const [marking, setMarking] = React.useState(false);
+  const canMarkDone = canMarkLicensingTaskDone(task, user?.id);
+  const markDone = async () => {
+    setMarking(true);
+    try {
+      await markDatedTaskDone(task.id);
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      toast({ title: "Marked done" });
+    } catch (e) {
+      toast({ title: "Could not mark it done", description: e?.message || "Try again.", variant: "destructive" });
+    } finally {
+      setMarking(false);
+    }
+  };
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -4222,9 +4365,16 @@ function LicensingQueueCard({ task, focused, onOpen }) {
                 : `Next review ${task.due_date || "—"} · any one update moves it for everyone`}
             </p>
           </div>
-          <Button size="sm" asChild className="gap-1.5 self-start">
-            <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
-          </Button>
+          <div className="flex gap-2 self-start">
+            {canMarkDone && (
+              <Button size="sm" onClick={markDone} disabled={marking} className="gap-1.5">
+                {marking ? "Saving..." : "Mark done"}
+              </Button>
+            )}
+            <Button size="sm" variant={canMarkDone ? "outline" : "default"} asChild className="gap-1.5">
+              <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
+            </Button>
+          </div>
         </div>
       </CardContent>
     </Card>
@@ -4256,9 +4406,9 @@ function StandardQueueCard({
   const selfCloses = selfClosesOnSubmit(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4294,6 +4444,7 @@ function StandardQueueCard({
             {task.description && (
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
+            <WalkthroughTaskPhotos task={task} />
             {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
               <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
             )}
@@ -4317,7 +4468,7 @@ function StandardQueueCard({
             {errorReport && <ErrorFacts task={task} />}
             <AttachmentsRow task={task} />
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0 items-end">
+          <div className="flex flex-col gap-2 flex-shrink-0 items-end max-md:w-full max-md:flex-row max-md:flex-wrap max-md:items-stretch max-md:[&>*]:flex-1">
             {!approval && !errorReport && !verification && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
@@ -4409,9 +4560,9 @@ function ReviewCard({
   const [asking, setAsking] = useState(false);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -4449,7 +4600,7 @@ function ReviewCard({
               <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
             </button>
           </div>
-          <div className="flex flex-col gap-2 flex-shrink-0">
+          <div className="flex flex-col gap-2 flex-shrink-0 max-md:w-full max-md:flex-row max-md:flex-wrap max-md:[&>*]:flex-1">
             <Button size="sm" onClick={onApprove} disabled={busy} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
               <CheckCircle2 className="w-4 h-4" /> Approve
             </Button>
@@ -4892,7 +5043,7 @@ function ReassignmentPanel({
   }, [assignableUsers, userMap, task?.assigned_to]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 max-md:flex max-md:flex-col max-md:items-start max-md:gap-3 max-md:space-y-0 max-md:[&>div]:w-full">
       {request && (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm">
           <p className="font-medium text-amber-900 inline-flex items-center gap-1.5">
@@ -5189,9 +5340,9 @@ function ApprovalRequestCard({
 
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
-      <CardContent className="pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+      <CardContent className="pt-5 max-md:p-4">
+        <div className="flex items-start justify-between gap-3 max-md:flex-col">
+          <div className="min-w-0 max-md:w-full">
             <div className="flex items-center gap-2 flex-wrap">
               <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
                 {task.title}
@@ -5622,6 +5773,14 @@ const EMPTY_TASK_FORM = {
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
   requested_approver_id: "",
+  // Approval requests only: who it is about, and holiday / special day pay.
+  // "" / [] are stored as NULL (regardingPayload in src/lib/approvalHistory.js).
+  regarding_kind: "",
+  regarding_staff_id: "",
+  regarding_user_id: "",
+  approval_day_rate: "",
+  approval_pay_dates: [],
+  approval_pay_extra: [],
   // Error Found only. All optional; "" / false are stored as NULL / false.
   error_what_wrong: "",
   error_what_affected: "",
@@ -5633,6 +5792,17 @@ const EMPTY_TASK_FORM = {
   // column — createMutation uploads them and stores task.attachments entries.
   attachment_files: [],
 };
+
+// The typed fields of a task form. Selects (type, priority, assignee, ...) alone are not worth a "Discard?" prompt.
+const TASK_TYPED_FIELDS = ["title", "description", "acceptance_criteria", "approval_amount", "error_what_wrong", "error_what_affected"];
+function taskFormTyped(form) {
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== "");
+}
+// An edit counts as changed when any typed field differs from the saved task.
+function taskFormChanged(form, task) {
+  if (!task) return false;
+  return TASK_TYPED_FIELDS.some((k) => String(form?.[k] ?? "").trim() !== String(task?.[k] ?? "").trim());
+}
 
 // Required for EVERY task: title, due date, acceptance criteria. The
 // acceptance-criteria gate is the whole point of the module — save is blocked
@@ -5663,7 +5833,12 @@ const NO_REVIEWER = "__no_reviewer__";
 export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
-  if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
+  if (form.task_type === TASK_TYPE_APPROVAL) {
+    return approvalFormValid(form) && !dayPayFormError({
+      rate: form.approval_day_rate, dates: form.approval_pay_dates, staffId: form.regarding_staff_id,
+      extra: form.approval_pay_extra,
+    });
+  }
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!form.assigned_to;
 };
@@ -5841,8 +6016,8 @@ export function TaskFormFields({
   }, [residents, form.resident_id]);
 
   const facilityOptions = useMemo(
-    () => [...facilities].sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b))),
-    [facilities],
+    () => [...pickableFacilities(facilities, [form.facility_id])].sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b))),
+    [facilities, form.facility_id],
   );
 
   // Picking a resident fills in the home from their CURRENT placement
@@ -6069,6 +6244,14 @@ export function TaskFormFields({
               though they never see the general approvals queue.
             </p>
           </div>
+
+          <ApprovalRegardingFields
+            form={form}
+            set={set}
+            activeUsers={activeUsers}
+            residentSelected={!!form.resident_id}
+            StaffPicker={StaffCombobox}
+          />
         </>
       )}
 
@@ -6296,9 +6479,15 @@ function CreateTaskDialog({
     setForm((f) => (f.facility_id ? f : { ...f, facility_id: facilityId }));
   }, [open, seedResidentId, facilityForResident]);
 
+  // A stray tap outside the box, or Escape, must not throw away what was typed. Only X or Cancel closes it, and
+  // it asks "Discard?" first when anything was typed (see DiscardGuard).
+  const guard = useDiscardGuard({ dirty: taskFormTyped(form), onDiscard: () => onOpenChange(false) });
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) guard.requestClose(); else onOpenChange(v); }}>
       <DialogContent
+        {...BLOCK_OUTSIDE_CLOSE}
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
@@ -6352,7 +6541,7 @@ function CreateTaskDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             disabled={!canSubmit}
             onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
@@ -6364,6 +6553,8 @@ function CreateTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {guard.prompt}
+    </>
   );
 }
 
@@ -6411,6 +6602,12 @@ function EditTaskDialog({
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
       requested_approver_id: task.requested_approver_id || "",
+      regarding_kind: task.regarding_kind || "",
+      regarding_staff_id: task.regarding_staff_id || "",
+      regarding_user_id: task.regarding_user_id || "",
+      approval_day_rate: task.approval_day_rate == null ? "" : String(task.approval_day_rate),
+      approval_pay_dates: task.approval_pay_dates || [],
+      approval_pay_extra: extraPayRows(task),
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
       error_made_by: task.error_made_by || "",
@@ -6447,12 +6644,15 @@ function EditTaskDialog({
     [errorMadeByUsers, userMap, task?.error_made_by],
   );
 
+  const editGuard = useDiscardGuard({ dirty: taskFormChanged(form, task), onDiscard: () => onOpenChange(false) });
+
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) editGuard.requestClose(); else onOpenChange(v); }}>
+      <DialogContent {...BLOCK_OUTSIDE_CLOSE} className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Edit Task</DialogTitle>
         </DialogHeader>
@@ -6480,7 +6680,7 @@ function EditTaskDialog({
         </p>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button variant="outline" onClick={editGuard.requestClose} disabled={saving}>Cancel</Button>
           <Button
             disabled={!canSave}
             onClick={async () => {
@@ -6498,6 +6698,8 @@ function EditTaskDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {editGuard.prompt}
+    </>
   );
 }
 
@@ -7060,6 +7262,17 @@ function TaskDetailDialog({
               </span>
             </p>
           )}
+          {approval && (
+            <ApprovalAboutLine
+              task={task}
+              nameFor={nameForProp}
+              residentNameFor={(id) => {
+                const r = (residents || []).find((x) => x.id === id);
+                return r ? residentDisplayName(r) : "";
+              }}
+            />
+          )}
+          {approval && task.approval_day_rate != null && <DayPayStatus taskId={task.id} />}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
           {/* Maintenance repair from a walkthrough: proof photos + approval. Draws nothing unless the server's switch is on and this is a repair. */}
           {task.task_type === "walkthrough_item" && (
@@ -7074,6 +7287,8 @@ function TaskDetailDialog({
           {task.description && (
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
+          <WalkthroughTaskPhotos task={task} auto />
+          {task.task_type === "maintenance_request" && <MaintenanceRequestRouting taskId={task.id} />}
           {legal && (
             <p className="text-xs text-muted-foreground">
               Shared executive review — any one update moves it for everyone.{" "}
@@ -7170,6 +7385,11 @@ function TaskDetailDialog({
           {isAuthRenewalTask(task) && (
             <div className="pt-2">
               <AuthRenewalPanel task={task} />
+            </div>
+          )}
+          {isLapsePauseTask(task) && (
+            <div className="pt-2">
+              <LapsePausePanel task={task} />
             </div>
           )}
         </div>

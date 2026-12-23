@@ -63,15 +63,15 @@ function confirmState(row) {
 
 const CONFIRM_META = {
   confirmed: {
-    label: "Confirmed",
+    label: "Ready to pay",
     cls: "bg-green-100 text-green-800 border-green-300 dark:bg-green-950 dark:text-green-300",
   },
   projected: {
-    label: "Projected",
+    label: "Nothing approved yet",
     cls: "bg-amber-100 text-amber-800 border-amber-400 dark:bg-amber-950 dark:text-amber-300",
   },
   mixed: {
-    label: "Mixed",
+    label: "Missing a report",
     cls: "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300",
   },
 };
@@ -657,14 +657,14 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                             of a worker who is also paid by another company. */}
                         {!supp && Number(r.unconfirmed_days) > 0 && (
                           <div className="text-xs font-medium text-red-700 dark:text-red-400">
-                            {r.unconfirmed_days} unconfirmed day{Number(r.unconfirmed_days) === 1 ? "" : "s"}
-                            {r.require_approved ? " — paying nothing" : " — paid off the schedule board"}
+                            {r.unconfirmed_days} day{Number(r.unconfirmed_days) === 1 ? "" : "s"} on the schedule with no time
+                            report — not in this amount
                           </div>
                         )}
                         {!supp && Number(r.unapproved_days) > 0 && (
                           <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                            {r.unapproved_days} time report{Number(r.unapproved_days) === 1 ? "" : "s"} not
-                            approved — paying nothing
+                            {r.unapproved_days} time report{Number(r.unapproved_days) === 1 ? "" : "s"} waiting on
+                            approval — not in this amount yet
                           </div>
                         )}
                       </td>

@@ -1,0 +1,13 @@
+alter policy authenticated_all on public.assignment using (true) with check (true);
+alter policy authenticated_all on public.bed using (true) with check (true);
+alter policy authenticated_all on public.bed_lease_facility using (true) with check (true);
+alter policy authenticated_all on public.care_home using (true) with check (true);
+alter policy authenticated_all on public.facility using (true) with check (true);
+alter policy facility_document_authenticated_all on public.facility_document using (true) with check (true);
+alter policy insurance_policy_authenticated_all on public.insurance_policy using (true) with check (true);
+alter policy authenticated_all on public.resident using (true) with check (true);
+alter policy authenticated_all on public.resident_alert using (true) with check (true);
+alter policy authenticated_all on public.resident_billing_flag using (true) with check (true);
+alter policy authenticated_all on public.resident_document using (true) with check (true);
+alter policy authenticated_all on public.resident_hold_event using (true) with check (true);
+alter policy authenticated_all on public.room using (true) with check (true);

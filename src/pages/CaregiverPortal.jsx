@@ -18,7 +18,6 @@ import PhotosTab from "@/components/carehome/PhotosTab";
 import ToDoTab from "@/components/carehome/ToDoTab";
 import MaintenanceTab from "@/components/carehome/MaintenanceTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
-import WeeklyWalkthroughTab from "@/components/carehome/WeeklyWalkthroughTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
 import MealsTab from "@/components/carehome/MealsTab";
 import BlankFormsTab from "@/components/carehome/BlankFormsTab";
@@ -165,7 +164,6 @@ export default function CaregiverPortal() {
     case "todo":         return <ToDoTab {...sharedProps} />;
     case "maintenance":  return <MaintenanceTab {...sharedProps} />;
     case "appointments": return <AppointmentsTab {...sharedProps} />;
-    case "walkthrough":  return <WeeklyWalkthroughTab {...sharedProps} />;
     case "training":     return <TrainingTab {...sharedProps} />;
     case "meals":        return <MealsTab {...sharedProps} />;
     case "forms":        return <BlankFormsTab {...sharedProps} />;

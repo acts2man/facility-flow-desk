@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Clock, AlertTriangle, Pill, MessageSquare, Users, Pencil } from "lucide-react";
+import { Clock, AlertTriangle, Users, Pencil } from "lucide-react";
 import { differenceInMinutes, formatDistanceToNow, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -13,9 +13,9 @@ import MobileEmptyState from "../MobileEmptyState";
 //   2. Open Incidents — IncidentReport entity, filter by status.
 //   3. Resident Alerts — ResidentAlert entity (filter is_active=true), scoped
 //      to the caregiver's facility via Resident.assigned_facility_id.
-//   4. Today's MAR — COMING SOON. No MAR entity exists.
-//   5. Care Notes — entity exists but no "due" concept; coming soon.
-//   6. Shift Brief / handoff — COMING SOON. No ShiftHandoff entity.
+//   4. Care Notes — a plain way in (no "due" counter exists yet).
+// Placeholder "coming soon" cards are not shown: a card only appears when it
+// has something real to show or somewhere real to go.
 export default function CaregiverHome() {
   const { user, allowedFacilityIds = [], isAuthReady } = useAuth();
   const userEmail = user?.email;
@@ -173,34 +173,9 @@ export default function CaregiverHome() {
         )}
       </HomeCard>
 
-      {/* 4. Today's MAR — coming soon */}
-      <HomeCard title="Today's MAR" subtitle="Medication administration" icon={Pill}>
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={Pill}
-          title="MAR not yet wired"
-          subtitle="The Medication Administration Record entity is not in the system yet. Coming in a later phase."
-        />
-      </HomeCard>
-
-      {/* 5. Care notes — coming soon (no "due" concept) */}
-      <HomeCard title="Care Notes" subtitle="Recent activity" icon={Pencil} to="/?section=daily">
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={Pencil}
-          title="Care-note summary coming soon"
-          subtitle="Today's-notes-due counter will land alongside the dedicated mobile compose screen."
-        />
-      </HomeCard>
-
-      {/* 6. Shift brief / handoff — coming soon */}
-      <HomeCard title="Shift Brief" subtitle="Last handoff notes" icon={MessageSquare}>
-        <MobileEmptyState
-          tone="comingSoon"
-          icon={MessageSquare}
-          title="Handoff entity not in system yet"
-          subtitle="Shift-brief / handoff records will land in a later phase."
-        />
+      {/* 4. Care notes: a plain way in (no "due" counter exists to show) */}
+      <HomeCard title="Care Notes" subtitle="Write or read today's notes" icon={Pencil} to="/?section=daily">
+        <MobileEmptyState icon={Pencil} title="Open care notes" />
       </HomeCard>
     </div>
   );

@@ -14,6 +14,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { ClipboardList, Plus, Search } from "lucide-react";
 import { logSecurityChange } from "@/lib/securityAudit";
+import AccessReportCard from "@/components/security/AccessReportCard";
 
 const STATUSES = ["planned", "in_progress", "completed", "overdue"];
 const STATUS_FILTERS = ["All", "planned", "in_progress", "completed", "overdue"];
@@ -207,12 +208,14 @@ export default function AccessReviews() {
     <>
       <PageHeader
         title="Access Reviews"
-        description="Quarterly user access review and attestation log"
+        description="User access review and attestation log"
       >
         <Button onClick={openCreate} className="gap-2">
           <Plus className="w-4 h-4" /> New Review
         </Button>
       </PageHeader>
+
+      <AccessReportCard />
 
       <Card className="mb-6">
         <CardContent className="pt-6 space-y-4">
@@ -358,7 +361,7 @@ export default function AccessReviews() {
                 className="w-full h-20 border rounded-md p-2 text-sm"
               />
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-3 gap-3 max-md:grid-cols-2">
               <div>
                 <label className="text-sm font-medium">Start Date *</label>
                 <Input
@@ -390,7 +393,7 @@ export default function AccessReviews() {
                 <div className="text-xs font-semibold tracking-[0.12em] text-slate-500 uppercase">
                   Review Outcomes
                 </div>
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-4 gap-3 max-md:grid-cols-2">
                   <div>
                     <label className="text-sm font-medium">Reviewed</label>
                     <Input

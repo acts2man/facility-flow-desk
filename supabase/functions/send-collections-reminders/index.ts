@@ -29,16 +29,18 @@
 // at most MAX_FAILED_PER_DAY times. If today's log cannot be read, nothing
 // is sent.
 //
-// FIRED_BY: the cron job authenticates with the vault's service_role JWT,
-// which is not byte-equal to this function's SUPABASE_SERVICE_ROLE_KEY, so it
-// used to fall through to auth.getUser() and log "unresolved". A token whose
-// role claim is service_role is now logged as system_cron. Reading the claim
-// unverified is safe only because this function runs with verify_jwt = true.
+// WHO MAY CALL (added 2026-11-30): only this function's own service key or a
+// signed-in login in one of five roles; everyone else, the anon key included,
+// gets 401 before anything runs. See ../_shared/collectionsReminderAuth.ts.
+// FIRED_BY: system_cron for the service key, the login's email otherwise. A
+// token that merely claims service_role (the vault key) is refused, not accepted.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
+import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds } from "../_shared/collectionsReminderGuards.ts";
+import { bearerToken, decideCollectionsReminderCaller, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/collectionsReminderAuth.ts";
 import { raiseOpenBillingAlert, billingAlertExists, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
 import { pacificDate } from "../_shared/resendOutcome.ts";
+import { readAutoSendPause } from "../_shared/invoiceAutoSendPause.ts";
 
 // A claim left in 'claimed' this long with no resend_id means a run stopped
 // part way (timeout, crash, or an unclear answer from send-invoices). It MAY
@@ -74,17 +76,61 @@ Deno.serve(async (req) => {
     const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supa = createClient(SUPA_URL, SVC);
 
-    const authHeader = req.headers.get("Authorization") ?? "";
-    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
-    let firedBy = "unknown";
-    if (!jwt) firedBy = "none";
-    else if (jwt === SVC) firedBy = "system_cron";
-    else if (unverifiedJwtRole(jwt) === "service_role") firedBy = "system_cron";
-    else {
-      try {
-        const { data } = await supa.auth.getUser(jwt);
-        firedBy = data?.user?.email ?? "unresolved";
-      } catch (_) { firedBy = "unresolved"; }
+    // ── CALLER GATE ────────────────────────────────────────────────────────────────────────────────────
+    // Enforced, no log-only mode. Nothing below this block runs for a refused caller: no read of an invoice, no claim or
+    // dry-run log row, no stuck-claim alert, no call to send-invoices. Rules and the reason this exists:
+    // ../_shared/collectionsReminderAuth.ts. Three credentials only: body.cron_token equal to CRON_TOKEN, a Bearer equal to SVC, or an allowed signed-in login.
+    // No unverified JWT claim is ever accepted (the old "service_role claim => system_cron" label is gone with it).
+    const gate = await decideCollectionsReminderCaller({
+      bearer: bearerToken(req.headers.get("Authorization")),
+      cronToken: (body as any)?.cron_token,
+      configuredCronToken: Deno.env.get("CRON_TOKEN") ?? "",
+      anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+      serviceKey: SVC,
+      lookupUser: async (jwt: string): Promise<CallerCheck | null> => {
+        const { data: u, error: uErr } = await supa.auth.getUser(jwt);
+        if (uErr || !u?.user) return null;
+        const { data: prof, error: pErr } = await supa.from("user_profile").select("is_active,email").eq("id", u.user.id).maybeSingle();
+        if (pErr) throw new Error("profile lookup failed");
+        const email = String(prof?.email ?? u.user.email ?? "").trim();
+        let roles: string[] = [];
+        if (email) {
+          // functional_assignment is keyed by email and is not guaranteed unique: read every row (the gate refuses more than one).
+          const { data: rows, error: rErr } = await supa.from("functional_assignment").select("assigned_role")
+            .in("user_email", [...new Set([email, email.toLowerCase()])]);
+          if (rErr) throw new Error("role lookup failed");
+          roles = (rows ?? []).map((r: any) => String(r?.assigned_role ?? "")).filter(Boolean);
+        }
+        // The ban date comes from the login lookup itself; no Auth admin call (only set-user-lock may use that API).
+        return { active: prof?.is_active === true, bannedUntil: (u.user as { banned_until?: string | null }).banned_until ?? null, roles, email: email || null };
+      },
+    });
+    if (!gate.ok) {
+      // The reason only: never a token, an address or an invoice id.
+      console.warn(`[send-collections-reminders] REFUSED caller: ${gate.reason}`);
+      return json(NOT_ALLOWED_BODY, 401);
+    }
+    const firedBy = gate.via === "signed_in_user" ? (gate.email ?? "unresolved") : "system_cron";
+
+    // KILL SWITCH (app_config invoice_auto_send_paused), read FIRST, before any claim, scan or send. It stops every REAL run,
+    // whoever started it; a dry run sends nothing and still answers. Fails closed: an unreadable or missing switch counts as paused.
+    // A run started by a signed-in person is stopped too (changed 2026-12-15): this function sends through send-invoices with the
+    // SERVICE key, which send-invoices treats as automatic and refuses while paused. Letting the person's run go on only wrote
+    // 'claimed' rows that blocked the day's reminder and raised "outcome unknown" alerts for emails that were never sent.
+    // A person can still send one reminder from the invoice itself (send-invoices, signed in as them), which the switch never blocks.
+    {
+      const realRunRequested = (body as any).dry_run === false;
+      if (realRunRequested) {
+        const pause = await readAutoSendPause(supa);
+        if (pause.paused) {
+          const startedByPerson = firedBy.includes("@");
+          console.warn(`[send-collections-reminders] run NOT started: auto-send paused (${pause.reason}: ${pause.detail})`);
+          return json({ ok: true, skipped: "auto_send_paused", reason: pause.reason, sent: 0,
+            note: startedByPerson
+              ? "Automatic invoice sending is paused, so this batch run sent nothing and claimed nothing. An executive director or app manager turns sending back on; a single reminder can still be sent from the invoice."
+              : undefined });
+        }
+      }
     }
 
     // START OF RUN: surface reminder claims stuck in 'claimed' with no outcome
@@ -128,7 +174,8 @@ Deno.serve(async (req) => {
     }
 
     const dryRun    = (body as any).dry_run !== false;
-    const forceReal = (body as any).force_real === true;
+    // force_real is honoured only for a caller that passed the gate above (every caller reaching this line has).
+    const forceReal = gate.ok === true && (body as any).force_real === true;
     const trigger   = (body as any).trigger ?? (firedBy === "system_cron" ? "auto" : "manual");
     // Hard cap at MAX_PER_RUN (10). A bigger batch means a longer single
     // send-invoices call, which risks the edge-function request window; the
@@ -386,6 +433,22 @@ Deno.serve(async (req) => {
       unknownOutcome = `send-invoices call failed: ${String(err).slice(0, 300)}`;
     }
 
+    // The switch turned on between our check and the send: send-invoices answered clearly that it sent NOTHING. That is a known
+    // outcome, not an unknown one. Release this run's claims (status 'skipped_paused' is outside the one-claim-per-day index), so the
+    // day's reminder can still go once sending is turned back on, and raise no "outcome unknown" alert.
+    if (unknownOutcome && rj && rj.skipped === "auto_send_paused") {
+      const { error: relErr } = await supa.from("collections_reminder_log")
+        .update({ status: "skipped_paused", error: "automatic sending was paused; nothing was sent" })
+        .in("id", [...claimIdOf.values()]);
+      if (relErr) {
+        console.error(`[send-collections-reminders] auto-send paused mid-run; could not release claims (they stay 'claimed'): ${relErr.message}`);
+      } else {
+        console.warn(`[send-collections-reminders] auto-send paused mid-run: nothing sent, ${claimIdOf.size} claim(s) released`);
+        return json({ ok: true, skipped: "auto_send_paused", reason: rj.reason ?? null, work_date: workDate, sent: 0,
+          released: toSend.map(s => s.number) });
+      }
+    }
+
     if (unknownOutcome) {
       const { error: noteErr } = await supa.from("collections_reminder_log")
         .update({ error: `outcome unknown: ${unknownOutcome}`.slice(0, 500) })
@@ -404,7 +467,7 @@ Deno.serve(async (req) => {
           title: `Reminder outcome unknown — invoice ${inv.number}`,
           description: `A payment reminder for invoice ${inv.number} was sent but the outcome could not be read (${unknownOutcome}), so it is not known whether the payer received it. It is not retried automatically today. Check invoice_delivery_log before sending another reminder for it.`,
           triggeredByAction: "send-collections-reminders",
-          invoice: { id: inv.id, billing_profile_id: inv.billing_profile_id },
+          invoice: { id: inv.id },
         });
       }
       console.error(`[send-collections-reminders] OUTCOME UNKNOWN for ${toSend.length} reminder(s): ${unknownOutcome}`);

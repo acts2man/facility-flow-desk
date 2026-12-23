@@ -12,7 +12,7 @@ const deposit = (over = {}) => ({
   ...over,
 });
 
-// The two live rows this was written for, both on Lindsay Crabb's ledger. They
+// The two live rows this was written for, both on Jordan Northcote's ledger. They
 // rendered identically before the fix — the whole point of the bug.
 const ONLINE_SEP_3 = deposit({
   amount: 200,

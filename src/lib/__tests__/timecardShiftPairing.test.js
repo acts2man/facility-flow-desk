@@ -170,3 +170,16 @@ describe('isDuplicateTimecardError', () => {
     expect(isDuplicateTimecardError(null)).toBe(false);
   });
 });
+
+describe("rejected card from another caregiver", () => {
+  it("leaves the shift owed by the caregiver on the board", async () => {
+    const { pairTimecardsToShifts } = await import("../timesheetsData.js");
+    const shifts = [{ id: "s1", staff_id: "B", facility_id: "F", service_date: "2026-12-09" }];
+    const rejected = [{ id: "t1", staff_id: "A", facility_id: "F", work_date: "2026-12-09", schedule_assignment_id: "s1", status: "rejected" }];
+    expect(pairTimecardsToShifts(shifts, rejected).get("s1").tc).toBeNull();
+    const approved = [{ ...rejected[0], status: "approved" }];
+    expect(pairTimecardsToShifts(shifts, approved).get("s1").tc.id).toBe("t1");
+    const ownRejected = [{ ...rejected[0], staff_id: "B" }];
+    expect(pairTimecardsToShifts(shifts, ownRejected).get("s1").tc.id).toBe("t1");
+  });
+});

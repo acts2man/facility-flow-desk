@@ -23,6 +23,12 @@ vi.mock("@/lib/supabaseClient", () => ({
   },
 }));
 
+// CheckRow now reads the signed-in user (for the lapse event's created_by) and
+// the API module imports the entity client. Both real modules read browser
+// storage and history at import time, which this node test does not have.
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { email: "checker@example.com" } }) }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: {} } }));
+
 import CheckRow from "@/components/insurancecheck/CheckRow";
 import { recordCheck } from "@/lib/weeklyInsuranceCheckApi";
 import { REQUIRED_BOXES } from "@/lib/weeklyInsuranceCheck";

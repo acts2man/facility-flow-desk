@@ -36,7 +36,7 @@
 //
 // WHY THE ACCOUNT SET IS DEFINED THE WAY IT IS
 // It mirrors `cascade_payment_to_oldest` exactly: same resident, same payer
-// alias, status not in ('paid','void'), balance > 0, not soft deleted, not
+// alias, same company (llc_id, since 2026-12-16), status not in ('paid','void'), balance > 0, not soft deleted, not
 // voided — ordered `period_start nulls first, due_date nulls first,
 // created_at`. The order predicate and the collectible test are IMPORTED from
 // invoiceArrears rather than restated, because a second copy of that rule is
@@ -55,7 +55,7 @@
 // answers the narrower question of what sits BEHIND one invoice on that
 // invoice's own printed arrears block.
 
-import { compareCascadeOrder, isCollectible, type ArrearsInvoice } from "./invoiceArrears.ts";
+import { compareCascadeOrder, isCollectible, sameCompany, type ArrearsInvoice } from "./invoiceArrears.ts";
 
 /** An invoice a payment from this link can reach. Cents, never dollars. */
 export interface AccountInvoice {
@@ -154,7 +154,7 @@ export function buildAccount(
   });
 
   const otherRows = (candidates || [])
-    .filter((inv) => inv && String(inv.id) !== String(current?.id) && isCollectible(inv))
+    .filter((inv) => inv && String(inv.id) !== String(current?.id) && isCollectible(inv) && sameCompany(inv, current))
     .sort(compareCascadeOrder)
     .filter((inv) => centsOf(inv.balance) > 0);
 

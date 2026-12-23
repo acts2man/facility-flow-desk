@@ -1,3 +1,4 @@
+import { getDualRoles } from "@/lib/dualRoles";
 import React from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -47,14 +48,19 @@ export default function InsuranceAlertsBanner() {
     : user?.role === "admin";
 
   const { data: alerts = [] } = useQuery({
-    queryKey: ["insurance-alerts", functionalRole || user?.role],
+    queryKey: ["insurance-alerts", functionalRole || user?.role, getDualRoles().join(",")],
     queryFn: async () => {
       if (!showAlerts) return [];
       // App manager and executive director see all
       if (functionalRole === "app_manager" || functionalRole === "executive_director") {
         return base44.entities.InsuranceAlert.filter({ is_read: false });
       }
-      return base44.entities.InsuranceAlert.filter({ target_role: functionalRole, is_read: false });
+      // A dual-role holder (src/lib/dualRoles.js) also gets the alerts addressed to the role she holds in full.
+      const roles = [...new Set([functionalRole, ...getDualRoles()])];
+      const lists = await Promise.all(
+        roles.map((r) => base44.entities.InsuranceAlert.filter({ target_role: r, is_read: false })),
+      );
+      return lists.flat();
     },
     enabled: !!user,
   });

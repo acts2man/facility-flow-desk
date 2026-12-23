@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useId, useRef, useCallback, cloneElement, isValidElement } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -9,20 +9,32 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/use-toast";
 import {
   AlertTriangle, Brain, ExternalLink, Check, User, ClipboardList, Activity,
   Stethoscope, HeartPulse, ClipboardCheck, Scale, Smile, Car, HeartHandshake, CheckCircle2,
+  ChevronDown, ChevronLeft, ListChecks, Save, FileSignature, Pill, Cigarette, FileText,
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { PlacementReadOnly, PayerReadOnly } from "@/components/assessment/LeadFactsReadOnly";
 import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
+import {
+  REQUIRED_ITEMS, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
+  saveDraft, loadDraft, clearDraft, savedLabel,
+} from "@/lib/assessmentDraft";
 
 // Tabs follow the placement intake document flow.
 const SECTIONS = [
   "Demographics", "Background", "Mobility & ADLs", "Cognition", "Medical & PCP",
   "Psychiatric", "Conditions", "Substance & Legal", "About Me", "Independence",
   "Care & Transition", "Sign-off",
+];
+// Step 13 is the Review & Sign-off checklist; the 12 sections above are unchanged.
+const REVIEW_STEP = SECTIONS.length;
+const STEP_NAMES = [...SECTIONS, REVIEW_STEP_NAME];
+const STEP_ICONS = [
+  User, ClipboardList, Activity, Brain, Stethoscope, HeartPulse, Pill, Cigarette, Smile, Car, HeartHandshake, FileText, FileSignature,
 ];
 
 const ADL_OPTIONS = ["Independent", "Needs assistance", "Fully dependent"];
@@ -66,37 +78,58 @@ function computeAge(dob) {
 // keystroke and steal focus). When N/A is on, the input is disabled and the
 // stored value is the literal "N/A".
 function NAField({ label, value, onChange, naActive, onToggleNA, multiline, rows, type, placeholder }) {
+  const uid = useId();
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between">
-        <Label className="text-xs">{label}</Label>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-          <Checkbox className="h-4 w-4" checked={naActive} onCheckedChange={onToggleNA} />N/A
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <Label htmlFor={uid} className="text-sm">{label}</Label>
+        <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none min-h-[44px] pl-2">
+          <Checkbox className="h-5 w-5" checked={naActive} onCheckedChange={onToggleNA} />N/A
         </label>
       </div>
       {naActive ? (
-        <Input disabled value="N/A" className="h-11 text-base" />
+        <Input id={uid} disabled value="N/A" className="h-12 text-base" />
       ) : multiline ? (
-        <Textarea value={value} onChange={onChange} rows={rows || 3} placeholder={placeholder} className="text-base" />
+        <Textarea id={uid} value={value} onChange={onChange} rows={rows || 3} placeholder={placeholder} className="text-base" />
       ) : (
-        <Input type={type} value={value} onChange={onChange} placeholder={placeholder} className="h-11 text-base" />
+        <Input id={uid} type={type} value={value} onChange={onChange} placeholder={placeholder} className="h-12 text-base" />
       )}
     </div>
   );
 }
 
-function Field({ label, children }) {
-  return <div className="space-y-1"><Label className="text-xs">{label}</Label>{children}</div>;
+// A text/number/date control gets its label linked with htmlFor/id; a group of
+// buttons (chips, Yes/No) is a role="group" named by its label instead.
+function Field({ label, children, group }) {
+  const uid = useId();
+  if (group) {
+    return (
+      <div className="space-y-2" role="group" aria-labelledby={`${uid}-l`}>
+        <Label id={`${uid}-l`} className="text-sm">{label}</Label>{children}
+      </div>
+    );
+  }
+  const control = isValidElement(children) ? cloneElement(children, { id: uid }) : children;
+  return <div className="space-y-2"><Label htmlFor={uid} className="text-sm">{label}</Label>{control}</div>;
 }
+// Collapsible sub-card: the header is a real button (keyboard + screen reader).
 function SectionCard({ icon: Icon, title, children }) {
+  const [open, setOpen] = useState(true);
+  const bodyId = useId();
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          {Icon && <Icon className="w-4 h-4 text-primary" />}{title}
-        </CardTitle>
+    <Card className="rounded-xl shadow-sm">
+      <CardHeader className="p-0">
+        <button
+          type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={bodyId}
+          className="flex w-full items-center gap-2 px-4 py-3.5 min-h-[48px] text-left"
+        >
+          <CardTitle className="text-base font-semibold flex items-center gap-2 flex-1">
+            {Icon && <Icon className="w-5 h-5 text-primary" aria-hidden="true" />}{title}
+          </CardTitle>
+          <ChevronDown className={`w-5 h-5 text-muted-foreground transition-transform ${open ? "" : "-rotate-90"}`} aria-hidden="true" />
+        </button>
       </CardHeader>
-      <CardContent className="space-y-4">{children}</CardContent>
+      <CardContent id={bodyId} hidden={!open} className="space-y-5 px-4 pb-5 pt-1">{children}</CardContent>
     </Card>
   );
 }
@@ -175,6 +208,16 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const [form, setForm] = useState(emptyForm);
   // What the form held when it was last loaded; differs from `form` = unsaved changes.
   const [baseline, setBaseline] = useState(emptyForm);
+  // Device-only draft state (see src/lib/assessmentDraft.js for why it is not in the database).
+  const [saveState, setSaveState] = useState({ status: "idle", savedAt: null }); // idle | pending | saved | failed
+  const [restoredFrom, setRestoredFrom] = useState(null); // savedAt of a restored draft, else null
+  const [stepListOpen, setStepListOpen] = useState(false);
+  const [, setTick] = useState(0);
+  const formRef = useRef(emptyForm);
+  const baselineRef = useRef(emptyForm);
+  const sectionRef = useRef(0);
+  const stepHeadingRef = useRef(null);
+  const timerRef = useRef(null);
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actorUserId, actorRole } = useActor();
@@ -195,12 +238,96 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   });
 
   useEffect(() => {
+    if (!open) return;
     // fall_history is a boolean column rendered as a Yes/No control.
     const initial = inPersonFormFromRow(existing, emptyForm);
-    setForm(initial);
     setBaseline(initial);
-    setSection(0);
-  }, [existing, open]);
+    baselineRef.current = initial;
+    // A draft saved on this device wins over the database row and brings its step back.
+    const draft = loadDraft(leadId);
+    if (draft) {
+      const restored = { ...initial, ...draft.form };
+      // The SSN is never kept in a draft; keep whatever the saved row had.
+      if (initial.ssn !== undefined) restored.ssn = initial.ssn;
+      const step = Math.min(Math.max(draft.step, 0), REVIEW_STEP);
+      setForm(restored); formRef.current = restored;
+      setSection(step); sectionRef.current = step;
+      setRestoredFrom(formIsDirty(restored, initial) ? draft.savedAt : null);
+      setSaveState({ status: "saved", savedAt: draft.savedAt });
+    } else {
+      setForm(initial); formRef.current = initial;
+      setSection(0); sectionRef.current = 0;
+      setRestoredFrom(null);
+      setSaveState({ status: "idle", savedAt: null });
+    }
+    // Re-run on a different row / lead / open, not on every refetch of the same row
+    // (a refetch must never wipe what is being typed).
+  }, [existing?.id, leadId, open]);
+
+  // ---- Device draft: autosave, flush on step change / close, never the database ----
+  useEffect(() => { formRef.current = form; }, [form]);
+  // Changing step saves the draft (with the NEW step, so reopening lands where you were).
+  const prevSectionRef = useRef(0);
+  useEffect(() => {
+    sectionRef.current = section;
+    if (open && prevSectionRef.current !== section) flushDraft();
+    prevSectionRef.current = section;
+  }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const flushDraft = useCallback(() => {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    if (!leadId) return false;
+    const dirty = formIsDirty(formRef.current, baselineRef.current);
+    if (!dirty && sectionRef.current === 0) { clearDraft(leadId); setSaveState({ status: "idle", savedAt: null }); return true; }
+    const r = saveDraft(leadId, { form: formRef.current, step: sectionRef.current });
+    setSaveState(r.ok ? { status: "saved", savedAt: r.savedAt } : { status: "failed", savedAt: null });
+    return r.ok;
+  }, [leadId]);
+
+  // A few seconds after typing stops.
+  useEffect(() => {
+    if (!open) return undefined;
+    if (!formIsDirty(form, baselineRef.current)) return undefined;
+    setSaveState((p) => (p.status === "pending" ? p : { status: "pending", savedAt: p.savedAt }));
+    timerRef.current = setTimeout(flushDraft, 2500);
+    return () => { if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; } };
+  }, [form, open, flushDraft]);
+
+  // Tab hidden / page closed: keep what is on screen.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onHide = () => { flushDraft(); };
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onHide);
+    return () => { window.removeEventListener("pagehide", onHide); document.removeEventListener("visibilitychange", onHide); };
+  }, [open, flushDraft]);
+
+  // "Saved 2 min ago" stays honest.
+  useEffect(() => {
+    if (!open) return undefined;
+    const t = setInterval(() => setTick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, [open]);
+
+  // Focus moves to the top of the step on change.
+  useEffect(() => { if (open) stepHeadingRef.current?.focus({ preventScroll: false }); }, [section, open]);
+
+  // Every way of closing (X, Escape, overlay, "Save draft & close") keeps the draft.
+  const closeWithDraft = () => { flushDraft(); onOpenChange(false); };
+  const handleOpenChange = (next) => { if (next) onOpenChange(true); else closeWithDraft(); };
+
+  const goToStep = (i) => { flushDraft(); setSection(Math.min(Math.max(i, 0), REVIEW_STEP)); setStepListOpen(false); };
+  // Save & Next: save the draft first, then move. Required fields never block this.
+  const saveAndNext = () => { flushDraft(); setSection((s) => Math.min(REVIEW_STEP, s + 1)); };
+  const goBack = () => { flushDraft(); setSection((s) => Math.max(0, s - 1)); };
+  const discardDraft = () => {
+    clearDraft(leadId);
+    const initial = inPersonFormFromRow(existing, emptyForm);
+    setForm(initial); formRef.current = initial;
+    setSection(0); sectionRef.current = 0;
+    setRestoredFrom(null);
+    setSaveState({ status: "idle", savedAt: null });
+  };
 
   const f = (field) => (e) => setForm(p => ({ ...p, [field]: e.target.value }));
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
@@ -216,15 +343,14 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   // Required before submit, tracked per tab so we can show contextual markers
   // (inline note under the field, a dot on its tab) instead of a global banner.
-  const [showRequiredHint, setShowRequiredHint] = useState(false);
-  const weightMissing = form.weight_lbs === "" || form.weight_lbs == null;
-  const fallMissing = !form.fall_history;
-  const elopementMissing = !form.elopement_risk;
-  const missingTabs = [];
-  if (weightMissing) missingTabs.push("Demographics");
-  if (fallMissing) missingTabs.push("Mobility & ADLs");
-  if (elopementMissing) missingTabs.push("Psychiatric");
+  const missingItems = missingRequiredItems(form);
+  const missingKeys = missingItems.map((it) => it.key);
+  const weightMissing = missingKeys.includes("weight_lbs");
+  const fallMissing = missingKeys.includes("fall_history");
+  const elopementMissing = missingKeys.includes("elopement_risk");
+  const missingTabs = missingItems.map((it) => it.stepName);
   const allRequiredFilled = missingTabs.length === 0;
+  const stepMissing = missingRequiredOnStep(form, section);
 
   // Conditional reveal triggers. Hidden fields keep their values (still in form
   // state) and save normally once revealed.
@@ -296,6 +422,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
       qc.invalidateQueries({ queryKey: ["lead", leadId] });
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
+      clearDraft(leadId); // the device draft is done: the assessment is saved
       toast({ title: "Full assessment saved — advanced to Decision" });
       onSaved?.();
       onOpenChange(false);
@@ -317,19 +444,19 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   );
   const Plain = ({ label, field, type, placeholder }) => (
     <Field label={label}>
-      <Input type={type} value={form[field]} onChange={f(field)} placeholder={placeholder} className="h-11 text-base" />
+      <Input type={type} value={form[field]} onChange={f(field)} placeholder={placeholder} className="h-12 text-base" />
     </Field>
   );
   // Tappable option chips for short fixed-choice answers (replaces dropdowns).
   const Chips = ({ label, field, options, hint }) => (
-    <Field label={label}>
+    <Field label={label} group>
       <div className="flex flex-wrap gap-2">
         {options.map(o => {
           const selected = form[field] === o;
           return (
             <button
-              key={o} type="button" onClick={() => fs(field)(selected ? "" : o)}
-              className={`px-3 h-10 rounded-full border text-sm transition-colors ${selected ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}
+              key={o} type="button" onClick={() => fs(field)(selected ? "" : o)} aria-pressed={selected}
+              className={`px-4 min-h-[44px] rounded-full border text-sm transition-colors ${selected ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}
             >
               {o}
             </button>
@@ -344,15 +471,15 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
     const current = bool ? (form[field] === true ? "Yes" : form[field] === false ? "No" : "") : form[field];
     const choose = (v) => bool ? fb(field)(v === "Yes") : fs(field)(form[field] === v ? "" : v);
     return (
-      <Field label={label}>
-        <div className="inline-flex rounded-lg border border-border overflow-hidden">
+      <Field label={label} group>
+        <div className="flex w-full sm:inline-flex sm:w-auto rounded-lg border border-border overflow-hidden">
           {["Yes", "No"].map((v) => {
             const sel = current === v;
             const onCls = v === "Yes" ? "bg-emerald-600 text-white" : "bg-slate-600 text-white";
             return (
               <button
-                key={v} type="button" onClick={() => choose(v)}
-                className={`px-6 h-10 text-sm font-medium transition-colors ${sel ? onCls : "bg-background text-foreground hover:bg-muted"}`}
+                key={v} type="button" onClick={() => choose(v)} aria-pressed={sel}
+                className={`flex-1 sm:flex-none px-8 min-h-[44px] text-sm font-medium transition-colors ${sel ? onCls : "bg-background text-foreground hover:bg-muted"}`}
               >
                 {v}
               </button>
@@ -378,43 +505,104 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   const residentName = [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || "Resident";
 
+  const StepIcon = STEP_ICONS[section] || ClipboardList;
+  const answeredLabel = `${progressPct}% answered`;
+  const statusText =
+    saveState.status === "pending" ? "Saving..."
+    : saveState.status === "saved" ? savedLabel(saveState.savedAt)
+    : saveState.status === "failed" ? "Could not save on this device"
+    : "";
+
+  // One list used by the phone sheet and the desktop rail.
+  const stepList = (
+    <nav aria-label="Assessment steps">
+      <ol className="space-y-1">
+        {STEP_NAMES.map((name, i) => {
+          const Icon = STEP_ICONS[i];
+          const isReview = i === REVIEW_STEP;
+          const needs = !isReview && missingTabs.includes(name);
+          const done = !isReview && !needs && tabComplete(i);
+          return (
+            <li key={name}>
+              <button
+                type="button" onClick={() => goToStep(i)} aria-current={i === section ? "step" : undefined}
+                className={`w-full flex items-center gap-3 rounded-lg px-3 min-h-[48px] text-left text-sm transition-colors ${i === section ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+              >
+                <span className="w-6 text-xs tabular-nums opacity-70">{i + 1}</span>
+                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{name}</span>
+                {done && <Check className="w-4 h-4 text-emerald-500" aria-label="complete" />}
+                {needs && <span className="text-red-500" aria-label="required field missing">●</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh]">
-        <DialogHeader className="px-4 pt-4 shrink-0 space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
-            <DialogTitle>Full Assessment</DialogTitle>
-            <span className="text-sm text-muted-foreground">{residentName}{age != null ? ` · ${age} yrs` : ""}</span>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="max-w-2xl md:max-w-5xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-[92vh] sm:max-h-[92vh]">
+        <DialogHeader className="px-4 pt-4 pb-3 pr-12 shrink-0 space-y-2 border-b border-border">
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle className="text-lg">Full Assessment</DialogTitle>
+            <Button type="button" variant="outline" size="sm" className="min-h-[44px] gap-1.5" onClick={closeWithDraft}>
+              <Save className="w-4 h-4" aria-hidden="true" />Save draft &amp; close
+            </Button>
           </div>
-          {/* Slim overall-completion progress bar */}
+          <p className="text-sm text-muted-foreground">{residentName}{age != null ? ` · ${age} yrs` : ""}</p>
+          {/* Step header: tap to open the full step list on phones */}
+          <button
+            type="button" onClick={() => setStepListOpen(true)}
+            className="md:hidden flex w-full items-center gap-2 rounded-lg border border-border px-3 min-h-[48px] text-left"
+            aria-label={`Step ${section + 1} of ${STEP_NAMES.length}, ${STEP_NAMES[section]}. Open step list`}
+          >
+            <ListChecks className="w-5 h-5 text-primary" aria-hidden="true" />
+            <span className="flex-1 text-sm font-medium">Step {section + 1} of {STEP_NAMES.length} - {STEP_NAMES[section]}</span>
+            <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
+          </button>
+          <p className="hidden md:block text-sm font-medium">Step {section + 1} of {STEP_NAMES.length} - {STEP_NAMES[section]}</p>
           <div className="flex items-center gap-2">
-            <div className="h-1.5 flex-1 rounded-full bg-muted overflow-hidden">
+            <div className="h-2 flex-1 rounded-full bg-muted overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPct} aria-label="Assessment answered">
               <div className="h-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
             </div>
-            <span className="text-xs text-muted-foreground tabular-nums w-9 text-right">{progressPct}%</span>
+            <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">{answeredLabel}</span>
           </div>
+          <p className="text-xs text-muted-foreground" aria-live="polite">
+            {statusText ? `${statusText} - ` : ""}Drafts stay on this phone/browser only. Nothing reaches the CRM until you complete the assessment.
+          </p>
           {under60 && (
             <Badge className="bg-amber-100 text-amber-800 border-0 gap-1 w-fit">
               <AlertTriangle className="w-3 h-3" />Under 60 — DSS-determined compatible needs required; flag for review
             </Badge>
           )}
-          <div className="flex gap-1 overflow-x-auto pb-1">
-            {SECTIONS.map((s, i) => {
-              const needs = missingTabs.includes(s);
-              const done = !needs && tabComplete(i);
-              return (
-                <button key={s} onClick={() => setSection(i)}
-                  className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap transition-colors inline-flex items-center gap-1 ${i === section ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:border-primary"}`}>
-                  {s}
-                  {done && <Check className="w-3 h-3 text-emerald-500" aria-label="complete" />}
-                  {needs && <span className="text-red-500" aria-label="required field missing">●</span>}
-                </button>
-              );
-            })}
-          </div>
         </DialogHeader>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 bg-muted/20">
+        <Sheet open={stepListOpen} onOpenChange={setStepListOpen}>
+          <SheetContent side="bottom" className="md:hidden max-h-[80dvh] overflow-y-auto rounded-t-2xl">
+            <SheetHeader><SheetTitle>Steps</SheetTitle></SheetHeader>
+            <div className="mt-3">{stepList}</div>
+          </SheetContent>
+        </Sheet>
+
+        <div className="flex flex-1 min-h-0">
+          <aside className="hidden md:block w-60 shrink-0 border-r border-border overflow-y-auto p-3 bg-background">{stepList}</aside>
+          <div className="flex-1 min-w-0 overflow-y-auto px-4 py-4 space-y-5 bg-muted/20">
+          <h2 ref={stepHeadingRef} tabIndex={-1} className="text-xl font-semibold flex items-center gap-2 outline-none">
+            <StepIcon className="w-5 h-5 text-primary" aria-hidden="true" />{STEP_NAMES[section]}
+          </h2>
+          {restoredFrom && (
+            <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 text-sky-900 px-3 py-2.5 text-sm flex flex-wrap items-center gap-2">
+              <span className="flex-1">Restored your draft from this device ({savedLabel(restoredFrom).replace("Saved ", "saved ")}). SSN is never kept in a draft, so re-enter it if needed.</span>
+              <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={discardDraft}>Discard draft</Button>
+            </div>
+          )}
+          {stepMissing.length > 0 && (
+            <div role="status" className="rounded-lg border border-red-200 bg-red-50 text-red-800 px-3 py-2.5 text-sm">
+              {stepMissing.map((it) => it.message).join(". ")}. You can keep going; it only blocks completing.
+            </div>
+          )}
           {/* 1) Demographics & Contacts */}
           {section === 0 && (
             <>
@@ -437,20 +625,24 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                   )}
                 </div>
               </SectionCard>
-              <SectionCard icon={User} title="Demographics & contacts">
+              <SectionCard icon={User} title="Body & identity">
                 <div>
-                  <Field label="Weight (lbs) *"><Input type="number" inputMode="decimal" value={form.weight_lbs} onChange={f("weight_lbs")} className="h-11 text-base" /></Field>
+                  <Field label="Weight (lbs) *"><Input type="number" inputMode="decimal" value={form.weight_lbs} onChange={f("weight_lbs")} className="h-12 text-base" /></Field>
                   {weightMissing && <p className="text-xs text-red-600 mt-1">Required</p>}
                 </div>
                 {T({ label: "Height", field: "height", placeholder: "e.g. 5'6\"" })}
                 {Plain({ label: "SSN", field: "ssn" })}
+                {T({ label: "Religious preference", field: "religious_preference" })}
+                {T({ label: "Primary language", field: "primary_language" })}
+                {Toggle({ label: "Interpreter needed", field: "interpreter_needed", bool: true })}
+              </SectionCard>
+              <SectionCard icon={ClipboardCheck} title="Code status & hospital">
                 {T({ label: "Responsible hospital", field: "responsible_hospital" })}
                 {Toggle({ label: "APS involvement", field: "aps_involvement" })}
                 {Chips({ label: "DNR status", field: "dnr_status", options: ["Full Code", "DNR", "DNR/DNI", "POLST on file", "Unknown"] })}
                 {Toggle({ label: "DNR form on file", field: "dnr_form_on_file" })}
-                {T({ label: "Religious preference", field: "religious_preference" })}
-                {T({ label: "Primary language", field: "primary_language" })}
-                {Toggle({ label: "Interpreter needed", field: "interpreter_needed", bool: true })}
+              </SectionCard>
+              <SectionCard icon={HeartHandshake} title="Payee">
                 {T({ label: "Payee name", field: "payee_name" })}
                 {Plain({ label: "Payee phone", field: "payee_phone" })}
                 {Plain({ label: "Payee email", field: "payee_email" })}
@@ -516,10 +708,13 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
           {/* 5) Medical & PCP */}
           {section === 4 && (
-            <SectionCard icon={Stethoscope} title="Medical & PCP">
+            <>
+            <SectionCard icon={Pill} title="Diagnoses & medications">
               {T({ label: "Current diagnoses", field: "current_diagnoses", multiline: true })}
               {T({ label: "Medications list", field: "medications_list", multiline: true })}
               {T({ label: "Allergies", field: "medical_allergies" })}
+            </SectionCard>
+            <SectionCard icon={Stethoscope} title="Physician & appointments">
               {T({ label: "Physician name", field: "physician_name" })}
               {Plain({ label: "Physician phone", field: "physician_phone" })}
               {T({ label: "PCP established duration", field: "pcp_established_duration" })}
@@ -528,6 +723,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {T({ label: "Other providers", field: "other_providers", multiline: true })}
               {T({ label: "Other upcoming appointments", field: "other_upcoming_appointments", multiline: true })}
             </SectionCard>
+            </>
           )}
 
           {/* 6) Psychiatric & Behaviors */}
@@ -543,6 +739,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {T({ label: "Behaviors / symptoms", field: "psych_behaviors_symptoms", multiline: true })}
                 {T({ label: "Psych meds prescribed", field: "psych_meds_prescribed", multiline: true })}
                 {T({ label: "PRN medications", field: "psych_prn_medications" })}
+              </SectionCard>
+              <SectionCard icon={Stethoscope} title="Providers & appointments">
                 {Toggle({ label: "Linked to mental-health agency", field: "mental_health_agency_linked" })}
                 {showMHAgency && T({ label: "Mental-health agency name", field: "mental_health_agency_name" })}
                 {T({ label: "Psychiatrist name", field: "psychiatrist_name" })}
@@ -550,6 +748,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {T({ label: "Case manager", field: "case_manager_name" })}
                 {Plain({ label: "Case manager phone", field: "case_manager_phone" })}
                 {T({ label: "Next psych appointment", field: "psych_next_appointment" })}
+              </SectionCard>
+              <SectionCard icon={AlertTriangle} title="Mood & elopement">
                 {Chips({ label: "Emotional status", field: "emotional_status", options: ["Calm", "Anxious", "Depressed", "Agitated", "Appropriate"] })}
                 <div>
                   {Chips({ label: "Elopement risk *", field: "elopement_risk", options: RISK_OPTIONS })}
@@ -722,7 +922,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 ))}
               </SectionCard>
               <SectionCard icon={Scale} title="Authorization & payer">
-                <Field label="Primary payer (from lead card)">
+                <Field label="Primary payer (from lead card)" group>
                   <PayerReadOnly lead={lead} payerAliases={payerAliases} leadId={leadId} onNavigate={leaveForLeadCard} />
                 </Field>
                 {Chips({ label: "Payer type confirmed", field: "payer_type_confirmed", options: PAYER_OPTIONS })}
@@ -734,34 +934,59 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               </SectionCard>
             </>
           )}
+
+          {/* 13) Review & Sign-off */}
+          {section === REVIEW_STEP && (
+            <SectionCard icon={ListChecks} title="Required before completing">
+              <ul className="space-y-2">
+                {REQUIRED_ITEMS.map((it) => {
+                  const missing = missingKeys.includes(it.key);
+                  return (
+                    <li key={it.key} className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 min-h-[56px]">
+                      {missing
+                        ? <span className="text-red-500" aria-hidden="true">●</span>
+                        : <Check className="w-4 h-4 text-emerald-500" aria-hidden="true" />}
+                      <div className="flex-1 text-sm">
+                        <div className="font-medium">{it.label}</div>
+                        <div className="text-muted-foreground text-xs">{missing ? `Missing - on ${it.stepName}` : "Done"}</div>
+                      </div>
+                      {missing && (
+                        <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={() => goToStep(it.step)}>
+                          Go to {it.stepName}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="text-sm text-muted-foreground">
+                {allRequiredFilled
+                  ? "All required items are filled. Completing saves the assessment to the CRM and moves the lead to Decision."
+                  : "Fill the missing items to turn on Complete assessment."}
+              </p>
+            </SectionCard>
+          )}
+          </div>
         </div>
 
-        <DialogFooter className="px-4 py-3 border-t border-border bg-background shrink-0">
-          <div className="w-full space-y-2">
-            {showRequiredHint && !allRequiredFilled && (
-              <p className="text-xs text-red-600">Still required on: {missingTabs.join(", ")}</p>
+        <DialogFooter className="px-4 py-3 border-t border-border bg-background shrink-0 sticky bottom-0">
+          <div className="flex w-full items-center gap-2">
+            <Button type="button" variant="outline" className="min-h-[48px] min-w-[48px] gap-1" onClick={goBack} disabled={section === 0}>
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />Back
+            </Button>
+            {section < REVIEW_STEP ? (
+              <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={saveAndNext}>
+                {section === REVIEW_STEP - 1 ? "Review" : "Save & Next"}
+              </Button>
+            ) : (
+              <Button
+                type="button" className="flex-1 min-h-[48px] text-base"
+                onClick={() => mutation.mutate(form)}
+                disabled={mutation.isPending || !allRequiredFilled}
+              >
+                {mutation.isPending ? "Saving..." : "Complete assessment"}
+              </Button>
             )}
-            <div className="flex items-center justify-between w-full">
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => setSection(s => Math.max(0, s - 1))} disabled={section === 0}>← Prev</Button>
-                <Button variant="outline" size="sm" onClick={() => setSection(s => Math.min(SECTIONS.length - 1, s + 1))} disabled={section === SECTIONS.length - 1}>Next →</Button>
-              </div>
-              <div className="flex gap-2">
-                <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-                <Button
-                  onClick={() => {
-                    // Looks disabled until required fields are filled; clicking
-                    // while incomplete surfaces which tabs still need attention.
-                    if (!allRequiredFilled) { setShowRequiredHint(true); return; }
-                    mutation.mutate(form);
-                  }}
-                  disabled={mutation.isPending || section < SECTIONS.length - 1}
-                  className={!allRequiredFilled ? "opacity-60" : ""}
-                >
-                  {mutation.isPending ? "Saving..." : "Save & Complete"}
-                </Button>
-              </div>
-            </div>
           </div>
         </DialogFooter>
       </DialogContent>

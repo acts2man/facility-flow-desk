@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   lostReplies: 0,        // how many next stampDeparture calls reach the server and stamp, but the phone never gets the answer
 }));
 
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: USER }, actualUser: { id: USER } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-12-03" }));
@@ -45,7 +46,7 @@ vi.mock("@/lib/overseerPortalApi", () => ({
     return { ok: true, departure_at: "2026-12-03T23:30:00Z" };
   },
   saveAnswers: async () => ({ ok: true }),
-  submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
+  setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true, tasks_created: 0, urgent_alerts: 0 }),
   uploadWalkthroughPhoto: async () => ({ ok: true, path: "w1/p.jpg" }),
   photoUrl: async () => ({ ok: false }),
   visitGet: async (id) => { state.calls.push(["visitGet", id]); return typeof state.visit === "function" ? state.visit() : state.visit; },
@@ -85,7 +86,7 @@ async function type(el, value) {
   await settle();
 }
 async function toDepartureStep({ practice = false } = {}) {
-  await mount(<WalkthroughForm facilityId={practice ? null : FA} isPractice={practice} />);
+  await mount(<WalkthroughForm sectionsStartOpen facilityId={practice ? null : FA} isPractice={practice} />);
   await click(byText("Start"));
   await click(byText("Continue to departure"));
   await click(byText("Take departure photo"));

@@ -21,7 +21,7 @@ const cleanQueued = {
   stripe_payment_url: "https://pay.example/x", stripe_link_amount: 600, pending_past_due_notice: false,
 };
 
-const rawSend = async (body) => {
+const rawSend = async (body: unknown) => {
   const resp = await h.sendInvoices(new Request("http://edge/send-invoices", {
     method: "POST", headers: { Authorization: `Bearer ${SVC}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -34,7 +34,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   h = await makeHarness(() => import("../index.ts"), () => import("../../send-collections-reminders/index.ts"));
   h.db.tables.accounting_invoice = [invoice()];
-  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }]; // real sends
+  h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }]; // real sends
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

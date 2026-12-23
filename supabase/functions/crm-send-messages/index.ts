@@ -5,6 +5,16 @@ import {
   resolveSmsDestination,
   sandboxPrefixSms,
 } from "../_shared/smsProvider.ts";
+import {
+  buildOutboundAttachmentRows,
+  parseStorageUrl,
+  type StoredObjectInfo,
+} from "../_shared/outboundAttachments.ts";
+
+// Source of record for the live edge function `crm-send-messages`.
+// Declared in supabase/config.toml (verify_jwt = false) since 2026-12-15, so a merge to main DEPLOYS this file.
+// verify_jwt must stay false: three database functions (the time-off notices) call it with the scheduler token and
+// no login; the caller check is decideCrmSendAuth below.
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -100,12 +110,18 @@ Deno.serve(async (req) => {
     // branch used to be, which nobody could do anything about.
     //
     // Connecting it is configuration, not code: register A2P 10DLC, set the
-    // secrets, deploy this function BY HAND (it is not declared in
-    // supabase/config.toml, so merging never deploys it), then flip
+    // secrets, set SMS_SEND_ENABLED=true (this function is declared in
+    // supabase/config.toml, so merging deploys it), then flip
     // SMS_FEATURE_ENABLED in src/lib/invoiceSms.js.
     //
     // The email path below is untouched: this branch returns before reaching it.
     if (p.type === "sms") {
+      // Live (v86 and earlier) answered every SMS request with sms_not_enabled. The provider code below stays OFF
+      // until the SMS_SEND_ENABLED function secret is "true", so declaring this function for deploy-on-merge does not
+      // start sending texts just because a Telnyx key happens to exist in the project's secrets.
+      if ((Deno.env.get("SMS_SEND_ENABLED") ?? "").toLowerCase() !== "true") {
+        return json({ error: "sms_not_enabled" });
+      }
       const resolution = resolveSmsProvider((k) => Deno.env.get(k));
       if (!resolution.configured) {
         return json({ error: resolution.error, detail: resolution.detail });
@@ -209,7 +225,7 @@ Deno.serve(async (req) => {
 
     const threadId = p.thread_id ?? p.conversation_id ?? null;
     if (threadId) {
-      await supabase.from("communication_message").insert({
+      const { data: msgRow } = await supabase.from("communication_message").insert({
         thread_id: threadId,
         channel: "email",
         direction: "outbound",
@@ -223,7 +239,39 @@ Deno.serve(async (req) => {
         body_html: p.body_html ?? null,
         resend_email_id: sent.id ?? null,
         attachment_count: attachmentUrls.length,
-      });
+      }).select("id").single();
+
+      // ── Outbound attachment rows ─────────────────────────────────────────
+      // One communication_attachment row per attachment URL, written after the message row exists, so the thread
+      // shows the sent files the same way it shows received ones. The email is already sent, so this never fails
+      // the request: any error is logged and swallowed. No message row => no attachment rows.
+      if (msgRow?.id && attachmentUrls.length) {
+        try {
+          const info: Record<string, StoredObjectInfo> = {};
+          for (const u of attachmentUrls as string[]) {
+            try {
+              const parsed = parseStorageUrl(u);
+              if (!parsed) continue;
+              const slash = parsed.path.lastIndexOf("/");
+              const folder = slash >= 0 ? parsed.path.slice(0, slash) : "";
+              const name = slash >= 0 ? parsed.path.slice(slash + 1) : parsed.path;
+              const { data: listed } = await supabase.storage
+                .from(parsed.bucket).list(folder, { search: name, limit: 100 });
+              const hit = (listed ?? []).find((o: { name: string }) => o.name === name) as
+                | { metadata?: { size?: number; mimetype?: string } }
+                | undefined;
+              if (hit) info[u] = { size: hit.metadata?.size ?? null, content_type: hit.metadata?.mimetype ?? null };
+            } catch (_) { /* size / type stay null */ }
+          }
+          const rows = buildOutboundAttachmentRows(String(msgRow.id), attachmentUrls, info);
+          if (rows.length) {
+            const { error: attErr } = await supabase.from("communication_attachment").insert(rows);
+            if (attErr) console.error("outbound attachment rows insert failed:", attErr.message);
+          }
+        } catch (e) {
+          console.error("outbound attachment rows failed:", String(e));
+        }
+      }
       const { data: t } = await supabase
         .from("communication_thread").select("message_count").eq("id", threadId).single();
       await supabase.from("communication_thread")

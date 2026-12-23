@@ -21,19 +21,19 @@ const MESSAGES = [
   {
     id: "112b680d", direction: "outbound", channel: "email",
     from_email: "billing@sacseniorcarecrm.com", from_name: "Billing Department",
-    to_email: "mimi@cyberfrost.com", cc_email: null,
+    to_email: "contact@x.test", cc_email: null,
     subject: "Welcome Duyen Vo!", created_date: "2026-10-30T22:16:34.570727Z",
   },
   {
     id: "5fce1220", direction: "outbound", channel: "email",
     from_email: "billing@sacseniorcarecrm.com", from_name: "Billing Department",
-    to_email: "mimi@cyberfrost.com", cc_email: "jose.aranda23@gmail.com",
+    to_email: "contact@x.test", cc_email: "agent@x.test",
     subject: "Re: Welcome Duyen Vo!", created_date: "2026-10-31T21:22:54.361555Z",
   },
   {
     id: "79d9fde2", direction: "outbound", channel: "email",
     from_email: "billing@sacseniorcarecrm.com", from_name: "Billing Department",
-    to_email: "mimi@cyberfrost.com", cc_email: "jose.aranda23@gmail.com",
+    to_email: "contact@x.test", cc_email: "agent@x.test",
     subject: "Re: Welcome Duyen Vo!", created_date: "2026-10-31T21:29:53.80994Z",
     body_text: "Hello Mimi, The invoice was updated to reflect the new move in date of 10/31/26",
     body_html: null,
@@ -47,8 +47,8 @@ describe("plain Reply on the 2:29 PM message (thread we started)", () => {
     expect(source.id).toBe("79d9fde2");
   });
 
-  it("To = mimi@cyberfrost.com only (no CC, never our own address)", () => {
-    expect(buildReplyRecipients(source, OWN)).toEqual(["mimi@cyberfrost.com"]);
+  it("To = contact@x.test only (no CC, never our own address)", () => {
+    expect(buildReplyRecipients(source, OWN)).toEqual(["contact@x.test"]);
   });
 
   it('subject = "Re: Welcome Duyen Vo!" (no double Re:)', () => {
@@ -68,11 +68,11 @@ describe("buildReplyRecipients", () => {
   it("inbound latest → the sender only (not the other To / CC)", () => {
     const src = {
       direction: "inbound",
-      from_email: "Mimi <mimi@cyberfrost.com>",
+      from_email: "Mimi <contact@x.test>",
       to_email: "billing@inbox.sacseniorcarecrm.com, partner@x.com",
       cc_email: "c@x.com",
     };
-    expect(buildReplyRecipients(src, OWN)).toEqual(["mimi@cyberfrost.com"]);
+    expect(buildReplyRecipients(src, OWN)).toEqual(["contact@x.test"]);
   });
 
   it("outbound to several people → all of its To, minus us and duplicates", () => {
@@ -114,14 +114,14 @@ describe("buildReplySubject", () => {
 describe("Reply All and Forward unchanged on the same thread", () => {
   it("Reply All on 79d9fde2 still gives To mimi, CC jose", () => {
     expect(buildReplyAllRecipients(pickReplySource(MESSAGES), OWN)).toEqual({
-      to: ["mimi@cyberfrost.com"],
-      cc: ["jose.aranda23@gmail.com"],
+      to: ["contact@x.test"],
+      cc: ["agent@x.test"],
     });
   });
 
   it("Forward quote still carries the forwarded-message header", () => {
     const html = buildQuotedHtml(MESSAGES[2], { forwarding: true });
     expect(html).toContain("---------- Forwarded message ----------");
-    expect(html).toContain("To: mimi@cyberfrost.com");
+    expect(html).toContain("To: contact@x.test");
   });
 });

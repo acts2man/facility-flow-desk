@@ -31,6 +31,9 @@ import {
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
+import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
+import RateFormDialog from "@/components/documents/RateFormDialog";
+import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 
 const EDGE_FUNCTION = "generate-admission-document";
 
@@ -59,6 +62,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const { toast } = useToast();
   const { user } = useActor();
 
+  // "resident" (this generator, unchanged) or "lead" (an open lead's packet, owner 2026-12-15).
+  const [subject, setSubject] = useState("resident");
   const [pickerQuery, setPickerQuery] = useState("");
   const [selected, setSelected] = useState(null);
 
@@ -76,6 +81,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const [replaceState, setReplaceState] = useState(null); // { existing_forms: [...] }
   const [replaceReason, setReplaceReason] = useState("");
   const [pendingForms, setPendingForms] = useState([]); // forms of the last generate attempt
+  const [pendingRateForm, setPendingRateForm] = useState(null); // rate form answers of the last attempt
+  const [rateDialogForms, setRateDialogForms] = useState(null); // forms waiting on the rate form dialog
 
   const { data: residents = [], isLoading: loadingResidents } = useQuery({
     queryKey: ["residents", "list-recent-604"],
@@ -93,6 +100,13 @@ export default function AdmissionAgreement604Generator({ onBack }) {
       .filter((x) => !q || x.name.toLowerCase().includes(q))
       .slice(0, 25);
   }, [residents, pickerQuery]);
+
+  // Rate form dialog defaults from the picked resident: move-in date as admission and effective date.
+  const selectedResidentDefaults = useMemo(() => {
+    const r = (residents || []).find((x) => x.id === selected?.id) || {};
+    const moveIn = r.move_in_date ? String(r.move_in_date).slice(0, 10) : "";
+    return { type: "initial", effective_date: moveIn, original_admission_date: moveIn, responsible_party: r.responsible_party_name || "" };
+  }, [residents, selected]);
 
   const selectedFormKeys = useMemo(() => FORMS.filter((f) => checked[f.key]).map((f) => f.key), [checked]);
 
@@ -135,10 +149,16 @@ export default function AdmissionAgreement604Generator({ onBack }) {
     }
   }
 
-  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "" } = {}) {
+  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "", rate_form } = {}) {
     if (!selected?.id || !formsList?.length) return;
+    // The rate form asks its answers first (RateFormDialog); null there means "generate it blank".
+    if (formsList.includes("rate_disclosure") && rate_form === undefined) {
+      setRateDialogForms(formsList);
+      return;
+    }
     setGenerating(true);
     setPendingForms(formsList);
+    setPendingRateForm(rate_form || null);
     try {
       const data = await invokeGenerate({
         resident_id: selected.id,
@@ -146,6 +166,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         replace_confirmed,
         replace_reason,
         uploaded_by: user?.full_name || user?.email || undefined,
+        ...(rate_form ? { rate_form } : {}),
       });
 
       // Keep the variant badge fresh from the real response.
@@ -191,9 +212,26 @@ export default function AdmissionAgreement604Generator({ onBack }) {
           <div className="p-2 rounded-lg bg-purple-100 text-purple-800"><FileText className="w-5 h-5" /></div>
           <div>
             <h1 className="text-xl font-bold text-gray-900">Admission Packet (LIC 604 + forms)</h1>
-            <p className="text-sm text-gray-600">Generate filled admission documents from the current templates and save them to the resident's documents.</p>
+            <p className="text-sm text-gray-600">Generate filled admission documents from the current templates and save them to the resident's or lead's documents.</p>
           </div>
         </div>
+
+        <div className="mb-4 inline-flex rounded-lg border bg-white p-1" role="tablist" aria-label="Packet for">
+          {[["resident", "For a resident"], ["lead", "For a lead"]].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={subject === key}
+              onClick={() => setSubject(key)}
+              className={`px-3 py-1.5 text-sm rounded-md ${subject === key ? "bg-purple-100 text-purple-800 font-medium" : "text-gray-600"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {subject === "lead" ? <LeadPacketPicker /> : (<>
 
         {/* Resident picker */}
         <Card className="mb-4">
@@ -329,13 +367,25 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                   </li>
                 ))}
               </ul>
+              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} /></div>
               <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
           </Card>
         )}
+        </>)}
       </div>
 
       {/* Packet-aware replace-confirmation modal */}
+      <RateFormDialog
+        open={!!rateDialogForms}
+        onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
+        variant={preview?.variant}
+        defaults={selectedResidentDefaults}
+        busy={generating}
+        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: rateForm }); }}
+        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: null }); }}
+      />
+
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
         <DialogContent>
           <DialogHeader>
@@ -373,7 +423,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
             <Button
               className="bg-purple-600 hover:bg-purple-700"
               disabled={!replaceReason.trim() || generating}
-              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim() })}
+              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & Generate"}
             </Button>

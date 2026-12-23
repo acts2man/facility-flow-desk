@@ -15,7 +15,7 @@ import { getLlcs } from "@/lib/paymentsData";
 import { llcNamer, overrideMap, overrideExplanation } from "@/lib/paymentDecisions";
 import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 import { todayLA } from "@/lib/dateLA";
-import { buildPayoutPreview, ridePayingLlc } from "@/lib/transportPayouts";
+import { buildPayoutPreview, ridePayingLlc, ridePayAmount } from "@/lib/transportPayouts";
 import { fetchDriverPayInfo } from "@/lib/transportPayoutsApi";
 import { rideCategoryLabel, rideDriverName, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, fetchPayeeNames, yearOf } from "@/lib/vendor1099";
@@ -285,7 +285,7 @@ function TransportationPayoutsContent() {
                             </span>
                             <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
                             <Badge className="bg-amber-100 text-amber-800 text-xs">Unpaid</Badge>
-                            <span className="w-20 text-right shrink-0">{USD.format(Number(r.ride_total || 0))}</span>
+                            <span className="w-20 text-right shrink-0">{USD.format(ridePayAmount(r))}</span>
                           </div>
                         ))}
                       </div>

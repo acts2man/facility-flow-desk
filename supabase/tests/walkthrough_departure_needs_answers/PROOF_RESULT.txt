@@ -1,0 +1,20 @@
+Rolled-back live run, 2026-12-14 ~20:06 PT (project ntkmjjfjlipdqxkykrtw). Migration text + 01_rollback_test.sql in one
+batch; it ended in the planned RAISE EXCEPTION, so nothing persisted. failed_checks=0.
+
+BEFORE A: answers=0 departure=
+A1 stamp, 0 answers -> {"ok": false, "code": "no_answers", "error": "Answer at least one item first."}
+A2 skip,  0 answers -> {"ok": false, "code": "no_answers", "error": "Answer at least one item first."}
+A3 departure_at after refusals = NULL
+B1 save 1 answer -> {"ok": true, "saved": 1}
+B2 stamp, 1 answer  -> {"ok": true, "departure_at": "2026-12-14T20:06:38.718641-08:00"}
+B3 walkthrough.departure_at=2026-12-14 20:06:38.718641-08 visit.departure_at=2026-12-14 20:06:38.718641-08 over=f minutes=10.0
+B4 retry            -> {"ok": true, "departure_at": "2026-12-14T20:06:38.718641-08:00"}
+C  stamp, 54 answers -> {"ok": true, "departure_at": "2026-12-14T20:06:38.718641-08:00"} ; answers after=54 over=t minutes=324.7
+D1 get (answer saved before departure) -> entered_after_checkout=null
+D2 get (one answer saved after departure) -> entered_after_checkout={"count": 1, "last_at": "2026-12-14T20:07:38.718641-08:00", "first_at": "2026-12-14T20:07:38.718641-08:00"}
+
+Limits: Diana's arrival was moved to "10 minutes ago" inside the transaction (her real arrival was hours earlier, which
+would trip the existing over-time reason rule); case C reset Home 13 to no departure inside the transaction, so its
+minutes (324.7) are "now" minus its real arrival, not its real 95.4. "Unchanged" for C means: ok=true, 54 answers
+before and after, visit row closed by the existing trigger with over=true accepted on its stored reason.
+Case B/D stored answers were created by the real walkthrough_save_answers.

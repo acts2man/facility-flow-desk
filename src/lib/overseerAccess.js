@@ -13,7 +13,11 @@ export const OVERSEER_ROLE = "home_overseer";
  */
 // "/scheduling" (Troy 2026-12-03): the existing scheduling board, view only for her (Scheduling.jsx readOnly; it reads the narrow
 // view schedule_assignment_overseer, migration 20261204011000).
-export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling"]);
+// "/documents" (owner 2026-12-15): Document Generators, narrowed on that page to a lead's admission packet
+// (src/lib/overseerDocuments.js); the database decides generate + open (migration 20261216082000).
+// "/my-calendar" (owner 2026-12-22): her calendar (src/pages/OverseerCalendar.jsx). The page and her phone tab show it only while
+// overseer_rule page_open.calendar allows it (calendarOpenFor in src/lib/overseerCalendar.js); the database decides what she reads.
+export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling", "/documents", "/my-calendar"]);
 
 /**
  * Pages canAccess() opens to EVERY signed-in role before any role list is read (permissions.js: /team-hub, /support, /tasks,
@@ -75,18 +79,18 @@ export function pageOpen(rules, page) {
  *
  * Owner names -> tab ids: Overview=overview, Residents=residents, Schedule=schedule, Daily Operations=daily-ops,
  * Photos & Activities=photos, To-Do=todo, Training=training, Checklist=checklist, Appointments=appointments,
- * Meals=meals, Blank Forms=blank-forms, Reports=reports, Staff=staff (added 2026-12-04: view only, name / role / status / phone / email of the
+ * Visits=visits (added 2026-12-22: Licensing & Ombudsman Visits, her own homes, add / edit through facility_visit_save()), Meals=meals, Blank Forms=blank-forms, Reports=reports, Maintenance=maintenance (added 2026-12-17: read-only list of her home's repairs, `home_repairs_read()`), Staff=staff (added 2026-12-04: view only, name / role / status / phone / email of the
  * people at her homes; StaffTab draws the read-only list for her and the database returns nothing else, migration 20261204014000).
  */
 export const OVERSEER_EXISTING_TAB_IDS = [
   "overview", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
-  "appointments", "meals", "blank-forms", "reports",
+  "appointments", "meals", "blank-forms", "reports", "maintenance", "compliance-docs", "home-setup", "visits",
 ];
 
 /** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
 export const OVERSEER_HIDDEN_TAB_IDS = [
   "timecards", "operations", "facility-info", "licensing", "staff-association", "documents",
-  "settings", "incidents", "maintenance", "walkthrough",
+  "settings", "incidents", "walkthrough",
 ];
 
 /**
@@ -94,7 +98,7 @@ export const OVERSEER_HIDDEN_TAB_IDS = [
  * while the database setting resident_pages_open is not true (the shipped default), exactly like her resident list and
  * resident pages, and they come back when an administrator turns the setting on. A missing or failed access answer counts as closed.
  */
-export const OVERSEER_RESIDENT_DATA_TAB_IDS = ["residents", "appointments"];
+export const OVERSEER_RESIDENT_DATA_TAB_IDS = ["residents", "appointments", "compliance-docs"];
 
 /** The legacy tab id that stays for every role except the overseer. */
 export const LEGACY_WALKTHROUGH_TAB = "walkthrough";
@@ -103,8 +107,15 @@ export const PRACTICE_BANNER_TEXT = "PRACTICE HOME - nothing here is real and no
 export const NOT_ASSIGNED_TEXT = "This home is not assigned to you.";
 export const NOT_OPEN_FALLBACK_TEXT = "Your portal is not open yet.";
 
-/** Existing tabs where the overseer sees a read-only copy (no save controls). */
-export const OVERSEER_READ_ONLY_TAB_IDS = ["overview"];
+/** Existing tabs where the overseer sees a read-only copy (no save controls). Empty since 2026-12-16: she edits the Overview. */
+export const OVERSEER_READ_ONLY_TAB_IDS = [];
+
+/**
+ * Overview fields she sees but cannot change (owner decision 2026-12-16: she edits the contact facts of her home, not its identity).
+ * The database allows the same short list (migration 20261216224500): care_home admin_staff / address / notes / region and
+ * facility phone / facility_email. Region and the contact boxes are editable; these two are not.
+ */
+export const OVERSEER_OVERVIEW_LOCKED_FIELDS = ["name", "care_home_license_number"];
 
 /** Links the holding page shows so she can reach her homes (and the Walkthrough draft) before the portal opens. */
 export function overseerHomeLinks(access) {

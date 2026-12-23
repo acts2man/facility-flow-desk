@@ -1,0 +1,145 @@
+Walkthrough fix plan (migration 20261218153500) - local PostgreSQL 16 proof, 2026-12-18
+Run: PSQL="psql -p <port> -d <scratch db>" bash supabase/tests/walkthrough_fix_plan/run_local.sh
+Stub tables only (00_stubs.sql), no live data. The migration was applied twice (re-runnable). The walkthrough_submit body in the
+migration is live's (md5 e2006d134508790b6453ef43f0811387, read 2026-12-18) plus the who-fixes changes.
+
+What it shows:
+- another login -> 42501 "You do not have access to this."
+- bad choice, past due date, a Met item, a person row with the wrong name, a bad id -> each refused in plain words, nothing saved
+- a valid plan: 5 findings saved with fix_by / fix_due; maintenance_route follows (Leadership -> refer, I'll fix it -> self); blank own line dropped
+- submit: 6 tasks. Caregiver lines titled "Caregivers: ..." with their own due dates (12-22, 12-23, list day 12-24); a non-repair Leadership
+  item goes to the Home Director stub (HD); a Leadership repair goes to the repair owner with its repair-review row; I'll fix it keeps 12-26
+- after submit the plan is refused
+- old path (no plan sent): an undecided repair is still refused; once its route is set the old routing still works (2 tasks)
+
+Not shown here: the live database (no write was made there), concurrency, and the screens (covered by the vitest files
+overseerWalkthroughWrap.dom.test.jsx and walkthroughWrap.test.js).
+
+Raw output:
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_fix_plan/00_stubs.sql:1: NOTICE:  drop cascades to 24 other objects
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_fix_plan/00_stubs.sql:1: NOTICE:  drop cascades to function auth.uid()
+psql:/home/user/facility-flow-desk/supabase/migrations/20261218153500_walkthrough_fix_plan.sql:25: NOTICE:  column "fix_by" of relation "walkthrough_answer" already exists, skipping
+psql:/home/user/facility-flow-desk/supabase/migrations/20261218153500_walkthrough_fix_plan.sql:26: NOTICE:  column "fix_due" of relation "walkthrough_answer" already exists, skipping
+psql:/home/user/facility-flow-desk/supabase/migrations/20261218153500_walkthrough_fix_plan.sql:37: NOTICE:  column "caregiver_extras" of relation "walkthrough" already exists, skipping
+              set_config              
+--------------------------------------
+ 00000000-0000-0000-0000-0000000000d1
+(1 row)
+
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_fix_plan/02_plan_and_submit.sql:4: ERROR:  You do not have access to this.
+CONTEXT:  PL/pgSQL function walkthrough_set_fix_plan(uuid,jsonb,jsonb) line 7 at RAISE
+              set_config              
+--------------------------------------
+ 00000000-0000-0000-0000-0000000000b1
+(1 row)
+
+                                      bad_fix                                       
+------------------------------------------------------------------------------------
+ {"ok": false, "error": "Pick Caregiver, I'll fix it or Leadership on every item."}
+(1 row)
+
+                                   past_due                                    
+-------------------------------------------------------------------------------
+ {"ok": false, "error": "Pick a due date between today and 60 days from now."}
+(1 row)
+
+                                             met_item                                              
+---------------------------------------------------------------------------------------------------
+ {"ok": false, "error": "An item on your list is not saved yet. Check your signal and try again."}
+(1 row)
+
+                                            wrong_label                                            
+---------------------------------------------------------------------------------------------------
+ {"ok": false, "error": "An item on your list is not saved yet. Check your signal and try again."}
+(1 row)
+
+                                   bad_uuid                                    
+-------------------------------------------------------------------------------
+ {"ok": false, "error": "An item on your list could not be found. Try again."}
+(1 row)
+
+                 plan                  
+---------------------------------------
+ {"ok": true, "saved": 5, "extras": 1}
+(1 row)
+
+ code |   fix_by   |  fix_due   | maintenance_route 
+------+------------+------------+-------------------
+ F1   | leadership |            | 
+ K1   | caregiver  | 2026-12-22 | 
+ K2   |            |            | 
+ M1   | leadership |            | refer
+ M2   | self       | 2026-12-26 | self
+ R1   | caregiver  |            | 
+(6 rows)
+
+                     caregiver_extras                     
+----------------------------------------------------------
+ [{"text": "Wipe patio table", "due_date": "2026-12-23"}]
+(1 row)
+
+ created 
+---------
+ 6
+(1 row)
+
+            title             |  due_date  | assignee |                                              description                                               
+------------------------------+------------+----------+--------------------------------------------------------------------------------------------------------
+ CPR current                  | 2026-12-24 | HD       | Home #16 walkthrough, Dec 21                                                                          +
+                              |            |          | Sent to leadership by the overseer.
+ Caregivers: Fridge dated     | 2026-12-22 | Ov       | Home #16 walkthrough, Dec 21                                                                          +
+                              |            |          | On the caregiver list. Check the caregivers finished it, then close this task.
+ Caregivers: Nails trimmed    | 2026-12-24 | Ov       | Home #16 walkthrough, Dec 21                                                                          +
+                              |            |          | For: Candy                                                                                            +
+                              |            |          | On the caregiver list. Check the caregivers finished it, then close this task.
+ Caregivers: Wipe patio table | 2026-12-23 | Ov       | Home #16 walkthrough, Dec 21                                                                          +
+                              |            |          | On the caregiver list (added by the overseer). Check the caregivers finished it, then close this task.
+ Door closes                  | 2026-12-26 | Ov       | Home #16 walkthrough, Dec 21
+ Smoke detector works         | 2026-12-24 |          | Home #16 walkthrough, Dec 21
+(6 rows)
+
+ repair_states 
+---------------
+             1
+(1 row)
+
+                          detail                           
+-----------------------------------------------------------
+ From the weekly walkthrough (forwarded to leadership)
+ From the weekly walkthrough (on the caregiver list)
+ From the weekly walkthrough (on the caregiver list)
+ From the weekly walkthrough (on the caregiver list)
+ From the weekly walkthrough (sent to leadership)
+ From the weekly walkthrough (the overseer is handling it)
+(6 rows)
+
+                           after_submit                           
+------------------------------------------------------------------
+ {"ok": false, "error": "This walkthrough is already submitted."}
+(1 row)
+
+TRUNCATE TABLE
+INSERT 0 1
+INSERT 0 2
+              set_config              
+--------------------------------------
+ 00000000-0000-0000-0000-0000000000b1
+(1 row)
+
+                                                                                     undecided_refused                                                                                      
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Choose "I'll handle it" or "Forward to leadership" on each maintenance item you marked Needs attention or Not met. Still missing: Smoke detector works. Your answers are saved as a draft.
+(1 row)
+
+UPDATE 1
+ old_path_created 
+------------------
+ 2
+(1 row)
+
+        title         |  due_date  |             assigned_to              
+----------------------+------------+--------------------------------------
+ Fridge dated         | 2026-12-24 | 00000000-0000-0000-0000-0000000000b1
+ Smoke detector works | 2026-12-24 | 00000000-0000-0000-0000-0000000000a1
+(2 rows)
+

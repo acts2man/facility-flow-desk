@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  normalizeRhythm, todayRhythmOpen, rhythmHomeLabel, rhythmHomePath, issuesLine, NEEDED_HEADING, TODAY_RHYTHM_PAGE,
+  normalizeRhythm, todayRhythmOpen, rhythmHomeLabel, rhythmHomePath, issuesLine, NEEDED_HEADING, TODAY_RHYTHM_PAGE, weekdayOf, rhythmDay,
 } from "@/lib/overseerTodayRhythm";
 
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: async () => ({ data: null, error: new Error("offline") }) } }));
@@ -58,6 +58,23 @@ describe("wording helpers", () => {
     expect(rhythmHomePath("a b")).toBe("/care-home?facility_id=a%20b");
     expect(issuesLine(home("a", 1, { health_safety: 3, licensing_compliance: 2, other: 1 }))).toBe("Health & safety 3 · Licensing 2 · Other 1");
     expect(NEEDED_HEADING).toBe("Walkthrough still needed - do this first");
+  });
+});
+
+describe("which day of the rhythm", () => {
+  it("reads a Pacific YYYY-MM-DD as a weekday without time-zone drift", () => {
+    expect(weekdayOf("2026-12-21")).toBe(1);
+    expect(weekdayOf("2026-12-27")).toBe(0);
+    expect(weekdayOf("nope")).toBeNull();
+    expect(weekdayOf(null)).toBeNull();
+  });
+  it("Monday, Tuesday and Wednesday only", () => {
+    expect(rhythmDay("2026-12-21")).toBe("monday");
+    expect(rhythmDay("2026-12-22")).toBe("tuesday");
+    expect(rhythmDay("2026-12-23")).toBe("wednesday");
+    expect(rhythmDay("2026-12-24")).toBeNull();
+    expect(rhythmDay("2026-12-26")).toBeNull();
+    expect(rhythmDay(undefined)).toBeNull();
   });
 });
 

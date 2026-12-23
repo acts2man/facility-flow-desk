@@ -53,7 +53,7 @@ const SEATS: Record<string, Seat> = {
   [USER("u-inactive")]: seat("u-inactive", ["executive_director"], true, { active: false }),
   [USER("u-rpcerr")]: seat("u-rpcerr", ["accounting_manager"], "error"),
 };
-const RESIDENT = R.ANN;
+const RESIDENT = R.AVERY;
 const BILLING_TABLES = ["billing_profile", "payer_alias", "accounting_invoice"];
 const log = { toolResults: [] as any[], anthropicCalls: 0 };
 let script: { name: string; input: any }[] = [];
@@ -103,7 +103,7 @@ describe("ai-help-assistant handler: who gets in", () => {
   });
   it("401 even when the body would have been valid and asks for billing data", async () => {
     script = BILLING_SCRIPT;
-    const res = await call(ANON, { messages: [{ role: "user", content: "show Ann Webb's rate" }] });
+    const res = await call(ANON, { messages: [{ role: "user", content: "show Avery Testwood's rate" }] });
     expect(res.status).toBe(401);
     expect(billingReadsBy("service")).toEqual([]);
     expect(billingReadsBy("caller")).toEqual([]);
@@ -139,7 +139,7 @@ describe("ai-help-assistant handler: billing data", () => {
     const [profiles, inv, summary, diag] = log.toolResults;
     expect(profiles.profiles[0].rate_amount).toBe(7777.77);
     expect(profiles.profiles[0].payer_alias).toBe("private_pay");
-    expect(inv.invoices[0].number).toBe("INV-ANN");
+    expect(inv.invoices[0].number).toBe("INV-AVERY");
     expect(summary).toEqual({ invoice_count: 1, total_billed: 100, total_paid: 60, outstanding_balance: 40 });
     expect(diag.primary_profile.rate_amount).toBe(7777.77);
     expect(billingReadsBy("service")).toEqual([]);
@@ -155,13 +155,13 @@ describe("ai-help-assistant handler: billing data", () => {
     expect(billingReadsBy("caller")).toEqual([]);
   });
   it("resident look-ups and navigation still work for a login without a billing role (own home)", async () => {
-    script = [{ name: "find_resident", input: { name: "Ann Webb" } }, { name: "get_resident_overview", input: { resident_id: RESIDENT } }, { name: "navigate_ui", input: { screen: "resident_profile", resident_id: RESIDENT, label: "Ann" } }];
+    script = [{ name: "find_resident", input: { name: "Avery Testwood" } }, { name: "get_resident_overview", input: { resident_id: RESIDENT } }, { name: "navigate_ui", input: { screen: "resident_profile", resident_id: RESIDENT, label: "Avery" } }];
     const res = await call(USER("u-cg"));
     const body = await res.json();
     expect(body.success).toBe(true);
-    expect(body.actions).toEqual([{ type: "navigate", screen: "resident_profile", resident_id: RESIDENT, label: "Ann" }]);
-    expect(log.toolResults[0].matches[0]).toMatchObject({ resident_id: RESIDENT, name: "Ann Webb", status: "active" });
-    expect(log.toolResults[1]).toMatchObject({ name: "Ann Webb", facility: "Home A", llc_id: "LLC-0001" });
+    expect(body.actions).toEqual([{ type: "navigate", screen: "resident_profile", resident_id: RESIDENT, label: "Avery" }]);
+    expect(log.toolResults[0].matches[0]).toMatchObject({ resident_id: RESIDENT, name: "Avery Testwood", status: "active" });
+    expect(log.toolResults[1]).toMatchObject({ name: "Avery Testwood", facility: "Home A", llc_id: "LLC-0001" });
     expect(state.log.rpcs).toEqual([]); // no billing tool, so the role question is never asked
   });
   it("request validation is unchanged for an allowed caller", async () => {

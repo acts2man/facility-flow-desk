@@ -8,6 +8,7 @@ import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
 import PharmacyCard from "@/components/care/PharmacyCard";
+import MedListImportCard from "@/components/care/MedListImportCard";
 import { useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
 import { draftKey, isDirty, loadDraft } from "@/lib/formDraft";
@@ -107,7 +108,12 @@ export default function MARTab({ resident }) {
   });
 
   // Pharmacy sits at the top in every state (loading, no medications, medications).
-  const pharmacyCard = <PharmacyCard residentId={residentId} variant="mobile" />;
+  const pharmacyCard = (
+    <>
+      <PharmacyCard residentId={residentId} variant="mobile" />
+      <MedListImportCard residentId={residentId} variant="mobile" />
+    </>
+  );
 
   if (medsLoading || logsLoading) {
     return (

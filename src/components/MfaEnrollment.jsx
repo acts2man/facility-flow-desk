@@ -33,7 +33,8 @@ export default function MfaEnrollment({ onEnabled }) {
         }
         const { data, error: enrollErr } = await supabase.auth.mfa.enroll({
           factorType: "totp",
-          friendlyName: "SSC Authenticator",
+          // Unique per attempt: two overlapping setups (reload, double mount) must not collide on the name.
+          friendlyName: `SSC Authenticator ${Date.now()}`,
         });
         if (enrollErr) throw enrollErr;
         if (!cancelled) setEnrollment(data);

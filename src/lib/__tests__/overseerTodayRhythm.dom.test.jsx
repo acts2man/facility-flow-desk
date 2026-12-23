@@ -13,7 +13,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const state = vi.hoisted(() => ({ rules: null, ranking: null, rankingCalls: 0, today: null }));
+const state = vi.hoisted(() => ({ rules: null, ranking: null, rankingCalls: 0, today: null, day: "2026-12-22" }));
+vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => state.day }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { ok: true, is_overseer: true, portal_open: true, practice_access: false, homes: [] } }) }));
 vi.mock("@/hooks/useOverseerRules", () => ({ useOverseerRules: () => ({ rules: state.rules }) }));
 vi.mock("@/lib/overseerPortalApi", () => ({
@@ -49,7 +50,7 @@ async function render(el) {
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 }
-beforeEach(() => { state.rules = ON; state.ranking = RANKED; state.rankingCalls = 0; state.today = TODAY; });
+beforeEach(() => { state.rules = ON; state.ranking = RANKED; state.rankingCalls = 0; state.today = TODAY; state.day = "2026-12-22"; /* a Tuesday */ });
 afterEach(() => { if (root) act(() => root.unmount()); if (host) host.remove(); root = host = null; });
 
 const q = (sel) => host.querySelector(sel);
@@ -125,6 +126,48 @@ describe("phone Today: the plain list is always there", () => {
     await render(<MobileOverseerToday />);
     const hrefs = qa('[data-testid="rhythm-home"]').map((a) => a.getAttribute("href"));
     expect(hrefs).toContain("/care-home?facility_id=f-4");
+  });
+});
+
+describe("which day it is (Pacific)", () => {
+  it("Monday: 'Today - Monday' comes first with the walkthroughs due today, and Tuesday does not repeat them", async () => {
+    state.day = "2026-12-21";
+    await render(<MobileOverseerToday />);
+    const mon = q('[data-testid="rhythm-monday"]');
+    expect(mon).not.toBeNull();
+    expect(mon.textContent).toContain("Today - Monday");
+    expect(mon.textContent).toContain("Walkthroughs are due today");
+    expect(qa('[data-testid="rhythm-monday"] [data-testid="rhythm-home"]').map((a) => a.textContent)).toEqual(["#9 Fir"]);
+    expect(qa('[data-testid="rhythm-needed"]')).toHaveLength(1);
+    const text = q('[data-testid="today-rhythm"]').textContent;
+    expect(text.indexOf("Today - Monday")).toBeLessThan(text.indexOf("Tuesday"));
+    expect(text).not.toContain("Walkthrough still needed - do this first");
+    expect(text).not.toContain("Today - Tuesday");
+    expect(plainList()).toEqual(PLAIN);
+  });
+  it("Monday with every walkthrough in: says so, no needed list", async () => {
+    state.day = "2026-12-21";
+    state.ranking = { ...RANKED, tuesday: { ...RANKED.tuesday, needed: [] } };
+    await render(<MobileOverseerToday />);
+    expect(q('[data-testid="rhythm-monday-done"]').textContent).toBe("All walkthroughs are in. Nice work.");
+    expect(q('[data-testid="rhythm-needed"]')).toBeNull();
+  });
+  it("Tuesday: no Monday block, Tuesday heading says Today", async () => {
+    await render(<MobileOverseerToday />);
+    expect(q('[data-testid="rhythm-monday"]')).toBeNull();
+    expect(host.textContent).toContain("Today - Tuesday");
+  });
+  it("Wednesday: Wednesday heading says Today", async () => {
+    state.day = "2026-12-23";
+    await render(<MobileOverseerToday />);
+    expect(host.textContent).toContain("Today - Wednesday");
+    expect(host.textContent).not.toContain("Today - Tuesday");
+  });
+  it("Thursday: plain Tuesday / Wednesday headings as before", async () => {
+    state.day = "2026-12-24";
+    await render(<MobileOverseerToday />);
+    expect(host.textContent).not.toContain("Today - ");
+    expect(q('[data-testid="rhythm-needed"]').textContent).toContain("Walkthrough still needed - do this first");
   });
 });
 

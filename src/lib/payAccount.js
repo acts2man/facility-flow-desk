@@ -2,7 +2,7 @@
 // payAccount — what the hosted pay page knows about the whole ACCOUNT.
 //
 // A pay link is issued for ONE invoice, but a payer usually owes more than that
-// invoice, and until now the page capped them at it: Linda Mendez owed $15,850
+// invoice, and until now the page capped them at it: L.M. owed $15,850
 // across 14 invoices and her link offered $650. This module holds the pure
 // arithmetic behind the two ways out of that, so the page renders and the tests
 // assert the same functions.

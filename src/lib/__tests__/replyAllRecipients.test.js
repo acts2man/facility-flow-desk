@@ -8,17 +8,17 @@ const OWN = [
 ];
 
 describe("buildReplyAllRecipients", () => {
-  it("outbound source (the mimi@cyberfrost.com thread shape): reuses its To and CC", () => {
+  it("outbound source (the contact@x.test thread shape): reuses its To and CC", () => {
     // Stored values of message 79d9fde2 (2026-10-31 2:29 PM PT).
     const src = {
       direction: "outbound",
       from_email: "billing@sacseniorcarecrm.com",
-      to_email: "mimi@cyberfrost.com",
-      cc_email: "jose.aranda23@gmail.com",
+      to_email: "contact@x.test",
+      cc_email: "agent@x.test",
     };
     expect(buildReplyAllRecipients(src, OWN)).toEqual({
-      to: ["mimi@cyberfrost.com"],
-      cc: ["jose.aranda23@gmail.com"],
+      to: ["contact@x.test"],
+      cc: ["agent@x.test"],
     });
   });
 
@@ -35,12 +35,12 @@ describe("buildReplyAllRecipients", () => {
   it("inbound source: To = sender + original To, CC = original CC, minus our mailbox", () => {
     const src = {
       direction: "inbound",
-      from_email: "mimi@cyberfrost.com",
+      from_email: "contact@x.test",
       to_email: "billing@inbox.sacseniorcarecrm.com, partner@x.com",
       cc_email: "billing@sacseniorcarecrm.com, mari.robertson@edcgov.us",
     };
     expect(buildReplyAllRecipients(src, OWN)).toEqual({
-      to: ["mimi@cyberfrost.com", "partner@x.com"],
+      to: ["contact@x.test", "partner@x.com"],
       cc: ["mari.robertson@edcgov.us"],
     });
   });
@@ -48,18 +48,18 @@ describe("buildReplyAllRecipients", () => {
   it("removes duplicates case-insensitively, and To wins over CC", () => {
     const src = {
       direction: "inbound",
-      from_email: "Mimi@CyberFrost.com",
-      to_email: "mimi@cyberfrost.com; b@x.com",
+      from_email: "Contact@X.test",
+      to_email: "contact@x.test; b@x.com",
       cc_email: "B@X.com, c@x.com, c@x.com",
     };
     expect(buildReplyAllRecipients(src, OWN)).toEqual({
-      to: ["Mimi@CyberFrost.com", "b@x.com"],
+      to: ["Contact@X.test", "b@x.com"],
       cc: ["c@x.com"],
     });
   });
 
   it("tolerates 'Name <addr>' entries and empty input", () => {
-    expect(splitAddressList("Mimi <mimi@cyberfrost.com>, ,x@y.com")).toEqual(["mimi@cyberfrost.com", "x@y.com"]);
+    expect(splitAddressList("Mimi <contact@x.test>, ,x@y.com")).toEqual(["contact@x.test", "x@y.com"]);
     expect(buildReplyAllRecipients(null, OWN)).toEqual({ to: [], cc: [] });
     expect(buildReplyAllRecipients({ direction: "inbound" }, OWN)).toEqual({ to: [], cc: [] });
   });

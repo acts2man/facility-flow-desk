@@ -1,0 +1,8 @@
+# Netlify build settings kept in the repository. Only the Node.js version is set here; the build command and publish
+# folder stay as configured in the Netlify UI.
+#
+# Node.js 22 reaches end of life on 2027-04-30. Our end-of-life policy upgrades at least 90 days before support ends,
+# so builds move to Node.js 24 (Active LTS, supported to 2028-04-30). A production build records the version it ran on
+# in /release-commit.json ("node").
+[build.environment]
+  NODE_VERSION = "24"

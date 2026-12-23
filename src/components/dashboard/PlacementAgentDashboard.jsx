@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { summarizeMainHomes } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -48,6 +49,8 @@ export default function PlacementAgentDashboard({ user }) {
   const { data: residents = [] }  = useQuery({ queryKey: ["residents", "all"],   queryFn: () => base44.entities.Resident.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"],  queryFn: () => base44.entities.Facility.list() });
   const { data: beds = [] }       = useQuery({ queryKey: ["all-beds"],    queryFn: () => base44.entities.Bed.list() });
+  const { data: rooms = [] }      = useQuery({ queryKey: ["all-rooms"],   queryFn: () => base44.entities.Room.list() });
+  const { data: assignments = [] } = useQuery({ queryKey: ["assignments"], queryFn: () => base44.entities.Assignment.list() });
 
   // Pipeline = residents currently in a placement workflow
   const pipelineResidents = useMemo(() =>
@@ -61,9 +64,9 @@ export default function PlacementAgentDashboard({ user }) {
     [residents, authUser]
   );
 
-  const vacantBeds = useMemo(() => {
-    return beds.filter(b => !b.occupied_by).length;
-  }, [beds]);
+  // Shared rule (src/lib/occupancyCounts.js): bookable openings in main homes,
+  // the same number as the Vacancy Tracker and the main dashboard.
+  const vacantBeds = useMemo(() => summarizeMainHomes(facilities, rooms, beds, assignments).vacant, [facilities, rooms, beds, assignments]);
 
   return (
     <div>

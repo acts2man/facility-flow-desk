@@ -111,10 +111,11 @@ describe("placement agents cannot modify financial records", () => {
     expect(src).toMatch(/tabParam === "billing" && !canSeeBilling/);
   });
 
-  it("the hold-history banner does not jump a gated seat to the billing tab", () => {
+  it("the hold-history banner opens the Hold History tab (its own tab since 2026-12-16), never the gated billing tab", () => {
     const src = read("src/pages/ResidentDetail.jsx");
     const i = src.indexOf("onViewHistory");
-    expect(src.slice(i, i + 220)).toMatch(/if \(!canSeeBilling\) return;/);
+    expect(src.slice(i, i + 80)).toContain('setActiveTab("holds")');
+    expect(src.slice(i, i + 80)).not.toContain("billing");
   });
 
   it("the migration creates, drops or alters NO policy, table or row-security setting (so it cannot collide with #1240)", () => {

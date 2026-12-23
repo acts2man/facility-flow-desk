@@ -6,8 +6,11 @@
 //
 // Rules (see docs/PAYMENT_1099_ARCHITECTURE.md for the ledger itself):
 //   • status = 'voided' never appears.
-//   • Amount = gross (what was earned). Loan / advance deductions and the
-//     net-after-advance are never shown. gross NULL → net_amount.
+//   • Amount = what was paid before any loan / advance installment came out:
+//     net_amount + loan_deduction (2026-12-22). The deduction itself and the
+//     net-after-advance are never shown. Same rule as form_1099_report_rows,
+//     so a statement and the 1099 report agree. Not `gross`: gross is
+//     days x rate and misses extra pay added at payout time.
 //   • Only taxable_1099 rows count toward the total. Others still show, marked.
 //   • Two payments for the same period stay two rows. Nothing is merged.
 //   • Payout Date = pay_period.pay_date for the row's period; Payment Issued =
@@ -164,7 +167,7 @@ export function matchPayPeriod(payment, payPeriods) {
   return best ? { pp: best.p, how: "pay_date" } : { pp: null, how: "none" };
 }
 
-const amountOf = (p) => Number(p.gross ?? p.net_amount ?? 0);
+export const amountOf = (p) => Number(p.net_amount ?? 0) + Number(p.loan_deduction ?? 0);
 const cents = (n) => Math.round(Number(n || 0) * 100);
 
 // Days, money (pay_days × that home's rate), whether any counted day had no

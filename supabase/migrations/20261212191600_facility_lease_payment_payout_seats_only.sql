@@ -34,7 +34,7 @@
 --
 -- Ledger: re-stamped 2026-12-12 to 20261212191600 (the live ledger max was 20261212191500; earlier stamps 20261201054500, 20261201060731,
 -- 20261202064219 and 20261212191400 fell behind it). Checked against live, main and every open PR's migration versions; this stamp is unique,
--- below #1495 (20261212192000) and below the bucket stack (20261212194700). Re-check again right before merge (CLAUDE.md 0A rule 3).
+-- below #1495 (20261215065100) and below the bucket stack (20261212194700). Re-check again right before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: every policy is dropped if present and recreated, so a re-run (or a re-apply after the rollback) ends in the same state.
 
 -- The gate: payout seat AND active login. SECURITY DEFINER so it does not depend on what an ordinary login may read of user_profile;

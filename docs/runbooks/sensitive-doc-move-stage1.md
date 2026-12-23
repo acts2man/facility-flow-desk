@@ -1,3 +1,6 @@
+> **SUPERSEDED 2026-12-15 - do not run.** Migration `20261216003000_ssn_documents_storage_lock.sql` locks these files where they
+> already are (no copy, no move). This runbook and `scripts/ops/stage1-copy-sensitive-docs.mjs` are kept only as history.
+
 # Moving Cheema packets and SS Card scans: Stage 1 (copy only), step by step
 
 This is for running **one script on your own computer**. It copies 11 files into the locked storage area and checks every

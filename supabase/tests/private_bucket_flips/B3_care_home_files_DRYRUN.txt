@@ -1,0 +1,8 @@
+Rolled-back live dry run of 20261216003500_private_bucket_care_home_files.sql (re-run 2026-12-16 UTC, project ntkmjjfjlipdqxkykrtw; the statement inside a DO block that always raises).
+Result: storage.buckets rows updated = 1 (care-home-files true -> false, the only flag that changed); still public afterwards: communication-attachments. Nothing persisted.
+Live 2026-12-16: 276 files (174 staff-file objects, 102 other). Edge logs, last 24 h: 3 public-path reads of this bucket.
+Who can list/sign after, measured as each ACTIVE login (role authenticated, own JWT claims), counting objects visible under the live policies (staff/other):
+  accounting_manager, app_manager, compliance_manager x2, executive_director x3, home_director, office_manager, resident_services_coordinator: 174/102 (all)
+  placement_agent x2: 0/102 (staff files lock, owner decision 2026-12-12)
+  home_overseer x5: 0 staff files; 1-6 task files each (only tasks she is a party to or of her homes)
+Not covered: a real browser download; logins whose roles have no active holder today (caregiver, home_admin).

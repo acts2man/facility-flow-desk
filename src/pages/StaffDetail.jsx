@@ -1,6 +1,8 @@
 import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import SignedImage from "@/components/ui/SignedImage";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -22,8 +24,10 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import StaffLinkedDocuments from "@/components/workforce/StaffLinkedDocuments";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
+import StaffApprovalsCard from "@/components/tasks/StaffApprovalsCard";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
 import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
@@ -179,7 +183,8 @@ export default function StaffDetail() {
       periodStart: r.period_start || null,
       periodEnd: r.period_end || null,
       facilityName: r.facility_name || r.llc_name || "—",
-      // net_amount is what actually left the bank and what feeds the 1099.
+      // net_amount is what actually left the bank. (The 1099 totals add back
+      // any loan installment: get_staff_1099_totals, 20261222123700.)
       // gross is null on rows backfilled from the check register, which never
       // recorded an earnings breakdown — so net is the only column populated
       // for every row.
@@ -253,29 +258,24 @@ export default function StaffDetail() {
 
   async function handlePhotoUpload(e) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file || !staff) return;
     setUploadingPhoto(true);
     try {
-      const reader = new FileReader();
-      reader.onload = async (ev) => {
-        const slug = (staff.full_name || `${staff.first_name} ${staff.last_name}`)
-          .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        await base44.functions.invoke("uploadStaffPhoto", {
-          staffId: staff.id,
-          staffSlug: slug,
-          fileBase64: ev.target.result,
-          fileName: file.name,
-          fileType: file.type,
-        });
-        qc.invalidateQueries(["staff", id]);
-        qc.invalidateQueries(["all-staff"]);
-        setUploadingPhoto(false);
-      };
-      reader.readAsDataURL(file);
-    } catch {
+      // Straight to Supabase Storage: the staff's own folder in the private
+      // care-home-files bucket (the staff-files lock covers it). The old
+      // base44.functions.invoke("uploadStaffPhoto") path had no route and threw.
+      const result = await uploadFileToSupabase(file, "uploadStaffDocument", { staffId: staff.id });
+      if (!result.success) throw new Error(result.error || "Upload failed");
+      await base44.entities.Staff.update(staff.id, { profile_image_url: result.publicUrl });
+      qc.invalidateQueries(["staff", id]);
+      qc.invalidateQueries(["all-staff"]);
+      toast({ title: "Photo saved" });
+    } catch (err) {
+      toast({ title: "Could not save the photo", description: err.message, variant: "destructive" });
+    } finally {
       setUploadingPhoto(false);
     }
-    e.target.value = "";
   }
   const recentShifts = [...shifts].sort((a, b) => b.shift_date.localeCompare(a.shift_date)).slice(0, 10);
   const recentLogs = [...timeLogs].sort((a, b) => new Date(b.clock_in_time) - new Date(a.clock_in_time)).slice(0, 10);
@@ -315,7 +315,7 @@ export default function StaffDetail() {
           {/* Profile Photo */}
           <div className="relative group shrink-0">
             {staff.profile_image_url ? (
-              <img
+              <SignedImage
                 src={staff.profile_image_url}
                 alt={staff.full_name}
                 className="w-16 h-16 rounded-full object-cover border-2 border-border"
@@ -411,7 +411,7 @@ export default function StaffDetail() {
                   {showPayroll && (() => {
                     const lbl = homeRateLabel(ra, staff);
                     return (
-                      <span className={`whitespace-nowrap ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
+                      <span className={`whitespace-nowrap max-md:whitespace-normal ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
                         {lbl.text}
                         {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
                       </span>
@@ -775,6 +775,9 @@ export default function StaffDetail() {
       {/* Administrator certificate: read-only, only when a certificate person is linked to this staff row and the viewer is one of the five seats. */}
       <StaffAdminCertCard staffId={staff.id} />
 
+      {/* Approval requests about this person (holiday pay, bonuses, rate changes). Read follows task row security. */}
+      <StaffApprovalsCard staffId={staff.id} />
+
       {/* Documents */}
       <MissingDocumentsList kind="staff" id={staff.id} />
       <StaffDocumentsTab
@@ -782,6 +785,7 @@ export default function StaffDetail() {
         staffName={staff.full_name || `${staff.first_name || ""} ${staff.last_name || ""}`.trim()}
         careHomeSlug="abounding-peace-elderly-care"
       />
+      <StaffLinkedDocuments staffId={staff.id} />
 
       <StaffFormDialog open={editOpen} onOpenChange={setEditOpen} staff={staff} />
       <ShiftFormDialog open={shiftOpen} onOpenChange={setShiftOpen} preselectedStaffId={staff.id} />
@@ -798,9 +802,9 @@ export default function StaffDetail() {
 
 function Row({ label, value }) {
   return (
-    <div className="flex justify-between text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium text-foreground">{value}</span>
+    <div className="flex justify-between gap-3 text-sm">
+      <span className="text-muted-foreground shrink-0">{label}</span>
+      <span className="font-medium text-foreground text-right min-w-0 [overflow-wrap:anywhere]">{value}</span>
     </div>
   );
 }

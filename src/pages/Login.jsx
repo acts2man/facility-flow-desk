@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { RESET_LINK_TIPS, friendlyResetRequestError } from "@/lib/passwordReset";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -18,7 +19,15 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   // Toggles the right-hand panel between sign-in and forgot-password views.
-  const [mode, setMode] = useState("signin"); // "signin" | "forgot"
+  // "/?forgot=1" (the "Send a new reset link" button on an expired reset link) opens
+  // the forgot-password view directly.
+  const [mode, setMode] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("forgot") === "1" ? "forgot" : "signin";
+    } catch {
+      return "signin";
+    }
+  }); // "signin" | "forgot"
   const [resetEmail, setResetEmail] = useState("");
   const [resetSent, setResetSent] = useState(false);
 
@@ -73,10 +82,10 @@ export default function Login() {
         resetEmail.trim(),
         { redirectTo: window.location.origin }
       );
-      if (resetError) setError(resetError.message);
+      if (resetError) setError(friendlyResetRequestError(resetError));
       else setResetSent(true);
     } catch (err) {
-      setError(err?.message || "Could not send reset email.");
+      setError(friendlyResetRequestError(err));
     } finally {
       setSubmitting(false);
     }
@@ -370,7 +379,7 @@ export default function Login() {
               }}
             >
               {resetSent
-                ? `We sent a password reset link to ${resetEmail}. Click the link in the email to set a new password.`
+                ? `We sent a password reset link to ${resetEmail}. Click the link in the email to set a new password. ${RESET_LINK_TIPS}`
                 : "Enter the email address associated with your account and we'll send you a link to reset your password."}
             </p>
 

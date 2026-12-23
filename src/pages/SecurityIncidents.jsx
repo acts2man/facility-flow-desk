@@ -14,6 +14,8 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { AlertOctagon, Plus, Search } from "lucide-react";
 import { logSecurityChange } from "@/lib/securityAudit";
+import { todayLA } from "@/lib/dateLA";
+import { reportClockState, incidentSavePayload, toLocalInput, fromLocalInput } from "@/lib/securityIncidentClock";
 
 const STATUS_FILTERS = ["All", "open", "investigating", "resolved", "closed"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -42,8 +44,7 @@ const STATUS_BADGE = {
   closed:         "bg-slate-100 text-slate-700",
 };
 
-// eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => todayLA();
 
 const EMPTY_FORM = {
   title: "",
@@ -60,8 +61,25 @@ const EMPTY_FORM = {
   location: "",
   phi_involved: false,
   breach_notification_required: false,
+  external_report_required: false,
+  external_report_window_hours: 24,
+  external_reported_at: "",
+  external_report_reference: "",
   notes: "",
 };
+
+const CLOCK_BADGE = {
+  overdue:  { cls: "bg-red-100 text-red-800",         label: "Report overdue" },
+  due_soon: { cls: "bg-orange-100 text-orange-800",   label: "Report due soon" },
+  on_time:  { cls: "bg-amber-50 text-amber-800",      label: "Report due" },
+  reported: { cls: "bg-emerald-100 text-emerald-800", label: "Reported" },
+  closed:   { cls: "bg-slate-100 text-slate-700",     label: "Closed, not reported" },
+};
+
+function formatDue(d) {
+  if (!d) return "";
+  return d.toLocaleString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
 
 function pretty(s) {
   return (s || "").replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
@@ -122,6 +140,9 @@ export default function SecurityIncidents() {
       ...incident,
       phi_involved: !!incident.phi_involved,
       breach_notification_required: !!incident.breach_notification_required,
+      external_report_required: !!incident.external_report_required,
+      external_reported_at: toLocalInput(incident.external_reported_at),
+      external_report_reference: incident.external_report_reference || "",
     });
     setShowFormModal(true);
   };
@@ -141,8 +162,10 @@ export default function SecurityIncidents() {
       toast({ title: "Missing required fields", description: err, variant: "destructive" });
       return;
     }
-    const payload = { ...formData };
-    if (!payload.date_resolved) delete payload.date_resolved;
+    const payload = incidentSavePayload({
+      ...formData,
+      external_reported_at: fromLocalInput(formData.external_reported_at),
+    });
     try {
       let savedId;
       let mode;
@@ -240,6 +263,7 @@ export default function SecurityIncidents() {
                 <TableHead>Category</TableHead>
                 <TableHead>Date Detected</TableHead>
                 <TableHead>Assigned To</TableHead>
+                <TableHead>Partner report</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -259,6 +283,18 @@ export default function SecurityIncidents() {
                   <TableCell className="text-sm text-muted-foreground">{pretty(i.category)}</TableCell>
                   <TableCell className="font-mono text-sm">{i.date_detected || "—"}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{i.assigned_to_email || "—"}</TableCell>
+                  <TableCell>
+                    {(() => {
+                      const c = reportClockState(i);
+                      const b = CLOCK_BADGE[c.state];
+                      if (!b) return <span className="text-sm text-muted-foreground">—</span>;
+                      return (
+                        <Badge className={b.cls}>
+                          {b.label}{c.dueAt && c.state !== "reported" ? ` · ${formatDue(c.dueAt)}` : ""}
+                        </Badge>
+                      );
+                    })()}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -403,6 +439,57 @@ export default function SecurityIncidents() {
                 />
                 HIPAA breach notification required
               </label>
+            </div>
+            <div className="rounded-md border p-3 space-y-3 bg-slate-50">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={!!formData.external_report_required}
+                  onChange={e => setFormData({ ...formData, external_report_required: e.target.checked })}
+                />
+                Must be reported to a partner (for example a health plan's security team)
+              </label>
+              {formData.external_report_required && (
+                <>
+                  <p className="text-xs text-muted-foreground">
+                    The CRM counts the hours from when the incident was detected and reminds the security team before
+                    the deadline. It never sends the report: a person sends it and records the time below.
+                  </p>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-sm font-medium">Report within (hours)</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={formData.external_report_window_hours}
+                        onChange={e => setFormData({ ...formData, external_report_window_hours: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Reported at</label>
+                      <Input
+                        type="datetime-local"
+                        value={formData.external_reported_at || ""}
+                        onChange={e => setFormData({ ...formData, external_reported_at: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Report reference</label>
+                      <Input
+                        value={formData.external_report_reference || ""}
+                        onChange={e => setFormData({ ...formData, external_report_reference: e.target.value })}
+                        placeholder="ticket or email subject"
+                      />
+                    </div>
+                  </div>
+                  {editingId && (() => {
+                    const c = reportClockState(incidents.find(x => x.id === editingId));
+                    return c.dueAt ? (
+                      <p className="text-xs text-slate-700">Due by {formatDue(c.dueAt)} Pacific (as last saved).</p>
+                    ) : null;
+                  })()}
+                </>
+              )}
             </div>
             <div>
               <label className="text-sm font-medium">Notes / Investigation Timeline</label>

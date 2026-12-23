@@ -502,19 +502,52 @@ Deno.serve(async (req) => {
     if (payErr) throw new Error(`payment insert failed: ${payErr.message}`);
 
     // ── Bump amount_paid and recompute the balance canonically ────────────────
-    const newAmountPaid = round2((Number(invoice.amount_paid) || 0) + amount);
-    const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
-      ...invoice,
-      amount_paid: newAmountPaid,
-    });
+    // Add only what STAYED on this invoice. When the payment is larger than
+    // what the invoice still owes, `cascade_payment_to_oldest()` (AFTER INSERT
+    // trigger) moves the excess to the payer's older open invoices and REDUCES
+    // this payment row by the amount it moved. INSERT ... RETURNING does not
+    // show that reduction, so the row is read again here. Adding the full
+    // settled amount would count the moved part twice (here and on the older
+    // invoice), which is the overpayment double count fixed on 2026-12-16.
+    // If the row cannot be read back (twice), the settled amount is NOT used:
+    // the invoice is re-derived from its own care rows instead (which already
+    // hold the reduced row), so a failed read can never re-create the double
+    // count. Money has settled either way; nothing here returns a 500.
+    let appliedHere: number | null = null;
+    for (let attempt = 0; attempt < 2 && appliedHere === null && payment?.id; attempt++) {
+      const { data: fresh, error: freshErr } = await supabase
+        .from("accounting_payment")
+        .select("amount")
+        .eq("id", payment.id)
+        .maybeSingle();
+      if (!freshErr && fresh && fresh.amount != null && Number.isFinite(Number(fresh.amount))) {
+        appliedHere = round2(Number(fresh.amount));
+      }
+    }
+    let newAmountPaid: number | null = null;
+    let newBalance: number | null = null;
+    let newStatus: string | null = null;
+    if (appliedHere === null) {
+      // Re-derive from rows and write NOTHING else over it: syncInvoiceFromPayments
+      // has already set amount_paid / balance / status (or logged why not).
+      console.error(`[stripe-webhook] could not re-read payment ${payment?.id}; re-deriving invoice ${invoice.id} from its rows`);
+      const synced = await syncInvoiceFromPayments(supabase, String(invoice.id));
+      if (synced.ok && synced.balance != null) newBalance = round2(Number(synced.balance));
+    } else {
+      newAmountPaid = round2((Number(invoice.amount_paid) || 0) + appliedHere);
+      const recomputed = recomputeInvoiceBalance({ ...invoice, amount_paid: newAmountPaid });
+      newBalance = recomputed.balance;
+      newStatus = recomputed.status;
+    }
+    const invoicePatch: Record<string, unknown> = { stripe_payment_status: "paid" };
+    if (newAmountPaid !== null && newStatus !== null) {
+      invoicePatch.amount_paid = newAmountPaid;
+      invoicePatch.balance = newBalance;
+      invoicePatch.status = newStatus;
+    }
     const { error: invErr } = await supabase
       .from("accounting_invoice")
-      .update({
-        amount_paid: newAmountPaid,
-        balance: newBalance,
-        status: newStatus,
-        stripe_payment_status: "paid",
-      })
+      .update(invoicePatch)
       .eq("id", invoice.id);
     if (invErr) throw new Error(`invoice update failed: ${invErr.message}`);
 
@@ -532,7 +565,7 @@ Deno.serve(async (req) => {
       entity_type: "Payment",
       entity_id: payment?.id ? String(payment.id) : null,
       action: "payment_posted",
-      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: $${newBalance.toFixed(2)}.`
+      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: ${newBalance === null ? "not re-read (see logs)" : "$" + newBalance.toFixed(2)}.`
         + (hasCareSplit ? ` Fee of $${feeAmount.toFixed(2)} was collected on top and is NOT applied to this invoice.` : ""),
       performed_by: "stripe-webhook@system",
       performed_at: new Date().toISOString(),

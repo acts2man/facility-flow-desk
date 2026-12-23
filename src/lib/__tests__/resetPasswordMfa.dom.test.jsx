@@ -205,11 +205,38 @@ describe("ResetPassword: the AAL probe fails", () => {
     expect($("#new-password")).toBeTruthy();
   });
 
-  it("an expired-link error from the URL hash is still shown on the fallback form", async () => {
+  it("an expired-link error from the URL hash shows the expired screen, not a password form that can never save", async () => {
     window.location.hash = "#error=access_denied&error_description=Email+link+is+invalid+or+has+expired";
     m.aal.mockResolvedValue({ data: { currentLevel: null, nextLevel: null }, error: null });
     await mount();
-    expect($("[role=alert]").textContent).toBe("Email link is invalid or has expired");
-    expect($("#new-password")).toBeTruthy();
+    expect(heading()).toBe("This reset link no longer works");
+    expect($("#new-password")).toBeNull();
+  });
+});
+
+describe("ResetPassword: the link was rejected (expired, used, or replaced by a newer email)", () => {
+  it("an error hash shows the expired screen, hides the password boxes and never probes MFA", async () => {
+    window.location.hash = "#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired";
+    m.aal.mockResolvedValue({ data: { currentLevel: "aal1", nextLevel: "aal1" }, error: null });
+    await mount();
+    expect(heading()).toBe("This reset link no longer works");
+    expect($("[data-testid=reset-expired]")).toBeTruthy();
+    expect($("#new-password")).toBeNull();
+    expect(btn("Send a new reset link")).toBeTruthy();
+    expect(m.aal).not.toHaveBeenCalled();
+    expect(m.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("'Auth session missing' on save switches to the expired screen instead of a raw error", async () => {
+    m.aal.mockResolvedValue({ data: { currentLevel: "aal1", nextLevel: "aal1" }, error: null });
+    m.updateUser.mockResolvedValue({ data: null, error: { name: "AuthSessionMissingError", message: "Auth session missing!" } });
+    await mount();
+    await type($("#new-password"), "correct horse 9");
+    await type($("#confirm-password"), "correct horse 9");
+    await click(btn("Update password"));
+    expect(heading()).toBe("This reset link no longer works");
+    expect($("#new-password")).toBeNull();
+    expect(m.signOut).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
   });
 });

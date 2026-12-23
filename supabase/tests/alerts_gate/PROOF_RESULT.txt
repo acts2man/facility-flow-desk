@@ -1,0 +1,4 @@
+caregiver|alert_read=1 alert_write=1 log_read=1 log_write=1 reassign_read=1 reassign_write=1
+executive_director|alert_read=2 alert_write=1 log_read=2 log_write=1 reassign_read=2 reassign_write=1
+inactive|alert_read=0 alert_write=0 log_read=0 log_write=0 reassign_read=0 reassign_write=0
+norole|alert_read=0 alert_write=0 log_read=0 log_write=0 reassign_read=0 reassign_write=0

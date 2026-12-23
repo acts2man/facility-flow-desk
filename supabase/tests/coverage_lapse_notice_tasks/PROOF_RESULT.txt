@@ -1,0 +1,30 @@
+Run on live 2026-12-16 (Pacific) as one batch: migration text + 01_rollback_test.sql.
+The batch ends in RAISE EXCEPTION, so nothing was kept (columns, functions, view, test lapse, tasks, alerts all rolled back).
+The cron.schedule block was not part of this run (it only registers the job).
+
+PROOF RESULT (rolled back) failures=0
+view rows now=138
+PASS 1 rsc task created, high, due today
+PASS 2 missing-notice alert to executives
+PASS 3 billing untouched on save
+PASS 4 no accounting task without notice
+PASS 5 no second rsc task same day
+PASS 6 missing-notice alert resolved
+PASS 7 day 29: no accounting task
+PASS 8 day 30 (simulated): accounting task would be raised
+PASS 9 accounting task raised on day 30
+PASS 10 billing still on at day 30 (no auto pause)
+PASS 11 stale alerts to executives
+PASS 12 pause refused for a non-accounting login
+PASS 13 pause dry run names the profile, changes nothing
+PASS 14 pause turns the MasterCare profile off
+PASS 15 accounting task closed by the pause
+PASS 16 lapse stamped paused
+PASS 17 paused resident stays on the weekly insurance list
+PASS 18 signed-in login cannot write the task/pause fields
+PASS 19 closing the lapse cancels the follow-up
+PASS 20 lapse alerts resolved on close
+live dry-run sweep actions: []   (no open lapse on an active resident today, so the daily job would do nothing)
+
+Two defects the first runs found and the migration now fixes: weekly_insurance_rsc_assignee() returns is_fallback (not fallback);
+coverage_lapse_event.billing_profile_id is text (cast the uuid).

@@ -13,7 +13,7 @@ export const OVER_REASON_CODES = ["licensing_visit", "resident_emergency_awol", 
 export const OVER_REASON_LABELS = {
   licensing_visit: "Licensing visit",
   resident_emergency_awol: "Resident emergency or AWOL",
-  staff_shortage: "Staff shortage",
+  staff_shortage: "Caregiver shortage",
   other: "Other",
 };
 

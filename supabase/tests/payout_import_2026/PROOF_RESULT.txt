@@ -1,0 +1,103 @@
+Payout import 2026, batch 1 - proof for 20261223162300_payout_import_2026_batch1.sql
+Run 2026-12-22 on local PostgreSQL 16 (throwaway database), never the live CRM.
+Schema: the dry run's proof_setup.sql (contractor_payment + its 6 live triggers, copied from live function bodies) + proof_extra.sql (payout_import_hold, timecard.status and the live tg_timecard_paid_requires_payment).
+Command: runuser -u postgres -- bash supabase/tests/payout_import_2026/run_proof.sh <dryrun3/proof_setup.sql>
+
+== Live read-only preflight (plain SELECTs, 2026-12-22 ~21:55 UTC) ==
+already imported (notes marker): 0; any target bank_txn id anywhere in contractor_payment.notes: 0
+staff missing 0, vendor missing 0, bank accounts missing 0; holds not awaiting_import 0
+time cards in the 74 target holds: 554, unlinked: 554
+69 hold time-card sets equal the inserts' covered_timecard_ids (md5 per hold), estimate = gross, staff/LLC/period match: 69/69
+payee vendors not yet flagged 1099 (auto-flag trigger would update): 0
+new unlinked contractor check_register rows since 2026-12-22: 0
+ledger max: 20261223131700 (this file: 20261223162300)
+
+== Before ==
+ rows | total | rows_linking_cards | cards_linked | off_format_notes 
+------+-------+--------------------+--------------+------------------
+    0 |     0 |                  0 |            0 |                0
+(1 row)
+
+== Run 1 ==
+psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_import_2026_batch1.sql:1076: NOTICE:  payout_import_2026_batch1: inserted 156 rows, total 181247.66, linked 554 time cards
+ rows |   total   | rows_linking_cards | cards_linked | off_format_notes 
+------+-----------+--------------------+--------------+------------------
+  156 | 181247.66 |                 79 |          554 |                0
+(1 row)
+
+   payment_type    | method | count |    sum    
+-------------------+--------+-------+-----------
+ contractor_payout | ach    |   103 | 138735.00
+ contractor_payout | check  |    49 |  35397.66
+ contractor_payout | zelle  |     3 |   6920.00
+ transportation    | ach    |     1 |    195.00
+(4 rows)
+
+  llc_id  | count |   sum    
+----------+-------+----------
+ LLC-0001 |    25 | 21383.66
+ LLC-0002 |     1 |   680.00
+ LLC-0003 |    21 | 36760.00
+ LLC-0004 |    21 | 30535.00
+ LLC-0005 |     8 |  7480.00
+ LLC-0006 |     6 |  5164.00
+ LLC-0007 |    19 | 32530.00
+ LLC-0009 |    33 | 28015.00
+ LLC-0010 |    10 |  4930.00
+ LLC-0012 |     6 |  6020.00
+ LLC-0013 |     6 |  7750.00
+(11 rows)
+
+-- reconcile emulation (same rule as payout_import_hold_reconcile: linked gross within $1 of estimate)
+ status  | holds 
+---------+-------
+ matched |    74
+(1 row)
+
+-- the 5 split holds (defect G)
+   hold   | estimated | payments | linked_gross 
+----------+-----------+----------+--------------
+ 55dc6970 |      2380 |        2 |      2380.00
+ ae007370 |       480 |        2 |       480.00
+ bdc6678a |       340 |        2 |       340.00
+ e3228597 |      2470 |        2 |      2470.00
+ ea8630d1 |       320 |        2 |       320.00
+(5 rows)
+
+-- 1099 side effects in this model
+ ach_enrollment_rows | auto_flag_calls 
+---------------------+-----------------
+                   0 |               0
+(1 row)
+
+== Run 2 (must be a no-op) ==
+psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_import_2026_batch1.sql:1076: WARNING:  payout_import_2026_batch1 skipped: 156 contractor_payment row(s) already reference these bank lines
+ rows |   total   | rows_linking_cards | cards_linked | off_format_notes 
+------+-----------+--------------------+--------------+------------------
+  156 | 181247.66 |                 79 |          554 |                0
+(1 row)
+
+== Guard: a time card already linked ==
+psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_import_2026_batch1.sql:1076: WARNING:  payout_import_2026_batch1 skipped: 1 time card(s) missing or already linked to a payment
+ rows | total | rows_linking_cards | cards_linked | off_format_notes 
+------+-------+--------------------+--------------+------------------
+    1 |  1.00 |                  0 |            1 |                0
+(1 row)
+
+== Guard: a payee missing ==
+psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_import_2026_batch1.sql:1076: WARNING:  payout_import_2026_batch1 skipped: 1 staff id(s) missing
+ rows | total | rows_linking_cards | cards_linked | off_format_notes 
+------+-------+--------------------+--------------+------------------
+    0 |     0 |                  0 |            0 |                0
+(1 row)
+
+== Rollback: an error inside the block (post-check style) leaves nothing ==
+psql:/home/user/facility-flow-desk/supabase/migrations/20261223162300_payout_import_2026_batch1.sql:1076: WARNING:  payout_import_2026_batch1 rolled back, nothing changed: new row for relation "contractor_payment" violates check constraint "proof_force_fail"
+ rows | total | rows_linking_cards | cards_linked | off_format_notes 
+------+-------+--------------------+--------------+------------------
+    0 |     0 |                  0 |            0 |                0
+(1 row)
+
+== done ==
+re-stamped 20261223162300 before merge (ledger max 20261223152500); contents unchanged
+re-stamped 20261223162300 -> 20261223234500 before merge (ledger max 20261223163000 from PR 1834, which touches none of these tables); contents unchanged

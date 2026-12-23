@@ -143,7 +143,7 @@ export const doc = (type: string, name: string, path: string, o: Record<string, 
 export function fixtureRows(): Record<string, any[]> {
   return {
     resident: [{
-      id: RES, first_name: "Ann", last_name: "Webb", medi_cal_cin: "99999999A", date_of_birth: "1940-05-03",
+      id: RES, first_name: "Avery", last_name: "Testwood", medi_cal_cin: "99999999A", date_of_birth: "1940-05-03",
       move_in_date: "2026-11-01", assigned_facility_id: "fac-1",
     }],
     care_home: [{ facility_id: "fac-1", name: "Oak House", address: "1 Oak St, Sacramento CA" }],

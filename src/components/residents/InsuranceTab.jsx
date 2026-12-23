@@ -14,6 +14,8 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck, Info } from "lucide-react";
 import CoverageLapseDialog from "@/components/insurance/CoverageLapseDialog";
+import { lapseClockText } from "@/lib/coverageLapse";
+import { setLapseNoticeDate } from "@/lib/coverageLapseApi";
 import { aliasForProfile, isMasterCare } from "@/lib/payerCanonical";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -21,7 +23,7 @@ import { format } from "date-fns";
 import SSNField from "@/components/security/SSNField";
 import InsuranceWorkflowPanel from "@/components/insurance/InsuranceWorkflowPanel";
 import { statusLabel, relativeDays, TERMINAL_STATUSES } from "@/components/insurance/insuranceWorkflowConstants";
-import { canAccessSSN, hasPermission, canVerifyInsuranceAddress } from "@/lib/permissions";
+import { canAccessSSN, hasPermission, canVerifyInsuranceAddress, insuranceAddressSavedByLabel } from "@/lib/permissions";
 
 const POLICY_OPTIONS = [
   "Anthem Blue Cross (Medi-Cal)",
@@ -46,7 +48,7 @@ const EMPTY_FORM = {
 };
 
 export default function InsuranceTab({ residentId, resident }) {
-  const { user, functionalRole } = useAuth();
+  const { user, functionalRole, additionalRoles } = useAuth();
   // CRUD on policies/workflows is gated by the manage_insurance permission
   // (covers accounting_manager, resident_services_coordinator, executive_director,
   // app_manager, and platform admin). SSN reveal/edit is a separate gate below.
@@ -55,7 +57,7 @@ export default function InsuranceTab({ residentId, resident }) {
   // "Verify Mailing Address" is a narrower gate than manage_insurance: it also
   // includes home_admin (who lacks manage_insurance), so it must be checked
   // independently of canManageInsurance for the button to appear for that role.
-  const canVerifyAddress = canVerifyInsuranceAddress(functionalRole, user?.role);
+  const canVerifyAddress = canVerifyInsuranceAddress(functionalRole, user?.role, additionalRoles);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -121,6 +123,24 @@ export default function InsuranceTab({ residentId, resident }) {
   }), [billingProfiles, payerAliases]);
   const [coverageDialogOpen, setCoverageDialogOpen] = useState(false);
   const [coverageMode, setCoverageMode] = useState("lapse"); // "lapse" | "reestablish"
+  const [noticeInput, setNoticeInput] = useState("");
+  const [savingNotice, setSavingNotice] = useState(false);
+  // Adding the notice date starts the 30-day clock; the database trigger
+  // then plans the day-30 accounting task and clears the "no notice" alert.
+  const saveNoticeDate = async () => {
+    if (!openLapse?.id || !noticeInput) return;
+    setSavingNotice(true);
+    try {
+      await setLapseNoticeDate(openLapse, noticeInput);
+      qc.invalidateQueries({ queryKey: ["coverage-lapse", residentId] });
+      setNoticeInput("");
+      toast({ title: "Notice date saved", description: "The 30-day clock now runs from this date." });
+    } catch (err) {
+      toast({ title: "Could not save the notice date", description: err.message, variant: "destructive" });
+    } finally {
+      setSavingNotice(false);
+    }
+  };
 
   // Map: policy_id → active (non-terminal) workflow for that policy
   const workflowByPolicy = {};
@@ -206,7 +226,7 @@ export default function InsuranceTab({ residentId, resident }) {
         p_policy_id: policy.id,
         p_mailing_address: address,
         p_source: source,
-        p_saved_by: user?.full_name || user?.email || "Unknown user",
+        p_saved_by: insuranceAddressSavedByLabel(functionalRole, user?.role, user?.full_name || user?.email),
       });
       if (error) throw new Error(error.message);
       if (!data?.ok) throw new Error(data?.error || "Could not save mailing address.");
@@ -378,8 +398,18 @@ export default function InsuranceTab({ residentId, resident }) {
         <Card className="border-amber-300 bg-amber-50/50">
           <CardContent className="pt-4 flex items-center justify-between">
             <div>
-              <p className="font-medium text-sm text-amber-900">Coverage lapsed since {openLapse.lapse_start_date ? format(new Date(openLapse.lapse_start_date + "T12:00:00"), "MMM d, yyyy") : "—"} — MC billing paused.</p>
+              <p className="font-medium text-sm text-amber-900">Coverage lapsed since {openLapse.lapse_start_date ? format(new Date(openLapse.lapse_start_date + "T12:00:00"), "MMM d, yyyy") : "—"}.</p>
+              <p className="text-xs text-amber-900">{lapseClockText(openLapse)}</p>
               {openLapse.reason && <p className="text-xs text-muted-foreground">Reason: {openLapse.reason.replace(/_/g, " ")}</p>}
+              {canManageInsurance && !openLapse.notice_received_date && !openLapse.paused_billing && (
+                <div className="mt-2 flex items-center gap-2">
+                  <Label className="text-xs">Notice received</Label>
+                  <Input type="date" value={noticeInput} onChange={e => setNoticeInput(e.target.value)} className="h-8 w-40" />
+                  <Button size="sm" variant="outline" disabled={!noticeInput || savingNotice} onClick={saveNoticeDate}>
+                    {savingNotice ? "Saving..." : "Save notice date"}
+                  </Button>
+                </div>
+              )}
             </div>
             {canManageInsurance && (
               <Button size="sm" variant="outline" className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
@@ -427,7 +457,7 @@ export default function InsuranceTab({ residentId, resident }) {
               (policy.policy_name_custom || "").toLowerCase().includes("medicare"));
           return (
             <Card key={policy.id} className="border">
-              <CardHeader className="pb-2 flex flex-row items-start justify-between">
+              <CardHeader className="pb-2 flex flex-row items-start justify-between max-md:flex-col max-md:gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <CardTitle className="text-base">
                     {policy.policy_name === "Other" && policy.policy_name_custom ? policy.policy_name_custom : policy.policy_name}
@@ -461,7 +491,7 @@ export default function InsuranceTab({ residentId, resident }) {
                   })()}
                 </div>
                 {(canManageInsurance || (isMediCal && canVerifyAddress)) && (
-                  <div className="flex gap-1 items-center">
+                  <div className="flex gap-1 items-center flex-wrap">
                     {canManageInsurance && (
                       <>
                         <Button
@@ -781,6 +811,23 @@ export default function InsuranceTab({ residentId, resident }) {
                 <Input type="date" className="mt-1" value={form.insurance_expiration_date} onChange={e => setForm({ ...form, insurance_expiration_date: e.target.value })} />
               </div>
             </div>
+            {editing && canVerifyAddress && (editing.policy_name || "").includes("Medi-Cal") && (
+              <div className="rounded border p-3 space-y-2">
+                <Label className="text-xs text-muted-foreground">Mailing address (Medi-Cal mail)</Label>
+                <p className="text-sm">
+                  {editing.mailing_address || "Not entered yet"}
+                  {editing.address_verified_at && (
+                    <span className="text-xs text-emerald-700">
+                      {" — confirmed "}{format(new Date(editing.address_verified_at), "MMM d, yyyy")}
+                      {editing.address_verified_by ? ` by ${editing.address_verified_by}` : ""}
+                    </span>
+                  )}
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={() => handleOpenAddress(editing)}>
+                  <ShieldCheck className="w-3 h-3 mr-1" />{editing.address_verified_at ? "Change / re-verify mailing address" : "Verify mailing address"}
+                </Button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Switch checked={form.is_primary} onCheckedChange={v => setForm({ ...form, is_primary: v })} id="is-primary" />
               <Label htmlFor="is-primary">Primary insurance</Label>

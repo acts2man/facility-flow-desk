@@ -1,0 +1,111 @@
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_forms_choices/00_stubs.sql:1: NOTICE:  drop cascades to 24 other objects
+DETAIL:  drop cascades to table facility
+drop cascades to table user_profile
+drop cascades to table functional_assignment
+drop cascades to table maintenance_group_member
+drop cascades to table holidays
+drop cascades to table walkthrough_item
+drop cascades to table walkthrough
+drop cascades to table walkthrough_answer
+drop cascades to table task
+drop cascades to table task_event
+drop cascades to table overseer_repair_state
+drop cascades to table system_alert
+drop cascades to table overseer_urgent_outbox
+drop cascades to function effective_actor_uuid(uuid)
+drop cascades to function overseer__today()
+drop cascades to function overseer__week_start(date)
+drop cascades to function overseer__thursday(date)
+drop cascades to function overseer__home_ok(uuid)
+drop cascades to function overseer__portal_open()
+drop cascades to function overseer__setting(text)
+drop cascades to function overseer__repair_owner()
+drop cascades to function walkthrough__leadership_owner()
+drop cascades to function walkthrough_set_fix_plan(uuid,jsonb,jsonb)
+drop cascades to function walkthrough_submit(uuid)
+psql:/home/user/facility-flow-desk/supabase/tests/walkthrough_forms_choices/00_stubs.sql:1: NOTICE:  drop cascades to function auth.uid()
+psql:/home/user/facility-flow-desk/supabase/migrations/20261218160500_walkthrough_forms_choices.sql:14: NOTICE:  column "form_issue" of relation "walkthrough_answer" already exists, skipping
+ code | active 
+------+--------
+ F01  | f
+ F02  | f
+(2 rows)
+
+ resident_forms | caregiver_items | all_ok 
+----------------+-----------------+--------
+             12 |              13 | t
+(1 row)
+
+              set_config              
+--------------------------------------
+ 00000000-0000-0000-0000-0000000000b1
+(1 row)
+
+                            bad_choice                             
+-------------------------------------------------------------------
+ {"ok": false, "error": "Pick Missing, Out of date, Worn or N/A."}
+(1 row)
+
+          saved           
+--------------------------
+ {"ok": true, "saved": 7}
+(1 row)
+
+   code   | resident_label |     status      | form_issue  
+----------+----------------+-----------------+-------------
+ F01-601  | Candy          | met             | 
+ F01-602  | Raymond        | not_met         | out_of_date
+ F01-604A | Candy          | needs_attention | worn
+ F01-625  | Raymond        | not_met         | missing
+ F02-CPR  | Kirk           | not_met         | out_of_date
+ F02-TB   | Kirk           | na              | 
+ K1       |                | needs_attention | 
+(7 rows)
+
+                                  old_f01                                   
+----------------------------------------------------------------------------
+ {"ok": false, "error": "An answer points at an item that does not exist."}
+(1 row)
+
+   code   |   who   | form_issue  
+----------+---------+-------------
+ F01-601  | Candy   | 
+ F01-602  | Raymond | out_of_date
+ F01-604A | Candy   | worn
+ F01-625  | Raymond | missing
+ F02-CPR  | Kirk    | out_of_date
+ F02-TB   | Kirk    | 
+ K1       |         | 
+(7 rows)
+
+ created 
+---------
+ 5
+(1 row)
+
+                title                 |         description          
+--------------------------------------+------------------------------
+ Caregiver file: CPR (Out of date)    | Home #16 walkthrough, Dec 21+
+                                      | For: Kirk
+ Fridge dated                         | Home #16 walkthrough, Dec 21
+ Resident file: LIC 602 (Out of date) | Home #16 walkthrough, Dec 21+
+                                      | For: Raymond
+ Resident file: LIC 604A (Worn)       | Home #16 walkthrough, Dec 21+
+                                      | For: Candy
+ Resident file: LIC 625 (Missing)     | Home #16 walkthrough, Dec 21+
+                                      | For: Raymond
+(5 rows)
+
+--- rollback
+  code   | active 
+---------+--------
+ F01     | t
+ F01-602 | f
+ F02     | t
+(3 rows)
+
+ fns_with_form_issue 
+---------------------
+                   0
+(1 row)
+

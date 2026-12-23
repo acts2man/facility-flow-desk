@@ -9,7 +9,7 @@ import { useActor } from "@/hooks/useActor";
 import { fetchSendLog } from "@/lib/mcReferralSendApi";
 import {
   REFERRAL_ADL_NOTE, REFERRAL_DOC_TYPE, canOfferReferralTestMode, currentReferralDoc, earlierReferralDocs,
-  groupSends, isReferralStep, lastRealSend, sendHeading, stageAllowsReferralSend,
+  groupSends, isReferralStep, sendsOfKind, lastRealSend, sendHeading, stageAllowsReferralSend,
 } from "@/lib/mcReferralSend";
 import { formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
 import ReferralSendDialog from "@/components/leads/ReferralSendDialog";
@@ -87,7 +87,8 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
     enabled: !!leadId,
     staleTime: 15 * 1000,
   });
-  const sends = logQ.data || [];
+  // The same log holds the Wrap packet sends (kind 'wrap'); this block shows the referral's only.
+  const sends = sendsOfKind(logQ.data, "referral");
   const groups = groupSends(sends);
 
   if (!stageAllowsReferralSend(track)) return null;
@@ -137,7 +138,7 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
         )}
       </div>
 
-      {atStep && (
+      {(atStep || groups.length > 0) && (
         <div className="flex flex-wrap items-center gap-2">
           <input ref={fileRef} type="file" className="hidden" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" onChange={onPick} />
           <Button
@@ -149,6 +150,13 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
               : <Upload className="mr-1.5 h-3.5 w-3.5" />}
             {current ? "Replace referral document" : "Upload referral document"}
           </Button>
+          {atStep && (
+            <Button size="sm" variant="outline" asChild>
+              <a href={`/documents?generator=mc_ecm_referral&lead=${leadId}`} target="_blank" rel="noreferrer">
+                <FileText className="mr-1.5 h-3.5 w-3.5" />Fill out the referral form
+              </a>
+            </Button>
+          )}
           <Button size="sm" disabled={!current} onClick={() => setDialogOpen(true)}>
             <Send className="mr-1.5 h-3.5 w-3.5" />
             {sent || unfinished ? "Preview and resend" : "Preview and send"}

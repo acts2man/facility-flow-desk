@@ -34,7 +34,7 @@ const OVERVIEW = {
     { id: "p-ready", lead_id: "l-ready", resident_id: "r-ready", resident_name: "Ready Person", status: "active", phase: "ready",
       move_in_date: "2026-11-05", ready_date: "2026-11-13", days_until_ready: -4, amount_rule: "outside_fee", total_amount: 300,
       source: "Pearl's Placements", using_agent: true, outside_company: "Pearl's Placements", lines: pair(150) },
-    { id: "p-review", lead_id: "l-review", resident_id: "r-review", resident_name: "Nelcha Cross", status: "needs_review", phase: "ready",
+    { id: "p-review", lead_id: "l-review", resident_id: "r-review", resident_name: "Quinn Marlow", status: "needs_review", phase: "ready",
       move_in_date: "2026-11-03", ready_date: "2026-11-11", amount_rule: "needs_review", total_amount: null,
       source: null, using_agent: false, outside_company: null, lines: [] },
     { id: "p-cancel", lead_id: "l-cancel", resident_id: "r-cancel", resident_name: "Left Early", status: "cancel_review", phase: "held",
@@ -63,7 +63,7 @@ const OVERVIEW = {
       breakdown: [{ profile_id: "bp1", payer_name: "ASC", rate_type: "monthly", rate_amount: 6500, is_primary: true }] },
     { id: "f2", payout_id: "p-ready", resident_name: "Ready Person", facility_name: "#90 Bed Lease Home", home_number: "90", facility_type: "bed_lease",
       payer_llc_id: null, payee_llc_id: null, state: "needs_terms", rate_total: null, fee_amount: null, days_in_state: 6 },
-    { id: "f3", payout_id: "p-review", resident_name: "Nelcha Cross", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
+    { id: "f3", payout_id: "p-review", resident_name: "Quinn Marlow", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
       payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "waiting_for_rate", state_reason: "no_active_profile", rate_total: null, fee_amount: null, days_in_state: 8 },
     { id: "f6", payout_id: "p-setup", resident_name: "Setup Pending Person", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
       payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "waiting_for_rate", state_reason: "profile_setup_incomplete", rate_total: null, fee_amount: null, days_in_state: 1 },
@@ -131,7 +131,7 @@ describe("Placement Payouts page", () => {
   it("Needs review: no amount, why, a lead-card link and 'Recheck from lead card'", () => {
     const block = html.slice(html.indexOf('data-testid="group-needs-review"'), html.indexOf('data-testid="section-cancelled"'));
     const bt = text(block);
-    expect(bt).toContain("Nelcha Cross");
+    expect(bt).toContain("Quinn Marlow");
     expect(bt).toContain("Source is blank");
     expect(bt).toContain("Recheck from lead card");
     expect(bt).toContain("Open lead card");

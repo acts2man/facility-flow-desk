@@ -173,7 +173,7 @@ function buildDays(startISO, endISO) {
 }
 
 // readOnly (Administrator Overseer, Troy 2026-12-03): the SAME board, view only. It reads the narrow view
-// schedule_assignment_overseer (her homes, no free text / source_name / who-when), shows her homes only and the current pay
+// schedule_assignment_overseer (her homes, no free text / source_name / who-when), shows her homes only and the current or last pay
 // period, skips every pay, timesheet-link, timecard, notice and override read, and offers no write, detail panel, download
 // or keyboard action. The database enforces it: she has no policy on schedule_assignment and no write anywhere.
 // Every other role gets readOnly=false and the board exactly as before.
@@ -200,11 +200,10 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
   // View horizon (BUILD 8): 'day' (one date, every home — the single-day fix
   // view), 'period' (the 14-day pay period, default), or 'month'.
   const [viewModeState, setViewMode] = useState("period");
-  // View only: always the current pay period.
+  // View only: always the pay-period view (current or last period, see anchor below).
   const viewMode = readOnly ? "period" : viewModeState;
   // Anchor date inside the displayed period. null → current period (today).
   const [anchorState, setAnchor] = useState(null);
-  const anchor = readOnly ? null : anchorState;
   // Anchor date for the day / month views (independent of the pay period).
   const [viewDate, setViewDate] = useState(null); // null → today
 
@@ -240,6 +239,9 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
   const gridWrapRef = useRef(null);
 
   const todayISO = useMemo(() => pacificTodayISO(), []);
+  // View only (owner decision 2026-12-18): the overseer may look at the current pay period or the one before it, nothing else.
+  // Any anchor she sets is read as "last period" (today minus 14 days); no anchor is the current period.
+  const anchor = readOnly ? (anchorState ? shiftISO(todayISO, -14) : null) : anchorState;
 
   const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000, enabled: !readOnly });
 
@@ -1503,8 +1505,8 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
           loading={periodQ.isFetching}
           onPrev={readOnly ? undefined : goPrev}
           onNext={readOnly ? undefined : goNext}
-          onCurrentPeriod={readOnly ? undefined : () => setAnchor(null)}
-          onLastPeriod={readOnly ? undefined : () => setAnchor(shiftISO(todayISO, -14))}
+          onCurrentPeriod={() => setAnchor(null)}
+          onLastPeriod={() => setAnchor(shiftISO(todayISO, -14))}
         />
       )}
 
@@ -1612,7 +1614,7 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
             </button>
           )}
           {readOnly ? (
-            <span>View only: your homes, current pay period.</span>
+            <span>View only: your homes, current and last pay period.</span>
           ) : caps.canManage ? (
             <span>Click a name for details · click a cell to assign · drag to move · arrows navigate · Enter opens · Del removes · Ctrl/⌘+C/V copies a cell.</span>
           ) : (

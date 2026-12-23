@@ -3,7 +3,7 @@
  *
  * Shared validators + safe-format helper for user-entered date strings
  * (HTML <input type="date">, format YYYY-MM-DD). Created in response to
- * the Patricia Greene incident (2026-05-14) where a BillingProfile.start_date
+ * the P.G. incident (2026-05-14) where a BillingProfile.start_date
  * of "0026-05-01" silently cascaded into invoice prefixes like
  * "LLC0006-INV-1926-0001", and extended after the wizard-white-screen
  * incident where format(parseISO("0"), ...) threw RangeError mid-render.

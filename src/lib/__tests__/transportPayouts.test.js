@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit, ridePayingLlc } from "../transportPayouts";
+import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit, ridePayingLlc, ridePayAmount } from "../transportPayouts";
 import { overrideMap, overrideExplanation, llcNamer } from "../paymentDecisions";
 
 // Same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql, so
@@ -229,7 +229,8 @@ describe("payout history migration contract (the Paid tab)", () => {
   const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
   it("exists and sorts after the transportation migrations it builds on (it need not be the repository's last migration)", () => {
     expect(file).toBeTruthy();
-    const predecessors = names.filter((f) => /_transport/.test(f) && f !== file);
+    // Only migrations stamped on or before this one's own day can be what it builds on; later transportation migrations legitimately sort after it.
+    const predecessors = names.filter((f) => /_transport/.test(f) && f !== file && f.slice(0, 8) <= file.slice(0, 8));
     expect(predecessors.length).toBeGreaterThan(0);
     for (const prev of predecessors) expect(names.indexOf(file), `${file} must sort after ${prev}`).toBeGreaterThan(names.indexOf(prev));
     expect(names.indexOf(file)).toBeGreaterThan(names.indexOf(names.find((f) => f.endsWith("_transport_payout_paying_llc_override.sql"))));
@@ -245,5 +246,58 @@ describe("payout history migration contract (the Paid tab)", () => {
     expect(sql).toMatch(/nullif\(btrim\(v\.display_name\), ''\)/);
     expect(sql).not.toMatch(/\b(insert\s+into|update\s+public\.|delete\s+from|create\s+trigger|alter\s+table|drop\s+)/i);
     expect(sql).not.toMatch(/apply_migration/);
+  });
+});
+
+describe("ridePayAmount (driver pay, not the resident charge)", () => {
+  it("uses payout_amount, falling back to ride_total", () => {
+    expect(ridePayAmount({ ride_total: 150, payout_amount: 50 })).toBe(50);
+    expect(ridePayAmount({ ride_total: 150 })).toBe(150);
+    expect(ridePayAmount({ ride_total: 150, payout_amount: 0 })).toBe(0);
+  });
+});
+
+describe("card payouts", () => {
+  it("offers a card method", async () => {
+    const { PAYOUT_METHODS } = await import("../transportPayouts");
+    expect(PAYOUT_METHODS.map((m) => m.value)).toContain("card");
+  });
+  it("needs exactly the last 4 digits", async () => {
+    const { isCardLast4 } = await import("../transportPayouts");
+    expect(isCardLast4("7400")).toBe(true);
+    expect(isCardLast4(" 7400 ")).toBe(true);
+    for (const bad of ["740", "74000", "74a0", "", null, undefined, "4111 1111 1111 7400"]) {
+      expect(isCardLast4(bad)).toBe(false);
+    }
+  });
+  it("migration keeps card payouts off the register and out of 1099", () => {
+    const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215183000_transport_card_payout.sql"), "utf8");
+    expect(sql).toMatch(/taxable_1099[\s\S]*not v_card/);
+    expect(sql).toMatch(/\^\[0-9\]\{4\}\$/);
+    expect(sql).toMatch(/revoke all on function public\.record_transport_payout/i);
+  });
+});
+
+describe("correctionChanges (Correct this payout)", () => {
+  it("keeps only valid amounts that differ from what was paid", async () => {
+    const { correctionChanges } = await import("../transportPayouts");
+    const rides = [{ ride_id: "a", amount: 150 }, { ride_id: "b", amount: 50 }, { ride_id: "c", amount: 65 }];
+    expect(correctionChanges(rides, { a: "50", b: "50.00", c: "" })).toEqual({ changes: { a: 50 }, invalid: [] });
+    expect(correctionChanges(rides, { a: "0", b: "12.345", c: "abc" }).invalid).toEqual(["a", "b", "c"]);
+    expect(correctionChanges(rides, { b: ".5" }).changes).toEqual({ b: 0.5 });
+    expect(correctionChanges(rides, {}).changes).toEqual({});
+  });
+  it("migration: payroll seats only, reason, cleared / matched checks refused, flag-limited guards", () => {
+    const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261215190000_transport_correct_payout.sql"), "utf8");
+    const fn = sql.slice(sql.indexOf("create or replace function public.correct_transport_payout"));
+    expect(fn).toMatch(/if not public\.can_run_payout\(\) then/);
+    expect(fn).toMatch(/length\(v_reason\) < 5/);
+    expect(fn).toMatch(/v_cr\.status in \('cleared', 'void'\) or v_cr\.matched_bank_transaction_id is not null or v_cr\.matched_at is not null/);
+    expect(fn).toMatch(/p_dry_run\s+boolean default true/);
+    expect(fn).not.toMatch(/override_total\s*=|calculated_total\s*=/); // never the resident charge
+    expect(sql).toMatch(/revoke all on function public\.correct_transport_payout\(uuid, jsonb, text, boolean\) from public, anon/);
+    // the flag only ever relaxes the fields a correction changes
+    expect((sql.match(/app\.transport_payout_correct/g) || []).length).toBe(9);
+    expect(sql).toMatch(/correct_transport_payout changes only driver pay, never the resident charge/);
   });
 });

@@ -9,7 +9,38 @@ import { todayLA, laDateOf } from "@/lib/dateLA";
 // email) but is built purely from the pni_transaction ledger — completely
 // decoupled from invoices/payments/credits.
 
-const BOOKKEEPING_EMAIL = "bookkeeping.department02@gmail.com";
+// The one contact line on every PNI PDF, printed once, in the header (Troy,
+// 2026-11-15). Replaces the facility email + shared bookkeeping login.
+export const PNI_QUESTIONS_LINE = "Questions: contact billing@sacseniorcarecrm.com";
+
+/**
+ * Statement Date text (MM/dd/yyyy). A date-only string ("2026-11-13") must NOT
+ * go through new Date(): that reads it as midnight UTC, which formats as the
+ * PREVIOUS day in Pacific. Parse it as a calendar date; with no date, use today
+ * in Pacific time. Shared by the ledger and the reimbursement statement.
+ */
+export function pniStatementDateText(statementDate) {
+  // A bare calendar date is used as written; a full timestamp is converted to
+  // its Pacific date (slicing "2026-11-14T03:30:00Z" would give the UTC day).
+  const ymd = /^\d{4}-\d{2}-\d{2}$/.test(String(statementDate || "").trim())
+    ? String(statementDate).trim()
+    : (statementDate ? laDateOf(statementDate) : null) || todayLA();
+  return format(parseISO(ymd), "MM/dd/yyyy");
+}
+
+/**
+ * Who has the money, in plain words. A PNI balance above zero is money on the
+ * resident's account (credit); below zero means more was spent than deposited,
+ * so money is owed. Used by the ledger PDF and the PNI tab so color and label
+ * always agree. Cents are rounded first so -0.004 reads as zero.
+ *   credit -> green, "Credit on account"; owed -> red, "Amount owed"; zero -> none.
+ */
+export function pniBalanceTone(balance) {
+  const cents = Math.round((Number(balance) || 0) * 100);
+  if (cents > 0) return { tone: "credit", label: "Credit on account", rgb: [5, 150, 105] };
+  if (cents < 0) return { tone: "owed", label: "Amount owed", rgb: [225, 29, 72] };
+  return { tone: "zero", label: "", rgb: [0, 0, 0] };
+}
 
 const USD = (n) =>
   `$${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -153,7 +184,6 @@ export async function buildPniStatementPdf({
 
   const facilityName = (facility?.name || "Care Facility").replace(/^#\d+\s*/, "").trim();
   const facilityAddress = facility?.address || "Mailing Address";
-  const facilityEmail = facility?.email || "contact@facility.com";
 
   // FACILITY HEADER (letterhead) — mirrors statementPdfGenerator.js
   doc.setFontSize(11);
@@ -164,9 +194,7 @@ export async function buildPniStatementPdf({
   doc.setFont(undefined, "normal");
   doc.text(facilityAddress, margin, y);
   y += 4;
-  doc.text(facilityEmail, margin, y);
-  y += 3;
-  doc.text(BOOKKEEPING_EMAIL, margin, y);
+  doc.text(PNI_QUESTIONS_LINE, margin, y);
   y += 9;
 
   // TITLE
@@ -182,9 +210,7 @@ export async function buildPniStatementPdf({
   doc.text(residentName, margin, y);
   doc.setFont(undefined, "normal");
   doc.setFontSize(9);
-  const dateStr = statementDate
-    ? format(new Date(statementDate), "MM/dd/yyyy")
-    : format(new Date(), "MM/dd/yyyy");
+  const dateStr = pniStatementDateText(statementDate);
   doc.text(`Statement Date: ${dateStr}`, pageWidth - margin, y, { align: "right" });
   y += 6;
 
@@ -285,8 +311,6 @@ export async function buildPniStatementPdf({
   }
 
   doc.setFont(undefined, "normal");
-  doc.setFontSize(8);
-  doc.text(`Questions: ${facilityEmail} · ${BOOKKEEPING_EMAIL}`, margin, y);
 
   // APPEND RECEIPTS (best-effort image embedding)
   const onFile = [];
@@ -376,7 +400,7 @@ export async function buildPniLedgerPdf({
   doc.setFont(undefined, "normal");
   doc.text(facilityAddress, margin, y);
   y += 4;
-  doc.text("Questions: contact billing@sacseniorcarecrm.com", margin, y);
+  doc.text(PNI_QUESTIONS_LINE, margin, y);
   y += 9;
 
   // TITLE — account ledger, NOT a reimbursement statement/bill.
@@ -392,13 +416,7 @@ export async function buildPniLedgerPdf({
   doc.text(residentName, margin, y);
   doc.setFont(undefined, "normal");
   doc.setFontSize(9);
-  // A date-only string ("2026-11-13") must NOT go through new Date(): that reads
-  // it as midnight UTC, which formats as the PREVIOUS day in Pacific. Parse it as
-  // a calendar date instead; with no date given, use today in Pacific time.
-  const ymd = /^\d{4}-\d{2}-\d{2}/.test(String(statementDate || ""))
-    ? String(statementDate).slice(0, 10)
-    : (statementDate ? laDateOf(statementDate) : null) || todayLA();
-  const dateStr = format(parseISO(ymd), "MM/dd/yyyy");
+  const dateStr = pniStatementDateText(statementDate);
   doc.text(`Statement Date: ${dateStr}`, pageWidth - margin, y, { align: "right" });
   y += 6;
 
@@ -491,7 +509,10 @@ export async function buildPniLedgerPdf({
     doc.text(`${r.isDeposit ? "+" : "−"}${USD(r.amt)}`, colAmtR, y, { align: "right" });
     doc.setTextColor(0, 0, 0);
 
+    // Balance — green while money is on account, red while money is owed.
+    if (r.running != null) doc.setTextColor(...pniBalanceTone(r.running).rgb);
     doc.text(r.running == null ? "—" : USD(r.running), colBalR, y, { align: "right" });
+    doc.setTextColor(0, 0, 0);
     y += 5;
   }
 
@@ -516,7 +537,16 @@ export async function buildPniLedgerPdf({
   doc.setFont(undefined, "bold");
   doc.setFontSize(12);
   doc.text("Current Balance", colSrc, y);
+  const tone = pniBalanceTone(currentBalance);
+  doc.setTextColor(...tone.rgb);
   doc.text(USD(currentBalance), colBalR, y, { align: "right" });
+  if (tone.label) {
+    y += 5;
+    doc.setFont(undefined, "normal");
+    doc.setFontSize(9);
+    doc.text(tone.label, colBalR, y, { align: "right" });
+  }
+  doc.setTextColor(0, 0, 0);
   y += 10;
 
   return { doc, blob: doc.output("blob") };

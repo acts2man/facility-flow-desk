@@ -60,9 +60,13 @@ async function mount(props = {}) {
       </QueryClientProvider>,
     );
   });
-  // The component's own Room fetch settles a tick later; flush it so room
-  // numbers are on screen before anything is asserted.
-  await act(async () => { await Promise.resolve(); });
+  // The component's own Room fetch settles some ticks later; wait until the
+  // query client is idle (and has rendered) so room numbers are on screen
+  // before anything is asserted. One microtask was not always enough.
+  for (let i = 0; i < 50; i += 1) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    if (qc.isFetching() === 0) break;
+  }
   return host;
 }
 

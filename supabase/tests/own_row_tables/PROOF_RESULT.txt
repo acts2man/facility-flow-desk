@@ -1,0 +1,20 @@
+Migration 20261216021000_own_row_tables_lock.sql
+
+1) Live, rolled back (2026-12-16): the six ALTER POLICY statements run inside a transaction that ended in RAISE,
+   counting rows as two real logins (ids shortened to 8 characters) before and after.
+   before -> after
+   communication_draft             20 -> 2   |  20 -> 11
+   communication_folder             6 -> 5   |   6 -> 0
+   communication_thread_folder    406 -> 406 | 406 -> 0
+   communication_thread_read_state 1100 -> 292 | 1100 -> 630   (630 = that login's own rows, counted directly)
+   kb_acknowledgment               12 -> 2   |  12 -> 2
+   ticket_seen                    141 -> 30  | 141 -> 45
+   Nothing kept.
+
+2) Local PostgreSQL 16 (01_local_pg16_proof.sql, the migration file applied as is), signed in as login 1:
+   own drafts visible 1 (of 2); update of login 2's draft: 0 rows; delete of login 2's read mark: 0 rows;
+   login 2's ticket_seen visible: 0; own draft insert: ok; SECURITY DEFINER writer (mark_thread_read stand-in): ok;
+   insert of a draft or acknowledgment naming login 2: refused (new row violates row-level security policy).
+
+Not run on live: the write checks in (2) (the live tool asked for a confirmation nobody could give). Policies are the
+standard USING / WITH CHECK pair, so the local result is the PostgreSQL behaviour, not a model of it.

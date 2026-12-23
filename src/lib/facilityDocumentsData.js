@@ -46,7 +46,7 @@ export const EXPIRING_SOON_DAYS = 60;
 /** facility_document_entity_type_check */
 export const ENTITY_TYPES = [
   "general", "insurance_policy", "lease", "license", "utility_account",
-  "association", "service_contract", "maintenance", "licensing_visit",
+  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher", "tax", "company_filing",
 ];
 
 /** facility_document_document_type_check */
@@ -56,6 +56,10 @@ export const DOCUMENT_TYPES = [
   "ccld_license", "fire_clearance", "inspection_report", "deficiency_notice",
   "plan_of_correction", "civil_penalty", "invoice", "receipt", "warranty",
   "service_agreement", "utility_bill", "photo", "correspondence", "other",
+  "meal_plan", "diet_order", "staff_association",
+  "tax_return", "tax_payment", "tax_notice",
+  "articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application",
+  "payment_proof",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -74,6 +78,7 @@ const DOCUMENT_TYPE_LABELS = {
   plan_of_correction: "Plan of correction",
   civil_penalty: "Civil penalty",
   invoice: "Invoice",
+  payment_proof: "Payment proof (Zelle / check)",
   receipt: "Receipt",
   warranty: "Warranty",
   service_agreement: "Service agreement",
@@ -81,6 +86,17 @@ const DOCUMENT_TYPE_LABELS = {
   photo: "Photo",
   correspondence: "Correspondence",
   other: "Other",
+  meal_plan: "Meal plan / menu",
+  diet_order: "Diet order",
+  staff_association: "Staff association",
+  tax_return: "Tax return",
+  tax_payment: "Tax payment / confirmation",
+  tax_notice: "Tax notice",
+  articles_of_organization: "Articles of Organization",
+  statement_of_information: "Statement of Information",
+  ein_letter: "EIN letter",
+  operating_agreement: "Operating agreement",
+  cdss_application: "CDSS application / submission",
 };
 
 /**
@@ -97,6 +113,9 @@ const ENTITY_TYPE_LABELS = {
   service_contract: "Services",
   maintenance: "Maintenance",
   licensing_visit: "Licensing visit",
+  fire_extinguisher: "Fire Extinguishers",
+  tax: "Taxes",
+  company_filing: "Company Filings",
 };
 
 /**
@@ -113,6 +132,9 @@ const ENTITY_TYPE_OPERATIONS_TAB = {
   service_contract: "services",
   maintenance: "maintenance",
   licensing_visit: "licensing",
+  fire_extinguisher: "fire_extinguishers",
+  tax: null,
+  company_filing: null,
 };
 
 /**
@@ -127,10 +149,32 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   utility_account: ["utility_bill", "correspondence", "other"],
   association: ["admin_certificate", "lic500", "background_clearance", "correspondence", "other"],
   service_contract: ["service_agreement", "invoice", "receipt", "correspondence", "other"],
-  maintenance: ["invoice", "receipt", "warranty", "photo", "correspondence", "other"],
+  maintenance: ["invoice", "payment_proof", "receipt", "warranty", "photo", "correspondence", "other"],
   licensing_visit: ["inspection_report", "deficiency_notice", "plan_of_correction", "civil_penalty", "correspondence", "other"],
+  fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
+  tax: ["tax_return", "tax_payment", "tax_notice", "correspondence", "other"],
+  company_filing: ["articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
+
+/**
+ * Files on a paste event's clipboard (a screenshot is an image file there). Pasted images get a dated name because the
+ * browser names them "image.png". Returns [] when the clipboard holds only text, so normal text pasting is untouched.
+ */
+export function filesFromClipboard(event, now = new Date()) {
+  const items = Array.from(event?.clipboardData?.items || []);
+  const stamp = now.toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  const out = [];
+  items.forEach((item) => {
+    if (item.kind !== "file") return;
+    const f = item.getAsFile?.();
+    if (!f) return;
+    const ext = (f.type || "image/png").split("/")[1] || "png";
+    const named = !f.name || /^image\.\w+$/i.test(f.name);
+    out.push(named ? new File([f], `pasted-${stamp}${out.length ? `-${out.length + 1}` : ""}.${ext}`, { type: f.type }) : f);
+  });
+  return out;
+}
 
 export function documentTypeLabel(value) {
   if (!value) return "Uncategorised";
@@ -185,6 +229,25 @@ export function documentExpiryStatus(expirationDate, todayISO) {
   return { status: "ok", days };
 }
 
+/**
+ * The newer document of the same kind that makes `doc` obsolete, or null. A document is replaced when another document
+ * on the same record has the same document_type (and the same worker, when one is linked) and a later expiration date.
+ * Only documents with an expiration date can be replaced; the caller decides whether to show it.
+ */
+export function replacedByNewer(doc, rows) {
+  if (!doc?.expiration_date || !doc.document_type) return null;
+  let best = null;
+  for (const r of rows || []) {
+    if (r.id === doc.id || r.is_archived) continue;
+    if (r.document_type !== doc.document_type) continue;
+    if ((r.entity_id || null) !== (doc.entity_id || null)) continue;
+    if ((r.staff_id || null) !== (doc.staff_id || null)) continue;
+    if (!r.expiration_date || r.expiration_date <= doc.expiration_date) continue;
+    if (!best || r.expiration_date > best.expiration_date) best = r;
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------
 // Reads.
 // ---------------------------------------------------------------------------
@@ -195,6 +258,11 @@ const COLUMNS = [
   "document_date", "expiration_date", "uploaded_by_user_id", "uploaded_by_email",
   "uploaded_at", "is_archived", "notes", "created_at", "updated_at",
 ].join(", ");
+
+// staff_id (migration 20261221183700) is read when it exists. Until that migration is applied the read retries without it,
+// so a frontend that ships first never breaks the document lists.
+const COLUMNS_WITH_STAFF = `${COLUMNS}, staff_id`;
+const isMissingColumn = (error) => error && (error.code === "42703" || /staff_id/.test(error.message || ""));
 
 /**
  * The React Query key for every documents read in the app.
@@ -223,20 +291,49 @@ export function documentsQueryKey(facilityId, extra = []) {
 export async function listFacilityDocuments(facilityId, {
   entityType, entityId, includeArchived = false,
 } = {}) {
-  let q = supabase
-    .from("facility_document")
-    .select(COLUMNS)
-    .eq("facility_id", facilityId);
+  const run = (columns) => {
+    let q = supabase
+      .from("facility_document")
+      .select(columns)
+      .eq("facility_id", facilityId);
 
-  if (entityType) q = q.eq("entity_type", entityType);
-  if (entityId) q = q.eq("entity_id", entityId);
-  if (!includeArchived) q = q.eq("is_archived", false);
+    if (entityType) q = q.eq("entity_type", entityType);
+    if (entityId) q = q.eq("entity_id", entityId);
+    if (!includeArchived) q = q.eq("is_archived", false);
 
-  const { data, error } = await q
-    .order("uploaded_at", { ascending: false })
-    .limit(ROW_LIMIT);
+    return q.order("uploaded_at", { ascending: false }).limit(ROW_LIMIT);
+  };
+  let { data, error } = await run(COLUMNS_WITH_STAFF);
+  if (isMissingColumn(error)) ({ data, error } = await run(COLUMNS));
   if (error) throw error;
   return data || [];
+}
+
+/**
+ * Staff association / LIC 500 documents linked to one worker, across every home, newest first.
+ * Returns [] until the staff_id column exists.
+ */
+export async function listDocumentsForStaff(staffId) {
+  if (!staffId) return [];
+  const { data, error } = await supabase
+    .from("facility_document")
+    .select(COLUMNS_WITH_STAFF)
+    .eq("staff_id", staffId)
+    .eq("is_archived", false)
+    .order("uploaded_at", { ascending: false })
+    .limit(ROW_LIMIT);
+  if (isMissingColumn(error)) return [];
+  if (error) throw error;
+  return data || [];
+}
+
+/** Link (or, with null, unlink) one document to a worker. */
+export async function setDocumentStaff(documentId, staffId) {
+  const { error } = await supabase
+    .from("facility_document")
+    .update({ staff_id: staffId || null })
+    .eq("id", documentId);
+  if (error) throw error;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,11 +439,12 @@ async function currentUploader() {
 export async function uploadFacilityDocuments({
   facilityId, entityType = "general", entityId = null, files,
   documentType = null, title = null, documentDate = null, expirationDate = null, notes = null,
+  staffId = null,
 }) {
   const list = Array.from(files || []);
   if (!list.length) return [];
   if (!facilityId) throw new Error("No facility to attach these documents to.");
-  if (entityType !== "general" && !entityId) {
+  if (entityType !== "general" && entityType !== "tax" && entityType !== "company_filing" && !entityId) {
     throw new Error("Save this record before attaching documents to it.");
   }
 
@@ -368,7 +466,7 @@ export async function uploadFacilityDocuments({
       .insert({
         facility_id: facilityId,
         entity_type: entityType,
-        entity_id: entityType === "general" ? null : entityId,
+        entity_id: entityType === "general" || entityType === "tax" || entityType === "company_filing" ? null : entityId,
         document_type: documentType || null,
         title: title || null,
         file_name: file.name || "file",
@@ -382,8 +480,9 @@ export async function uploadFacilityDocuments({
         uploaded_by_email: uploader.email,
         is_archived: false,
         notes: notes || null,
+        ...(staffId ? { staff_id: staffId } : {}),
       })
-      .select(COLUMNS)
+      .select(staffId ? COLUMNS_WITH_STAFF : COLUMNS)
       .single();
 
     if (insertError) {

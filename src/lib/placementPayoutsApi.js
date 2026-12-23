@@ -73,3 +73,15 @@ export const repriceFee = (id, note) => {
   if (noteBlocksSubmit("reprice", note)) return Promise.reject(new Error("A note is required to re-price a fee."));
   return call("placement_fee_reprice", { p_id: id, p_note: String(note).trim() });
 };
+
+/** How an outside company is paid, per paying LLC (reference only; never records a payment). */
+export const fetchCompanyPaymentMethods = (company) =>
+  call("placement_company_payment_methods", { p_company: company || null });
+export const saveCompanyPaymentMethod = (m) =>
+  call("placement_company_payment_method_save", {
+    p_company: m.company, p_llc_id: m.llcId, p_method: m.method,
+    p_details: m.details ? String(m.details).trim() : null,
+    p_note: m.note ? String(m.note).trim() : null,
+    p_id: m.id || null,
+  });
+export const removeCompanyPaymentMethod = (id) => call("placement_company_payment_method_remove", { p_id: id });

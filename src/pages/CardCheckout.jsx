@@ -8,10 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { splitCards, canCheckIn, receiptProblem, explainCheckoutError } from "@/lib/cardCheckout";
-import { fetchCards, fetchCheckouts, fetchUserNames, startCheckout, returnCard, receiptUrl } from "@/lib/cardCheckoutApi";
+import { splitCards, canCheckIn, receiptProblem, explainCheckoutError, cardDisplayLabel } from "@/lib/cardCheckout";
+import { fetchCards, fetchLlcNames, fetchCheckouts, fetchUserNames, startCheckout, returnCard, receiptUrl } from "@/lib/cardCheckoutApi";
 
-const cardLabel = (c) => `${c.card_nickname || "Card"} ••${c.card_last_four || "????"}`;
 const when = (ts) => (ts ? new Date(ts.endsWith("Z") || /[+-]\d\d:?\d\d$/.test(ts) ? ts : ts + "Z").toLocaleString("en-US", { timeZone: "America/Los_Angeles" }) : "");
 
 export default function CardCheckout() {
@@ -23,6 +22,8 @@ export default function CardCheckout() {
   const [files, setFiles] = useState([]);
 
   const { data: cards = [] } = useQuery({ queryKey: ["card-checkout", "cards"], queryFn: fetchCards });
+  const { data: llcNames = {} } = useQuery({ queryKey: ["card-checkout", "llc-names"], queryFn: fetchLlcNames });
+  const cardLabel = (c) => cardDisplayLabel(c, llcNames);
   const { data: checkouts = [] } = useQuery({ queryKey: ["card-checkout", "log"], queryFn: fetchCheckouts });
   const ids = checkouts.flatMap((c) => [c.checked_out_by, c.checked_in_by]);
   const { data: names = {} } = useQuery({

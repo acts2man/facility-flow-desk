@@ -29,7 +29,7 @@ Technology Stack
 - Frontend: React + Tailwind CSS + shadcn/ui + Framer Motion + TanStack React Query + React Router
 - Backend: Base44 platform — serverless Deno backend functions, entity database, integrations (LLM, email, file upload)
 - External Services: Supabase (file storage — photos, documents, audio), Telnyx (IVR phone system),
-  Pingram (SMS + email delivery), Trello (historical import)
+  Resend (email; Pingram was used in the Base44 era and is retired), Trello (historical import)
 - Data Model: 100+ entities organized across placement, billing, workforce, compliance, finance, and communications domains
 
 Core Architectural Rules
@@ -427,7 +427,7 @@ Invoice Delivery Pipeline
    - Generates PDF via generateInvoiceDocument (stored in Supabase)
    - Resolves delivery email (4-tier priority chain)
    - Fetches and encodes attachments
-   - Sends via Pingram API
+   - Sends via Resend (send-invoices edge function; Pingram was the retired Base44-era sender)
    - Updates delivery_status → "sent" or "failed"
 4. Manual portal upload path for payers like Alta (status = "portal_required")
 5. InvoiceDeliveryActions UI allows: resend, cancel, mark uploaded
@@ -623,8 +623,8 @@ How It Works
 - ContactSidebar shows contact details alongside conversation
 - NewConversationDialog — start new SMS/email
 - TemplateSelector — predefined message templates
-- crmSendMessage backend function sends outbound SMS via Pingram
-- crmInboundWebhook receives inbound Pingram webhook events → stores as CRMMessage records
+- crm-send-messages edge function sends outbound email via Resend; SMS is not connected (no provider configured)
+- Inbound email arrives through Resend (resend-inbound edge function); the Base44-era Pingram inbound webhook is retired
 - Outbound emails sent via Core.SendEmail integration
 - SMS opt-in tracked on Resident.sms_opt_in and sms_phone
 
@@ -876,7 +876,7 @@ External Services:
 |------------|----------------------------------------------------------------|
 | Supabase   | File storage (photos, documents, PDFs, audio)                  |
 | Telnyx     | IVR phone system, call routing, call recordings                |
-| Pingram    | SMS delivery + outbound email delivery                         |
+| Resend     | Outbound email + inbound email (Pingram retired)               |
 | Base44 LLM | AI-powered document analysis, data extraction, smart lookups   |
 | Trello     | Historical data import (one-time migration)                    |
 
@@ -916,7 +916,7 @@ IVR:
   getCallLogsFunction, debugCallRecording
 
 Communications:
-  crmSendMessage, crmInboundWebhook, sendSmsViaPingram
+  crm-send-messages, resend-inbound (Base44-era crmInboundWebhook / sendSmsViaPingram retired)
 
 File Storage:
   uploadResidentDocument, uploadResidentPhoto, getResidentPhotoUrl, getProfilePhotoUrl,

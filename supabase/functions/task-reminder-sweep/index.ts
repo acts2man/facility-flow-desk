@@ -76,9 +76,12 @@ const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_
 // Bulk-created checklist tasks: one summary email per person instead of one email per task.
 const WALKTHROUGH_TASK_TYPE = "walkthrough_item";
 // Never more than this many emails in one run (reminders, escalations and summaries together).
-// A safety stop, not a daily limit: the busiest normal day measured (Dec 8-11 2026) was 44-59 emails.
-// A reminder the stop cuts is not lost: it is recorded as "deferred" and sent first on the next run.
-const MAX_EMAILS_PER_RUN = 250;
+// MEASURED 2026-12-23: after exactly 30 crm-send-messages calls inside ONE invocation, every further
+// sb.functions.invoke call failed at once with "Failed to send a request to the Edge Function" (30 calls got through
+// on each of Dec 18, 21 and 22; the rest never reached crm-send-messages). So one run stays under that ceiling
+// (25) and the rest is HELD (recorded as "deferred", sent first by the next run). Several cron runs a day
+// (task-reminder-sweep-daily and its -2 .. -5 siblings) carry the overflow; a task already reminded today is skipped.
+const MAX_EMAILS_PER_RUN = 25;
 const DEFERRED_EVENT = "reminder_deferred";
 const DEFERRED_MAX_AGE_DAYS = 7; // a deferral older than this is ignored (the normal day rules apply again)
 const SWEEP_ISSUE_ALERT = "task_sweep_issue";

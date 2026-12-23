@@ -108,7 +108,7 @@ describe("(b) track at Verify Eligibility", () => {
   const t = text(html);
 
   it("shows all four stages with the first current", () => {
-    for (const label of ["Verify Eligibility", "Submit Referral Packet", "Submit Wrap Packet", "Approved"]) {
+    for (const label of ["Verify Anthem Eligibility", "Submit Referral Packet", "Submit Wrap Packet", "Approved"]) {
       expect(t, label).toContain(label);
     }
     expect(t).toContain("Current");
@@ -122,7 +122,7 @@ describe("(b) track at Verify Eligibility", () => {
 
   it("says in plain English why each decision is not available yet", () => {
     expect(t).toContain("Move the track past Submit Referral Packet first");
-    expect(t).toContain("The Wrap packet is submitted at the Submit Wrap Packet stage. This track is at Verify Eligibility.");
+    expect(t).toContain("The Wrap packet is submitted at the Submit Wrap Packet stage. This track is at Verify Anthem Eligibility.");
     expect(t).toContain("Record the Wrap packet as submitted first.");
     expect(t).not.toMatch(/\b(22023|42501|23505)\b/);
   });

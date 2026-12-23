@@ -127,7 +127,7 @@ describe("buildSbaCoverSheetModel — legacy rows", () => {
 
 // Negotiated / special rates: mc_portion or pp_portion missing on the row is the
 // marker for a management-approved deviation from the 60/40 or 70/30 wrap formula
-// (e.g. Laura Scott: $7,000 SSC + $500 resident on a $7,500/mo rate). The bug this
+// (e.g. Ellis Dunmore: $7,000 SSC + $500 resident on a $7,500/mo rate). The bug this
 // guards against: silently deriving "New SSC Rate = combined × 0.6" and inventing a
 // resident obligation by subtraction. Null must block, never trigger the formula.
 describe("buildSbaCoverSheetModel — negotiated rates require the override", () => {
@@ -172,7 +172,7 @@ describe("buildSbaCoverSheetModel — negotiated rates require the override", ()
       status: "active",
     };
     const m = buildSbaCoverSheetModel({
-      rate, residentName: "Laura Scott", homeName: "Gian",
+      rate, residentName: "Ellis Dunmore", homeName: "Gian",
       override: { newSscRate: 7000, residentPortion: 500 },
     });
     expect(m.error).toBeUndefined();
@@ -188,7 +188,7 @@ describe("buildSbaCoverSheetModel — negotiated rates require the override", ()
       status: "active",
     };
     const m = buildSbaCoverSheetModel({
-      rate, residentName: "Laura Scott", homeName: "Gian",
+      rate, residentName: "Ellis Dunmore", homeName: "Gian",
       override: { newSscRate: 4500, residentPortion: 2000 },
     });
     expect(m.error).toBeTruthy();

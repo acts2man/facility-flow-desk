@@ -20,6 +20,7 @@ const store = vi.hoisted(() => {
   s.set = (patch) => { Object.assign(s, patch); s.listeners.forEach((l) => l()); };
   return s;
 });
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", async () => {
   const React = await import("react");
@@ -41,7 +42,7 @@ vi.mock("@/hooks/useOverseerRules", async () => {
 vi.mock("@/lib/overseerPortalApi", async (orig) => ({
   ...(await orig()),
   newClientKey: () => "ck", walkthroughItemsList: async () => ({ ok: true, items: [] }), walkthroughStart: async () => ({ ok: false, error: "x" }),
-  saveAnswers: async () => ({ ok: true }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
+  saveAnswers: async () => ({ ok: true }), setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
 }));
 vi.mock("@/components/overseer/visit/GuidedVisit", () => ({ default: () => <div data-testid="guided" /> }));
 

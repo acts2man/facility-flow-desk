@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, ChevronDown, ChevronRight, ImageOff } from "lucide-react";
 import { listForHome, getWalkthrough, overseerToday } from "@/lib/overseerPortalApi";
+import { lateEntryLine } from "@/lib/checkoutReasons";
 import { signedPhotoUrl, loadHomeOverseers } from "@/lib/overseerLeadershipWalkthroughApi";
 import {
   rowHeading, rowCountsLine, indexOpenTasks, describeAnswers, summarizeAnswers, formatClock,
@@ -90,7 +91,7 @@ function WalkthroughDetail({ id, overseers }) {
     if (!w?.ok) { setState({ phase: "error", error: w?.error || NOT_AVAILABLE }); return; }
     // Fresh open/closed status of the linked tasks. One call per opened walkthrough, for the walkthrough's own home.
     const today = await overseerToday(w.walkthrough?.facility_id || null);
-    setState({ phase: "ready", wt: w.walkthrough, answers: w.answers || [], openIndex: indexOpenTasks(today) });
+    setState({ phase: "ready", wt: w.walkthrough, answers: w.answers || [], late: w.entered_after_checkout || null, openIndex: indexOpenTasks(today) });
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
@@ -114,6 +115,9 @@ function WalkthroughDetail({ id, overseers }) {
         <div className="text-xs text-muted-foreground">{OVERSEER_SOURCE_NOTE}</div>
         {(arrival || departure) && <div><span className="text-muted-foreground">Visit: </span>{arrival || "-"} to {departure || "-"} (Pacific)</div>}
       </div>
+      {lateEntryLine(state.late) && (
+        <p data-testid="lw-late-entry" className="rounded-md border border-amber-400 bg-amber-50 p-2 text-sm text-amber-900">{lateEntryLine(state.late)}</p>
+      )}
       <div className="flex flex-wrap gap-2 text-xs">
         <Badge variant="outline">{s.total} answers</Badge>
         <Badge variant="outline" className={STATUS_STYLE.met}>Met {s.met}</Badge>

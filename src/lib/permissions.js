@@ -16,7 +16,9 @@ import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 import { CARE_HOME_REPORTS_PATH, careHomeReportRoles, canOpenAnyCareHomeReport } from "@/lib/careHomeReports";
+import { CALENDAR_PATH, canViewOverseerCalendar } from "@/lib/overseerCalendar";
 import { isWalkthroughItemTask, canCancelWalkthroughTask } from "@/lib/walkthroughTaskCancel";
+import { heldInFull, getDualRoles } from "@/lib/dualRoles";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -175,7 +177,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays", "/documents"],
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
@@ -205,7 +207,9 @@ export const ROLE_NAV_ACCESS = {
   // /reports/birthdays: Weekly Birthday Report (owner decision 2026-10-16); the
   // route itself is decided by canViewBirthdayReport in canAccess — this entry
   // only lets the sidebar show it.
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
+  // /documents: Document Generators, so a Home Director can make a lead's admission packet (owner 2026-12-15;
+  // can_generate_lead_packet() already lets her generate it).
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays", "/documents"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -279,6 +283,7 @@ export const ROLE_NAV_ACCESS = {
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/billing-entity-audit",
     "/billing-portal-queue",
@@ -374,6 +379,7 @@ export const ROLE_NAV_ACCESS = {
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
+    "/collector-report",
     "/executive-overview",
     "/pcp-override-report",
     "/LLCList",
@@ -471,6 +477,7 @@ const PAYROLL_PATHS = new Set([
   // Year-end 1099 report: per-payee totals from the 1099 ledger and the
   // contractor check register, with W-9 status. Same pay-rate tier.
   "/form-1099-report",
+  "/form-1099-filing",
   // Transportation driver payouts: records payments to drivers (check
   // register + 1099 ledger). Same pay-rate tier; record_transport_payout()
   // re-checks can_run_payout() in Postgres.
@@ -585,6 +592,7 @@ const TAB_ACCESS_PATHS = {
     "/agent-metrics",
     "/executive-overview",
     "/collector-performance",
+    "/collector-report",
     "/pcp-override-report",
     "/transfers-report",
     "/custom-reports",
@@ -996,6 +1004,17 @@ export function isCareHomeReportsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CARE_HOME_REPORTS_PATH;
 }
 
+/**
+ * Overseer calendar (/my-calendar, owner 2026-12-22): Administrator Overseers and Leadership (the database's
+ * overseer__is_leadership(): executive_director, app_manager, home_director, compliance_manager), by PRIMARY role only. Resolved
+ * totally in canAccess, before tab grants and the blanket-role rules. The overseer additionally needs the page switch
+ * (calendarOpenFor); every read and write is decided again by the calendar_* functions.
+ */
+export function isOverseerCalendarPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CALENDAR_PATH;
+}
+export { canViewOverseerCalendar };
+
 /** Whether this seat may open Care Home Reports (it can open at least one report in it). */
 export function canViewCareHomeReports(functionalRole) {
   return canOpenAnyCareHomeReport(functionalRole);
@@ -1016,12 +1035,90 @@ export const WEEKLY_INSURANCE_CHECK_ROLES = new Set([
 
 /** Whether this seat may open the Weekly Insurance Check and record checks. */
 export function canRecordWeeklyInsuranceCheck(functionalRole) {
-  return WEEKLY_INSURANCE_CHECK_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, WEEKLY_INSURANCE_CHECK_ROLES);
 }
 
 /** True when `path` is the Weekly Insurance Check route (case-insensitive, trailing slash ignored). */
 export function isWeeklyInsuranceCheckPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === WEEKLY_INSURANCE_CHECK_PATH;
+}
+
+// Check Deposits (/check-deposits): every posted check waits for a mobile deposit, then an audit. By PRIMARY
+// functional role OR a backup role in additional_roles (owner rule 2026-12-17: a backup holds the same access); tab_access
+// and platform 'admin' do not widen it. Client twin of
+// public.can_use_check_deposits() (migrations 20261215163300 / 20261218091730), which every RPC and the private
+// receipt bucket enforce; checkDeposits.test.js checks this list matches the migration's array.
+export const CHECK_DEPOSITS_PATH = "/check-deposits";
+export const CHECK_DEPOSIT_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Check Deposits. */
+export function canUseCheckDeposits(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => CHECK_DEPOSIT_ROLES.has(r));
+}
+
+/** True when `path` is the Check Deposits route (case-insensitive, trailing slash ignored). */
+export function isCheckDepositsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
+}
+
+// Office Files (/office-files): office-wide documents that belong to no home and no one person (imported Trello office
+// boards). By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do not widen
+// it. Client twin of public.can_use_office_files() (migration 20261222144500), which the table and the private
+// office-files bucket enforce; officeFiles.test.js checks this list matches the migration's array.
+export const OFFICE_FILES_PATH = "/office-files";
+export const OFFICE_FILE_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Office Files. */
+export function canUseOfficeFiles(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => OFFICE_FILE_ROLES.has(r));
+}
+
+// Dropbox import landing page (/dropbox-import, Executive group): files imported from Dropbox that have no clear home yet.
+// PRIMARY functional role executive_director or app_manager only; tab_access, backup roles and platform 'admin' do not
+// widen it. Client twin of public.can_use_dropbox_import() (migration 20261224171500); dropboxImport.test.js compares them.
+export const DROPBOX_IMPORT_PATH = "/dropbox-import";
+export const DROPBOX_IMPORT_ROLES = new Set(["executive_director", "app_manager"]);
+
+/** Whether this seat may open the Dropbox import page (and delete its files). */
+export function canUseDropboxImport(functionalRole) {
+  return DROPBOX_IMPORT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Dropbox import route (case-insensitive, trailing slash ignored). */
+export function isDropboxImportPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === DROPBOX_IMPORT_PATH;
+}
+
+/** True when `path` is the Office Files route (case-insensitive, trailing slash ignored). */
+export function isOfficeFilesPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === OFFICE_FILES_PATH;
+}
+
+// Outside Placements (/outside-placements): one-time placement fees Sacramento Senior Placement LLC bills to facilities
+// that are not ours. By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do
+// not widen it. Client twin of public.can_view_outside_placements() (migration 20261219170500), which every RPC and the
+// private bucket enforce; outsidePlacements.test.js checks this list matches the migration's array. Money actions
+// (payments, voids, fee changes) are narrower: public.can_manage_outside_placement_money(), told to the page by the server.
+export const OUTSIDE_PLACEMENTS_PATH = "/outside-placements";
+export const OUTSIDE_PLACEMENTS_ROLES = new Set([
+  "placement_agent", "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Outside Placements. */
+export function canViewOutsidePlacements(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => OUTSIDE_PLACEMENTS_ROLES.has(r));
+}
+
+/** True when `path` is the Outside Placements route (case-insensitive, trailing slash ignored). */
+export function isOutsidePlacementsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === OUTSIDE_PLACEMENTS_PATH;
 }
 
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
@@ -1034,7 +1131,7 @@ export const ROOM_TYPE_CHANGE_ROLES = new Set([
 
 /** Whether this seat sees the Vacancy Tracker's "Change type" button. */
 export function canChangeRoomType(functionalRole) {
-  return ROOM_TYPE_CHANGE_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, ROOM_TYPE_CHANGE_ROLES);
 }
 
 // Care-home licensing (the OLDER tables: facility_license and
@@ -1071,7 +1168,7 @@ export const FACILITY_LEASE_READ_ROLES = new Set([
 
 /** Whether this seat may see lease records and the Reserve Planning section (get_reserve_targets loses homes without lease access). Twin of public.can_read_facility_lease(). */
 export function canViewFacilityLease(functionalRole) {
-  return FACILITY_LEASE_READ_ROLES.has(functionalRole);
+  return heldInFull(functionalRole, FACILITY_LEASE_READ_ROLES);
 }
 
 /** Whether this seat may add or edit a lease. Twin of public.can_write_facility_lease(). */
@@ -1079,9 +1176,38 @@ export function canWriteFacilityLease(functionalRole) {
   return FACILITY_LEASE_WRITE_ROLES.has(functionalRole);
 }
 
+// Care-home Operations records: utility accounts, insurance, service contracts, maintenance log, associations, and the
+// Partner Facilities list (owner decision 2026-12-17). By PRIMARY functional role. Client twin of
+// public.can_use_facility_ops_records() (migration 20261217020000_facility_ops_records_role_gate.sql), which the tables'
+// row-security policies call. The database also lets resident_services_coordinator READ utility accounts, insurance and
+// partner facilities (Reserve Planning sums them); the screens never show those tabs to that seat.
+// facilityOpsRecordsGate.test.js fails if this list drifts from the migration.
+export const FACILITY_OPS_RECORD_ROLES = new Set([
+  "accounting_manager", "executive_director", "app_manager", "office_manager", "home_director", "compliance_manager",
+]);
+export const FACILITY_OPS_RECORD_TABS = new Set(["utilities", "insurance", "services", "maintenance", "associations"]);
+
+/** Whether this seat may see or change those care-home Operations records. Twin of public.can_use_facility_ops_records(). */
+export function canViewFacilityOpsRecords(functionalRole) {
+  return FACILITY_OPS_RECORD_ROLES.has(functionalRole);
+}
+
+// Incident reports and income pathway templates (owner decision 2026-12-17). Client twins of
+// public.can_use_incident_reports() and public.can_manage_income_pathways()
+// (migration 20261217050000_income_pathway_incident_role_gate.sql). Filing an incident stays open to any role.
+export const INCIDENT_REPORT_ROLES = new Set([
+  "home_director", "compliance_manager", "executive_director", "app_manager", "office_manager", "home_overseer",
+]);
+export const INCOME_PATHWAY_ROLES = new Set([
+  "resident_services_coordinator", "accounting_manager", "executive_director", "app_manager", "office_manager",
+]);
+export function canViewIncidentReports(functionalRole) { return INCIDENT_REPORT_ROLES.has(functionalRole); }
+export function canManageIncomePathways(functionalRole) { return heldInFull(functionalRole, INCOME_PATHWAY_ROLES); }
+
 /** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
 export function canViewOperationsTab(tabId, functionalRole) {
   if (tabId === "lease") return canViewFacilityLease(functionalRole);
+  if (FACILITY_OPS_RECORD_TABS.has(tabId)) return canViewFacilityOpsRecords(functionalRole);
   return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
 }
 
@@ -1646,14 +1772,28 @@ export function canSwapBeds(functionalRole, platformRole) {
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
  */
-export function canVerifyInsuranceAddress(functionalRole, platformRole) {
-  if (
-    functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager" ||
-    functionalRole === "home_admin"
-  ) return true;
+export const INSURANCE_ADDRESS_ROLES = [
+  "resident_services_coordinator",
+  "accounting_manager",
+  "home_admin",
+  "executive_director",
+  "app_manager",
+];
+// Leadership seats: their saves are recorded as "Leadership", never by name (owner rule 2026-12-16).
+export const INSURANCE_ADDRESS_LEADERSHIP_ROLES = ["executive_director", "app_manager"];
+// Primary role OR a backup role in additional_roles (owner decision 2026-12-23: Julie is a Team Lead
+// with Resident Services as an additional role and must get the same button).
+export function canVerifyInsuranceAddress(functionalRole, platformRole, additionalRoles = []) {
+  const roles = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])].filter(Boolean);
+  if (roles.some((r) => INSURANCE_ADDRESS_ROLES.includes(r))) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
+}
+export function insuranceAddressSavedByLabel(functionalRole, platformRole, fallbackName) {
+  if (INSURANCE_ADDRESS_LEADERSHIP_ROLES.includes(functionalRole) || (!functionalRole && platformRole === "admin")) {
+    return "Leadership";
+  }
+  return fallbackName || "Unknown user";
 }
 
 // Functional roles permitted to fast-track a lead straight to "Placed" — and,
@@ -2085,6 +2225,8 @@ export function canDecideApproval({ task, functionalRole, userId } = {}) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
+  // A dual-role holder (src/lib/dualRoles.js) holds that role in full, so its route list counts like a primary role's.
+  additionalRoles = [...(Array.isArray(additionalRoles) ? additionalRoles : []), ...getDualRoles()];
   // AI Developer is a platform-administrator-only tool. Do not allow full-nav
   // functional roles, tab_access tokens, or blanket role grants to widen it.
   if (path === "/ai-developer") return platformRole === "admin";
@@ -2128,6 +2270,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // blanket-role short-circuits (compliance_manager / office_manager would
   // otherwise be let in on functional role alone). See canViewLawsuits.
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
+  // Dropbox import — same shape, its own rule (canUseDropboxImport).
+  if (isDropboxImportPath(path)) return canUseDropboxImport(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
@@ -2138,8 +2282,16 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Care Home Reports — same shape, decided by the report list (canViewCareHomeReports).
   if (isCareHomeReportsPath(path)) return canViewCareHomeReports(functionalRole);
+  // Overseer calendar — same shape, its own rule (canViewOverseerCalendar).
+  if (isOverseerCalendarPath(path)) return canViewOverseerCalendar(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Check Deposits — same shape, its own rule (canUseCheckDeposits).
+  if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  // Office Files — same shape, its own rule (canUseOfficeFiles).
+  if (isOfficeFilesPath(path)) return canUseOfficeFiles(functionalRole, additionalRoles);
+  // Outside Placements — same shape, its own rule (canViewOutsidePlacements).
+  if (isOutsidePlacementsPath(path)) return canViewOutsidePlacements(functionalRole, additionalRoles);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

@@ -3,7 +3,8 @@ import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { FULL_ACCESS_ROLES } from "@/lib/permissions";
-import { createReceiptRequestForTransaction, parseCardLast4 } from "@/lib/cardReceiptMatch";
+import { RECEIPTS_REQUIRED_FROM } from "@/lib/receiptRequired";
+import { createReceiptRequestForTransaction, parseCardLast4, sendTestReceiptEmail, BACKFILL_IMPORTED_ON_OR_AFTER, importedPacificDate } from "@/lib/cardReceiptMatch";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -31,6 +32,11 @@ const CARD_RE = /CARD\s+(\d{4})/i;
 function findCandidates(transactions) {
   return transactions.filter(t => {
     if (t.status === "reconciled") return false;
+    const imported = importedPacificDate(t);
+    if (!imported || imported < BACKFILL_IMPORTED_ON_OR_AFTER) return false;
+    // Fresh start (Dec 23 2026): only charges DATED on/after this day get a receipt request.
+    const dated = String(t.transaction_date || "").slice(0, 10);
+    if (!dated || dated < RECEIPTS_REQUIRED_FROM) return false;
     const isOutflow = Number(t.amount) < 0 || t.direction === "debit";
     if (!isOutflow) return false;
     return !!t.card_last_four || CARD_RE.test(t.description || "");
@@ -98,7 +104,7 @@ export default function BackfillCardReceiptsButton() {
           const res = await createReceiptRequestForTransaction(txn);
           if (res?.matched) created += 1;
           else if (res?.error) errors += 1;
-          else skipped += 1; // already_exists / no_card / no_card_holder / not_outflow
+          else skipped += 1; // already_exists / no_card / no_card_holder / not_outflow / recurring_bill
         } catch {
           errors += 1;
         }
@@ -117,15 +123,31 @@ export default function BackfillCardReceiptsButton() {
     }
   };
 
+  const sendTest = async () => {
+    try {
+      const name = [actualUser?.first_name, actualUser?.last_name].filter(Boolean).join(" ") || actualUser?.full_name;
+      await sendTestReceiptEmail({ to: actualUser?.email, name });
+      toast({ title: "Test email sent", description: `Sent to ${actualUser?.email}.` });
+    } catch (err) {
+      toast({ title: "Test email failed", description: err?.message || "Unknown error", variant: "destructive" });
+    }
+  };
+
   const candidateCount = candidates?.length || 0;
 
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Scans imported card charges missing a receipt request and creates them
-        (sends sandboxed pings to bookkeeping while in test mode). Safe to run more
-        than once — charges that already have a request are skipped.
+        Opens a receipt request, and emails the card holder, for each card charge
+        dated on or after {RECEIPTS_REQUIRED_FROM} that has none yet. Older charges are never chased.
+        These are REAL emails. Charges on a card with no card holder, charges
+        that already have a request, and recurring bills (rent, utilities,
+        insurance, subscriptions) are skipped. Safe to run more than once.
       </p>
+      <Button onClick={sendTest} disabled={scanning || running} variant="outline" className="gap-2 mr-2">
+        <Receipt className="w-4 h-4" />
+        Send test email to me
+      </Button>
       <Button
         onClick={scan}
         disabled={scanning || running}
@@ -150,9 +172,9 @@ export default function BackfillCardReceiptsButton() {
           <AlertDialogHeader>
             <AlertDialogTitle>Backfill card receipts?</AlertDialogTitle>
             <AlertDialogDescription>
-              {candidateCount} transaction{candidateCount === 1 ? "" : "s"} found — this will update{" "}
-              {candidateCount === 1 ? "it" : "them"} and send {candidateCount} receipt request
-              {candidateCount === 1 ? "" : "s"}. Proceed?
+              {candidateCount} card charge{candidateCount === 1 ? "" : "s"} dated on or after{" "}
+              {RECEIPTS_REQUIRED_FROM} found. Each one on a card with a card holder that has no
+              request yet gets a request and a real email to that card holder. Proceed?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

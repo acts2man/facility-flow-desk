@@ -38,6 +38,7 @@ const DOC_TYPE_LABELS = {
   lic_602:                       "LIC 602A Physician's Report",
   lic_603:                       "LIC 603A Resident Appraisal",
   lic_625:                       "LIC 625 Appraisal/Needs and Services Plan",
+  tb_test:                       "TB Test",
   lic_603_preplacement:          "LIC 603 Pre-Placement Appraisal",
   lic_604a:                      "LIC 604A Admission Agreement",
   insurance_card:                "Insurance Card",
@@ -374,6 +375,11 @@ export default function DocumentsSection({ residentId }) {
       if (!editDoc) throw new Error("No document selected.");
       if (isPinLockedDocType(editDoc.document_type) || isPinLockedDocType(editForm.document_type)) {
         throw new Error("PIN-locked documents can't be edited here.");
+      }
+      // A Cheema packet / Social Security Card keeps its type (the database refuses the change too):
+      // retyping it would hide the PIN on screen while its file stays locked.
+      if (isSensitiveDocType(editDoc.document_type) && editForm.document_type !== editDoc.document_type) {
+        throw new Error("A Cheema packet or Social Security Card keeps its type. Upload a new document instead.");
       }
       if (!editForm.document_type) throw new Error("Document type is required.");
       if (hasMonthYearColumn && !editMonthYear.ok) throw new Error(editMonthYear.error);

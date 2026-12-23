@@ -30,10 +30,9 @@ describe("overseer ActiveHoldBanner", () => {
     expect(html(null)).toBe("");
     expect(html(undefined)).toBe("");
   });
-  it("her page feeds it only the ACTIVE hold, with no history handler (a returned hold never shows it)", () => {
+  it("her page feeds it only the ACTIVE hold; \"View hold history\" opens her Hold History tab (a returned hold never shows the banner)", () => {
     expect(view).toContain('const activeHoldEvent = holdEvents.find(e => e.status === "active");');
-    expect(view).toContain("<ActiveHoldBanner holdEvent={activeHoldEvent} />");
-    expect(view).not.toMatch(/ActiveHoldBanner[^>]*onViewHistory/);
+    expect(view).toContain('<ActiveHoldBanner holdEvent={activeHoldEvent} onViewHistory={() => setActiveTab("holds")} />');
     expect(view).toContain('import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner"');
   });
   it("is the staff page's own component, not a copy", () => {

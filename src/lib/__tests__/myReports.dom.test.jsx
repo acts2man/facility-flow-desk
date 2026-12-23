@@ -97,11 +97,19 @@ describe("My Reports screen", () => {
   });
 
   it("the week picker never offers a week before the start week or after this week", async () => {
-    stub();
-    await render();
-    const opts = qa('[data-testid="week-select"] option').map((o) => o.value);
-    expect(opts).toEqual(["2026-12-07"]);
-    expect(q('[data-testid="week-next"]').disabled).toBe(true);
+    // Pin "today" inside the start week. Without this the expected list is only true during the week of 2026-12-07,
+    // and the test failed on every branch from Monday 2026-12-14 on. Only Date is faked; timers stay real.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T18:00:00Z"));
+    try {
+      stub();
+      await render();
+      const opts = qa('[data-testid="week-select"] option').map((o) => o.value);
+      expect(opts).toEqual(["2026-12-07"]);
+      expect(q('[data-testid="week-next"]').disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Scorecard section shows even when empty, with the plain sentence", async () => {

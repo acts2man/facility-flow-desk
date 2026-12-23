@@ -1,0 +1,40 @@
+== BEFORE
+    t    |                        discharge_date                        |                           status                           
+---------+--------------------------------------------------------------+------------------------------------------------------------
+ res     | 2026-09-30                                                   | discharged
+ stay    |                                                              | 
+ asg     | 2026-09-30                                                   | completed
+ bp      | 2026-09-30                                                   | mastercare_long_term inactive
+ bp      | 2026-09-30                                                   | PrivatePay inactive
+ hold    | 2026-10-01 06:59:59+00                                       | Auto-closed by discharge (discharged) effective 2026-09-30
+ inv     | 2026-09-01..2026-09-30 total=5318.54 paid=4963.97 bal=354.57 | open
+ line    | 2026-09-30 q=30 amt=5318.54                                  | 2026-09-01–2026-09-30 | Abundant Peace | 30d
+ openbal | 354.57                                                       | 1
+(9 rows)
+
+== DRY RUN
+psql:/home/user/facility-flow-desk/supabase/migrations/20261219054700_peltier_discharge_0928_final_invoice.sql:177: WARNING:  R.P. discharge/final-invoice correction skipped, nothing written: DRY RUN (rolled back): invoice total 4963.97, balance 0.00
+ res     | 2026-09-30                                                   | discharged
+ inv     | 2026-09-01..2026-09-30 total=5318.54 paid=4963.97 bal=354.57 | open
+== REAL
+psql:/home/user/facility-flow-desk/supabase/migrations/20261219054700_peltier_discharge_0928_final_invoice.sql:177: NOTICE:  R.P. discharge moved to 2026-09-28; final invoice 4,963.97 paid
+    t    |                       discharge_date                       |                                                                  status                                                                  
+---------+------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------
+ res     | 2026-09-28                                                 | discharged
+ stay    | 2026-09-28 cur=false                                       | Discharged 2026-09-28 (left the home 9/2
+ asg     | 2026-09-28                                                 | completed
+ bp      | 2026-09-28                                                 | mastercare_long_term inactive
+ bp      | 2026-09-28                                                 | PrivatePay inactive
+ hold    | 2026-09-29 06:59:59+00                                     | Auto-closed by discharge (discharged) effective 2026-09-30                                                                              +
+         |                                                            | D
+ inv     | 2026-09-01..2026-09-28 total=4963.97 paid=4963.97 bal=0.00 | paid
+ line    | 2026-09-28 q=28 amt=4963.97                                | 2026-09-01–2026-09-28 | Abundant Peace | 28d
+ audit   | discharge_date_corrected                                   | discharge_date 2026-09-30 -> 2026-09-28; stay closed 2026-09-28; assignment, both billing profiles and hold end 2026-09-30 -> 2026-09-28
+ audit   | final_invoice_corrected                                    | period_end 2026-09-30 -> 2026-09-28; quantity 30 -> 28; total 5318.54 -> 4963.97; balance 354.57 -> 0.00; status open -> paid
+ openbal |                                                            | 0
+(11 rows)
+
+== RERUN
+psql:/home/user/facility-flow-desk/supabase/migrations/20261219054700_peltier_discharge_0928_final_invoice.sql:177: NOTICE:  R.P. discharge 2026-09-28 already applied; nothing written
+ audit rows |     2
+

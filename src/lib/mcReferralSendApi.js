@@ -1,5 +1,6 @@
 /**
- * MasterCare Long-Term referral email - every call the card makes, in one place.
+ * MasterCare Long-Term referral and Wrap packet emails - every call the card makes, in one place. `packet` is
+ * "referral" (default) or "wrap"; the same edge function sends both.
  *
  * NOTHING HERE TOUCHES A TABLE. mc_lt_send_log is RLS-on with no policy and no grant to any client role
  * (migration 20261201012000), so the log is read only through the SECURITY DEFINER reader below, and the email is sent
@@ -28,9 +29,10 @@ function must(resp) {
  * What a send would send, exactly as the server resolved it: { from, to, cc, reply_to, subject, body, attachment,
  * already_sent, live_enabled, test_mode, ... }. Sends and writes nothing.
  */
-export async function previewReferral({ leadId, note, testMode, documentId }) {
+export async function previewReferral({ leadId, note, testMode, documentId, packet = "referral" }) {
   const resp = await base44.functions.invoke("mcReferralSend", {
     action: "preview",
+    packet,
     lead_id: leadId,
     note: note || "",
     test_mode: !!testMode,
@@ -44,13 +46,16 @@ export async function previewReferral({ leadId, note, testMode, documentId }) {
  * made once per dialog opening and again whenever the owner test box changes): the same id retried can never email twice. Resolves with the server's answer
  * ({ sent_to, cc, test_mode, already_recorded?, record_error? ... }); throws with the server's sentence when it refuses.
  */
-export async function sendReferral({ leadId, note, testMode, documentId, resend, sendId }) {
+export async function sendReferral({ leadId, note, testMode, documentId, documentIds, resend, sendId, packet = "referral" }) {
   const resp = await base44.functions.invoke("mcReferralSend", {
     action: "send",
+    packet,
     lead_id: leadId,
     note: note || "",
     test_mode: !!testMode,
     document_id: documentId || undefined,
+    // Wrap packet: the exact documents the preview showed; the server refuses a different set.
+    document_ids: Array.isArray(documentIds) ? documentIds : undefined,
     resend: !!resend,
     send_id: sendId,
   });

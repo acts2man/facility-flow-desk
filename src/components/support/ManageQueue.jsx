@@ -19,8 +19,10 @@ import { formatTimestamp } from "@/lib/dates";
 import { fetchAllTickets, fetchUserProfilesByIds } from "./supportApi";
 
 const ALL_STATUSES = Object.keys(STATUS_CONFIG);
-// Default: everything except closed.
-const DEFAULT_STATUSES = ALL_STATUSES.filter((s) => s !== "closed");
+// Default: only tickets still needing work. Resolved and closed start unchecked
+// (owner decision 2026-12-16); tick them in the status filter to see them.
+const FINISHED_STATUSES = ["resolved", "closed"];
+const DEFAULT_STATUSES = ALL_STATUSES.filter((s) => !FINISHED_STATUSES.includes(s));
 
 function StatusFilter({ selected, onChange }) {
   const toggle = (status) => {

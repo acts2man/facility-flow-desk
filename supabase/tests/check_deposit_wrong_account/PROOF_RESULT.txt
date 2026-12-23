@@ -1,0 +1,85 @@
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:418: NOTICE:  trigger "trg_accounting_payment_check_deposit" for relation "public.accounting_payment" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:459: NOTICE:  trigger "trg_task_check_deposit_guard" for relation "public.task" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:834: NOTICE:  policy "check_deposit_receipts_select" for relation "storage.objects" does not exist, skipping
+psql:supabase/migrations/20261215163300_check_deposit_queue.sql:839: NOTICE:  policy "check_deposit_receipts_insert" for relation "storage.objects" does not exist, skipping
+psql:supabase/migrations/20261216231500_intercompany_in_transit_task.sql:126: NOTICE:  trigger "trg_intercompany_transfer_transit_task" for relation "public.intercompany_transfer" does not exist, skipping
+→ migration (twice: must be re-runnable)
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:289: NOTICE:  trigger "trg_intercompany_transfer_check_deposit_sync" for relation "public.intercompany_transfer" does not exist, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:328: NOTICE:  trigger "trg_task_intercompany_send_guard" for relation "public.task" does not exist, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:603: NOTICE:  check deposit b6094d5e-74c9-4657-8f13-1de1b1dae2d6: {"amount": 2172.50, "drafted": true, "task_id": "eb167acf-5ce5-4943-b740-ea6051abd164", "to_last4": "9090", "to_llc_id": "LLC-B", "from_last4": "7959", "from_llc_id": "LLC-A", "transfer_id": "9fff1377-92cd-423c-bf9a-1dec464484d8"}
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:33: NOTICE:  column "check_deposit_id" of relation "intercompany_transfer" already exists, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:37: NOTICE:  relation "uq_intercompany_transfer_check_deposit_live" already exists, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:41: NOTICE:  relation "uq_task_intercompany_send_open" already exists, skipping
+psql:supabase/migrations/20261218144100_check_deposit_wrong_account_transfer.sql:603: NOTICE:  check deposit b6094d5e-74c9-4657-8f13-1de1b1dae2d6: {"reason": "already_drafted", "drafted": false, "transfer_id": "9fff1377-92cd-423c-bf9a-1dec464484d8"}
+→ behaviour
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ ck 
+----
+ 
+(1 row)
+
+ n  | result |                                                                                                       what                                                                                                       
+----+--------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  1 | PASS   | A1 backfill drafted one transfer for the pre-existing problem
+  2 | PASS   | A2 transfer: LLC-A ...7959 -> LLC-B ...9090, $2172.50, no invoice, pending, resident + reason set
+  3 | PASS   | A3 send task goes to the operations-token holder, due today: Send bank transfer $2,172.50: Alpha Care LLC ...7959 to Beta Lane LLC ...9090
+  4 | PASS   | A4 the accountant does not get the send task
+  5 | PASS   | B1 receipt flagged wrong account
+  6 | PASS   | B2 audit problem returns drafted=true
+  7 | PASS   | B3 send task created
+  8 | PASS   | B4 no second draft for the same check
+  9 | PASS   | B5 resolve refused while pending: This check's transfer to Beta Lane LLC is still waiting to be sent. It resolves by itself when the transfer is confirmed; cancel the transfer first to resolve it another way.
+ 10 | PASS   | B6 Mark done refused while the transfer is pending: 42501
+ 11 | PASS   | B7 send task closes itself on in transit
+ 12 | PASS   | B8 accountant gets the check-the-bank task due the expected date
+ 13 | PASS   | B9 re-record refused while in transit: The transfer for this check is already in transit on Intercompany Transfers. Cancel it there first.
+ 14 | PASS   | B10 check still a problem while in transit
+ 15 | PASS   | B11 check-the-bank task closes on confirm
+ 16 | PASS   | B12 check problem resolved by itself on confirm
+ 17 | PASS   | B13 history has drafted / in transit / resolved
+ 18 | PASS   | B14 no payment posted anywhere
+ 19 | PASS   | C1 pending draft canceled by a new receipt
+ 20 | PASS   | C2 send task cancelled
+ 21 | PASS   | C3 check back to audit, now matching
+ 22 | PASS   | D1 unknown account: nothing drafted
+ 23 | PASS   | D2 manual resolve works with no transfer
+ 24 | PASS   | D3 amount-only problem: nothing drafted
+ 25 | PASS   | D4 two receiving accounts: drafted with the To account left to pick
+ 26 | PASS   | D5 cancel closes the send task
+ 27 | PASS   | D6 resolve allowed after the transfer is canceled
+ 28 | PASS   | D7 approve-anyway drafts nothing
+ 29 | PASS   | E1 fallback to oldest executive_director
+ 30 | PASS   | F1 internal functions closed; the read is for signed-in only
+ 31 | PASS   | F2 accountant can read the check transfers
+ 32 | PASS   | F3 a caregiver is refused
+(32 rows)
+
+ passed | failed 
+--------+--------
+     32 |      0
+(1 row)
+ALL PASS

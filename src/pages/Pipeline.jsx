@@ -28,11 +28,14 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { canSkipToPlaced } from "@/lib/permissions";
+import { checkStageMove } from "@/lib/stageMoveGate";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
 import { useAuth } from "@/lib/AuthContext";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
+import { fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 // The three pipeline views. Work list is the default; Board is the original
 // horizontal Kanban, preserved unchanged.
@@ -49,6 +52,9 @@ export default function Pipeline() {
     const saved = window.localStorage.getItem("pipeline_view");
     return VIEW_KEYS.has(saved) ? saved : "worklist";
   });
+  // Phones show the Board one stage at a time: tap a stage, scroll its cards up and down.
+  const isPhone = useIsMobile();
+  const [phoneStage, setPhoneStage] = useState("lead");
   const changeView = (v) => {
     setView(v);
     try { window.localStorage.setItem("pipeline_view", v); } catch { /* ignore */ }
@@ -116,6 +122,14 @@ export default function Pipeline() {
   // result is handed to the Board, the Work list and Focus. Filtering and
   // sorting happen downstream of it, so they never cause a second request.
   const { functionalRole: mcLtFunctionalRole } = useAuth();
+  // Leads placed at an outside facility (Outside Placements) are never converted to a resident here, so they are left
+  // out of the Placed column's "waiting to convert" list.
+  const { data: outsideLeadIds } = useQuery({
+    queryKey: ["outside-placements", "lead-ids"],
+    queryFn: fetchOutsideLeadIds,
+    staleTime: 60_000,
+  });
+  const awaitsConversion = (l) => !l.converted_resident_id && !outsideLeadIds?.has(l.id);
   const mcLtRoleOk = canUseMcLtTrack(mcLtFunctionalRole);
 
   const { data: payerAliases = [] } = useQuery({
@@ -186,10 +200,12 @@ export default function Pipeline() {
         occurred_at: now,
       });
     },
-    onSuccess: (_, { toStage }) => {
+    onSuccess: (_, { lead, toStage }) => {
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
       toast({ title: `Moved to ${STAGE_MAP[toStage]?.label}` });
+      // Placed opens the conversion and activation wizard on the lead page.
+      if (toStage === "placed") navigate(`/leads/${lead.id}?convert=1`);
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -259,8 +275,18 @@ export default function Pipeline() {
 
   // ----- Move handlers (shared by drag-drop and the Move-to menu) ------------
 
-  const handleMoveStage = (lead, toStage) => {
+  const handleMoveStage = async (lead, toStage) => {
     if (normalizeStatus(lead.status) === toStage) return;
+    try {
+      const block = await checkStageMove(lead, toStage);
+      if (block) {
+        toast({ title: "Can't move this lead yet", description: block, variant: "destructive" });
+        return;
+      }
+    } catch (err) {
+      toast({ title: "Couldn't check this move", description: err.message, variant: "destructive" });
+      return;
+    }
     stageMoveMutation.mutate({ lead, toStage });
   };
   const handleMoveLane = (lead, laneKey) => {
@@ -334,9 +360,9 @@ export default function Pipeline() {
   const closedCount = leadsByStage["closed_lost"]?.length || 0;
 
   // Shared column shell with drop target wiring.
-  const Column = ({ stage, children, count, subtitle }) => (
+  const Column = ({ stage, children, count, subtitle }) => (isPhone && stage.key !== phoneStage) ? null : (
     <div
-      className={`flex flex-col gap-2 w-64 shrink-0 rounded-lg p-1 transition-colors ${
+      className={`flex flex-col gap-2 ${isPhone ? "w-full" : "w-64"} shrink-0 rounded-lg p-1 transition-colors ${
         dragOverKey === stage.key ? "bg-primary/5 ring-2 ring-primary/40" : ""
       }`}
       onDragOver={(e) => { e.preventDefault(); if (draggingLead) setDragOverKey(stage.key); }}
@@ -444,13 +470,43 @@ export default function Pipeline() {
           onMoveLane={handleMoveLane}
         />
       ) : (
-        <div className="overflow-x-auto pb-4">
-          <div className="flex gap-3 min-w-max items-start">
+        <div className={isPhone ? "pb-4" : "overflow-x-auto pb-4"}>
+          {isPhone && (
+            <div className="mb-3 grid grid-cols-3 gap-1.5" role="tablist" aria-label="Pipeline stage">
+              {[
+                ...MAIN_STAGES.map((st) => ({
+                  stage: st,
+                  count: st.key === "placed"
+                    ? (leadsByStage[st.key] || []).filter(awaitsConversion).length
+                    : (leadsByStage[st.key] || []).length,
+                })),
+                { stage: { key: "__pending_activation__", label: "Pending Activation" }, count: pendingActivationResidents.length },
+                ...SIDE_LANES.map((st) => ({ stage: st, count: (leadsByStage[st.key] || []).length })),
+              ].map(({ stage: st, count }) => (
+                <button
+                  key={st.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={phoneStage === st.key}
+                  onClick={() => setPhoneStage(st.key)}
+                  className={`flex min-h-11 flex-col items-start justify-center rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                    phoneStage === st.key
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-card text-foreground active:bg-accent"
+                  }`}
+                >
+                  <span className="text-[11px] font-medium leading-tight">{st.label}</span>
+                  <span className="text-sm font-bold leading-tight">{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={isPhone ? "" : "flex gap-3 min-w-max items-start"}>
             {/* Main flow columns */}
             {MAIN_STAGES.map((stage) => {
               const stageLeads = leadsByStage[stage.key] || [];
               if (stage.key === "placed") {
-                const placedWithoutAssignment = stageLeads.filter((l) => !l.converted_resident_id);
+                const placedWithoutAssignment = stageLeads.filter(awaitsConversion);
                 return (
                   <Column key={stage.key} stage={stage} count={placedWithoutAssignment.length}>
                     {placedWithoutAssignment.map((lead) => (
@@ -508,7 +564,7 @@ export default function Pipeline() {
             </Column>
 
             {/* Visual divider separating side lanes from the main flow */}
-            <div className="self-stretch border-l border-dashed border-border mx-1" />
+            {!isPhone && <div className="self-stretch border-l border-dashed border-border mx-1" />}
 
             {/* Side lanes */}
             {SIDE_LANES.map((lane) => {

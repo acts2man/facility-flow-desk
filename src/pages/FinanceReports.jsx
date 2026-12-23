@@ -48,6 +48,7 @@ import LIC625Report from "@/components/finance/LIC625Report.jsx";
 import ResidentsByBillingContact from "@/components/finance/ResidentsByBillingContact";
 import ResidentsByLlcReport from "@/components/finance/ResidentsByLlcReport.jsx";
 import CollectionsReviewReport from "@/components/finance/CollectionsReviewReport";
+import { readReviewState, writeReviewState } from "@/lib/collectionsReviewState";
 import ReportSmartFilter from "@/components/finance/ReportSmartFilter";
 import ReportDateFilter, { getReportDateMode } from "@/components/finance/ReportDateFilter";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
@@ -620,9 +621,19 @@ function FinanceReportsInner() {
   const [complianceStatus, setComplianceStatus] = useState("all"); // LIC 602/603/625 row filter
   const [smartFilter, setSmartFilter] = useState(null); // { resident_id, facility_id, llc_id, payer_alias_id, invoice_id }
   const [selectedIds, setSelectedIds] = useState(new Set());
-  // Collections Review "Include MasterCare" — React state only (never stored),
-  // so it is remembered for this visit and always opens OFF.
-  const [reviewIncludeMasterCare, setReviewIncludeMasterCare] = useState(false);
+  // Collections Review "Include MasterCare" — kept for this browser tab only
+  // (sessionStorage), so Back from a resident page keeps it; a new tab opens OFF.
+  const [reviewIncludeMasterCare, setReviewIncludeMasterCare] = useState(() => !!readReviewState().includeMasterCare);
+  useEffect(() => { writeReviewState({ includeMasterCare: reviewIncludeMasterCare }); }, [reviewIncludeMasterCare]);
+  // Keep the chosen report in the address bar (?report=), so Back from a
+  // resident page opens the same report instead of the empty picker.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    if ((p.get("report") || "") === (reportType || "")) return;
+    if (reportType) p.set("report", reportType); else p.delete("report");
+    const qs = p.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+  }, [reportType]);
 
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);

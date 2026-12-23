@@ -1,0 +1,7 @@
+Live, rolled back, 2026-12-15 ~18:15 UTC (one batch ending in RAISE EXCEPTION; nothing persisted, checked after):
+  PROOF RESULT: task 0a474d82-... type invoice_period_overlap acct_or_exec t ac_ok t due 2026-12-15 second_run_rows 0
+After: md5(prosrc) still 75b9a7865a62943dc5edc9fab71c48af, 0 invoice_period_overlap alerts, the test task does not exist.
+Limit: that batch ran the function with the comment lines and the CPR-only branches trimmed (to fit one query); the
+committed body is pinned to the live body plus the one added line by src/lib/__tests__/overlapAlertToTask.test.js.
+The proof called promote_alerts_to_tasks(false, array['invoice_period_overlap']); with the default list cron 37 uses,
+the same alert is picked up because the default now contains the type (checked by proof_tail.sql step 1).

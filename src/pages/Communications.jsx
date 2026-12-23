@@ -22,6 +22,8 @@ import PopoutCompose from "@/components/communications/workspace/PopoutCompose";
 import ThreadComposer from "@/components/communications/composer/ThreadComposer";
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 
@@ -98,7 +100,8 @@ export default function Communications() {
   const [inboxFilterTab, setInboxFilterTab] = useState("All");
   // Resident/contact panel visibility — toggle lives in the reading-pane
   // action bar so users can reclaim that ~320px when they don't need it.
-  const [contactPanelOpen, setContactPanelOpen] = useState(true);
+  // Remembered per browser so a person who hides it keeps the extra width.
+  const [contactPanelOpen, setContactPanelOpen] = usePersistedBoolean("comms_contact_panel_open_v1", true);
 
   // Scoped comms theme (command-center dark / airy light). Lives ONLY on this
   // page's wrapper class — global :root/.dark tokens are untouched. Defaults
@@ -992,6 +995,8 @@ export default function Communications() {
               )}
               <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
                 <GHLThreadPanel
+                  allThreads={threads}
+                  onOpenThread={handleSelectThread}
                   thread={selectedThread}
                   isInternal={isInternal}
                   isSupervisor={isSupervisor}
@@ -1069,6 +1074,9 @@ function NarrowLayout({
   llcSenders = [], activeLlcId, onSelectLlc, isLlcView, activeLlcSender,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // On a phone the shell sits between the top bar and the bottom tab bar
+  // (main has 16px padding there, not 24px, and the tab bar overlays it).
+  const isPhone = useIsMobile();
 
   return (
     <>
@@ -1095,7 +1103,9 @@ function NarrowLayout({
 
       <div className={commsThemeClass} style={{
         display: "flex", flexDirection: "column",
-        height: "calc(100vh - 4rem)", margin: "-1.5rem",
+        ...(isPhone
+          ? { height: "calc(100dvh - 57px - 65px - env(safe-area-inset-bottom))", margin: "-1rem -1rem -24px" }
+          : { height: "calc(100vh - 4rem)", margin: "-1.5rem" }),
         overflow: "hidden", background: "hsl(var(--background))",
         position: "relative",
       }}>
@@ -1224,10 +1234,11 @@ function NarrowLayout({
                 onReplyAll={onReplyAll}
                 onForward={onForward}
                 contactPanelOpen={contactPanelOpen}
-                onToggleContactPanel={() => setContactPanelOpen(v => !v)}
               />
             )}
             <GHLThreadPanel
+              allThreads={threads}
+              onOpenThread={onSelectThread}
               thread={selectedThread}
               isInternal={isInternal}
               isSupervisor={isSupervisor}

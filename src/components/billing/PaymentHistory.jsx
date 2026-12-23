@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
+import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail, Undo2 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -27,6 +27,7 @@ import PaymentAttachmentLinks from "./PaymentAttachmentLinks";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
+import ReturnedPaymentDialog from "./ReturnedPaymentDialog";
 import { isCarePayment } from "@/lib/paymentKind";
 import { usePaymentCascade } from "@/hooks/usePaymentCascade";
 import {
@@ -74,6 +75,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   // Slice 1: per-row edit (non-amount fields) and soft-void dialogs.
   const [editPayment, setEditPayment] = useState(null);
   const [voidPayment, setVoidPayment] = useState(null);
+  // TKT-01068: "Payment returned" (bounced check) - one server-side step.
+  const [returnedPayment, setReturnedPayment] = useState(null);
   // Per-row "Receipt" action — tracks which payment id is currently rendering.
   const [receiptLoading, setReceiptLoading] = useState(null);
   // "Email Receipt" dialog target — { payment, groupByReference } or null.
@@ -137,6 +140,21 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         if (txn && (txn.has_matched_payments === true || txn.status === "reconciled")) {
           throw new Error("This payment is matched to a bank deposit. Un-reconcile the deposit first, then void this payment.");
         }
+      }
+
+      // A payment whose extra was applied to other invoices (its child rows,
+      // cascaded_from_payment_id = this id) is one deposit spread over several
+      // rows. Voiding only this row would leave the rest of the deposit paying
+      // those invoices. Ask for the other rows to be voided first, so nothing
+      // half-voided is left behind (migration 20261216104500). Only for rows the
+      // new cascade reduced (cascade_reduced): older child rows never credited
+      // their invoice, so voiding them first would add back money never taken off.
+      const liveChildren = payment.cascade_reduced === true
+        ? ((await base44.entities.AccountingPayment.filter({ cascaded_from_payment_id: payment.id })) || [])
+            .filter((c) => !c.is_soft_deleted && c.status !== "reversed")
+        : [];
+      if (liveChildren.length > 0) {
+        throw new Error(`Part of this payment was applied to ${liveChildren.length} other invoice(s). Void those rows first (they say "Applied from the payment received on ..."), then void this one.`);
       }
 
       // Reverse the balance on the invoice if linked (UNCHANGED from the
@@ -381,7 +399,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                             </Badge>
                           )}
                         </div>
-                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} onReturned={setReturnedPayment} />
                       </div>
                     ))}
                   </div>
@@ -456,7 +474,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                             onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
                           />
                         )}
-                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} onReturned={setReturnedPayment} />
                       </div>
                     </div>
                   );
@@ -488,6 +506,10 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
           payment={editPayment}
           residentId={residentId}
         />
+      )}
+
+      {returnedPayment && (
+        <ReturnedPaymentDialog payment={returnedPayment} onOpenChange={(open) => { if (!open) setReturnedPayment(null); }} />
       )}
 
       {/* Slice 1, Part B — soft-void with optional reason. */}
@@ -562,7 +584,7 @@ function InvoiceChip({ invoiceNumber }) {
 
 // Edit + Void icon cluster, with a small divider so the destructive Void action
 // sits apart from the routine Edit action.
-function EditVoidActions({ payment, onEdit, onVoid }) {
+function EditVoidActions({ payment, onEdit, onVoid, onReturned }) {
   return (
     <div className="flex items-center shrink-0">
       <Button
@@ -574,6 +596,17 @@ function EditVoidActions({ payment, onEdit, onVoid }) {
       >
         <Pencil className="w-3.5 h-3.5" />
       </Button>
+      {onReturned && isCarePayment(payment) && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-muted-foreground hover:text-amber-700"
+          title="Payment returned (bounced check)"
+          onClick={() => onReturned(payment)}
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </Button>
+      )}
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
       <Button
         variant="ghost"

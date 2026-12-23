@@ -17,6 +17,7 @@ import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
 import { canTransferOrDischargeResident } from "@/lib/permissions";
 import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
 import { todayLA } from "@/lib/dateLA";
+import { PROFILE_EDIT_MOVE_IN_NOTE } from "@/lib/moveInCorrection";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
@@ -504,7 +505,13 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div><Label>Move-In Date</Label><Input type="date" value={form.move_in_date || ""} onChange={f("move_in_date")} /></div>
+              <div>
+                <Label>Move-In Date</Label>
+                <Input type="date" value={form.move_in_date || ""} onChange={f("move_in_date")} />
+                {resident?.id && (form.move_in_date || "") !== (formatDateForInput(resident.move_in_date) || "") && (
+                  <p className="text-xs text-amber-700 mt-1">{PROFILE_EDIT_MOVE_IN_NOTE}</p>
+                )}
+              </div>
               <div>
                 <Label>Placement Type</Label>
                 <Select value={form.placement_type || ""} onValueChange={v => setForm({ ...form, placement_type: v })}>

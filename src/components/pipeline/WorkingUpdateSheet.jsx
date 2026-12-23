@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Drawer, DrawerContent, DrawerHeader, DrawerFooter, DrawerTitle, DrawerDescription,
 } from "@/components/ui/drawer";
@@ -10,6 +10,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useActor } from "@/hooks/useActor";
+import FollowUpRoutePicker from "@/components/pipeline/FollowUpRoutePicker";
+import { routeFromLead, routeBlocker, routeLabel } from "@/lib/leadFollowupRouting";
+import { fetchLeadFollowupTargets, previewLeadFollowup, setLeadFollowup } from "@/lib/leadFollowupRoutingApi";
 
 // Mobile-first bottom sheet for logging a "Working Update" on a lead.
 // Captures a free-text note, an optional short reason, and an optional
@@ -17,10 +20,14 @@ import { useActor } from "@/hooks/useActor";
 // bumps lead.last_activity_at (touch-to-extend SLA), and sets lead.snooze_until
 // to the picked follow-up date (or null when none) so the card shows a calm
 // "Follow-up <date>" badge instead of going red.
+// With a check-back date it also makes a follow-up task for the chosen
+// department, role or person (default: the placement department), through
+// lead_followup_set (migration 20261215213000). No date cancels any open one.
 export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }) {
   const [note, setNote] = useState("");
   const [reason, setReason] = useState("");
   const [checkBack, setCheckBack] = useState("");
+  const [route, setRoute] = useState(() => routeFromLead(lead));
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actorUserId, actorRole } = useActor();
@@ -30,11 +37,23 @@ export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }
       setNote("");
       setReason("");
       setCheckBack("");
+      setRoute(routeFromLead(lead));
     }
   }, [open, lead?.id]);
 
+  const targetsQ = useQuery({
+    queryKey: ["lead-followup-targets"],
+    queryFn: fetchLeadFollowupTargets,
+    enabled: open && !!checkBack,
+    staleTime: 5 * 60 * 1000,
+  });
+  const blocker = routeBlocker(route, checkBack);
+
   const mutation = useMutation({
     mutationFn: async () => {
+      // Dry run first: a refusal (nobody holds that role, past date) stops
+      // the save before anything is written.
+      await previewLeadFollowup(lead.id, checkBack || null, note.trim(), route);
       const now = new Date().toISOString();
       await base44.entities.LeadEvent.create({
         lead_id: lead.id,
@@ -54,12 +73,20 @@ export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }
         snooze_until: checkBack || null,
       };
       await base44.entities.Lead.update(lead.id, leadUpdate);
+      return setLeadFollowup(lead.id, checkBack || null, note.trim(), route);
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["lead", lead.id] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
-      toast({ title: "Working update saved" });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      const n = res?.created || 0;
+      toast({
+        title: "Working update saved",
+        description: n > 0
+          ? `Follow-up sent to ${routeLabel(route, targetsQ.data?.people)} (${n} ${n === 1 ? "person" : "people"}).`
+          : undefined,
+      });
       onOpenChange(false);
       onSaved?.();
     },
@@ -108,13 +135,24 @@ export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }
               Sets a calm "Snoozed until" chip and pauses the SLA color.
             </p>
           </div>
+          {checkBack && (
+            <FollowUpRoutePicker
+              route={route}
+              onChange={setRoute}
+              targets={targetsQ.data}
+              loading={targetsQ.isLoading}
+            />
+          )}
+          {targetsQ.isError && checkBack && (
+            <p className="text-sm text-destructive">Could not load the choices. Saving will use: {routeLabel(route)}.</p>
+          )}
         </div>
 
         <DrawerFooter>
           <Button
             size="lg"
             className="h-12 text-base"
-            disabled={!note.trim() || mutation.isPending}
+            disabled={!note.trim() || !!blocker || mutation.isPending}
             onClick={() => mutation.mutate()}
           >
             {mutation.isPending ? "Saving…" : "Save update"}

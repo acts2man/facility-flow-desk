@@ -24,12 +24,16 @@ const TONE = {
 
 /**
  * Snooze modal. The banner copy/tone adapts by attempt number (snoozeBannerCopy).
- * At the ceiling (count >= 4 without approval) the snooze button is replaced with
- * "Request manager approval", which calls onRequestApproval.
+ * Past four snoozes each snooze needs a manager approval: with none waiting the snooze button is replaced with
+ * "Request manager approval" (onRequestApproval); with one waiting the modal only says so.
  */
 export default function FollowUpSnoozeModal({ open, onOpenChange, followUp, authorName, onSnooze, onRequestApproval, busy }) {
   const count = followUp?.snooze_count || 0;
-  const banner = snoozeBannerCopy(count, authorName || "the note author");
+  const banner = snoozeBannerCopy(count, authorName || "the note author", {
+    granted: !!followUp?.manager_approval_granted,
+    requested: !!followUp?.approval_requested,
+  });
+  const showForm = !banner.requestApprovalMode && !banner.waitingForApproval;
   const tone = TONE[banner.tone] || TONE.info;
   const ToneIcon = tone.Icon;
 
@@ -61,7 +65,7 @@ export default function FollowUpSnoozeModal({ open, onOpenChange, followUp, auth
           </div>
         </div>
 
-        {!banner.requestApprovalMode && (
+        {showForm && (
           <div className="space-y-3 mt-1">
             <div>
               <Label className="text-xs">New due date</Label>
@@ -92,7 +96,7 @@ export default function FollowUpSnoozeModal({ open, onOpenChange, followUp, auth
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          {banner.requestApprovalMode ? (
+          {banner.waitingForApproval ? null : banner.requestApprovalMode ? (
             <Button onClick={submit} disabled={busy} className="bg-red-600 text-white hover:bg-red-700">
               {busy ? "…" : "Request manager approval"}
             </Button>

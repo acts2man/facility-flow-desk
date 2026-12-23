@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { AlertTriangle } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { PAYERS, RESIDENT_PAY_METHODS, payerChoiceError } from "@/lib/transportRides";
 
 /**
@@ -23,6 +24,7 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
   const open = !!ride;
   const [payer, setPayer] = useState("");
   const [method, setMethod] = useState("");
+  const [coveredCharge, setCoveredCharge] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -30,12 +32,13 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
     if (!ride) return;
     setPayer(ride.who_pays || "");
     setMethod(ride.resident_pay_method || "");
+    setCoveredCharge(ride.covered_charge != null ? String(ride.covered_charge) : "");
     setError(null);
     setSaving(false);
   }, [ride]);
 
   const hasDriver = !!ride?.driver_id;
-  const choiceError = payerChoiceError({ payer, method, hasDriver });
+  const choiceError = payerChoiceError({ payer, method, hasDriver, coveredCharge });
 
   const save = async () => {
     if (choiceError) { setError(choiceError); return; }
@@ -45,6 +48,10 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
       const saved = await base44.entities.ResidentTransportation.update(ride.id, {
         who_pays: payer,
         resident_pay_method: payer === "resident_rp" ? method : null,
+        // Home-covered (TKT-01086): the charge to recover; cleared for every
+        // other payer, together with any recovered marker.
+        covered_charge: payer === "home_covered" ? Number(coveredCharge) : null,
+        ...(payer === "home_covered" ? {} : { covered_recovered_on: null, covered_recovered_note: null }),
       });
       onDone?.(saved);
     } catch (err) {
@@ -68,9 +75,13 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
         </DialogHeader>
 
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {PAYERS.map(p => {
-              const disabled = p.needsDriver && !hasDriver;
+              // A ride with one of our drivers gets "LLC" (pay, no charge) and
+              // backbill (charge) from the two questions on Edit, which store the
+              // typed charge. Picking them here would charge the resident the
+              // driver's pay (owner rule 2026-12-23), so they are not offered.
+              const disabled = (p.needsDriver && !hasDriver) || (hasDriver && p.value === "llc");
               return (
                 <Button key={p.value} type="button" size="sm" disabled={disabled}
                   variant={payer === p.value ? "default" : "outline"} aria-pressed={payer === p.value}
@@ -80,6 +91,12 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
               );
             })}
           </div>
+          {hasDriver && (
+            <p className="text-[11px] text-muted-foreground">
+              To pay the driver or charge the resident's PNI account, close this and use Edit (pencil): it asks what we pay
+              the driver and what we charge the resident as two separate amounts.
+            </p>
+          )}
           {!hasDriver && (
             <p className="text-[11px] text-muted-foreground">
               This ride has no driver of ours (MotiveCare is driving), so the LLC can't pay a driver for it.
@@ -87,12 +104,24 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
             </p>
           )}
 
+          {payer === "home_covered" && (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Charge the home is covering</p>
+              <Input type="number" min="0" step="0.01" inputMode="decimal" className="h-8 w-40"
+                value={coveredCharge} onChange={e => { setCoveredCharge(e.target.value); setError(null); }}
+                placeholder="0.00" aria-label="Charge the home is covering" />
+              <p className="text-[11px] text-muted-foreground">
+                {PAYERS.find(p => p.value === "home_covered")?.hint} No driver payout and no PNI charge are made.
+              </p>
+            </div>
+          )}
+
           {payer === "resident_rp" && (
             <div className="space-y-2">
               <p className="text-sm font-medium">Backbill this resident, or will they pay the transport company directly?</p>
               <div className="grid grid-cols-1 gap-2">
                 {RESIDENT_PAY_METHODS.map(m => {
-                  const disabled = m.needsDriver && !hasDriver;
+                  const disabled = (m.needsDriver && !hasDriver) || (hasDriver && m.value === "backbill");
                   return (
                     <Button key={m.value} type="button" size="sm" disabled={disabled}
                       variant={method === m.value ? "default" : "outline"} aria-pressed={method === m.value}

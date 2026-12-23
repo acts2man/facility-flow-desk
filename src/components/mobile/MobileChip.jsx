@@ -48,10 +48,12 @@ export function MobileChip({ active = false, onClick, children, className = "" }
 // @param {object} props
 // @param {any} [props.children]
 // @param {string} [props.className]
+// Chips wrap onto a second line rather than scrolling sideways, so every
+// choice is visible. For a long list (every home) use a select instead.
 export function MobileChipRow({ children, className = "" }) {
   return (
-    <div className={`-mx-1 px-1 overflow-x-auto mobile-scroll ${className}`}>
-      <div className="flex gap-2 min-w-max">{children}</div>
+    <div className={className}>
+      <div className="flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }

@@ -19,6 +19,7 @@ window.matchMedia = window.matchMedia || ((q) => ({ matches: false, media: q, ad
 
 // What the mocked guided chunk does when it is imported: "ok" | "never" | "reject" | "crash-later". `late` lets a test finish a "never" load by hand.
 const ctl = vi.hoisted(() => ({ mode: "ok", imports: 0, release: null, draftKey: null, draftValue: null, crash: null }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: { Room: { filter: async () => [] } } } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, actualUser: { id: "u1" } }) }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true, is_overseer: true } }) }));
 const rulesState = vi.hoisted(() => ({ on: true }));
@@ -28,7 +29,7 @@ vi.mock("@/hooks/useOverseerRules", () => ({
 vi.mock("@/lib/overseerPortalApi", async (orig) => ({
   ...(await orig()),
   newClientKey: () => "ck", walkthroughItemsList: async () => ({ ok: true, items: [] }), walkthroughStart: async () => ({ ok: false, error: "x" }),
-  saveAnswers: async () => ({ ok: true }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
+  saveAnswers: async () => ({ ok: true }), setWalkthroughFixPlan: async () => ({ ok: true, saved: 0, extras: 0 }), submitWalkthrough: async () => ({ ok: true }), visitGet: async () => ({ ok: false }), visitSetOverReason: async () => ({ ok: true }),
 }));
 // Registered per test with vi.doMock (not vi.mock): a hoisted vi.mock factory is evaluated once and its result cached, so a later test could not
 // change what the "chunk" does. doMock + resetModules makes every test's import a fresh one.

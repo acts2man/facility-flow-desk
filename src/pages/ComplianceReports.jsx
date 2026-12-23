@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Shield, FileText, CheckCircle2, AlertTriangle, Clock, RefreshCw, Download } from "lucide-react";
 import { isLiveResidentStatus } from "@/lib/residentStatus";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 const today = format(new Date(), "yyyy-MM-dd");
 
@@ -108,7 +109,7 @@ export default function ComplianceReports() {
             <SelectTrigger><SelectValue placeholder="All Facilities" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Facilities</SelectItem>
-              {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+              {pickableFacilities(facilities).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={statusFilter} onValueChange={setStatusFilter}>

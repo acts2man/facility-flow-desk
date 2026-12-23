@@ -20,36 +20,49 @@
 
 import { base44 } from "@/api/base44Client";
 import { DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
+import {
+  RECURRING_BILL_PATTERNS, isRecurringBill, parseCardLast4, LLC_EMAIL_DISPLAY_NAME, buildReceiptEmail as buildEmail,
+} from "../../supabase/functions/_shared/cardReceiptRules.ts";
 
-const CARD_RE = /CARD\s+(\d{4})/i;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
-// EMAIL DISPLAY NAME ONLY — does NOT change llc.name or any tax/legal data.
-// Friendly recipient-facing labels so cardholders aren't confused by the legal
-// entity name on receipt-request emails. Keyed by llc_id (the canonical LLC code).
-const LLC_EMAIL_DISPLAY_NAME = {
-  "LLC-0002": "Abundant Peace", // real name: 1 North American Investment Company LLC
-  "LLC-0004": "Golden Legacy", // real name: Diana Garcia ... (Sole Proprietor)
-};
-
 const normalizeDesc = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
-
-/** Extract the 4-digit card tail from a transaction description, or null. */
-export function parseCardLast4(description) {
-  const m = CARD_RE.exec(description || "");
-  return m ? m[1] : null;
-}
+export { RECURRING_BILL_PATTERNS, isRecurringBill, parseCardLast4 };
 
 /**
- * Locate the row importBankTransaction just inserted. The RPC returns no id, so
- * re-find by the same fingerprint the server dedups on: (bank_account_id,
- * transaction_date, amount), then prefer an external_id or description match,
- * newest first. Returns the row or null.
+ * Locate the row importBankTransaction just inserted.
+ *
+ * Preferred: by import_batch_id. ingest_bank_transactions mints a fresh batch id
+ * on EVERY call and both import screens send one row per call, so the batch id
+ * names exactly one row.
+ *
+ * Fallback (no batch id): the dedup fingerprint (bank_account_id,
+ * transaction_date, amount, direction). The server stores amount as abs() with a
+ * separate direction, while the screens send a SIGNED amount (outflow negative).
+ * Filtering on the signed amount never matched a card charge, which is why no
+ * receipt request was opened for a CSV debit from July to December 2026.
+ * Returns the row or null.
  */
-export async function findInsertedBankTransaction({ bank_account_id, transaction_date, amount, external_id, description }) {
+export function storedAmountAndDirection(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return { amount: null, direction: null };
+  return { amount: Math.abs(n), direction: n < 0 ? "debit" : "credit" };
+}
+
+export async function findInsertedBankTransaction({ import_batch_id, bank_account_id, transaction_date, amount, external_id, description }) {
+  if (import_batch_id) {
+    const byBatch = await base44.entities.BankTransaction
+      .filter({ import_batch_id }, "-created_date", 2)
+      .catch(() => []);
+    // One row = the row. None or several: give up rather than fall back to the
+    // fingerprint, which could pick an OLDER charge on the same day and amount.
+    return byBatch.length === 1 ? byBatch[0] : null;
+  }
   if (!bank_account_id || !transaction_date || amount == null) return null;
+  const stored = storedAmountAndDirection(amount);
+  if (stored.amount == null) return null;
   const rows = await base44.entities.BankTransaction
-    .filter({ bank_account_id, transaction_date, amount }, "-created_date", 50)
+    .filter({ bank_account_id, transaction_date, amount: stored.amount, direction: stored.direction }, "-created_date", 50)
     .catch(() => []);
   if (!rows.length) return null;
   if (external_id) {
@@ -62,39 +75,6 @@ export async function findInsertedBankTransaction({ bank_account_id, transaction
     if (byDesc) return byDesc;
   }
   return rows[0];
-}
-
-// Builds the subject + text/HTML bodies for the receipt-request ping. Each
-// email is sent in the voice of the card's own LLC (llcName) — the from-name
-// and sign-off — so it doesn't read as a generic SSC message.
-function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, llcName }) {
-  const name = contactName || "there";
-  const subject = `Action needed: code your $${amount} charge at ${merchant}`;
-  const text =
-    `Hi ${name},\n\n` +
-    `We've got a new charge to account for:\n\n` +
-    `  • Amount: $${amount}\n` +
-    `  • Where: ${merchant}\n` +
-    `  • Date: ${dateStr}\n` +
-    `  • Card: ending ${cardLast4}\n\n` +
-    `When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:\n` +
-    `${link}\n\n` +
-    `Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!\n\n` +
-    `— ${llcName}`;
-  const body_html =
-    `<p>Hi ${name},</p>` +
-    `<p>We've got a new charge to account for:</p>` +
-    `<ul>` +
-    `<li><strong>Amount:</strong> $${amount}</li>` +
-    `<li><strong>Where:</strong> ${merchant}</li>` +
-    `<li><strong>Date:</strong> ${dateStr}</li>` +
-    `<li><strong>Card:</strong> ending ${cardLast4}</li>` +
-    `</ul>` +
-    `<p>When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:</p>` +
-    `<p><a href="${link}">Upload your receipt &amp; code the charge</a></p>` +
-    `<p>Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!</p>` +
-    `<p>— ${llcName}</p>`;
-  return { subject, text, body_html };
 }
 
 /**
@@ -129,6 +109,9 @@ export async function createReceiptRequestForTransaction(txn) {
     // Prefer the server-set value; fall back to parsing the description.
     const last4 = txn.card_last_four || parseCardLast4(txn.description);
     if (!last4) return { matched: false, reason: "no_card" };
+
+    // Rent, utilities, insurance and other recurring bills: no receipt request.
+    if (isRecurringBill(txn)) return { matched: false, reason: "recurring_bill", last4 };
 
     // Persist the parsed last-4 if the row doesn't already carry it. Done BEFORE
     // any cardholder lookup so it lands even when no card holder matches.
@@ -177,6 +160,7 @@ export async function createReceiptRequestForTransaction(txn) {
     // Ping each contact. crmSendMessage carries the TEST_MODE sandbox; a send
     // failure must not undo the request we just created.
     let notified = 0;
+    let sendFailed = 0;
     if (emailContacts.length) {
       const origin = typeof window !== "undefined" && window.location?.origin
         ? window.location.origin
@@ -223,6 +207,7 @@ export async function createReceiptRequestForTransaction(txn) {
           });
           notified += 1;
         } catch (err) {
+          sendFailed += 1;
           console.warn("[cardReceiptMatch] ping failed", err?.message);
         }
       }
@@ -232,8 +217,11 @@ export async function createReceiptRequestForTransaction(txn) {
       await base44.entities.ReceiptPending.update(record.id, { notified_at: new Date().toISOString() }).catch(() => {});
     }
 
-    return { matched: true, receiptId: record.id, cardId: card.id, notified, last4 };
+    return { matched: true, receiptId: record.id, cardId: card.id, notified, sendFailed, contacts: emailContacts.length, last4 };
   } catch (err) {
+    // Unique index receipt_pending_one_per_bank_transaction: another tab or
+    // import opened the request first. Nothing was created or emailed here.
+    if (err?.code === "23505") return { matched: false, reason: "already_exists" };
     console.warn("[cardReceiptMatch] maybeCreateReceiptRequest error", err?.message);
     return { matched: false, error: err?.message };
   }
@@ -254,3 +242,84 @@ export async function handleImportedTransactionForReceipt(payload) {
     return { matched: false, error: err?.message };
   }
 }
+
+/**
+ * Fold one createReceiptRequestForTransaction result into an import run's
+ * summary. Pure; used by the Bank Import result screen.
+ */
+export function tallyReceiptResult(run, res) {
+  if (!run || !res) return run;
+  if (res.matched) {
+    run.requested += 1;
+    if (res.notified > 0) run.emailed += 1;
+    else if (res.contacts > 0) run.sendFailed = (run.sendFailed || 0) + 1;
+    else run.noContact += 1;
+  } else if (res.reason === "recurring_bill") {
+    run.recurringBills = (run.recurringBills || 0) + 1;
+  } else if (res.reason === "no_card_holder" && res.last4) {
+    run.unmatchedCards.add(res.last4);
+  } else if (res.error || res.reason === "row_not_found") {
+    run.failed += 1;
+  }
+  return run;
+}
+
+/** One plain sentence for the import result screen. */
+export function describeReceiptRun(run) {
+  const parts = [];
+  parts.push(`${run.requested} receipt request${run.requested === 1 ? "" : "s"} opened, ${run.emailed} emailed to the card holder`);
+  if (run.noContact > 0) parts.push(`${run.noContact} on a card with no email contact (add one on Card Holders)`);
+  if (run.sendFailed > 0) parts.push(`${run.sendFailed} email${run.sendFailed === 1 ? "" : "s"} failed to send (the request is still on Receipts Review)`);
+  if (run.recurringBills > 0) parts.push(`${run.recurringBills} recurring bill${run.recurringBills === 1 ? "" : "s"} (rent, utilities, insurance, subscriptions) left in Expense Coding with no email`);
+  const cards = run.unmatchedCards || [];
+  if (cards.length > 0) parts.push(`no card holder set up for card${cards.length === 1 ? "" : "s"} ending ${cards.join(", ")}, so no email was sent`);
+  if (run.failed > 0) parts.push(`${run.failed} could not be checked`);
+  return parts.join("; ") + ".";
+}
+
+/**
+ * Send ONE sample receipt email to the given address (the signed-in admin's
+ * own email from the Maintenance tab). Writes nothing to the database; the
+ * link is a sample and opens no real charge.
+ */
+export async function sendTestReceiptEmail({ to, name }) {
+  if (!to) throw new Error("No email address on your login.");
+  const dept = DEPARTMENT_EMAIL_CONFIG.accounting;
+  const origin = typeof window !== "undefined" && window.location?.origin
+    ? window.location.origin
+    : "https://sacseniorcarecrm.com";
+  const { subject, text, body_html } = buildEmail({
+    contactName: name,
+    amount: "12.34",
+    merchant: "SAMPLE STORE",
+    dateStr: "sample",
+    cardLast4: "0000",
+    link: `${origin}/receipts-review`,
+    llcName: dept.display_name,
+  });
+  return base44.functions.invoke("crmSendMessage", {
+    type: "email",
+    to_email: to,
+    from_email: dept.public_email,
+    from_display_name: dept.display_name,
+    reply_to_email: dept.reply_to_email,
+    contact_name: name || undefined,
+    subject: `[TEST] ${subject}`,
+    text: `THIS IS A TEST - no real charge.\n\n${text}`,
+    body_html: `<p><strong>THIS IS A TEST - no real charge.</strong></p>${body_html}`,
+  });
+}
+
+// Only charges IMPORTED on or after this Pacific date. The import-side receipt
+// loop never fired for a CSV card debit from July to Dec 22 2026, so without a
+// cutoff this button would email card holders about thousands of old charges.
+// Owner approved (2026-12-22) emailing the Dec 22 import only. Move this date
+// forward, never back, without a fresh owner decision.
+export const BACKFILL_IMPORTED_ON_OR_AFTER = "2026-12-22";
+
+export function importedPacificDate(t) {
+  const ts = t.created_at || t.created_date;
+  if (!ts) return null;
+  return new Date(ts).toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+}
+

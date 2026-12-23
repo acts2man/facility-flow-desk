@@ -62,7 +62,7 @@ export const TAB_CHILDREN = {
     // it hosts two of the four payout panels (Payouts-to-this-home history and
     // Record Payout). Leaving it out of this child made the grant partial: the
     // nav item opened, the drill-down said Access Denied.
-    { key: "bed-lease",          label: "Bed Lease",          paths: ["/bed-lease", "/bed-lease/payouts", "/bed-lease-detail"] },
+    { key: "bed-lease",          label: "Room & Board",      paths: ["/bed-lease", "/bed-lease/payouts", "/bed-lease-detail"] },
     { key: "partner-facilities", label: "Partner Facilities", paths: ["/partner-facilities"] },
   ],
   Workforce: [

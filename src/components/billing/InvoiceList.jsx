@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback } from "react";
+import { invoiceDisplayBalance } from "@/lib/invoiceDisplayBalance";
 import { base44 } from "@/api/base44Client";
 import { filterAll } from "@/lib/paginatedFetch";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -20,10 +21,13 @@ import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
 import CreditMemoDialog from "./CreditMemoDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import ApplyPaymentDialog from "./ApplyPaymentDialog";
+import RefundCashDialog from "./RefundCashDialog";
+import { canRefundCashOnAccount } from "@/lib/cashRefundApi";
 import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
 import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { invoiceDeleteBlockedMessage } from "@/lib/invoiceDelete";
 import { openBalanceOf, isOpenInvoice } from "@/lib/openBalance";
 import { Switch } from "@/components/ui/switch";
 import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "@/lib/reportLogic";
@@ -118,6 +122,13 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   // that invoice; the header button opens it with no prefill. null = no prefill.
   const [splitPrefillInvoice, setSplitPrefillInvoice] = useState(null);
   const [applyPaymentOpen, setApplyPaymentOpen] = useState(false);
+  const [refundCashOpen, setRefundCashOpen] = useState(false);
+  // Refund Cash on Account (TKT-01057): shown only to logins the database lets refund (has_finance_access()).
+  const { data: canRefundCash = false } = useQuery({
+    queryKey: ["can-refund-cash-on-account"],
+    queryFn: canRefundCashOnAccount,
+    staleTime: 5 * 60 * 1000,
+  });
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -230,7 +241,23 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
 
   const deleteMutation = useMutation({
     mutationFn: async (invoice) => {
+      // An invoice with a payment row (voided ones included) cannot be deleted:
+      // the database refuses it (accounting_payment_invoice_id_fkey). Say so in
+      // plain words before trying, and write the audit row only once the delete
+      // has actually happened.
+      const linkedPayments = (await base44.entities.AccountingPayment.filter({ invoice_id: invoice.id })) || [];
+      if (linkedPayments.length > 0) {
+        throw new Error(invoiceDeleteBlockedMessage(invoice, linkedPayments.length));
+      }
       const user = await resolveCurrentActor(base44);
+      try {
+        await base44.entities.AccountingInvoice.delete(invoice.id);
+      } catch (err) {
+        if (/accounting_payment_invoice_id_fkey/.test(err?.message || "")) {
+          throw new Error(invoiceDeleteBlockedMessage(invoice, 1));
+        }
+        throw err;
+      }
       await logBillingAudit({
         resident_id: residentId,
         entity_type: "Invoice",
@@ -239,7 +266,6 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
         notes: `Invoice #${invoice.number || "Draft"} deleted`,
         performed_by: displayActor(user),
       });
-      await base44.entities.AccountingInvoice.delete(invoice.id);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
@@ -420,6 +446,11 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
                   <DollarSign className="w-3.5 h-3.5 mr-1.5" />Apply Payment
                 </Button>
               )}
+              {availablePayments > 0 && canRefundCash && (
+                <Button size="sm" variant="outline" onClick={() => setRefundCashOpen(true)} className="text-amber-700 border-amber-200 hover:bg-amber-50">
+                  <DollarSign className="w-3.5 h-3.5 mr-1.5" />Refund Cash
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={() => setIssueCreditOpen(true)} className="text-purple-700 border-purple-200 hover:bg-purple-50">
                 <CreditCard className="w-3.5 h-3.5 mr-1.5" />Issue Credit
               </Button>
@@ -566,6 +597,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
       <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={(o) => { setSplitPaymentOpen(o); if (!o) setSplitPrefillInvoice(null); }} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} prefillInvoice={splitPrefillInvoice} />
       <ApplyPaymentDialog open={applyPaymentOpen} onOpenChange={setApplyPaymentOpen} openInvoices={openInvoicesForApply} heldPayments={heldPayments} residentId={residentId} />
+      <RefundCashDialog open={refundCashOpen} onOpenChange={setRefundCashOpen} heldPayments={heldPayments} residentId={residentId} />
     </>
   );
 }
@@ -653,7 +685,8 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
         <InvoiceDeliveryActions invoice={inv} onActionComplete={() => qc.invalidateQueries({ queryKey: ["accounting-invoices"] })} />
         <div className="text-right">
           <p className={`text-sm font-semibold ${isVoid ? "line-through text-muted-foreground" : ""}`}>${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
-          {inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
+          {isCreditMemoItself && <p className="text-xs text-purple-700">{invoiceDisplayBalance(inv).label}</p>}
+          {!isCreditMemoItself && inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.credits_applied || 0) > 0 && <p className="text-xs text-purple-600">Credits: -${(inv.credits_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.write_offs_applied || 0) > 0 && <p className="text-xs text-red-600">Write-Off: -${(inv.write_offs_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
         </div>

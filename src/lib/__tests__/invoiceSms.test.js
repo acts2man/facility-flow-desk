@@ -281,8 +281,12 @@ describe("the shared send function is changed surgically", () => {
     "utf8",
   );
 
-  it("the old dead end is gone", () => {
-    expect(SRC).not.toContain('sms_not_enabled');
+  it("the provider path stays off until the SMS_SEND_ENABLED secret is true (live answered sms_not_enabled)", () => {
+    const gate = SRC.indexOf('Deno.env.get("SMS_SEND_ENABLED")');
+    const provider = SRC.indexOf("resolveSmsProvider((k)");
+    expect(gate).toBeGreaterThan(-1);
+    expect(provider).toBeGreaterThan(gate);
+    expect(SRC).toContain('return json({ error: "sms_not_enabled" })');
   });
 
   it("the SMS branch returns before any email work", () => {
@@ -309,8 +313,8 @@ describe("the shared send function is changed surgically", () => {
     expect(SRC).toContain("raw_payload_json");
   });
 
-  it("is still not declared in config.toml, so merging cannot deploy it", () => {
+  it("is declared in config.toml with verify_jwt off (database callers have no login), so a merge deploys it", () => {
     const cfg = fs.readFileSync(path.join(process.cwd(), "supabase/config.toml"), "utf8");
-    expect(cfg).not.toContain("[functions.crm-send-messages]");
+    expect(cfg).toMatch(/\[functions\.crm-send-messages\]\s*\nverify_jwt = false/);
   });
 });

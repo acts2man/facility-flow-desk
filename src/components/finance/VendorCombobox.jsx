@@ -73,8 +73,8 @@ export default function VendorCombobox({
   const [query, setQuery] = useState("");
   const ref = useRef(null);
 
-  // Active vendors only, alphabetical by display name (server sort, ~243 rows —
-  // a plain client-side filter is plenty fast).
+  // Every vendor, active first then inactive, alphabetical within each (~243
+  // rows — a plain client-side filter is plenty fast).
   //
   // TWO THINGS THIS DELIBERATELY DOES NOT DO:
   //
@@ -93,12 +93,26 @@ export default function VendorCombobox({
   const { data: vendors = [] } = useQuery({
     queryKey: VENDORS_QUERY_KEY,
     queryFn: async () => {
-      const all = await listAll("Vendor", "display_name");
-      return all
-        .filter((v) => v.is_active !== false)
-        .sort((a, b) => vendorLabel(a).localeCompare(vendorLabel(b)));
+      // EVERY vendor, inactive included (owner decision 2026-11-23): a payee
+      // who has stopped working with us was still paid this year and still
+      // gets a 1099, so coding a check to them must be possible. Active rows
+      // sort first; inactive ones are searchable and tagged "Inactive", never
+      // offered on the idle browse list. Picking one changes nothing about it.
+      return listAll("Vendor", "display_name");
     },
   });
+
+  // Sorted here, not in the queryFn: ExpenseCoding shares this cache key and
+  // may be the one that fills it.
+  const sortedVendors = useMemo(
+    () =>
+      [...vendors].sort(
+        (a, b) =>
+          Number(a.is_active === false) - Number(b.is_active === false) ||
+          vendorLabel(a).localeCompare(vendorLabel(b)),
+      ),
+    [vendors],
+  );
 
   // Close on outside click.
   useEffect(() => {
@@ -120,10 +134,10 @@ export default function VendorCombobox({
   // real companies a coder is usually looking for.
   const browsableVendors = useMemo(
     () =>
-      hideContractors
-        ? vendors.filter((v) => v.payee_type !== "1099_contractor")
-        : vendors,
-    [vendors, hideContractors],
+      sortedVendors.filter(
+        (v) => v.is_active !== false && (!hideContractors || v.payee_type !== "1099_contractor"),
+      ),
+    [sortedVendors, hideContractors],
   );
 
   // SEARCH IS NEVER FILTERED BY payee_type. Hiding contractors from the idle
@@ -135,8 +149,8 @@ export default function VendorCombobox({
   // coder knows what they're picking.
   const filtered = useMemo(() => {
     if (!q) return browsableVendors.slice(0, 50);
-    return vendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
-  }, [vendors, browsableVendors, q]);
+    return sortedVendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
+  }, [sortedVendors, browsableVendors, q]);
 
   // Offer "+ Add" only when the typed text doesn't already exist as a vendor
   // name (any searchable field, case-insensitive).
@@ -250,6 +264,11 @@ export default function VendorCombobox({
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5">
                     <span className="font-medium truncate">{vendorLabel(v)}</span>
+                    {v.is_active === false && (
+                      <span className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded border bg-muted text-muted-foreground">
+                        Inactive
+                      </span>
+                    )}
                     {v.payee_type === "1099_contractor" && (
                       <span className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-700">
                         1099
@@ -267,7 +286,7 @@ export default function VendorCombobox({
                 otherwise the picker reads as "this vendor doesn't exist". */}
             {hideContractors && !q && (
               <div className="px-3 py-2 text-[11px] text-muted-foreground border-t">
-                Type to search all active vendors, including 1099 contractors.
+                Type to search all vendors, including 1099 contractors and inactive vendors.
               </div>
             )}
 

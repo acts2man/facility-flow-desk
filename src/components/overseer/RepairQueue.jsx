@@ -17,9 +17,11 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import {
-  listRepairs, markOnIt, takeOver, closeRepair, getClosePhotoSetting, uploadClosingPhoto,
-  listMembers, reassignRepair, askQuestion,
+  listRepairs, markOnIt, takeOver, closeRepair, setRepairPlan, getClosePhotoSetting, uploadClosingPhoto,
+  listMembers, reassignRepair, askQuestion, listVendors, signPhotoPaths, signAttachmentUrls,
 } from "@/lib/overseerMaintenanceApi";
+import { FixedByChip, FixedByRow, RepairPhotoStrip, VendorWorkOrders } from "@/components/overseer/VendorRouting";
+import { isMaintenanceRequest, jobPhotoKeys, repairHomeLabel } from "@/lib/vendorRouting";
 import {
   closeBlockedReason, normalisePhotoSetting, onItChip, photoLabel, sortRepairs,
   reassignCandidates, canAskQuestion, questionChip, askBlockedReason,
@@ -283,6 +285,10 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
   const [waiting, setWaiting] = useState([]);
   const [proofLoaded, setProofLoaded] = useState(false);
   const [focusMissing, setFocusMissing] = useState(false);
+  // Vendor routing (who fixes it, work orders) and the walkthrough photos shown on each repair.
+  const [vendors, setVendors] = useState([]);
+  const [photoUrls, setPhotoUrls] = useState({});
+  const [vendorRefresh, setVendorRefresh] = useState(0);
 
   const loadProof = useCallback(async () => {
     const en = await proofEnabled();
@@ -300,6 +306,12 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
     if (res.ok) { setRepairs(sortRepairs(res.repairs)); setError(""); }
     else { setRepairs([]); setError(res.error); }
     setLoading(false);
+    setVendorRefresh((n) => n + 1);
+    if (res.ok) {
+      const paths = (res.repairs || []).flatMap((r) => [...(r.photo_paths || []), ...(r.closed_photo_path ? [r.closed_photo_path] : [])]);
+      const attachments = (res.repairs || []).flatMap((r) => r.request_photo_urls || []);
+      Promise.all([signPhotoPaths(paths), signAttachmentUrls(attachments)]).then(([a, b]) => setPhotoUrls({ ...a, ...b }));
+    }
   }, [status]);
 
   useEffect(() => { load(); loadProof(); }, [load, loadProof]);
@@ -316,6 +328,13 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
     if (!canAct) return;
     let alive = true;
     getClosePhotoSetting().then((r) => { if (alive && r.ok) setSetting(r.setting); });
+    return () => { alive = false; };
+  }, [canAct]);
+
+  useEffect(() => {
+    if (!canAct) return;
+    let alive = true;
+    listVendors().then((r) => { if (alive && r.ok) setVendors(r.vendors || []); });
     return () => { alive = false; };
   }, [canAct]);
 
@@ -375,46 +394,67 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
           </ul>
         </div>
       )}
+      {canAct && status === "open" && <VendorWorkOrders refreshKey={vendorRefresh} onChanged={load} />}
       <ul className="space-y-2">
         {repairs.map((r) => {
+          const request = isMaintenanceRequest(r);
           const chip = onItChip(r, fmtTime);
           const qChip = questionChip(r);
-          const showAsk = status === "open" && canAskQuestion(r, isLeadership);
-          const showReassign = status === "open" && isLeadership && r.status !== "submitted";
+          const showAsk = !request && status === "open" && canAskQuestion(r, isLeadership);
+          const showReassign = !request && status === "open" && isLeadership && r.status !== "submitted";
           return (
             <li key={r.task_id} id={`repair-${r.task_id}`} className={`rounded-lg border p-3 space-y-2 ${focusTaskId === r.task_id ? FOCUS_RING : ""}`}>
               <div className="flex items-start justify-between gap-2 flex-wrap">
                 <div>
-                  <div className="font-medium">#{r.home_number} {r.home_name}</div>
+                  <div className="font-medium">{repairHomeLabel(r)}</div>
                   <div className="text-sm">{r.item_label}</div>
                 </div>
                 <div className="flex gap-1 flex-wrap">
                   {r.urgent && <Badge variant="destructive">Urgent</Badge>}
-                  {status === "open" && qChip && (
+                  {request && <Badge variant="outline" data-testid="request-chip">Maintenance request</Badge>}
+                  {!request && status === "open" && qChip && (
                     <Badge variant="outline" className={qChip.tone === "warn" ? "border-amber-400 bg-amber-50 text-amber-800" : "border-green-400 bg-green-50 text-green-800"}>
                       {qChip.label}
                     </Badge>
                   )}
-                  {status === "open" && (
+                  {!request && status === "open" && (
                     <Badge variant="outline" className={chip.tone === "warn" ? "border-amber-400 bg-amber-50 text-amber-800" : "border-green-400 bg-green-50 text-green-800"}>
                       {chip.label}
                     </Badge>
                   )}
+                  <FixedByChip repair={r} />
                 </div>
               </div>
               {r.note && <p className="text-sm text-muted-foreground">{r.note}</p>}
+              <RepairPhotoStrip paths={jobPhotoKeys(r)} closedPath={r.closed_photo_path} urls={photoUrls} />
               <div className="text-xs text-muted-foreground flex gap-3 flex-wrap">
                 <span>Due {fmtDate(r.due_date)}</span>
                 <span>Assigned to {r.assigned_name || "nobody yet"}</span>
                 <span>{r.photo_count || 0} photo{r.photo_count === 1 ? "" : "s"}</span>
+                {r.large_item && <span className="font-medium text-amber-800" data-testid="large-chip">Large item, due {fmtDate(r.large_due)}</span>}
+                {r.plan && <span className="font-medium" data-testid="plan-chip">{r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix"}</span>}
+                {request && <a href={`/tasks?task=${r.task_id}`} className="text-primary underline" data-testid="request-open-task">Open task (close it there)</a>}
               </div>
+              {canAct && status === "open" && r.status !== "submitted" && (
+                <FixedByRow repair={r} vendors={vendors} onChanged={load} />
+              )}
+              {!request && canAct && status === "open" && (
+                <div className="flex gap-2 flex-wrap items-center" data-testid="plan-row">
+                  <Button size="sm" variant={r.large_item ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
+                    onClick={() => act((id) => setRepairPlan(id, !r.large_item, r.plan), r.task_id)}>Large item (30 days)</Button>
+                  <Button size="sm" variant={r.plan === "fix" ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
+                    onClick={() => act((id) => setRepairPlan(id, r.large_item, "fix"), r.task_id)}>Fix it</Button>
+                  <Button size="sm" variant={r.plan === "buy_new" ? "default" : "outline"} className={PHONE_BUTTON_44} disabled={busyId === r.task_id || !!r.purchase_task_id}
+                    onClick={() => act((id) => setRepairPlan(id, r.large_item, "buy_new"), r.task_id)}>Buy new</Button>
+                </div>
+              )}
               {(showAsk || showReassign) && !(canAct && status === "open") && (
                 <div className="flex gap-2 flex-wrap">
                   {showAsk && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} onClick={() => setAsking(r)}>Ask a question</Button>}
                   {showReassign && <Button size="sm" variant="outline" className={PHONE_BUTTON_44} onClick={() => setReassigning(r)}>Reassign</Button>}
                 </div>
               )}
-              {canAct && status === "open" && (
+              {!request && canAct && status === "open" && (
                 <div className="flex gap-2 flex-wrap">
                   <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id || !!r.on_it_at}
                     onClick={() => act(markOnIt, r.task_id)}>I'm on it</Button>
@@ -427,7 +467,7 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
                   )}
                 </div>
               )}
-              {proofOn && r.mine && status === "open" && r.status !== "submitted" && (
+              {!request && proofOn && r.mine && status === "open" && r.status !== "submitted" && (
                 <MaintenanceProofPanel taskId={r.task_id} onChanged={() => { load(); loadProof(); }} />
               )}
             </li>

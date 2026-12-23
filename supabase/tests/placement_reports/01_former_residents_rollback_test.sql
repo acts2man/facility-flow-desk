@@ -10,7 +10,7 @@
 -- (With execute_sql, paste the migration text and this file between "begin;"
 -- and "rollback;" in one call; the last SELECT is the result.)
 --
--- Seat used for the report calls: Troy (app_manager). Joyce Obrien is the
+-- Seat used for the report calls: Troy (app_manager). J.O. is the
 -- owner's deceased test case (status discharged, reason "Passed away 02/09/26").
 
 create temp table zz_out(sec int, seq int, view text, line text) on commit drop;
@@ -96,7 +96,7 @@ select 4, 0, 'COUNT ' || v.view, (select count(*) from public.placement_report_f
                ('ALL TIME', true, false),
                ('ALL TIME + deceased', true, true)) v(view, all_time, dec);
 
--- ── 4. Joyce Obrien ──
+-- ── 4. J.O. ──
 insert into zz_out
 select 5, 0, 'JOYCE ' || v.view,
        case when exists (select 1 from public.placement_report_former_residents(null, null, v.all_time, v.dec) f

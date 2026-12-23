@@ -161,18 +161,19 @@ export default function MobileResidents() {
       </MobileChipRow>
 
       {facilities.length > 1 ? (
-        <MobileChipRow>
-          <MobileChip active={facilityFilter === "all"} onClick={() => { setFacilityFilter("all"); setPage(1); }}>All homes</MobileChip>
-          {facilities.map(f => (
-            <MobileChip
-              key={f.id}
-              active={facilityFilter === f.id}
-              onClick={() => { setFacilityFilter(f.id); setPage(1); }}
-            >
-              {f.name.replace(/^#\d+\s*/, "")}
-            </MobileChip>
-          ))}
-        </MobileChipRow>
+        <label className="block">
+          <span className="sr-only">Home</span>
+          <select
+            value={facilityFilter}
+            onChange={(e) => { setFacilityFilter(e.target.value); setPage(1); }}
+            className="h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground"
+          >
+            <option value="all">All homes</option>
+            {facilities.map(f => (
+              <option key={f.id} value={f.id}>{f.name}</option>
+            ))}
+          </select>
+        </label>
       ) : null}
 
       {/* Results */}
@@ -183,7 +184,7 @@ export default function MobileResidents() {
           <MobileEmptyState
             icon={User}
             title="No residents match"
-            subtitle="Try a different search or clear the filter chips."
+            subtitle="Try a different search, status or home."
           />
         </div>
       ) : (
@@ -214,7 +215,7 @@ export default function MobileResidents() {
                     )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-foreground truncate flex-1">{name}</p>
+                        <p className="text-sm font-semibold text-foreground line-clamp-2 break-words flex-1">{name}</p>
                         <DoNotReadmitBadge resident={r} />
                         <span className={`text-[10px] uppercase tracking-wider border rounded px-1.5 py-0.5 ${status.chip}`}>
                           {status.label}

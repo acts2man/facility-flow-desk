@@ -1,4 +1,5 @@
 import React, { useMemo, useEffect } from "react";
+import { summarizeBeds } from "@/lib/occupancyCounts";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -98,16 +99,17 @@ export default function HomeDirectorDashboard({ user }) {
       return {
         ...facility,
         totalBeds: fBeds.length,
-        occupied: fActive.length,
+        occupied: summarizeBeds(fBeds, fRooms, fActive).occupied,
         openLogs: fOpenLogs.length,
         missed: fMissed.length,
       };
     });
   }, [myFacilities, allRooms, allBeds, allAssignments, timeLogs, shifts, nowPT]);
 
-  const totalBeds = myBeds.length;
-  const totalOccupied = myActiveAssignments.length;
-  const occupancyPct = totalBeds > 0 ? Math.round((totalOccupied / totalBeds) * 100) : 0;
+  const homeCounts = summarizeBeds(myBeds, myRooms, myActiveAssignments);
+  const totalBeds = homeCounts.total;
+  const totalOccupied = homeCounts.occupied;
+  const occupancyPct = homeCounts.pct;
 
   return (
     <div>

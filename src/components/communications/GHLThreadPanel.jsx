@@ -1,3 +1,5 @@
+import { formatEmailDateTime } from "@/lib/emailTimes";
+import RelatedEmails from "@/components/communications/RelatedEmails";
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -14,6 +16,7 @@ import { useLlcSenders, findLlcSender, isWorkforceThread } from "@/lib/llcSender
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import { stripThemeForegroundColor } from "@/lib/emailHtmlColors";
+import { openEmailLinksInNewTab } from "@/lib/emailLinks";
 
 // Signature accent shared across the comms workspace (Pass 1 / Pass 2).
 const GOLD = "#d4a23b";
@@ -312,7 +315,7 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? "" : "") || "";
   const msgTs = msgTimestamp(msg);
-  const timeShort = formatMsgTime(msgTs);
+  const timeShort = formatEmailDateTime(msgTs);
   const timeLong = formatLongTime(msgTs);
 
   // Sender identity. Inbound prefers the resolved contactName. Outbound is
@@ -472,7 +475,7 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
                   [&_table]:max-w-full [&_th]:text-[#1a1a1a] [&_td]:text-[#1a1a1a]
                   [&_h1]:text-[#1a1a1a] [&_h2]:text-[#1a1a1a] [&_h3]:text-[#1a1a1a] [&_li]:text-[#1a1a1a]"
                 style={{ background: "#ffffff", color: "#1a1a1a", padding: "0.85rem 1rem" }}
-                dangerouslySetInnerHTML={{ __html: stripThemeForegroundColor(msg.body_html) }}
+                dangerouslySetInnerHTML={{ __html: openEmailLinksInNewTab(stripThemeForegroundColor(msg.body_html)) }}
               />
             ) : body ? (
               <div className="max-w-[68ch] text-sm leading-relaxed whitespace-pre-wrap">{body}</div>
@@ -586,7 +589,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
           wordBreak: "break-word",
         }}>
           {hasRichBody
-            ? <div dangerouslySetInnerHTML={{ __html: stripThemeForegroundColor(msg.body_html) }} />
+            ? <div dangerouslySetInnerHTML={{ __html: openEmailLinksInNewTab(stripThemeForegroundColor(msg.body_html)) }} />
             : body}
         </div>
         {(msg.attachment_count > 0 || msg.attachment_count == null) && (
@@ -620,7 +623,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
 // ChannelToggle) moved to ./composer/ThreadComposer.jsx when the docked
 // composer became a pop-out window.
 
-export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThreadUpdated, onComposeNew }) {
+export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThreadUpdated, onComposeNew, allThreads, onOpenThread }) {
   const { user } = useAuth();
   const isReadOnly = useReadOnlyMode();
   const isAdmin = user?.role === "admin" || isSupervisor;
@@ -977,6 +980,10 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
           )}
         </div>
       </div>
+
+      {!isInternalThread && onOpenThread && (
+        <RelatedEmails thread={thread} allThreads={allThreads} onOpenThread={onOpenThread} />
+      )}
 
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-6 py-5 bg-muted/25">

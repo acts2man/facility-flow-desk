@@ -92,7 +92,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
   const [periodEnd, setPeriodEnd] = useState("");
 
   // ── Billing facility (source of truth for LLC; defaults to current, overridable) ──
-  // Diane Orr root cause: facility was hardcoded to the resident's CURRENT facility
+  // D.O. root cause: facility was hardcoded to the resident's CURRENT facility
   // and llc_id was pulled independently from the resident, so moved-resident invoices
   // landed at the wrong facility/LLC. We now let the user pick the correct historical
   // facility per invoice and ALWAYS derive llc_id from that facility (never the resident).
@@ -424,7 +424,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       }
 
       // 3. Resolve LLC — ALWAYS from the SELECTED facility, never from the resident.
-      //    (CLAUDE.md Rule 3 — Diane Orr root cause: facility + llc must stay in lockstep.)
+      //    (CLAUDE.md Rule 3 — D.O. root cause: facility + llc must stay in lockstep.)
       if (!facilityId) throw new Error("Select a billing facility before importing.");
       if (!llcId) throw new Error("The selected facility has no LLC assigned. Cannot import.");
 

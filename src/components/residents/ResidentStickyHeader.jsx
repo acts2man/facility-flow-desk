@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
 import { calcAge } from "@/lib/residentStatus";
 import SignedImage from "@/components/ui/SignedImage";
+import ZoomablePhoto from "@/components/residents/ZoomablePhoto";
 
 /**
  * Condensed resident identity bar, pinned while the full header is scrolled off.
@@ -58,13 +59,13 @@ export default function ResidentStickyHeader({
   return (
     // print:hidden — a pinned screen affordance must never land in printed
     // output. (The resident Face Sheet is a separate route and is unaffected.)
-    <div className="sticky -top-6 z-20 h-0 print:hidden" aria-hidden={!visible}>
+    <div className="sticky -top-6 max-md:-top-4 z-20 h-0 print:hidden" aria-hidden={!visible}>
       <div
         // `inert` while hidden keeps the bar's buttons out of the tab order —
         // opacity-0 alone would leave them keyboard-focusable. Kept mounted
         // (rather than unmounted) so the fade-out actually plays.
         {...(visible ? {} : { inert: "" })}
-        className={`-mx-6 px-6 h-14 flex items-center gap-3 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 shadow-sm transition-all duration-200 ease-out ${
+        className={`-mx-6 px-6 max-md:-mx-4 max-md:px-4 h-14 flex items-center gap-3 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 shadow-sm transition-all duration-200 ease-out ${
           visible
             ? "opacity-100 translate-y-0"
             : "opacity-0 -translate-y-2 pointer-events-none"
@@ -73,11 +74,13 @@ export default function ResidentStickyHeader({
         {/* Avatar — same image + same placeholder treatment as the full header. */}
         <div className="shrink-0">
           {resident.profile_image_url ? (
-            <SignedImage
-              src={resident.profile_image_url}
-              alt={fullName}
-              className="w-9 h-9 rounded-full object-cover border border-border"
-            />
+            <ZoomablePhoto src={resident.profile_image_url} alt={fullName}>
+              <SignedImage
+                src={resident.profile_image_url}
+                alt={fullName}
+                className="w-9 h-9 rounded-full object-cover border border-border"
+              />
+            </ZoomablePhoto>
           ) : (
             <div className="w-9 h-9 rounded-full bg-primary/20 flex items-center justify-center">
               <User className="w-4 h-4 text-primary" />
@@ -87,10 +90,10 @@ export default function ResidentStickyHeader({
 
         {/* Identity. min-w-0 lets the name truncate instead of wrapping — the
             bar stays exactly one line at every width. */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 max-md:flex-1">
           <span className="font-bold text-foreground truncate">{fullName}</span>
           {age !== null && (
-            <span className="text-sm text-muted-foreground shrink-0">Age {age}</span>
+            <span className="text-sm text-muted-foreground shrink-0 max-md:hidden">Age {age}</span>
           )}
         </div>
 
@@ -121,7 +124,7 @@ export default function ResidentStickyHeader({
           <Button size="sm" variant="outline" onClick={onEdit}>
             <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
           </Button>
-          <Button size="sm" variant="outline" onClick={onFaceSheet}>
+          <Button size="sm" variant="outline" className="max-md:hidden" onClick={onFaceSheet}>
             <FileText className="w-3.5 h-3.5 mr-1.5" />Face Sheet
           </Button>
         </div>

@@ -44,6 +44,13 @@ export async function listItemSummaries() {
     .is("deleted_at", null).order("nickname").limit(ROW_LIMIT)) || [];
 }
 
+/** Open and resolved licensing items for one home (care-home Facility Licensing tab). Removed items excluded. */
+export async function listItemSummariesForFacility(facilityId) {
+  return unwrap(await supabase.from("licensing_item_summary").select("*")
+    .eq("facility_id", facilityId).is("deleted_at", null)
+    .order("next_deadline_date", { ascending: true, nullsFirst: false }).limit(ROW_LIMIT)) || [];
+}
+
 export async function getItem(id) {
   return unwrap(await supabase.from("licensing_item").select("*").eq("id", id).maybeSingle());
 }
@@ -131,6 +138,11 @@ export async function resolveItem({ itemId, outcome, resolutionText, resolvedOn 
     p_resolution_text: resolutionText || null,
     p_resolved_on: resolvedOn || null,
   }));
+}
+
+/** Tick a deadline / target-date task done (its assignee, or an Executive Director / App Manager; enforced in the RPC). */
+export async function markDatedTaskDone(taskId) {
+  return unwrap(await supabase.rpc("licensing_task_mark_done", { p_task_id: taskId }));
 }
 
 /** Soft delete (executive_director / app_manager only — enforced in the RPC): the item leaves the list, the tile and every queue; its task is cancelled; history stays. */

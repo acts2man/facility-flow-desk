@@ -43,6 +43,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { catchUpFailureNotice } from "@/lib/catchUpFailureNotice";
+import { firstMonthAckMissing, firstMonthNoteBody } from "@/lib/firstMonthRent";
 import PageHeader from "@/components/PageHeader";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import {
@@ -241,7 +243,7 @@ function ActivationWizardBody() {
     try {
       // ─── DATE-YEAR VALIDATION ─────────────────────────────────────────────
       // Block submission if any operator-entered date has a year outside
-      // [currentYear-1, currentYear+1]. Prevents the Patricia Greene
+      // [currentYear-1, currentYear+1]. Prevents the P.G.
       // class of bug (year 0026 → 1926 cascade into invoice prefixes).
       const dateFieldsToValidate = [
         draft?.billing_start_date,
@@ -476,7 +478,7 @@ function ActivationWizardBody() {
       // CRITICAL: the secondary gets the SAME full treatment as the primary
       // below (billing_setup_complete=true + go_live_date cleared in one write,
       // then the catch-up trigger). See the secondary sentinel block after the
-      // primary's catch-up fire — that is the Richard Shields fix.
+      // primary's catch-up fire — that is the R.S. fix.
       let secondaryProfile = null;
       let secondaryAlias = null;
       let secondaryAuditPayload = null;
@@ -770,10 +772,14 @@ function ActivationWizardBody() {
         });
       } catch (catchUpErr) {
         console.warn("[ActivationWizard] triggerCatchUpOnProfileCreate invoke failed (non-fatal):", catchUpErr?.message);
+        toast(catchUpFailureNotice({
+          payerLabel: selectedAlias?.alias,
+          errorMessage: catchUpErr?.message,
+        }));
       }
 
       // ─── Secondary profile: SAME full treatment as the primary ───────────
-      // (Richard Shields fix.) Previously the secondary was created with status/
+      // (R.S. fix.) Previously the secondary was created with status/
       // billing_active/recurring fields but NEVER got billing_setup_complete=true,
       // its go_live_date cleared, or the catch-up trigger fired — so it didn't
       // appear in the Generate Invoice dropdown and never produced catch-up
@@ -830,6 +836,15 @@ function ActivationWizardBody() {
               });
             } catch (secCatchUpErr) {
               console.warn("[ActivationWizard] secondary triggerCatchUpOnProfileCreate invoke failed (non-fatal):", secCatchUpErr?.message);
+              // A non-billable secondary (Charity / Subsidy) has nothing to
+              // catch up, so only a billable one is worth a warning.
+              if (isBillableAlias(secondaryAlias, verifiedSecondary)) {
+                toast(catchUpFailureNotice({
+                  payerLabel: secondaryAuditPayload?.secondary_payer_alias,
+                  isSecondary: true,
+                  errorMessage: secCatchUpErr?.message,
+                }));
+              }
             }
           }
         } catch (secErr) {
@@ -865,6 +880,49 @@ function ActivationWizardBody() {
         });
       } catch (auditErr) {
         console.warn("[ActivationWizard] BillingAuditLog write failed (non-fatal):", auditErr?.message);
+      }
+
+      // ─── First month's rent: keep how it was paid as a Billing note ───────
+      // Optional answer from the Documents step (src/lib/firstMonthRent.js). Never
+      // blocks activation and records no payment.
+      if (aliasIsPrivatePay(selectedAlias) && activationMode !== 'existing_resident_import') {
+        const firstMonthBody = firstMonthNoteBody(draft);
+        if (firstMonthBody) {
+          try {
+            await base44.entities.ResidentNote.create({
+              resident_id: effectiveResidentId,
+              note_type: "billing_general",
+              body: firstMonthBody,
+              pinned: false,
+              attachments: [],
+              thread: [],
+            });
+          } catch (noteErr) {
+            console.warn("[ActivationWizard] first-month note failed (non-fatal):", noteErr?.message);
+          }
+        }
+      }
+
+      // ─── Clear the "Activation incomplete" alert ─────────────────────────
+      // "Exit to Pipeline" raises it (fire_activation_incomplete_alert). When
+      // the wizard is later finished, nothing used to close it, so the alert
+      // stayed open after the resident was fully activated (Farkas, Schmidt,
+      // Nov 2026). Non-blocking: a failure here never stops activation.
+      try {
+        const openIncomplete = await base44.entities.SystemAlert.filter({
+          alert_type: 'activation_incomplete',
+          resident_id: effectiveResidentId,
+          resolved_at: null,
+        });
+        for (const a of openIncomplete || []) {
+          if (a.task_id) continue; // task-linked alerts are closed by their task
+          await base44.entities.SystemAlert.update(a.id, {
+            resolved_at: new Date().toISOString(),
+            resolved_by: 'System',
+          });
+        }
+      } catch (clearErr) {
+        console.warn("[ActivationWizard] Clearing activation_incomplete alert failed (non-blocking):", clearErr);
       }
 
       // ─── Fire verify-new-resident alerts (accounting + RSC) ──────────────
@@ -1000,7 +1058,7 @@ function ActivationWizardBody() {
               <Step1PlacementDetails resident={resident} assignment={assignment} room={room} facility={facility} bed={bed} inPersonAssessment={inPersonAssessment} onNeedConvert={() => setConvertDialogOpen(true)} />
             )}
             {currentStep === 2 && (
-              <Step2BillingSetup residentId={residentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
+              <Step2BillingSetup residentId={residentId} effectiveResidentId={effectiveResidentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
             )}
             {currentStep === 3 && (
               <Step3BillingContact draft={draft} onDraftChange={handleDraftChange} inPersonAssessment={inPersonAssessment} selectedAlias={selectedAlias} />
@@ -1066,10 +1124,13 @@ function ActivationWizardBody() {
                   }
                   // Step documents validation
                   if ((isMCRecup && currentStep === 5) || (!isMCRecup && currentStep === 4)) {
-                    // Deposit acknowledgment is only required for NEW move-ins.
+                    // First-month acknowledgment is only required for NEW move-ins.
                     // existing_resident_import skips it — the resident already
                     // lives with us and no new deposit is collected.
-                    if (aliasIsPrivatePay(selectedAlias) && draft?.activation_mode !== 'existing_resident_import' && !draft?.deposit_collected) { setShowDepositDialog(true); return; }
+                    // Owner decision 2026-12-15: the first month's rent replaces the
+                    // old deposit box. Only the acknowledgement blocks; how it was paid
+                    // is optional (src/lib/firstMonthRent.js).
+                    if (firstMonthAckMissing(aliasIsPrivatePay(selectedAlias), draft)) { setShowStep5Errors(true); setShowDepositDialog(true); return; }
                     if ((aliasIsKaiser(selectedAlias) || aliasIsSutter(selectedAlias)) && !draft?.transition_plan_approved) { setShowStep5Errors(true); return; }
                     const payeeOk = !!draft?.payee_method;
                     const pcpOk = !!draft?.pcp_choice;
@@ -1115,12 +1176,12 @@ function ActivationWizardBody() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertTriangle className="w-5 h-5" />Deposit Required
+              <AlertTriangle className="w-5 h-5" />First month's rent
             </DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-foreground">Collecting the $500 deposit is not optional. Please collect this deposit before the resident moves in.</p>
+          <p className="text-sm text-foreground">The first month's rent (equal to the full monthly rate) must be collected before the resident moves in. Tick "I understand" on the Documents step to go on. Saying how it was paid is optional.</p>
           <DialogFooter>
-            <Button onClick={() => setShowDepositDialog(false)}>Go Back &amp; Collect Deposit</Button>
+            <Button onClick={() => setShowDepositDialog(false)}>Go back</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

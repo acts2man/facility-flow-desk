@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -14,6 +14,7 @@ import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
+import PlacementStepsGuide from "@/components/leads/PlacementStepsGuide";
 import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import PreScreen from "@/components/assessment/PreScreen";
@@ -23,13 +24,16 @@ import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentFo
 import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm";
 import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
 import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
+import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
+import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
@@ -120,6 +124,19 @@ export default function LeadDetail() {
   // A user who can't reach the wizard must never start a conversion.
   const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
   const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
+  // Outside Placements: a lead placed at a facility that is not ours. Only seats that can open that page ask.
+  const canOutside = canViewOutsidePlacements(authFunctionalRole, authAdditionalRoles);
+  const { data: outsideLink } = useQuery({
+    queryKey: ["outside-placements", "lead", id],
+    queryFn: () => fetchForLead(id),
+    enabled: !!id && canOutside,
+  });
+  const { data: outsideLeadIds } = useQuery({
+    queryKey: ["outside-placements", "lead-ids"],
+    queryFn: fetchOutsideLeadIds,
+    enabled: !!id,
+  });
+  const placedOutside = !!outsideLink?.placement || !!outsideLeadIds?.has(id);
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
@@ -263,6 +280,12 @@ export default function LeadDetail() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["leads"] }); navigate("/pipeline"); },
   });
 
+  // Arriving from the board after a move to Placed: open the conversion, which leads into the activation wizard.
+  useEffect(() => {
+    if (!lead || lead.status !== "placed" || lead.converted_resident_id || !canConvert || placedOutside) return;
+    if (new URLSearchParams(window.location.search).get("convert") === "1") setConvertOpen(true);
+  }, [lead?.id, lead?.status, lead?.converted_resident_id, canConvert, placedOutside]);
+
   if (isLoading) {
     return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
   }
@@ -277,7 +300,7 @@ export default function LeadDetail() {
 
   return (
     <div>
-      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
@@ -294,7 +317,7 @@ export default function LeadDetail() {
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
-      <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} />
+      <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} preAssessmentDone={!!lead.pre_assessment_completed_at} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">
@@ -332,7 +355,8 @@ export default function LeadDetail() {
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
             <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
           </Button>
-          {isPlaced && canConvert && (
+          {canOutside && <OutsidePlacementLeadAction lead={lead} link={outsideLink} />}
+          {isPlaced && canConvert && !placedOutside && (
             <Button size="sm" onClick={() => setConvertOpen(true)}>
               <UserCheck className="w-3.5 h-3.5 mr-1.5" />Convert to Resident
             </Button>
@@ -367,6 +391,8 @@ export default function LeadDetail() {
           />
         </div>
       )}
+
+      {!isTerminal && lead.status !== "lead" && <PlacementStepsGuide lead={lead} />}
 
       {/* Placement review — shown once pre-assessment screening is done */}
       {lead.screening_result && (
@@ -565,8 +591,11 @@ export default function LeadDetail() {
       {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SupplementalAssessments leadId={id} />
-          <WrapPacketChecklist leadId={id} />
+          {/* A MasterCare Long-Term lead uploads and sends its Wrap packet from the MasterCare Long-Term card instead. */}
+          {!mcLtEnabled && <WrapPacketChecklist leadId={id} />}
           <LeadDocumentsSection leadId={id} />
+          {/* LIC 604 + admission forms from the lead card (lead mode of generate-admission-document). */}
+          {!lead.converted_resident_id && lead.status !== "closed_lost" && <LeadAdmissionPacketCard leadId={id} lead={lead} />}
         </div>
       )}
 
@@ -669,9 +698,9 @@ export default function LeadDetail() {
 function Row({ label, value, capitalize, children }) {
   if (!children && !value) return null;
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      {children || <span className={`text-sm font-medium text-foreground ${capitalize ? "capitalize" : ""}`}>{value}</span>}
+    <div className="flex items-center justify-between max-md:items-start max-md:gap-3">
+      <span className="text-sm text-muted-foreground max-md:shrink-0">{label}</span>
+      {children || <span className={`text-sm font-medium text-foreground max-md:text-right max-md:min-w-0 max-md:break-words ${capitalize ? "capitalize" : ""}`}>{value}</span>}
     </div>
   );
 }

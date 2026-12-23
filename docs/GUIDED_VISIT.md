@@ -26,11 +26,16 @@ checklist reads the same on-phone draft the guided screen writes, so answers and
 
 * **One clock** from the arrival photo to the departure photo, counting **active** time: the database's `elapsed_microseconds` (a stop taken out in
   full, an excused pause of up to 60 minutes taken out) extended forward by the server-corrected device clock. Allowed time and grace come from
-  `visit_get` (360 minutes divided by her number of homes, 120 for three, 90 for four); nothing is calculated here for a real visit.
-* **Five steps** (Greeting, Walkthrough, Caregiver huddle, Encourage and train, Write it down and send), each opening with a short **hints popup**
-  (text from `visit_steps_get`). Guide minutes are 10 / 45 / 30 / 20 / 15 for 120 minutes and 8 / 34 / 22 / 15 / 11 for 90. They are guides: a step
-  turns amber when over and **never blocks**. "Next step" saves the step's end with `visit_step_mark` (it waits about six seconds; with no signal she
-  still moves on and a note says the time was not saved). **If the database says a pause or stop is open (`interrupted`), she does not advance.**
+  `visit_get` (360 minutes divided by her number of homes counted as at least 3, so 120 for three or fewer and 90 for four; never more than 2 hours,
+  migration `20261218171500`); nothing is calculated here for a real visit.
+* **Visit plan, then straight through (owner decision 2026-12-18).** "Start visit" on a new visit opens a **visit plan pop-up** before anything starts
+  (`VisitPlanDialog`, `visitPlan()` / `durationLabel()` in `visitLogic.js`): her allowed time ("You have 1 hour 30 minutes from your arrival photo to
+  your departure photo") and the five parts of a good visit (Greeting, Walkthrough, Caregiver huddle, Encourage and train, Write it down and send),
+  each with its guide minutes (10 / 45 / 30 / 20 / 15 for 120, 8 / 34 / 22 / 15 / 11 for 90) and one plain line. "Start my visit" starts the
+  walkthrough (the clock still starts at the arrival photo); "Not yet" closes it. After the arrival she is **straight on the section map**; its Finish
+  takes her to check-out. There are no "Next step" screens and no step pills; "Visit plan" reopens the pop-up (Close only). **No step time is stored
+  any more** (`visit_step_mark` / `visit_steps_get` are no longer called; the functions and table stay). The draft remembers check-out (`atCheckout`)
+  so a reload returns there.
 * **Over the allowed time** (the server says so, past the grace): a reason from the list **and** a typed explanation (20 to 500 characters, not repeated
   characters) are both required, stored with `visit_set_over_reason` **before** the departure photo. Every reason needs text now (the database rule
   since `20261207043500`), not only "Other".
@@ -39,7 +44,7 @@ checklist reads the same on-phone draft the guided screen writes, so answers and
   outside, **or** a typed "why no photo" of 10 or more characters. Resuming needs evidence too. While paused or stopped the checklist is out of reach
   and the database refuses answer saves, so the waiting answers are sent first.
 * **Same draft as the plain checklist.** The guided visit reads and writes the one on-phone draft per person + home + week (`overseerWalkthroughLogic`:
-  request key, walkthrough id, answers, arrival and departure photos; it adds the step and the typed over-time reason).
+  request key, walkthrough id, answers, arrival and departure photos; it adds whether she was on check-out and the typed over-time reason).
 
 ### The switch flips while someone is mid-walkthrough
 
@@ -47,13 +52,15 @@ checklist reads the same on-phone draft the guided screen writes, so answers and
 |---|---|
 | Plain draft started, **no arrival photo yet** | The draft is kept. The next time she opens the walkthrough she gets the guided visit and it picks up the same draft (answers included). |
 | Arrival photo stamped **before** the switch was on (the visit's `enforce` is false) or no visit row exists | That visit is untimed. The guided visit **hands over to the plain checklist** with her answers and photos carried over. |
-| Arrival photo stamped **after** the switch was on | Guided. A reload resumes at the first step with no recorded end, the open pause or stop, and the database's clock. |
+| Arrival photo stamped **after** the switch was on | Guided. A reload resumes on the map (or check-out if she was there), the open pause or stop, and the database's clock. |
 | Switch turned **off** after a guided arrival | The screen she is on stays guided. The next open uses the plain form; the visit is still timed (its `enforce` was stored at arrival), and the plain form already asks the over-time reason at departure. |
 
 ### Practice
 
+**Every active overseer has Practice Home** (migration `20261218171500` added an `overseer_practice_access` row for each active `home_overseer`,
+by role; `overseer_practice_access_set(user_id, false)` removes one). A practice walkthrough creates no task, alert or report row.
 Practice uses the real stamp panel and the real practice walkthrough. **Pause and stop are simulated on the screen only**: nothing is sent or stored,
-no photo or "why no photo" is asked for, and no make-up task is made. No step mark is stored. The over-time reason is still asked (to practise it) and
+no photo or "why no photo" is asked for, and no make-up task is made. The over-time reason is still asked (to practise it) and
 `visit_set_over_reason` answers a no-op for a practice walkthrough.
 
 ## Known limits (accepted by the owner, 2026-12-08)

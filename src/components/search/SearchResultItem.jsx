@@ -1,11 +1,12 @@
 import React from "react";
 import { CommandItem } from "@/components/ui/command";
 import {
-  Users, FileText, Building2, Bed, UserCog, AlertTriangle, CreditCard, FolderOpen, LayoutDashboard, ChevronRight,
+  Users, UserPlus, FileText, Building2, Bed, UserCog, AlertTriangle, CreditCard, FolderOpen, LayoutDashboard, ChevronRight,
 } from "lucide-react";
 
 const GROUP_ICON = {
   residents: Users,
+  leads: UserPlus,
   pages: LayoutDashboard,
   facilities: Building2,
   rooms: Bed,

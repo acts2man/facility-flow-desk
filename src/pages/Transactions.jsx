@@ -188,8 +188,8 @@ export default function Transactions() {
       // Filter key — prefer the invoice's OWN payer_alias_id so the Payer
       // filter matches the same payer the column displays. The billing-profile
       // chain (payer.payerAliasId) returns null for ended/inactive profiles,
-      // which made MC Recup invoices for ended residents (e.g. Vickie Simmons,
-      // Deborah Jones) invisible to the Payer filter even though they display
+      // which made MC Recup invoices for ended residents (e.g. V.S.,
+      // D.J.) invisible to the Payer filter even though they display
       // correctly. Fall back to the profile chain for legacy invoices that
       // have no payer_alias_id of their own.
       payer_alias_id: inv.payer_alias_id || payer.payerAliasId,
@@ -198,7 +198,7 @@ export default function Transactions() {
       residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
       // Resolve payer DIRECTLY from the invoice's own payer_alias_id first, so
       // invoices on residents with ended/inactive billing profiles still show
-      // their payer (e.g. Vickie Simmons / Deborah Jones MC Recup invoices) —
+      // their payer (e.g. V.S. / D.J. MC Recup invoices) —
       // the billing-profile chain (payer.payerName) returns nothing for ended
       // profiles. Then fall back to the resident's active-profile payer, the
       // AccountingCustomer name, the denormalized payer_name, then null.
@@ -243,7 +243,7 @@ export default function Transactions() {
         // the AccountingPayment row, which already matches the payer_alias_id of
         // the invoice each payment is applied to. Do NOT inherit a single
         // resident-level / billing-profile payer: a resident can pay under two
-        // aliases in the same month (e.g. Avis Moore — Private Pay resident's
+        // aliases in the same month (e.g. A.M. — Private Pay resident's
         // portion AND MasterCare Long-Term), and the old resolveResidentPayer()
         // path forced every one of her payment rows into one bucket. Both the
         // Payer column and the Payer filter read this same per-row key, so they

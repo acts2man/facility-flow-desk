@@ -1,4 +1,4 @@
-import { listAll } from "@/lib/paginatedFetch";
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import { useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -136,7 +136,7 @@ export function useCollectionsWorklist() {
   // ── Supporting records ───────────────────────────────────────────────────
   const casesQuery = useQuery({
     queryKey: ["collection-cases", "all"],
-    queryFn: () => base44.entities.CollectionCase.filter({}, "-last_activity_at", 500),
+    queryFn: () => filterAll("CollectionCase", {}, "-last_activity_at"),
     staleTime: 30_000,
   });
 
@@ -312,69 +312,80 @@ export function useCollectionsWorklist() {
   // One mutation for every completion control: a row's own checkbox, a section
   // "mark all", and the close-out that follows a logged contact or a bulk
   // update. `completed_by` is the auth uid, which is what the column stores.
+  // Reopening is a direct update (the database clears how it closed). Closing
+  // goes through collections_worklist_close(): an item closes only when an
+  // attempt was logged on that account since the item's day, or with a stated
+  // reason. Items with neither come back as `needsAttempt` and stay open.
   const setStatus = useMutation({
-    mutationFn: async ({ rowIds, status }) => {
+    mutationFn: async ({ rowIds, status, reason = null, note = null }) => {
       const ids = Array.from(new Set((rowIds || []).filter(Boolean)));
-      if (ids.length === 0) return { updated: 0 };
+      if (ids.length === 0) return { updated: 0, needsAttempt: [] };
 
-      let completedBy = null;
       if (status === "done") {
-        try {
-          const { data } = await supabase.auth.getUser();
-          completedBy = data?.user?.id ?? null;
-        } catch {
-          completedBy = null;
+        let updated = 0;
+        const needsAttempt = [];
+        for (const batch of chunk(ids, ID_BATCH)) {
+          const { data, error } = await supabase.rpc("collections_worklist_close", {
+            p_row_ids: batch,
+            p_reason: reason,
+            p_note: note,
+          });
+          if (error) throw error;
+          updated += Number(data?.closed_worked || 0) + Number(data?.closed_with_reason || 0);
+          for (const id of data?.needs_attempt || []) needsAttempt.push(id);
         }
+        return { updated, needsAttempt };
       }
-
-      const patch =
-        status === "done"
-          ? { status: "done", completed_at: new Date().toISOString(), completed_by: completedBy }
-          : { status, completed_at: null, completed_by: null };
 
       let updated = 0;
       for (const batch of chunk(ids, ID_BATCH)) {
         const { data, error } = await supabase
           .from("collections_worklist_item")
-          .update(patch)
+          .update({ status, completed_at: null, completed_by: null })
           .in("id", batch)
           .select("id");
         if (error) throw error;
         updated += (data || []).length;
       }
-      return { updated };
+      return { updated, needsAttempt: [] };
     },
     onSuccess: () => {
       // NOT the groups query: its membership is status-scoped server-side, so
       // refetching here would drop the item just ticked out of its group. The
       // rows query below carries the new status into the group's members.
       qc.invalidateQueries({ queryKey: ["collections-worklist"] });
+      qc.invalidateQueries({ queryKey: ["collector-day"] });
     },
   });
 
   // Every completion call resolves, never rejects: several call sites fire it
-  // without awaiting (a row checkbox, the auto-batch close-out) and a rejected
-  // promise there is an unhandled rejection, not a message anyone reads. The
-  // failure is reported through `completionError` instead, and the next refetch
-  // shows the row still open — which is the truth.
+  // without awaiting and a rejected promise there is an unhandled rejection,
+  // not a message anyone reads. The failure is reported through
+  // `completionError` instead, and the next refetch shows the row still open.
   const runStatus = useCallback(
-    async (rowIds, status) => {
+    async (rowIds, status, reason = null, note = null) => {
       try {
-        return await setStatus.mutateAsync({ rowIds, status });
+        return await setStatus.mutateAsync({ rowIds, status, reason, note });
       } catch (err) {
-        return { updated: 0, error: err };
+        return { updated: 0, needsAttempt: [], error: err };
       }
     },
     [setStatus]
   );
 
+  /** Close items that were worked. Returns { needsAttempt: [rowId] } for the rest. */
   const markDone = useCallback((rowIds) => runStatus(rowIds, "done"), [runStatus]);
+  /** Close items where nothing was needed, with one of COLLECTIONS_SKIP_REASONS. */
+  const closeWithReason = useCallback(
+    (rowIds, reason, note) => runStatus(rowIds, "done", reason, note || null),
+    [runStatus]
+  );
   const markOpen = useCallback((rowIds) => runStatus(rowIds, "open"), [runStatus]);
   /** Close out the open rows belonging to these collection cases. */
   const markDoneForCases = useCallback(
     (caseIds) => {
       const ids = rowIdsForCases(items, caseIds);
-      if (ids.length === 0) return Promise.resolve({ updated: 0 });
+      if (ids.length === 0) return Promise.resolve({ updated: 0, needsAttempt: [] });
       return runStatus(ids, "done");
     },
     [items, runStatus]
@@ -434,6 +445,7 @@ export function useCollectionsWorklist() {
     hasRowsToday: rows.length > 0,
     // Completion
     markDone,
+    closeWithReason,
     markOpen,
     markDoneForCases,
     isSavingCompletion: setStatus.isPending,

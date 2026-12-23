@@ -77,6 +77,8 @@ export default function StampPanel(props) {
         <Button className={s.guided ? "h-12 text-base" : undefined} onClick={s.record} disabled={!s.canRecord}>{s.busy ? "Saving..." : (s.skipping ? text.recordSkipped : text.record)}</Button>
       )}
 
+      {!s.canRecord && s.disabledReason && <p data-testid={`record-disabled-reason-${s.kind}`} className="text-sm text-muted-foreground">{s.disabledReason}</p>}
+
       {s.error && <p role="alert" className="text-sm text-red-600">{s.error}</p>}
     </>
   );

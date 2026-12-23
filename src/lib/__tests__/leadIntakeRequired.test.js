@@ -13,16 +13,31 @@ const MIG_NAME = "20261115230000_lead_intake_required.sql";
 const MIGRATION = readFileSync(join(process.cwd(), "supabase/migrations", MIG_NAME), "utf8");
 const CODE = MIGRATION.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
 
+// The source lists live in the NEWEST migration that redefines each object
+// (20261115230000 first, later migrations add sources).
+const MIG_DIR = join(process.cwd(), "supabase/migrations");
+const newestWith = (needle) => {
+  const names = readdirSync(MIG_DIR).filter((n) => n.endsWith(".sql")).sort();
+  for (let i = names.length - 1; i >= 0; i--) {
+    const code = readFileSync(join(MIG_DIR, names[i]), "utf8")
+      .split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    if (code.includes(needle)) return code;
+  }
+  throw new Error(`no migration defines ${needle}`);
+};
+const SRC_CHECK_CODE = newestWith("add constraint lead_source_check");
+const INTAKE_CODE = newestWith("function public.lead_intake_required(");
+
 const sqlList = (text) => [...text.matchAll(/'((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
 const arrayAfter = (re) => {
-  const m = CODE.match(re);
+  const m = INTAKE_CODE.match(re);
   if (!m) throw new Error(`pattern not found: ${re}`);
   return sqlList(m[1]);
 };
 
 describe("source list and the database constraint (drift)", () => {
   it("lead_source_check allows exactly the offered values plus the legacy ones", () => {
-    const block = CODE.slice(CODE.indexOf("add constraint lead_source_check"));
+    const block = SRC_CHECK_CODE.slice(SRC_CHECK_CODE.indexOf("add constraint lead_source_check"));
     const body = block.slice(0, block.indexOf("])"));
     const sqlValues = sqlList(body);
     const expected = [...LEAD_SOURCE_OPTIONS.map((o) => o.value), ...LEGACY_SOURCE_VALUES];
@@ -50,16 +65,18 @@ describe("source list and the database constraint (drift)", () => {
     expect(LEAD_SOURCE_OPTIONS.map((o) => [o.value, o.group])).toEqual([
       ["MasterCare", "no_fee"], ["Self", "no_fee"], ["walk_in", "no_fee"],
       ["Pearl's Placements", "outside_company"], ["All About Seniors", "outside_company"],
-      ["My Heart for Seniors (Judith)", "outside_company"], ["APFM", "outside_company"],
+      ["My Heart for Seniors (Judith)", "outside_company"],
+      ["A Senior Connection (ASC)", "outside_company"], ["A Voice for Seniors", "outside_company"],
+      ["APFM", "outside_company"],
       ["Caring.com", "outside_company"], ["Care First", "outside_company"], [SOURCE_OTHER, "outside_company"],
     ]);
   });
 
-  it("'Care First' is new and every other stored value already existed", () => {
+  it("'Care First', 'A Senior Connection (ASC)' and 'A Voice for Seniors' are the only values added since the groundwork", () => {
     const existing = ["referral", "website", "agency", "walk_in", "APFM", "Caring.com", "Caseworker", "Family",
       "Self", "other", "MasterCare", "Pearl's Placements", "All About Seniors", "My Heart for Seniors (Judith)"];
     const added = LEAD_SOURCE_OPTIONS.map((o) => o.value).filter((v) => !existing.includes(v));
-    expect(added).toEqual(["Care First"]);
+    expect(added).toEqual(["A Senior Connection (ASC)", "A Voice for Seniors", "Care First"]);
   });
 
   it("fee choice maps to the existing agent_payment_type values", () => {

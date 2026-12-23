@@ -2,7 +2,7 @@ import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { CheckCircle2, AlertTriangle } from "lucide-react";
-import { apptDaysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPrescheduling";
+import { apptDaysNotice, PRESCHEDULE_MIN_DAYS, preschedulingRecorded } from "@/lib/transportationPrescheduling";
 
 /**
  * Pre-scheduled status pill for a resident_transportation row. Shared by the
@@ -12,7 +12,7 @@ import { apptDaysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPresch
  *   false                     → amber "Not pre-scheduled" pill
  */
 export default function PrescheduledPill({ appt, className = "" }) {
-  if (!appt) return null;
+  if (!appt || !preschedulingRecorded(appt)) return null;
   const notice = apptDaysNotice(appt);
   const noticeText = notice === null ? null : `${notice} ${Math.abs(notice) === 1 ? "day" : "days"} notice`;
 

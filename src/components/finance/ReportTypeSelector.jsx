@@ -68,7 +68,7 @@ export default function ReportTypeSelector({ value, onChange, functionalRole, pl
   const selected      = visibleTypes.find(r => r.id === value);
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 max-md:w-full max-md:min-w-0">
       <span className="text-sm font-medium text-muted-foreground whitespace-nowrap">Report Type</span>
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger className={`w-64 h-9 font-medium border-2 transition-all border-amber-400 bg-amber-50 text-amber-900`}>

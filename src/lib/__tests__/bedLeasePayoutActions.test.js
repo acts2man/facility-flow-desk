@@ -43,8 +43,8 @@ describe("bedLeasePayoutActions", () => {
   });
 
   it("never lets a uuid reach the screen as a name", () => {
-    const names = residentNameMap([{ id: UUID, first_name: "Tung", last_name: "Dao" }, { id: "x", first_name: "", last_name: "" }]);
-    expect(residentLabel(names, UUID)).toBe("Tung Dao");
+    const names = residentNameMap([{ id: UUID, first_name: "Jordan8", last_name: "Res044" }, { id: "x", first_name: "", last_name: "" }]);
+    expect(residentLabel(names, UUID)).toBe("Jordan8 Res044");
     expect(residentLabel(names, "x")).toBe(UNKNOWN_RESIDENT);
     expect(residentLabel(names, "2ce29bb3-other")).toBe(UNKNOWN_RESIDENT);
     expect(residentLabel(names, null)).toBe(UNKNOWN_RESIDENT);

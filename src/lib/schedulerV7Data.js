@@ -460,7 +460,7 @@ export async function publishWeek(startISO, endISO) {
 }
 
 // Send schedule notifications to one caregiver on one channel via the
-// existing crmSendMessage edge function (Pingram SMS + Resend email). Callers
+// existing crmSendMessage edge function (Resend email; SMS is not connected and answers sms_not_enabled). Callers
 // pass a fully-rendered subject/body string. Returns the edge function reply.
 export async function sendScheduleNotification({ channel, to_email, to_phone, subject, body, from_display_name }) {
   const payload = {

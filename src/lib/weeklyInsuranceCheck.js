@@ -205,13 +205,15 @@ export function crmPcpText(row) {
 
 // ── What the Save button needs ───────────────────────────────────────────────
 /**
- * Why the row can't be saved yet, or null when it can. Lapsed is not saved from
- * this page for now (see LAPSED_MESSAGE). "Verified active" also needs every
+ * Why the row can't be saved yet, or null when it can. Lapsed needs a
+ * screenshot and a lapse start date (YYYY-MM-DD). "Verified active" also needs every
  * REQUIRED_BOXES box ticked and one PCP answer (with a note unless "matches").
  */
-export function saveBlocker({ outcome, hasScreenshot, note, boxes, pcpAnswer, pcpNote }) {
-  if (outcome === "lapsed") return "lapsed";
+export function saveBlocker({ outcome, hasScreenshot, note, boxes, pcpAnswer, pcpNote, lapseStartDate }) {
   if (!hasScreenshot) return "Attach a screenshot first.";
+  if (outcome === "lapsed") {
+    return /^\d{4}-\d{2}-\d{2}$/.test(String(lapseStartDate || "")) ? null : "Enter the date coverage lapsed.";
+  }
   if (outcome === "unable_to_verify" && !String(note || "").trim()) {
     return "Write a note saying why you couldn't verify.";
   }
@@ -227,9 +229,10 @@ export function saveBlocker({ outcome, hasScreenshot, note, boxes, pcpAnswer, pc
   return null;
 }
 
-export const LAPSED_MESSAGE =
-  "To record a lapse for now, open this resident's Insurance tab and use Mark Coverage Lapsed. " +
-  "This page will be connected soon.";
+export const LAPSED_NOTE =
+  "Saving Lapsed records the lapse on the resident's Insurance tab and gives Resident Services a follow-up task every day. " +
+  "It does not pause billing: 30 days after the notice date, accounting gets a task to pause MasterCare billing. " +
+  "Add the notice date here or later on the Insurance tab.";
 
 // ── Plain-language errors ────────────────────────────────────────────────────
 const ERROR_RULES = [

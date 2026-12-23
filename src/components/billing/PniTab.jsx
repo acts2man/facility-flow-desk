@@ -18,7 +18,8 @@ import BillingFlagsSection from "./BillingFlagsSection";
 import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
 import { pniDepositBankState } from "@/lib/pniDepositState";
-import { isPniRemoved, computePniTotals } from "@/lib/pniStatement";
+import { isPniRemoved, computePniTotals, pniBalanceTone } from "@/lib/pniStatement";
+import { todayLA } from "@/lib/dateLA";
 import StorageLink from "@/components/ui/StorageLink";
 import { openStorageFile } from "@/lib/storageUrls";
 
@@ -217,7 +218,8 @@ export default function PniTab({ residentId, resident }) {
   // Generate + upload a statement PDF and create the pni_statement record.
   const generateStatement = useCallback(async (txns, owedAmount, trigger) => {
     const { cyclePurchases, cycleTransactionIds } = computeOwedCycle(txns);
-    const statementDate = format(new Date(), "yyyy-MM-dd");
+    // Pacific calendar date, never the browser's own clock (CLAUDE.md §3 rule 10).
+    const statementDate = todayLA();
     // The pay URL printed on the statement. Best-effort and never awaited for
     // its failure: fetchPniPayLinkForStatement resolves to null rather than
     // throwing when the resident has no placement, the LLC is not enabled for
@@ -289,7 +291,7 @@ export default function PniTab({ residentId, resident }) {
         resident,
         facility,
         transactions: txns,
-        statementDate: format(new Date(), "yyyy-MM-dd"),
+        statementDate: todayLA(),
         recipientEmail: recipient.email,
         recipientName: recipient.name,
       });
@@ -494,7 +496,18 @@ export default function PniTab({ residentId, resident }) {
                 <Wallet className="w-4 h-4 text-indigo-600" />
                 PNI Balance
               </CardTitle>
-              <p className="text-3xl font-bold mt-1">{USD.format(balance)}</p>
+              {(() => {
+                // Green = money on the resident's account, red = money owed.
+                // Same rule and words as the ledger PDF (pniBalanceTone).
+                const tone = pniBalanceTone(balance);
+                const cls = tone.tone === "credit" ? "text-emerald-600" : tone.tone === "owed" ? "text-rose-600" : "";
+                return (
+                  <p className="mt-1" data-testid="pni-balance">
+                    <span className={`text-3xl font-bold ${cls}`}>{USD.format(balance)}</span>
+                    {tone.label && <span className={`ml-2 text-sm font-medium ${cls}`}>{tone.label}</span>}
+                  </p>
+                );
+              })()}
               <p className="text-xs text-muted-foreground mt-1">
                 <span className="text-emerald-600 font-medium">Total deposited: {USD.format(totalDeposited)}</span>
                 <span className="mx-2">·</span>

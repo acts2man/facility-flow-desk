@@ -12,7 +12,7 @@ import {
   LLC_PLACEMENT_PAYEE, COMPANY_STATES, companyStateLabel, nextCompanyState, previousCompanyState, needsTermsPrompt,
   summarizePayouts, groupPayouts, flagReasonLabel, feeStateLabel, ruleLabel, needsReviewReason, snapshotSourceLabel,
   daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText, noteRequired, noteBlocksSubmit,
-  PAYEE_MECHANISMS, payMethodsFor, methodNeedsReference, mechanismLabel, indexPayments, paymentKey, paidSummary, paymentSummaryText,
+  PAYEE_MECHANISMS, SPLIT_PAYEES, PLACEMENT_INDIVIDUAL_START, isIndividualEra, payMethodsFor, methodNeedsReference, mechanismLabel, indexPayments, paymentKey, paidSummary, paymentSummaryText,
   suggestedPayerLlc, payerMismatch, homeLine, defaultBankId,
 } from "@/lib/placementPayouts";
 import { PAYMENT_TYPES, paymentTypeLabel } from "@/lib/paymentsData";
@@ -44,8 +44,23 @@ const sqlBody = (name) => {
   return SQL.slice(i, end > 0 ? end : i + 4000);
 };
 
+// The rule's source lists live in the NEWEST migration that redefines it.
+const newestRuleBody = () => {
+  const dir = join(root, "supabase", "migrations");
+  const names = readdirSync(dir).filter((n) => n.endsWith(".sql")).sort();
+  for (let i = names.length - 1; i >= 0; i--) {
+    const sql = read(`supabase/migrations/${names[i]}`).replace(/--[^\n]*/g, "");
+    const at = sql.indexOf("function public.placement_payout_rule(");
+    if (at < 0) continue;
+    const m = /\$fn\$|\$\$/.exec(sql.slice(at));
+    const open = at + m.index + m[0].length;
+    return sql.slice(at, sql.indexOf(m[0], open));
+  }
+  throw new Error("no migration defines placement_payout_rule");
+};
+
 describe("the SQL rule matches the lead card's source lists", () => {
-  const rule = sqlBody("placement_payout_rule");
+  const rule = newestRuleBody();
   const lists = [...rule.matchAll(/array\[([^\]]*)\]/g)].map((m) =>
     [...m[1].matchAll(/'((?:[^']|'')*)'/g)].map((x) => x[1].replace(/''/g, "'")));
 
@@ -56,6 +71,8 @@ describe("the SQL rule matches the lead card's source lists", () => {
   it("outside-company list = every outside source incl. Care First and Other", () => {
     expect(new Set(lists[1])).toEqual(new Set(OUTSIDE_COMPANY_SOURCES));
     expect(lists[1]).toContain("Care First");
+    expect(lists[1]).toContain("A Senior Connection (ASC)");
+    expect(lists[1]).toContain("A Voice for Seniors");
     expect(lists[1]).toContain("other");
   });
   it("every source the lead form offers is decided one way or the other", () => {
@@ -80,7 +97,7 @@ describe("constants the page and the database share", () => {
     expect(SQL).toMatch(/when 'no_outside_fee' then 500::numeric when 'outside_fee' then 300::numeric/);
     expect([PLACEMENT_TOTAL_NO_OUTSIDE_FEE, PLACEMENT_TOTAL_OUTSIDE_FEE]).toEqual([500, 300]);
     expect(SQL).toMatch(/payee in \('Mike Her', 'Jose Aranda'\)/);
-    expect(PLACEMENT_PAYEES).toEqual(["Mike Her", "Jose Aranda"]);
+    expect(SPLIT_PAYEES).toEqual(["Mike Her", "Jose Aranda"]);
     expect(SQL).toContain("'LLC-0014'");
     expect(LLC_PLACEMENT_PAYEE).toBe("LLC-0014");
   });
@@ -297,8 +314,11 @@ describe("the page and its API only ever call the gated functions", () => {
     expect(names).toEqual(["placement_company_item_set_state", "placement_company_terms_save", "placement_company_vendor_create",
       "placement_company_vendor_set", "placement_fee_mark_paid", "placement_fee_reprice", "placement_fee_unmark_paid",
       "placement_payout_confirm_cancelled", "placement_payout_overview", "placement_payout_pay_options", "placement_payout_recheck",
-      "placement_payout_restore", "placement_vendor_search", "record_placement_payout"].sort());
-    for (const n of names) expect(SQL + SQL_B).toContain(`function public.${n}(`);
+      "placement_payout_restore", "placement_vendor_search", "record_placement_payout",
+      // per-LLC payment info (20261216072500), reference only
+      "placement_company_payment_methods", "placement_company_payment_method_save", "placement_company_payment_method_remove"].sort());
+    const SQL_PM = read("supabase/migrations/20261216072500_placement_company_payment_methods.sql");
+    for (const n of names) expect(SQL + SQL_B + SQL_PM).toContain(`function public.${n}(`);
   });
   it("the page never imports the payment code or base44 entities", () => {
     expect(page).not.toMatch(/base44|supabase\b.*\.from\(|RecordTransportPayout|record_transport_payout|Record Payment/);
@@ -364,6 +384,7 @@ describe("Phase B: record_placement_payout and the paid-lock (SQL)", () => {
     expect(SQL_B).toMatch(/when 'Jose Aranda' then 'contractor' when 'Mike Her' then 'owner_draw'/);
     expect(SQL_B).toMatch(/select 'LLC-0014'::text/);
     expect(Object.keys(PAYEE_MECHANISMS).sort()).toEqual([...PLACEMENT_PAYEES].sort());
+    expect(PAYEE_MECHANISMS["Cortney Hunley"]).toBe("contractor");
     expect(PAYEE_MECHANISMS["Jose Aranda"]).toBe("contractor");
     expect(PAYEE_MECHANISMS["Mike Her"]).toBe("owner_draw");
   });

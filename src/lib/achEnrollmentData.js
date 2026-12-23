@@ -143,21 +143,21 @@ export function buildSubmittedPayload(
   if (!staff_id || !llc_id) return { ok: false, error: "This row has no staff or company id." };
   const payload = { staff_id, llc_id, status: "pending", submitted_on: today };
 
+  // The account last 4 and the bank name are NOT written by this upsert. They
+  // describe the worker's one bank account, so they go through the audited
+  // savers that set them at EVERY company (save_ach_account_last4 /
+  // save_ach_bank_name). A blank never wipes what is on file.
   const bank = String(bank_name ?? "").trim();
-  if (bank) payload.bank_name = bank;
 
   const last4 = String(account_last4 ?? "").trim();
-  if (last4) {
-    if (!isValidLast4(last4)) {
-      return { ok: false, error: "Account last 4 must be exactly four digits." };
-    }
-    payload.account_last4 = last4;
+  if (last4 && !isValidLast4(last4)) {
+    return { ok: false, error: "Account last 4 must be exactly four digits." };
   }
 
   const payee = String(payee_name_at_bank ?? "").trim();
   if (payee) payload.payee_name_at_bank = payee;
 
-  return { ok: true, payload };
+  return { ok: true, payload, last4: last4 || null, bank: bank || null };
 }
 
 /**
@@ -178,6 +178,19 @@ export async function markSubmitted(args) {
     .from(TABLE)
     .upsert(built.payload, { onConflict: "staff_id,llc_id" });
   if (error) throw error;
+  // The record exists now, so the account details reach it (and every other
+  // company the worker is set up at) through the audited savers.
+  try {
+    if (built.last4) await saveAccountLast4({ staff_id: args.staff_id, account_last4: built.last4 });
+    if (built.bank) await saveBankName({ staff_id: args.staff_id, bank_name: built.bank });
+  } catch (e) {
+    const err = new Error(
+      `Marked as submitted, but the account details were not saved: ${describeWriteError(e)} `
+      + "Enter them again on the worker's ACH Payees card.",
+    );
+    err.cause = e;
+    throw err;
+  }
 }
 
 /**
@@ -339,4 +352,161 @@ export function describeWriteError(err) {
   const parts = [err.message, err.details, err.hint].filter(Boolean);
   if (parts.length) return parts.join(" — ");
   return typeof err === "string" ? err : String(err);
+}
+
+/**
+ * ── Account last 4 and bank name ─────────────────────────────────────────────
+ *
+ * WHY THESE TWO GO THROUGH RPCs WHEN payee_name_at_bank DOES NOT
+ * Three reasons, all structural (see the migration
+ * 20261123143000_ach_payee_bank_details_edit.sql for the long form):
+ *   1. Every change is written to the universal audit_log, and `authenticated`
+ *      holds SELECT only on that table — there is no INSERT grant, so a client
+ *      cannot write an audit row at all.
+ *   2. The standing rule "every ACH setup for the same worker carries the same
+ *      last 4" is about a SET of rows. Doing it from the browser would be a
+ *      multi-row update plus N audit writes, non-atomically, with a
+ *      half-applied state reachable by closing the tab.
+ *   3. staff_llc_ach_enrollment has RLS off and full write grants for
+ *      `authenticated`, so the existing payee-name field is gated by the client
+ *      alone. These two fields are gated in the database as well.
+ *
+ * The browser therefore sends no column values of its own for these two: it
+ * names the worker (and, for the bank name, the company) and the new value, and
+ * the database decides which rows move and what history is written.
+ */
+
+/**
+ * The roles that can edit these fields on screen. The database gate is
+ * public.can_edit_ach_bank_details() = can_manage_ach_enrollment(), the same
+ * predicate as the table's row security (an active platform admin, or
+ * can_run_payout() on an active login).
+ *
+ * DOCUMENTATION AND A DRIFT TEST, NOT A SECOND GATE. The card itself mounts
+ * behind canAccessPayroll (StaffDetail's showPayroll), which is the same three
+ * roles; achEnrollmentData.test.js fails if this list and canViewPayRates stop
+ * agreeing. Nothing reads it at runtime, deliberately — a parallel runtime
+ * predicate is exactly how a client gate and a database gate drift apart.
+ */
+export const ACH_BANK_DETAIL_ROLES = Object.freeze([
+  "app_manager",
+  "executive_director",
+  "office_manager",
+]);
+
+/**
+ * The confirmation an operator reads before a last-4 save propagates.
+ *
+ * The sentence has to survive the state the data is actually in. Measured on
+ * live 2026-11-23: 8 of 75 workers already hold DIFFERENT last 4s across their
+ * companies, and 13 of 259 rows hold none at all — so "the account ending in X"
+ * is not always a single X, and sometimes there is no X. Each case gets its own
+ * wording rather than a sentence that quietly lies.
+ *
+ * @param {{rows: Array<{llc_id?:string, account_last4?:string|null}>,
+ *          newLast4: string, workerName?: string}} args
+ * @returns {{ok:boolean, error?:string, message?:string, detail?:string|null,
+ *            companyCount:number, currentValues:string[], changingCount:number}}
+ */
+export function describeLast4Change({ rows, newLast4, workerName } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const next = String(newLast4 ?? "").trim();
+  const companyCount = list.length;
+  const valueOf = (r) => String(r?.account_last4 ?? "").trim();
+  const currentValues = [...new Set(list.map(valueOf).filter(Boolean))].sort();
+  const changingCount = list.filter((r) => valueOf(r) !== next).length;
+  const base = { companyCount, currentValues, changingCount };
+
+  if (!isValidLast4(next)) {
+    return { ...base, ok: false, error: "The account last 4 must be exactly four digits." };
+  }
+  if (companyCount === 0) {
+    return {
+      ...base,
+      ok: false,
+      error: "This worker is not set up as an ACH payee at any company, so there is nothing to record an account number on.",
+    };
+  }
+
+  const who = String(workerName ?? "").trim() || "this worker";
+  if (changingCount === 0) {
+    return { ...base, ok: true, message: `Every company already reads ${next} for ${who}.`, detail: null };
+  }
+
+  // Only the numbers that will actually be replaced; the target is never one of them.
+  const fromValues = [...new Set(
+    list.map(valueOf).filter((v) => v && v !== next),
+  )].sort();
+  const where = companyCount === 1
+    ? "the 1 company"
+    : changingCount === companyCount
+      ? `all ${companyCount} companies`
+      : `${changingCount} of the ${companyCount} companies`;
+  const head = fromValues.length === 0
+    ? `This will set the account ending in ${next} at ${where} for ${who}.`
+    : `This will change the account ending in ${fromValues.join(" or ")} to ${next} at ${where} for ${who}.`;
+
+  let detail = null;
+  const blanks = list.filter((r) => !valueOf(r)).length;
+  if (currentValues.length > 1) {
+    detail = `These records do not currently agree — ${currentValues.length} different account numbers are on file for ${who}. Saving makes every company read ${next}.`;
+  } else if (blanks > 0 && fromValues.length > 0) {
+    detail = blanks === 1
+      ? `1 of the ${companyCount} records has no account number yet. Saving fills it in too.`
+      : `${blanks} of the ${companyCount} records have no account number yet. Saving fills them in too.`;
+  }
+
+  return { ...base, ok: true, message: head, detail };
+}
+
+/** True when saving `value` would change at least one of the worker's records. */
+export function wouldChangeAny(rows, field, value) {
+  const next = String(value ?? "").trim();
+  return (Array.isArray(rows) ? rows : []).some((r) => String(r?.[field] ?? "").trim() !== next);
+}
+
+/**
+ * Set the worker's ACH account last 4 at EVERY company they are set up at.
+ *
+ * The amount of trust placed in the client here is deliberately nil: it sends
+ * the worker id and four digits. Which rows move, what the old values were and
+ * what goes in the audit log are all decided by the database.
+ *
+ * p_dry_run is passed EXPLICITLY as false. The function defaults it to true, so
+ * a forgotten argument reports and changes nothing; a real save has to say so.
+ *
+ * @param {{staff_id:string, account_last4:string}} args
+ * @returns {Promise<{worker:string|null, new_last4:string, company_count:number,
+ *   changed_count:number, changed:Array<{llc_id:string, llc_name:string, old_last4:string|null}>}>}
+ */
+export async function saveAccountLast4({ staff_id, account_last4 }) {
+  if (!staff_id) throw new Error("This row has no staff id.");
+  const last4 = String(account_last4 ?? "").trim();
+  if (!isValidLast4(last4)) throw new Error("The account last 4 must be exactly four digits.");
+  const { data, error } = await supabase.rpc("save_ach_account_last4", {
+    p_staff_id: staff_id,
+    p_last4: last4,
+    p_dry_run: false,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Set the worker's bank name at EVERY company they are set up at (one account
+ * per worker, like the last 4). A blank clears it everywhere.
+ *
+ * @param {{staff_id:string, bank_name?:string}} args
+ * @returns {Promise<{worker:string|null, new_bank_name:string|null, company_count:number,
+ *   changed_count:number, changed:Array<{llc_id:string, llc_name:string, old_bank_name:string|null}>}>}
+ */
+export async function saveBankName({ staff_id, bank_name }) {
+  if (!staff_id) throw new Error("This row has no staff id.");
+  const { data, error } = await supabase.rpc("save_ach_bank_name", {
+    p_staff_id: staff_id,
+    p_bank_name: String(bank_name ?? "").trim() || null,
+    p_dry_run: false,
+  });
+  if (error) throw error;
+  return data;
 }

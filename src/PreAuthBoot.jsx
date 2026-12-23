@@ -36,15 +36,36 @@ const Spinner = () => (
   </div>
 );
 
+// Shown when the second-step check itself fails (network or auth error). The
+// app stays closed until the check answers; signing out ends this device only.
+const GateRetry = ({ onRetry }) => (
+  <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f7f5f1', padding: 24 }}>
+    <div style={{ maxWidth: 380, textAlign: 'center', fontFamily: 'system-ui, sans-serif', color: '#1a1405' }}>
+      <p style={{ fontSize: 16, marginBottom: 16 }}>
+        We could not confirm your sign-in right now. Check your connection and try again.
+      </p>
+      <button type="button" onClick={onRetry}
+        style={{ height: 44, padding: '0 20px', borderRadius: 10, border: 'none', background: '#C9A24B', color: '#1a1405', fontWeight: 600, cursor: 'pointer', marginRight: 8 }}>
+        Try again
+      </button>
+      <button type="button" onClick={() => { supabase.auth.signOut({ scope: 'local' }); }}
+        style={{ height: 44, padding: '0 20px', borderRadius: 10, border: '1px solid #c9c2b4', background: 'white', color: '#1a1405', cursor: 'pointer' }}>
+        Sign out
+      </button>
+    </div>
+  </div>
+);
+
 export default function PreAuthBoot() {
   // undefined = still checking, null = no session, object = signed in
   const [session, setSession] = useState(undefined);
   // undefined = still checking, true = aal2 required, false = good to proceed
   const [mfaRequired, setMfaRequired] = useState(undefined);
-  // undefined = not yet checked, true = user must enroll TOTP before continuing,
-  // false = no forced enrollment (no verified factor but profile flag is off,
-  // or profile read failed — fail-open).
+  // undefined = not yet checked, true = user must enroll TOTP before continuing
+  // (no verified factor), false = already has a factor.
   const [mfaEnrollRequired, setMfaEnrollRequired] = useState(undefined);
+  // true = the assurance-level check failed; show a retry screen (fail closed).
+  const [gateError, setGateError] = useState(false);
   // Bump to force the AAL/profile gate to re-run (e.g. right after a forced
   // enrollment completes, before onAuthStateChange has fired).
   const [gateNonce, setGateNonce] = useState(0);
@@ -95,6 +116,7 @@ export default function PreAuthBoot() {
 
       lastGatedUserId.current = nextUserId;
       setSession(nextSession ?? null);
+      setGateError(false);
       setMfaRequired(undefined);
       setMfaEnrollRequired(undefined);
     });
@@ -119,15 +141,19 @@ export default function PreAuthBoot() {
       return;
     }
     (async () => {
+      // Fails CLOSED. The database refuses every signed-in request that has not
+      // finished the second sign-in step (aal2; migration
+      // 20261216061000_mfa_enforced_in_database.sql), so letting a user in here
+      // on an error would only show them a broken app. On any error we show
+      // the retry screen instead.
       try {
         const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
         if (cancelled) return;
         if (error) {
-          // Fail safe: don't block the app on a transient AAL probe error.
-          setMfaRequired(false);
-          setMfaEnrollRequired(false);
+          setGateError(true);
           return;
         }
+        setGateError(false);
         const current = data?.currentLevel;
         const next = data?.nextLevel;
         if (current === 'aal2') {
@@ -135,41 +161,19 @@ export default function PreAuthBoot() {
           setMfaEnrollRequired(false);
           return;
         }
-        if (current === 'aal1' && next === 'aal2') {
-          // Has a verified factor — needs to enter a code.
+        if (next === 'aal2') {
+          // Has a verified factor: needs to enter a code.
           setMfaRequired(true);
           setMfaEnrollRequired(false);
           return;
         }
-        // aal1 / aal1 — no verified factor. Check if the user's profile
-        // flags forced enrollment. Fail-open on any read error so a profile
-        // hiccup never traps a user out of the app.
+        // No verified factor. Every login must have one (the database requires
+        // aal2 for all signed-in requests), so enrollment is forced for everyone;
+        // user_profile.mfa_required no longer decides this.
         setMfaRequired(false);
-        try {
-          const userId = session?.user?.id;
-          if (!userId) {
-            setMfaEnrollRequired(false);
-            return;
-          }
-          const { data: profile, error: profileErr } = await supabase
-            .from('user_profile')
-            .select('mfa_required')
-            .eq('id', userId)
-            .maybeSingle();
-          if (cancelled) return;
-          if (profileErr) {
-            setMfaEnrollRequired(false);
-            return;
-          }
-          setMfaEnrollRequired(profile?.mfa_required === true);
-        } catch {
-          if (!cancelled) setMfaEnrollRequired(false);
-        }
+        setMfaEnrollRequired(true);
       } catch {
-        if (!cancelled) {
-          setMfaRequired(false);
-          setMfaEnrollRequired(false);
-        }
+        if (!cancelled) setGateError(true);
       }
     })();
     return () => { cancelled = true; };
@@ -178,6 +182,18 @@ export default function PreAuthBoot() {
   if (session === undefined) return <Spinner />;
   if (recovery) return <ResetPassword onDone={() => setRecovery(false)} />;
   if (!session) return <Login />;
+  if (gateError) {
+    return (
+      <GateRetry
+        onRetry={() => {
+          setGateError(false);
+          setMfaRequired(undefined);
+          setMfaEnrollRequired(undefined);
+          setGateNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
   if (mfaRequired === undefined) return <Spinner />;
   if (mfaRequired) {
     return (

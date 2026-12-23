@@ -7,6 +7,7 @@ import { useAssistant } from "./AssistantContext";
 import { BUBBLE } from "@/lib/assistantPresence";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useMyOpenQuestion } from "@/hooks/useMyOpenQuestion";
 import { answerOpenQuestion } from "@/lib/aiDeveloperQuestionApi";
 import { promptHeadline, questionThread, validateAnswer } from "@/lib/aiDeveloperQuestion";
@@ -169,6 +170,7 @@ export default function DockedAssistant() {
   const { question, otherCount, refetch } = useMyOpenQuestion();
   const [input, setInput] = useState("");
   const bottomRef = useRef(null);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     if (isOpen) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -187,6 +189,11 @@ export default function DockedAssistant() {
       submit();
     }
   };
+
+  // Phones: no floating pill or edge tab (they covered the tab bar and the
+  // right edge of every card). The top bar's Ask AI button opens it, and the
+  // open panel fills the screen.
+  if (isMobile && !isOpen) return null;
 
   // First visit → a floating invitation at the bottom right. Its X sends the
   // assistant to the edge tab for good; it never re-invites itself.
@@ -249,7 +256,7 @@ export default function DockedAssistant() {
   // Open → a hovering panel anchored bottom right, not a full-height drawer,
   // so it covers as little of the screen as possible while you work.
   return (
-    <div className="fixed z-[60] inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[400px] sm:h-[min(600px,calc(100vh-2rem))] max-w-full bg-background border border-border sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed z-[60] inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[400px] sm:h-[min(600px,calc(100vh-2rem))] max-w-full bg-background border border-border sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border shrink-0">
         <div className="flex items-center gap-2 min-w-0">

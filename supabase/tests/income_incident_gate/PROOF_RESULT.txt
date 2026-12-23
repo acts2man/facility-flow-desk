@@ -1,0 +1,14 @@
+              who              |                                                                                     string_agg                                                                                      
+-------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ accounting_manager            | incident_report:insert=1 income_pathway:insert=1 income_pathway:read=1 income_pathway:update=1 income_pathway_step:insert=1 income_pathway_step:read=1 income_pathway_step:update=1
+ app_manager                   | incident_report:insert=1 incident_report:read=3 income_pathway:insert=1 income_pathway:read=3 income_pathway_step:insert=1 income_pathway_step:read=3
+ caregiver                     | incident_report:insert=1
+ compliance_manager            | incident_report:insert=1 incident_report:read=6 income_pathway:read=5 income_pathway_step:read=5
+ executive_director            | incident_report:insert=1 incident_report:read=2 incident_report:update=1 income_pathway:insert=1 income_pathway:read=2 income_pathway_step:insert=1 income_pathway_step:read=2
+ home_director                 | incident_report:insert=1 incident_report:read=5 income_pathway:read=5 income_pathway_step:read=5
+ home_overseer                 | incident_report:insert=1 incident_report:read=10
+ office_manager                | incident_report:insert=1 incident_report:read=4 income_pathway:insert=1 income_pathway:read=4 income_pathway_step:insert=1 income_pathway_step:read=4
+ placement_agent               | incident_report:insert=1
+ resident_services_coordinator | incident_report:insert=1 income_pathway:insert=1 income_pathway:read=5 income_pathway_step:insert=1 income_pathway_step:read=5
+(10 rows)
+

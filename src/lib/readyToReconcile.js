@@ -149,7 +149,7 @@ export function compareReadyItems(a, b) {
 //   1. REFERENCE. Tokens are read off each deposit's bank description —
 //      alphanumeric runs of >= 8 characters, which is what a Bill.com id looks
 //      like (026MVBRZZ1TS8H9). A token equal to a card's reference (trimmed,
-//      case-insensitive) pairs the two. Live: two $4,288.00 Richard Peltier
+//      case-insensitive) pairs the two. Live: two $4,288.00 R.P.
 //      deposits on 2026-02-25 carry ids 026MVBRZZ1TS8H9 / 026LCGLGL1TS8HA and
 //      the two payments carry the same two ids; an earlier reconcile crossed
 //      them. Pairing by id order would do that again.

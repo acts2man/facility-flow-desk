@@ -10,6 +10,7 @@ import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { useToast } from "@/components/ui/use-toast";
 import { addHome, updateHome, removeHome, ON_RECORD_CONFLICT } from "@/lib/adminCertificatesData";
 import { useInvalidateAdminCert } from "@/hooks/useAdminCertData";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 const facilityLabel = (f) => (f.home_number ? `#${f.home_number} ${f.name}` : f.name);
 const ON_RECORD_TAKEN = "Another certificate holder is already the administrator on record for this home. Turn that one off first.";
@@ -65,7 +66,7 @@ export default function HomesPanel({ certificate, homes, facilities }) {
           <Select value={draft.facility_id || undefined} onValueChange={(v) => setDraft({ ...draft, facility_id: v })}>
             <SelectTrigger aria-label="Home to add"><SelectValue placeholder="Choose a home" /></SelectTrigger>
             <SelectContent>
-              {facilities.filter((f) => !used.has(f.id)).map((f) => <SelectItem key={f.id} value={f.id}>{facilityLabel(f)}</SelectItem>)}
+              {pickableFacilities(facilities).filter((f) => !used.has(f.id)).map((f) => <SelectItem key={f.id} value={f.id}>{facilityLabel(f)}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>

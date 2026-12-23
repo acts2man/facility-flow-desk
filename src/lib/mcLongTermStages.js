@@ -19,7 +19,7 @@
 
 /** Ordered: index IS the forward order. A track advances by exactly one step. */
 export const STAGES = Object.freeze([
-  { value: "verify_eligibility", label: "Verify Eligibility" },
+  { value: "verify_eligibility", label: "Verify Anthem Eligibility" },
   { value: "referral_packet", label: "Submit Referral Packet" },
   { value: "wrap_packet", label: "Submit Wrap Packet" },
   { value: "approved", label: "Approved" },

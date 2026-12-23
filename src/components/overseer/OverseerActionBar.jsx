@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 /** Where the bar sits: directly on top of the 64px tab bar. */
 export const OVERSEER_ACTION_BAR_BOTTOM = "calc(64px + env(safe-area-inset-bottom))";
 /** Extra bottom padding for the page while the bar shows (bar is 48px buttons + 8px top/bottom + border = 65px). */
-export const OVERSEER_ACTION_BAR_PAGE_PADDING = "pb-20";
+export const OVERSEER_ACTION_BAR_PAGE_PADDING = "pb-32";
 
 /**
  * @param {object} p

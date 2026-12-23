@@ -58,7 +58,7 @@ export interface Harness {
 export function baseTables(): Record<string, Row[]> {
   return {
     accounting_invoice: [],
-    app_config: [{ key: "email_sandbox", value: "off" }],
+    app_config: [{ key: "email_sandbox", value: "off" }, { key: "invoice_auto_send_paused", value: "false" }],
     payer_alias: [{ id: "pa-1", canonical: "private_pay", collections_track: "private_pay" }],
     billing_profile: [{ id: "bp-1", payer_email: "payer@example.com" }],
     resident: [{ id: "res-1", first_name: "Pat", last_name: "Doe" }],

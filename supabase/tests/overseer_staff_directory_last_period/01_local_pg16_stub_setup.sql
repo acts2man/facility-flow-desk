@@ -1,0 +1,22 @@
+create table pay_cycle_setting(id int primary key, anchor_period_start date);
+-- anchor such that today's period start is computed
+insert into pay_cycle_setting values (1, date '2026-11-28');
+create table staff(id text primary key, first_name text, last_name text, role text, assigned_facility_id uuid, status text, pto_eligible bool, tax_id_type text, contact_email text, contact_phone text, profile_image_url text, notes text, legacy_base44_id text, created_at timestamptz, updated_at timestamptz, aka_names text, needs_facility_assignment bool, esign_consent_at timestamptz, do_not_rehire bool, do_not_rehire_reason text, do_not_rehire_by uuid, do_not_rehire_at timestamptz, email_bounced_at timestamptz, email_bounce_reason text, email_bounce_detail text, email_bounce_count int, email_last_bounce_at timestamptz, email_delivery_delayed_at timestamptz, pay_rate numeric, payment_method text, tax_id_last4 text);
+create table staff_role_assignment(id int, staff_id text, facility_id uuid, staff_role text, is_primary bool, status text, legacy_base44_id text, created_at timestamptz, updated_at timestamptz, pay_rate numeric);
+create table schedule_assignment(staff_id text, facility_id uuid, service_date date);
+create table flags(is_ov bool);
+insert into flags values (true);
+create function overseer_lock_applies() returns bool language sql stable as 'select is_ov from flags';
+create function overseer_schedule_homes() returns uuid[] language sql stable as $$select array['11111111-1111-1111-1111-111111111111'::uuid]$$;
+create function can_see_staff_tax_id_type() returns bool language sql as 'select true';
+create function can_see_staff_notes() returns bool language sql as 'select true';
+create function can_see_staff_dnr_flag() returns bool language sql as 'select true';
+create function can_see_staff_dnr_detail() returns bool language sql as 'select true';
+create function can_see_staff_email_bounce() returns bool language sql as 'select true';
+create function cur_start() returns date language sql as $$select a.anchor_period_start + floor(((now() at time zone 'America/Los_Angeles')::date - a.anchor_period_start)::numeric / 14)::int * 14 from pay_cycle_setting a$$;
+insert into staff(id) values ('cur'),('last'),('old'),('other_home');
+insert into schedule_assignment select 'cur','11111111-1111-1111-1111-111111111111', cur_start()+3;
+insert into schedule_assignment select 'last','11111111-1111-1111-1111-111111111111', cur_start()-1;
+insert into schedule_assignment select 'last','11111111-1111-1111-1111-111111111111', cur_start()-14;
+insert into schedule_assignment select 'old','11111111-1111-1111-1111-111111111111', cur_start()-15;
+insert into schedule_assignment select 'other_home','22222222-2222-2222-2222-222222222222', cur_start()-3;

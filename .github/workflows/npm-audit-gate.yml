@@ -1,0 +1,29 @@
+name: npm-audit-gate
+
+# BLOCKING. Fails when a CRITICAL vulnerability is found in a dependency that ships in the live app
+# (npm audit --omit=dev). Every claude/ pull request merges itself only when all checks are green, so a red result
+# here stops that merge. Development-only tools (vitest, its test runner) are not part of the live app and stay on the
+# report-only job (npm-audit-report.yml). It reads package-lock.json only: no install, no repository code runs.
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 14 * * 1" # Mondays, 14:23 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: npm audit gate (production, critical)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: npm audit --omit=dev --audit-level=critical
+        run: npm audit --omit=dev --audit-level=critical

@@ -1,0 +1,7 @@
+Run on live 2026-12-16 (migration text + 01_test_block.sql in one call, ended in RAISE EXCEPTION, nothing persisted; test overseer login, Team Lead approver):
+walkthrough_item #1 first ask: kind=self_service applied=true due 2026-12-17 -> 2026-12-20 original=2026-12-17
+walkthrough_item #2 second ask: kind=approval status=pending due still 2026-12-20
+walkthrough_item direct edit refused: The owner, due date and details of a walkthrough task cannot be changed here.
+walkthrough_item approved: status=approved due now 2026-12-22 original=2026-12-17
+mar_check_item: identical four lines (direct edit refused with the MAR check message).
+Not run: recurring_task (a test row cannot be inserted by hand, the recurring guard refuses it); the text test pins that the new gate lists exactly task, walkthrough_item, mar_check_item.

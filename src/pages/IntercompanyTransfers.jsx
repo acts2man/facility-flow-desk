@@ -198,7 +198,9 @@ export default function IntercompanyTransfers() {
       // Pre-confirm balance-drift check: re-fetch the target invoice and block if
       // the ICT amount now exceeds its current balance (surface a blocking dialog
       // rather than posting an over-cap payment). If the re-fetch fails, fall
-      // through and let the service-side guard decide.
+      // through and let the service-side guard decide. A transfer with no
+      // invoice (cash transfer only) has nothing to re-check.
+      if (!ict.invoice_id) return confirmIntercompanyTransfer({ ict });
       try {
         const rows = await base44.entities.AccountingInvoice.filter({ id: ict.invoice_id });
         const inv = rows?.[0];
@@ -219,7 +221,9 @@ export default function IntercompanyTransfers() {
         title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
         description: res?.alreadyConfirmed
           ? "This transfer was already confirmed — no payment was posted."
-          : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`,
+          : res?.cashOnly
+            ? `${fmt(ict.amount)} transfer confirmed. It has no invoice, so no payment was posted.`
+            : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`,
       });
     },
     // Covers the race window where drift happens between the UI check and the

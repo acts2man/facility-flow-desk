@@ -18,7 +18,16 @@
 //
 // resident_invoices now deep-links straight to the Invoices sub-view inside the
 // resident's Billing tab (?tab drives the outer tab, ?sub the billing sub-tab).
+// A `path` action (the assistant's open_page tool) carries a route. The server only sends routes the caller's role can open, and
+// the app's own route guard (Layout canAccess) re-checks on arrival; here we only refuse anything that is not an in-app route.
+export function safeInAppPath(p) {
+  if (typeof p !== "string") return null;
+  if (!/^\/[A-Za-z0-9\-_/.:?=&%#]*$/.test(p) || p.startsWith("//") || p.includes("..")) return null;
+  return p;
+}
+
 export function resolveScreenPath(action) {
+  if (action && action.type === "navigate" && !action.screen && action.path) return safeInAppPath(action.path);
   if (!action || action.type !== "navigate" || !action.screen) return null;
   const { screen, resident_id: residentId } = action;
 

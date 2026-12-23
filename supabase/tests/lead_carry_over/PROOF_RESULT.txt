@@ -1,0 +1,26 @@
+Live rolled-back proof, 2026-12-15 (one batch: migration text + 01_rollback_test.sql, ended in RAISE EXCEPTION).
+Result: 11 passed, 0 failed. Read back afterwards: lead_carry_over_item absent, no lead_carry_over* function,
+resident_note 568 and health_flag 13 (unchanged).
+
+Dry run over every converted lead (what a backfill with p_allow_unlinked => true would copy):
+  56d52bb3  docs=1
+  432bea49  notes=1
+  7d3e162e  notes=1 (2 working updates)
+  787e6aa2  notes=1 (1 working update)
+  0f51b066  notes=1
+  2b6e49bd  notes=1 flags=1 (OXYGEN, from the lead's oxygen condition)
+  72e14667  notes=1
+PASS A dry run wrote nothing
+PASS B trigger copied notes + working update
+PASS B2 re-run copies nothing again
+PASS C navigator became a mastercare_navigator contact
+PASS C2 oxygen condition became the OXYGEN health flag
+PASS C3 re-run adds no second flag or contact
+PASS D trigger skipped the unlinked resident
+PASS D2 backfill copied the document, same stored file
+PASS E wrong resident: nothing copied
+PASS E2 backfill also refuses a resident another lead points at
+PASS F locked: no client execute, no client read, RLS on
+
+Not shown: a conversion through the real dialog in a browser; the returning-resident route (covered by the
+reactivated_existing_resident_at branch, not exercised here because no live lead took that route).

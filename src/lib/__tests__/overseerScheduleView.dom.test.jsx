@@ -44,7 +44,7 @@ vi.mock("@/lib/schedulingData", async (orig) => {
       facById: Object.fromEntries(homes.map((h) => [h.id, { ...h, status: "active", facility_type: "main" }])),
       llcOptions: homes.map((h) => ({ llc_id: h.llc_id, label: h.llc_label })), llcLabelFor: (c) => c, docNounForFacility: () => "Timesheet",
     })),
-    getPayPeriod: track("getPayPeriod", PERIOD),
+    getPayPeriod: track("getPayPeriod", (a) => ((S.anchors ||= []).push(a ?? null), PERIOD)),
     getPeriodAssignments: track("getPeriodAssignments", [
       { id: "a1", facility_id: HOME_MINE, service_date: "2026-12-01", slot: 1, staff_id: "s1", status: "scheduled", source_name: "TABLE-SOURCE-NAME" },
     ]),
@@ -91,15 +91,34 @@ describe("Scheduling board as a home_overseer (view only)", () => {
     expect(text()).toContain("Ana Linked");
     expect(text()).toContain("Unassigned name");
     expect(text()).not.toContain("TABLE-SOURCE-NAME");
-    expect(text()).toContain("View only: your homes, current pay period.");
+    expect(text()).toContain("View only: your homes, current and last pay period.");
     const b = buttons();
-    for (const bad of ["Copy forward", "Staff", "Download", "Previous pay period", "Next pay period", "Current period", "Last period", "Day", "Week", "Month", "Today"]) {
+    for (const bad of ["Copy forward", "Staff", "Download", "Previous pay period", "Next pay period", "Day", "Week", "Month", "Today"]) {
       expect(b.some((x) => x === bad || x.startsWith(`${bad} `) || x.endsWith(` ${bad}`)), bad).toBe(false);
     }
     expect(b.some((x) => /Manual breaks/.test(x))).toBe(false);
     expect(text()).not.toContain("+ assign");
     expect(document.querySelector('[draggable="true"]')).toBe(null);
     expect(document.querySelector(".cursor-pointer")).toBe(null);
+  });
+  it("offers Current period and Last period (owner decision 2026-12-18), and Last period asks for the period 14 days back, never further", async () => {
+    await mount("home_overseer");
+    const btn = (label) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === label);
+    expect(btn("Current period")).toBeTruthy();
+    expect(btn("Last period")).toBeTruthy();
+    S.anchors = [];
+    await act(async () => { btn("Last period").click(); });
+    for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const back = S.anchors.filter(Boolean);
+    expect(back.length).toBeGreaterThan(0);
+    const today = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
+    const daysBack = Math.round((Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) - Date.parse(back[back.length - 1] + "T00:00:00Z")) / 86400000);
+    expect(daysBack).toBe(14);
+    // Pressing Last period again changes nothing: it is the furthest back she can go.
+    const before = S.anchors.length;
+    await act(async () => { btn("Last period").click(); });
+    for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(S.anchors.slice(before).filter((a) => a && a !== back[back.length - 1])).toEqual([]);
   });
 });
 

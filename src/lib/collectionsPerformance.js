@@ -141,6 +141,7 @@ export function normalizePerformance(raw) {
       calls: num(l?.calls),
       emails: num(l?.emails),
       statements: num(l?.statements),
+      resends: num(l?.resends),
       promises: num(l?.promises),
     })),
     past_cadence: arr(p.past_cadence).map((t) => ({

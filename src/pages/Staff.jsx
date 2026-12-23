@@ -19,6 +19,7 @@ import { getFutureAssignmentCounts } from "@/lib/doNotRehireData";
 import { buildAkaDisambiguator, staffMatchesQuery } from "@/lib/staffAka";
 import { Input } from "@/components/ui/input";
 import { Search } from "lucide-react";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 export default function Staff() {
   const navigate = useNavigate();
@@ -361,7 +362,7 @@ export default function Staff() {
           <div className="space-y-3 py-2">
             <p className="text-sm text-muted-foreground">Select one or more facilities to assign to the selected contractors:</p>
             <div className="border rounded-lg p-3 space-y-2 max-h-52 overflow-y-auto">
-              {facilities.map(fac => (
+              {pickableFacilities(facilities).map(fac => (
                 <div key={fac.id} className="flex items-center gap-2">
                   <Checkbox
                     id={`bulk-fac-${fac.id}`}

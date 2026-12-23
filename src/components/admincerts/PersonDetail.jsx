@@ -16,7 +16,7 @@ import ExpirationBadge from "@/components/admincerts/ExpirationBadge";
 import HomesPanel from "@/components/admincerts/HomesPanel";
 import PacketChecklist from "@/components/admincerts/PacketChecklist";
 import CheckMemo from "@/components/admincerts/CheckMemo";
-import UpdatesLog from "@/components/admincerts/UpdatesLog";
+import UpdatesLog, { LatestUpdates } from "@/components/admincerts/UpdatesLog";
 import SessionsTable from "@/components/admincerts/SessionsTable";
 import PersonDialog from "@/components/admincerts/PersonDialog";
 import CertificateDialog from "@/components/admincerts/CertificateDialog";
@@ -29,7 +29,7 @@ function LeadershipNotes({ person }) {
   useEffect(() => { setText(person.notes_leadership || ""); }, [person.id, person.notes_leadership]);
   const save = useMutation({
     mutationFn: () => saveLeadershipNotes(person.id, text),
-    onSuccess: () => { invalidate(); toast({ title: "Leadership notes saved" }); },
+    onSuccess: () => { invalidate(); toast({ title: "Leadership notes saved", description: "For dated notes that everyone can follow, use the Updates tab on the certificate below." }); },
     onError: (e) => toast({ title: "Could not save the notes", description: e.message, variant: "destructive" }),
   });
   const dirty = (text || "") !== (person.notes_leadership || "");
@@ -37,7 +37,7 @@ function LeadershipNotes({ person }) {
     <Card data-testid="leadership-notes">
       <CardHeader className="pb-2"><CardTitle className="text-sm">Leadership notes</CardTitle></CardHeader>
       <CardContent className="space-y-2">
-        <p className="text-xs text-muted-foreground">Everyone who can open this tab can read and edit these notes.</p>
+        <p className="text-xs text-muted-foreground">One shared box for standing notes about this person. Everyone who can open this tab can read and edit it. For dated running notes, use the Updates tab on the certificate below.</p>
         <Textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} aria-label="Leadership notes" />
         <Button size="sm" onClick={() => save.mutate()} disabled={!dirty || save.isPending}>{save.isPending ? "Saving…" : "Save notes"}</Button>
       </CardContent>
@@ -83,9 +83,10 @@ function CertificateCard({ person, certificate, data, today }) {
       </CardHeader>
       <CardContent className="space-y-4">
         <CheckMemo person={person} certificate={certificate} />
+        <LatestUpdates certificateId={certificate.id} />
         {/* Upload, replace, open and history. An older free-text link, if one was ever saved, is shown there read-only. */}
         <CertificateFiles person={person} certificate={certificate} />
-        <Tabs defaultValue="homes">
+        <Tabs defaultValue="updates">
           <TabsList>
             <TabsTrigger value="homes">Homes</TabsTrigger>
             <TabsTrigger value="packet">Packet checklist</TabsTrigger>

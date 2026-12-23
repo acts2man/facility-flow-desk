@@ -76,13 +76,13 @@ describe("transition pairs", () => {
 });
 
 describe("source options", () => {
-  it("offers exactly the ten options, in order (no fee first, then outside companies)", () => {
+  it("offers exactly the twelve options, in order (no fee first, then outside companies)", () => {
     expect(LEAD_SOURCE_OPTIONS.map((o) => o.label)).toEqual([
       "MasterCare", "Self-generated", "Call / Walk-in",
       "Pearl's Placements", "All About Seniors", "My Heart for Seniors (Judith)",
+      "A Senior Connection (ASC)", "A Voice for Seniors",
       "APFM (A Place For Mom)", "Caring.com", "Care First", "Other",
     ]);
-    expect(LEAD_SOURCE_OPTIONS.map((o) => o.label)).not.toContain("ASC");
   });
 
   it("treats saved values the form no longer offers as legacy", () => {

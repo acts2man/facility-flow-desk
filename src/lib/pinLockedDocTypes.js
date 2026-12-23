@@ -3,8 +3,9 @@
 // server-side PIN check. Their resident_document row never carries a file_url.
 //
 // The PIN is the app's one PIN (src/lib/pinPolicy.js). sensitiveDocTypes.js
-// (cheema_packet, social_security_card) uses the same PIN, but those files
-// still open from a public URL (handled separately).
+// (cheema_packet, social_security_card) uses the same PIN; those files stay in
+// resident-documents, locked in storage (migration 20261216003000), and open
+// through the same edge function (view only).
 //
 // Keep in sync with:
 //   - supabase/functions/sensitive-doc-access/index.ts (PIN_LOCKED_TYPES)

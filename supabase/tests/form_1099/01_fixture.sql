@@ -63,6 +63,8 @@ create table public.contractor_payment (
   llc_id text not null,
   pay_date date not null,
   net_amount numeric(12,2) not null,
+  gross numeric(12,2),
+  loan_deduction numeric(12,2) default 0,
   taxable_1099 boolean not null default true,
   check_register_id uuid references public.check_register(id),
   status text not null default 'recorded');

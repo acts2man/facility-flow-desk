@@ -5,7 +5,7 @@ import { join } from "node:path";
 const calls = [];
 const rpcCalls = [];
 const outboundByThread = {
-  // mimi@cyberfrost.com Billing thread: 3 outbound messages, no inbound.
+  // contact@x.test Billing thread: 3 outbound messages, no inbound.
   "55707ea8-4689-45e7-a746-1cd4c058a45c": 3,
   "t-sent-many": 1500, // forces a second page past the 1,000-row cap
 };

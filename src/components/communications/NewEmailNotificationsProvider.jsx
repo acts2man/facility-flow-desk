@@ -39,7 +39,7 @@ import {
   createBurstState, pushBurstEvent, tabTitleFor,
   readSoundMuted, writeSoundMuted, readDesktopPopups, writeDesktopPopups,
   readInboxAlertPrefs, writeInboxAlertPrefs, setInboxAlertPref,
-  accessibleInboxEntries, inboxAlertEnabled,
+  accessibleInboxEntries, inboxAlertEnabled, NEW_EMAIL_COUNTS_QUERY_KEY,
 } from "@/lib/newEmailAlerts";
 import { playChimeUnlessMuted, installChimePriming } from "@/lib/newEmailChime";
 
@@ -361,6 +361,8 @@ export function NewEmailNotificationsProvider({ children }) {
           inboxPrefs: inboxPrefsRef.current,
         });
         if (!verdict.alert) return;
+        // Refresh the Communications menu badge right away.
+        queryClientRef.current?.invalidateQueries({ queryKey: [NEW_EMAIL_COUNTS_QUERY_KEY] });
         announce(message, thread);
       } catch (e) {
         // Never log the payload: it carries message bodies.
