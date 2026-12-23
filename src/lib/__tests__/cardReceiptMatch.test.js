@@ -88,7 +88,7 @@ describe("call sites pass the batch id", () => {
 
 describe("email", () => {
   it("says what to do and shows only the last 4", () => {
-    const src = fs.readFileSync(path.resolve("src/lib/cardReceiptMatch.js"), "utf8");
+    const src = fs.readFileSync(path.resolve("supabase/functions/_shared/cardReceiptRules.ts"), "utf8");
     expect(src).toContain("This charge needs to be expense coded");
     expect(src).toContain("attach the receipt");
     expect(src).toContain("Card: ending ${cardLast4}");
