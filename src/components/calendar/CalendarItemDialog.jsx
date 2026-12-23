@@ -15,10 +15,10 @@ import {
   locationText, locationTypeLabel, mapsUrl, responseLabel, taskPlanNote,
 } from "@/lib/overseerCalendar";
 import {
-  calendarEntryCheck, calendarEntryCancel, calendarEntryFollowup, calendarEntryRespond, calendarTaskPlanSet, currentPosition,
+  calendarBlockCancel, calendarEntryCheck, calendarEntryCancel, calendarEntryFollowup, calendarEntryRespond, calendarTaskPlanSet, currentPosition,
 } from "@/lib/calendarApi";
 
-export default function CalendarItemDialog({ item, open, onOpenChange, me, today, personName, onChanged, onEdit, onAddNote }) {
+export default function CalendarItemDialog({ item, open, onOpenChange, me, today, personName, onChanged, onEdit, onEditBlock, onAddNote }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [mode, setMode] = useState(null); // null | "followup" | "remove" | "plan"
@@ -216,6 +216,16 @@ export default function CalendarItemDialog({ item, open, onOpenChange, me, today
           <DialogFooter className="flex-wrap gap-2 sm:justify-start">
             <Button size="sm" variant="outline" onClick={() => setMode("plan")}>
               <CalendarClock className="w-4 h-4 mr-1" />{item.planned_date ? "Move to another day" : "Show on another day"}
+            </Button>
+          </DialogFooter>
+        )}
+
+        {item.block_id && item.can_change && mode === null && (
+          <DialogFooter className="flex-wrap gap-2 sm:justify-start">
+            <Button size="sm" variant="outline" onClick={() => onEditBlock?.(item)}><Pencil className="w-4 h-4 mr-1" />Change</Button>
+            <Button size="sm" variant="outline" className="text-red-600" disabled={busy === "unblock"}
+              onClick={() => run("unblock", () => calendarBlockCancel(item.block_id))}>
+              {busy === "unblock" ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Trash2 className="w-4 h-4 mr-1" />}Remove block-out
             </Button>
           </DialogFooter>
         )}

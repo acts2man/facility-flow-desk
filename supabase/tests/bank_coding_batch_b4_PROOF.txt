@@ -1,0 +1,119 @@
+Bank coding 2026 batch B4 - local proof (PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, 2026-12-23T15:39Z)
+Fixture: the 383 planned bank lines as live has them (pending_coding debits, no allocations, no
+payments; live fingerprint md5(id|amount|llc|status) 252dfaa06895163937285c1e4efa11e6 matched before
+the build), 5 unrelated pending debits that the batch must not touch, the 38 planned homes with their
+companies, LLC-0014's one office row (as on live since 2026-12-22), LLC-0013 flagged
+company_level_coding_only (as on live), the categories used, and public.code_transaction /
+is_company_level_coding copied from live (pg_get_functiondef). Ids only.
+
+=== A. first run
+--- before
+     status     | lines |   total   
+----------------+-------+-----------
+ pending_coding |   388 | 801371.64
+
+ alloc_rows | alloc_total | lines | no_home 
+------------+-------------+-------+---------
+          0 |           0 |     0 |       0
+
+ code | rows | total 
+------+------+-------
+
+ llc_id | lines | rows | total 
+--------+-------+------+-------
+
+--- migration output (per-line skip warnings counted, not listed)
+NOTICE:  coding batch B4: 357 coded, 26 skipped; planned lines now coded by B4: 357 of 383, 800906.39 of 801311.64
+WARNING:  coding batch B4: 26 planned line(s) not coded by this batch (see the skipped warnings)
+DO
+per-line skip warnings: 26, all 'code_transaction refused: Some lines are in a different LLC than this bank account.' - the 26 LLC-0014 lines with no home (26 allocation rows, $405.25)
+--- after
+     status     | lines |   total   
+----------------+-------+-----------
+ coded          |   357 | 800906.39
+ pending_coding |    31 |    465.25
+
+ alloc_rows | alloc_total | lines | no_home 
+------------+-------------+-------+---------
+        584 |   800906.39 |   357 |     106
+
+ code | rows |   total   
+------+------+-----------
+ 100  |   21 |    196.50
+ 110  |   20 |    258.34
+ 200  |   32 |   2376.35
+ 210  |   22 |  12483.00
+ 220  |    6 |   1399.08
+ 230  |    3 |      3.00
+ 240  |   90 |   2273.33
+ 260  |  106 | 427634.47
+ 330  |   32 |   8310.06
+ 400  |   15 |    123.27
+ 410  |   40 |   1876.33
+ 430  |   42 |  41485.95
+ 500  |   18 |  19116.94
+ 520  |   23 |    737.10
+ 530  |    1 |   6169.13
+ 550  |   60 |   1311.40
+ 560  |   12 | 237000.00
+ 900  |   11 |  24887.14
+ 920  |   18 |  12700.00
+ 960  |   12 |    565.00
+
+  llc_id  | lines | rows |   total   
+----------+-------+------+-----------
+ LLC-0001 |    20 |   52 |   6607.45
+ LLC-0003 |    20 |   77 |   8840.62
+ LLC-0004 |    23 |   65 |   6351.79
+ LLC-0006 |     9 |   27 |  56291.67
+ LLC-0007 |     5 |   13 |  49288.16
+ LLC-0008 |    31 |   31 |  35643.69
+ LLC-0009 |    17 |   31 |  14303.70
+ LLC-0010 |    10 |   28 |  44187.00
+ LLC-0012 |    20 |   58 | 127503.65
+ LLC-0013 |   199 |  199 | 451651.57
+ LLC-0015 |     3 |    3 |    237.09
+
+=== second run (same file again)
+NOTICE:  coding batch B4: 0 coded, 383 skipped; planned lines now coded by B4: 357 of 383, 800906.39 of 801311.64
+WARNING:  coding batch B4: 26 planned line(s) not coded by this batch (see the skipped warnings)
+DO
+per-line skip warnings: 383 (357 'no longer an uncoded debit as planned', 26 refused again). Tables after the second run are identical to after the first (diff empty).
+
+=== B. sabotaged fixture (5 LLC-0008 lines changed before the run)
+  - amount changed by $1            -> skipped
+  - already marked coded             -> skipped
+  - already has an allocation row    -> skipped
+  - a payment linked to it           -> skipped
+  - company changed to LLC-0009      -> skipped
+NOTICE:  coding batch B4: 352 coded, 31 skipped; planned lines now coded by B4: 352 of 383, 797020.39 of 801311.64
+WARNING:  coding batch B4: 31 planned line(s) not coded by this batch (see the skipped warnings)
+  (31 skipped = the 5 changed lines + the 26 LLC-0014 lines; the 1 manual allocation row stays as it was)
+
+=== C. LLC-0014 flagged company_level_coding_only first (the owner decision below)
+     status     | lines |   total   
+----------------+-------+-----------
+ coded          |   383 | 801311.64
+ pending_coding |     5 |        60
+
+ alloc_rows | alloc_total | lines | no_home 
+------------+-------------+-------+---------
+        610 |   801311.64 |   383 |     132
+
+ code | rows |   total   
+
+=== D. plan check: a copy with one line total changed 550.00 -> 551.00
+WARNING:  coding batch B4: plan check failed (383 lines, 801312.64, 610 parts), nothing changed
+  after: 0 allocation rows, 0 lines coded
+
+=== Migration lints (scripts/lint-*.mjs)
+migration guard: OK — 961 migration files (242 recovered, content-guard-exempt), no privileged-catalog writes, no duplicate versions
+definer-grant guard: OK — 1 changed migration file(s), every new SECURITY DEFINER function revokes PUBLIC/anon (or is a reviewed exception: 0).
+secure-by-default guard: OK — 1 changed migration file(s) after the cutoff 20261124033500, 0 new table(s), every one locked in this pull request (reviewed exceptions: 1 table(s), 4 public function(s)).
+
+Live checks (read-only SELECTs, 2026-12-23): 383 of 383 planned lines are pending_coding debits with the
+planned amount and company, no allocation and no payment; fingerprint 252dfaa06895163937285c1e4efa11e6
+matches the plan; all 38 planned homes belong to the line's company. LLC-0013 is flagged company level;
+LLC-0014 is not flagged and has one facility row (an office, created 2026-12-22), so on live its 26
+no-home lines will be skipped exactly as in run A unless LLC-0014 is flagged first (run C).
+Ledger max(version) 20261224230500; open PR stamps up to 20261225031500; this file is 20261225040000.
