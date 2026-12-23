@@ -179,3 +179,14 @@ verify_jwt = true
 # ANTHROPIC_API_KEY secret (model override: WORK_ORDER_TRANSLATE_MODEL). Reads and writes nothing in the database.
 [functions.translate-work-order]
 verify_jwt = true
+
+# triggerCatchUpOnProfileCreate: the Activation wizard's admission catch-up
+# invoice. Declared 2026-12-23 so the CORS fix (every response, not only the
+# preflight, carries Access-Control-Allow-Origin) reaches production on merge.
+# Before the fix the function ran and created the invoice, but the browser
+# could not read its answer, so the wizard always showed "Catch-up billing did
+# not run". main's code matched live v74 byte for byte (apart from a trailing
+# newline) when this was declared; only the response headers changed.
+# verify_jwt stays ON, matching live.
+[functions.triggerCatchUpOnProfileCreate]
+verify_jwt = true

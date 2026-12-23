@@ -45,7 +45,7 @@ export default function Facilities() {
   const [form, setForm] = useState(emptyFacility);
   const [deleteId, setDeleteId] = useState(null);
   // "main" = our care homes; "bed_lease" = outside homes we rent beds in.
-  const [activeTab, setActiveTab] = useState("main");
+  const [activeTab, setActiveTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "offices" ? "offices" : "main"));
   const qc = useQueryClient();
 
   // Exec-only gate for viewing/editing facility_type. Uses ACTUAL identity so an
