@@ -1,0 +1,7 @@
+Local PG16 proof, 2026-12-23 (fixture = every 2026 taxable, non-voided contractor_payment row at LLC-0005/0007/0009,
+481 rows, read from live by SELECT; fixture not committed).
+1st run: NOTICE 71 payments set to not-1099 ($106,477.78). Rows not taxable after: 71, $106,477.78, 71 dated notes.
+2nd run: NOTICE already applied, nothing to do. No doubled notes.
+Tamper test (one row +$1.00): WARNING skipped, total 106478.78; 0 rows changed.
+Not modelled locally: the live triggers on contractor_payment (1099 auto-flag acts only when true; placement/transport
+guards do not apply: none of the 71 is a placement or transport row, read on live).
