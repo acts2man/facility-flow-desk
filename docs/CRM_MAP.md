@@ -656,7 +656,9 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   page shows a dry-run preview of the new accounts first. On confirm: every check runs first, an account already
   importing that was unticked at the bank is refused, the NEW accounts alone are read once from the start (saved
   position untouched, so the accounts already importing are never re-read), then they are saved and the normal sync
-  runs.
+  runs. Since migration `20261225043000` the function first reads the new accounts' Plaid transaction ids and sends
+  them as `own_ids`; the "feed already wrote this account" check leaves those rows out, so the history read (or an
+  earlier try whose save failed) never blocks the save. Rows from any other read still block.
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
