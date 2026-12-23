@@ -121,6 +121,9 @@ const supabaseAuth = {
       // lib/permissions.js. `undefined` while the column does not exist, which
       // the fallback handles.
       display_role_label: profile.display_role_label ?? null,
+      // The test login is the one marked exclude_from_task_assignment. The overseer calendar's "test" switch opens the calendar for that
+      // login only (calendarOpenFor); without this field on the user object "test" opened it for nobody. Never a permission by itself.
+      exclude_from_task_assignment: profile.exclude_from_task_assignment === true,
     };
   },
 
