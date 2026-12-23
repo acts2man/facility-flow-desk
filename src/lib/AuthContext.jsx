@@ -8,6 +8,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
 import { setDualRoles } from '@/lib/dualRoles';
+import { setAdminInboxMember } from '@/lib/adminInboxGrant';
 import { clearAllDrafts } from '@/lib/assessmentDraft';
 import { releasePhonePushBeforeSignOut, syncPhonePushOwner } from '@/lib/calendarPushApi';
 
@@ -107,6 +108,8 @@ export const AuthProvider = ({ children }) => {
   const [isFacilityAccessResolved, setIsFacilityAccessResolved] = useState(false);
   // Roles this login holds in full besides its primary one (public.my_dual_roles()). See src/lib/dualRoles.js.
   const [actualDualRoles, setActualDualRoles] = useState([]);
+  // Named Admin team inbox member (public.my_admin_inbox_access()). See src/lib/adminInboxGrant.js.
+  const [actualAdminInbox, setActualAdminInbox] = useState(false);
   const [authLoadError, setAuthLoadError] = useState(null);
 
   // The user being impersonated (or null when not impersonating).
@@ -288,6 +291,15 @@ export const AuthProvider = ({ children }) => {
       } catch (dualErr) {
         console.warn('[AuthContext] my_dual_roles lookup failed:', dualErr);
         setActualDualRoles([]);
+      }
+
+      // Admin team inbox membership (best effort: a failed lookup means no Admin inbox - never widens access).
+      try {
+        const { data: adminInboxData } = await supabase.rpc('my_admin_inbox_access');
+        setActualAdminInbox(adminInboxData === true);
+      } catch (adminInboxErr) {
+        console.warn('[AuthContext] my_admin_inbox_access lookup failed:', adminInboxErr);
+        setActualAdminInbox(false);
       }
 
       setActualFunctionalRole(resolvedFunctionalRole);
@@ -490,6 +502,7 @@ export const AuthProvider = ({ children }) => {
   setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
   // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
   setDualRoles(isImpersonating ? [] : actualDualRoles);
+  setAdminInboxMember(isImpersonating ? false : actualAdminInbox);
   // Adjustment AMOUNTS ride a separate flag: an expense against a worker is not
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.
