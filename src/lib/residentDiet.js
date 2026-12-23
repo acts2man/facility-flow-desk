@@ -1,4 +1,4 @@
-// Resident diet options (home menus, step 1). The same values are CHECKed in migration 20261225061700_resident_diet.sql;
+// Resident diet options (home menus, step 1). The same values are CHECKed in migration 20261225073000_resident_diet.sql;
 // residentDiet.test.js fails if the two drift.
 export const DIET_TYPES = [
   ["regular", "Regular"], ["diabetic", "Diabetic"], ["low_sodium", "Low sodium"],

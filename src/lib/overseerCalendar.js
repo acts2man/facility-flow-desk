@@ -13,9 +13,52 @@ export const CALENDAR_PAGE = "calendar";
 export const CALENDAR_OVERSEER_ROLE = "home_overseer";
 /** The database's overseer__is_leadership(): these seats see every overseer's calendar and may add to it. */
 export const CALENDAR_LEADERSHIP_ROLES = Object.freeze(["executive_director", "app_manager", "home_director", "compliance_manager"]);
-export const CALENDAR_ROLES = Object.freeze([CALENDAR_OVERSEER_ROLE, ...CALENDAR_LEADERSHIP_ROLES]);
+/** Placement and office seats (owner decision 2026-12-24): same calendar, their own group. Office = office manager, accounting, resident services. */
+export const CALENDAR_PLACEMENT_ROLES = Object.freeze(["placement_agent"]);
+export const CALENDAR_OFFICE_ROLES = Object.freeze(["office_manager", "accounting_manager", "resident_services_coordinator"]);
+/** Executives see EVERY calendar and choose the view (the database's calendar__is_exec). */
+export const CALENDAR_EXEC_ROLES = Object.freeze(["executive_director", "app_manager"]);
+export const CALENDAR_ROLES = Object.freeze([CALENDAR_OVERSEER_ROLE, ...CALENDAR_PLACEMENT_ROLES, ...CALENDAR_OFFICE_ROLES, ...CALENDAR_LEADERSHIP_ROLES]);
 
 export const isCalendarLeadership = (role) => CALENDAR_LEADERSHIP_ROLES.includes(role);
+export const isCalendarExec = (role) => CALENDAR_EXEC_ROLES.includes(role);
+/** Placement and office seats: no page switch, they open it from the day it ships. */
+export const isCalendarStaffSeat = (role) => CALENDAR_PLACEMENT_ROLES.includes(role) || CALENDAR_OFFICE_ROLES.includes(role);
+
+/** The group a person's calendar belongs to, the same names calendar__group_of() uses. */
+export function calendarGroupOf(role) {
+  if (role === CALENDAR_OVERSEER_ROLE) return "overseer";
+  if (CALENDAR_PLACEMENT_ROLES.includes(role)) return "placement";
+  if (CALENDAR_OFFICE_ROLES.includes(role)) return "office";
+  if (isCalendarExec(role)) return "executive";
+  if (isCalendarLeadership(role)) return "leadership";
+  return null;
+}
+export const GROUP_LABELS = Object.freeze({ overseer: "Overseers", placement: "Placement", office: "Office", executive: "Executives" });
+/** The views an executive can pick, in order: Mine, Everyone, then one per group. */
+export const EXEC_VIEWS = Object.freeze([
+  { id: "all", label: "Everyone" },
+  { id: "overseer", label: "Overseers" },
+  { id: "placement", label: "Placement" },
+  { id: "office", label: "Office" },
+]);
+
+/** What a person may block out their own calendar for (the database's calendar_block.reason). */
+export const BLOCK_REASONS = Object.freeze([
+  { id: "vacation", label: "Vacation" },
+  { id: "sick", label: "Out sick" },
+  { id: "personal", label: "Personal day" },
+  { id: "other", label: "Other" },
+]);
+/** Why a block-out form cannot be saved yet, or null. */
+export function blockOutProblem({ from, to, reason }) {
+  if (!isDateString(from) || !isDateString(to)) return "Pick the first and last day.";
+  if (to < from) return "The last day cannot be before the first day.";
+  if (daysBetween(from, to) > 365) return "A block-out can be at most a year.";
+  if (!BLOCK_REASONS.some((r) => r.id === reason)) return "Pick a reason.";
+  return null;
+}
+
 export const canViewOverseerCalendar = (role) => CALENDAR_ROLES.includes(role);
 
 /**
@@ -34,7 +77,7 @@ export function calendarSwitch(rules) {
 
 /** Is the calendar open for this person? Leadership always (they test it first); an overseer only by the switch. */
 export function calendarOpenFor({ role, rules, user } = {}) {
-  if (isCalendarLeadership(role)) return true;
+  if (isCalendarLeadership(role) || isCalendarStaffSeat(role)) return true;
   if (role !== CALENDAR_OVERSEER_ROLE) return false;
   const s = calendarSwitch(rules);
   if (s === "on") return true;

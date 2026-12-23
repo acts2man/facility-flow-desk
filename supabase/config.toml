@@ -197,3 +197,10 @@ verify_jwt = true
 # Plaid keys live in Vault (saved from the Bank Connections page), never in a function secret or this repo.
 [functions.plaid-bank]
 verify_jwt = true
+
+# Calendar phone notifications (Web Push): pg_cron sends body.cron_token (Vault timesheet_cron_token,
+# compared with the CRON_TOKEN function secret) through the gateway with the Vault service_role key;
+# signed-in calendar users call it to make the signing key and send themselves a test. The signing key
+# lives in Vault (push_vapid_get / push_vapid_init), never in the repo. Migration 20261224223500.
+[functions.calendar-push]
+verify_jwt = true

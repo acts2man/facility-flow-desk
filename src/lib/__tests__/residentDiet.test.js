@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DIET_TYPES, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate } from "@/lib/residentDiet";
 
-const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261225061700_resident_diet.sql"), "utf8");
+const sql = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261225073000_resident_diet.sql"), "utf8");
 const listIn = (name) => sql.match(new RegExp(`${name}\\s+check \\(\\w+ is null or \\w+ in \\(([^)]*)\\)`))[1].match(/'(\w+)'/g).map((s) => s.replace(/'/g, ""));
 
 describe("resident diet", () => {

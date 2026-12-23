@@ -100,7 +100,7 @@ export default function BackfillCardReceiptsButton() {
           const res = await createReceiptRequestForTransaction(txn);
           if (res?.matched) created += 1;
           else if (res?.error) errors += 1;
-          else skipped += 1; // already_exists / no_card / no_card_holder / not_outflow
+          else skipped += 1; // already_exists / no_card / no_card_holder / not_outflow / recurring_bill
         } catch {
           errors += 1;
         }
@@ -136,8 +136,9 @@ export default function BackfillCardReceiptsButton() {
       <p className="text-sm text-muted-foreground">
         Opens a receipt request, and emails the card holder, for each card charge
         imported on or after {BACKFILL_IMPORTED_ON_OR_AFTER} that has none yet.
-        These are REAL emails. Charges on a card with no card holder, and charges
-        that already have a request, are skipped. Safe to run more than once.
+        These are REAL emails. Charges on a card with no card holder, charges
+        that already have a request, and recurring bills (rent, utilities,
+        insurance, subscriptions) are skipped. Safe to run more than once.
       </p>
       <Button onClick={sendTest} disabled={scanning || running} variant="outline" className="gap-2 mr-2">
         <Receipt className="w-4 h-4" />

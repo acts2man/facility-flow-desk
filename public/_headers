@@ -7,6 +7,8 @@
   Cache-Control: no-cache
 /sw.js
   Cache-Control: no-cache, no-store, must-revalidate
+/push-sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
 /manifest.webmanifest
   Cache-Control: no-cache
 /release-commit.json
