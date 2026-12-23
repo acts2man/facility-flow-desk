@@ -19,7 +19,10 @@
 --      seven January) that were paid in full before they were ever sent. An
 --      invoice with a $0 balance needs no bill (and would get a $0 pay link);
 --      staff can still send any of them by hand with Resend.
---   3. Puts five December invoices back to 'sent': they were emailed on 11/20 or
+--   3. Moves four January invoices whose "email address" is a note ("CC on file",
+--      "Sends in Money Orders", "resident", "Pays for Self - Connect with Admin")
+--      to manual delivery, and removes a trailing dot from one address.
+--   3a. Puts five December invoices back to 'sent': they were emailed on 11/20 or
 --      12/10 and were only re-queued by run_late_fees on 12/11 (fee added). They
 --      are not re-sent now, so no payer gets a second copy of December.
 --   4. Activates the sweep (job 16). It sends queued invoices whose send time
@@ -28,7 +31,8 @@
 --   5. Adds an hourly watchdog that raises a critical billing alert when an
 --      invoice has been waiting to send for more than 3 hours AND sending is not
 --      moving (the sweep job is off, the pause switch is on, or no invoice email
---      went out in the last hour). It closes the alert when the queue is clear.
+--      went out in the last hour although the sweep ran). It closes the alert
+--      when the queue is clear.
 --      This is what stops a silent stall from happening again. The first-day
 --      backlog does not trip it while the sweep is draining the queue.
 -- Will be emailed by the sweep after this (read 2026-12-22): about 98 open
@@ -98,6 +102,27 @@ begin
        ('33a5c9aa-aaa8-443c-a8a4-830bb055bf02'::uuid, 'LLC0001-INV-2026-0240'));
   get diagnostics v_n = row_count;
   raise notice 'step 3: % invoice(s) put back to sent', v_n;
+  -- Their past-due notice is not sent now; clear the flag so a later status change can never re-send it.
+  update public.accounting_invoice set pending_past_due_notice = false
+   where pending_past_due_notice is true and delivery_status = 'sent'
+     and id in ('4f3b4358-daa4-4f54-8d21-407724e8caa6', 'f8352f77-88c9-4704-93be-f884ce74ea1b',
+                '05d56535-32d9-4932-bc8f-f7a0f145f2ca', '58e44236-265d-499a-a1c0-c84bbe53e636',
+                '33a5c9aa-aaa8-443c-a8a4-830bb055bf02');
+
+  -- 3b. Four January invoices whose "email" is a note, not an address: hand delivery.
+  update public.accounting_invoice set delivery_status = 'manual_delivery_required'
+   where delivery_status = 'queued' and delivered_at is null
+     and (id, number, delivery_email) in (
+       ('a98045b0-d0b8-49f6-8530-03f4d1146fb9'::uuid, 'LLC0002-INV-2026-0065', 'CC on file'),
+       ('4b33bae7-84a5-4ecd-977e-9118cc0f82ff'::uuid, 'LLC0002-INV-2026-0067', 'Sends in Money Orders'),
+       ('a91b90ef-9824-405d-acd7-af934d566c9c'::uuid, 'LLC0007-INV-2026-0143', 'resident'),
+       ('75511eb2-d892-45c2-87c9-eff9e95a5404'::uuid, 'LLC0010-INV-2026-0161', 'Pays for Self - Connect with Admin'));
+  get diagnostics v_n = row_count;
+  raise notice 'step 3b: % invoice(s) moved to manual delivery', v_n;
+  -- 3c. Trailing dot on one address; the billing profile holds the clean one.
+  update public.accounting_invoice set delivery_email = 'jenniferkrista43@gmail.com'
+   where id = '1b872acc-6d7b-4bf9-b911-9ad1154ea96e' and number = 'LLC0012-INV-2026-0278'
+     and delivery_status = 'queued' and delivery_email = 'jenniferkrista43@gmail.com.';
 end
 $$;
 
@@ -114,6 +139,7 @@ declare
   v_sweep   boolean;
   v_paused  text;
   v_recent  int;
+  v_runs    int;
   v_key     constant text := 'invoice_send_stalled';
 begin
   select count(*), min(scheduled_send_at)
@@ -128,8 +154,15 @@ begin
   select value into v_paused from public.app_config where key = 'invoice_auto_send_paused';
   select count(*) into v_recent from public.invoice_delivery_log
    where sent_at > now() - interval '1 hour' and error is null and resend_id is not null;
+  select count(*) into v_runs from cron.job_run_details d join cron.job j on j.jobid = d.jobid
+   where j.jobname = 'invoice-resend-sweep' and d.start_time > now() - interval '1 hour';
 
-  if v_stuck > 0 and (not v_sweep or coalesce(v_paused, 'true') <> 'false' or v_recent = 0) then
+  -- Stalled = invoices waiting 3h+ AND sending is not moving: the sweep is off, the pause is on,
+  -- or the sweep ran at least twice this hour and still nothing went out. Right after the sweep is switched on (fewer than two runs,
+  -- backlog draining) this stays quiet.
+  if v_stuck > 0 and (not v_sweep
+                      or coalesce(v_paused, 'true') <> 'false'
+                      or (v_recent = 0 and v_runs >= 2)) then
     insert into public.system_alert (alert_type, alert_domain, severity, notify_roles, triggered_by_action, context_key,
                                      title, description, action_url, promotable)
     values ('invoice_send_stalled', 'billing', 'critical', array['accounting_manager', 'executive_director'],
