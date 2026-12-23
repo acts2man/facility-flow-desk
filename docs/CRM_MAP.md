@@ -636,6 +636,12 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
   `isRecurringBill()`) stays in Expense Coding with no email; only store and online purchases go to the card holder.
   The import result screen counts them. Add a pattern there to exempt another kind of bill.
+  **Missing Receipts start on 2026-12-22 (owner rule 2026-12-23):** every "Missing Receipts" count and list (Finance
+  dashboard, Finance Alerts, Alert Center, Daily Operations, the sidebar badge, the phone Accounting home and phone
+  Expense Coding) uses `isMissingReceipt()` in `src/lib/receiptRequired.js`: coded, no receipt, charged on/after
+  `RECEIPTS_REQUIRED_FROM` and not a recurring bill. Older charges are not chased; nothing about them was changed.
+  Receipt requests still open from before that date were closed as `cancelled` (migration `20261225081700`), which the
+  submit function refuses.
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in

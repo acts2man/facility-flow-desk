@@ -1,4 +1,5 @@
 import { listAll } from "@/lib/paginatedFetch";
+import { isMissingReceipt } from "@/lib/receiptRequired";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -183,7 +184,7 @@ export default function AlertCenter() {
   );
 
   const missingReceipts = useMemo(() =>
-    transactions.filter(t => t.status === "coded" && !t.receipt_url),
+    transactions.filter(isMissingReceipt),
     [transactions]
   );
 
