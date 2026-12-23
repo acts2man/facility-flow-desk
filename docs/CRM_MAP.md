@@ -1344,6 +1344,9 @@ rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `se
 
 ---
 
+#### Administrator Certificates: documents per certificate and the editable packet checklist (added 2026-12-23)
+`admin_cert_file` gains `kind` (certificate / approval_email / exam_results / mailing_receipt / other; existing rows = certificate), an optional `note` (200 characters) and a removal record (`removed_at/by/reason`, reason 5 to 200 characters). Only `kind = 'certificate'` keeps the one-current-file rule. **Removing a document hides it** (the row and stored file stay): only `executive_director` / `app_manager` (`is_exec_projects_access()`) may, only through the owner-rights function, and a removed row is readable by those two only. `admin_cert_packet_template` holds the packet checklist items (seeded from the old hard-coded lists, same keys so saved ticks still match); the five tab seats read it, only the two executive roles add, rename, reorder or hide an item (no delete). Migration `20261225151500`, rollback in `supabase/rollbacks/`, screens in `src/components/admincerts/`. Supersedes the duplicate pair #1506/#1507.
+
 ## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
 
 Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `run-recuperative-autostop-daily` 12:30,

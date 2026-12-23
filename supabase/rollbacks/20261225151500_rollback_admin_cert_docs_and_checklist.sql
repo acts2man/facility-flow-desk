@@ -1,4 +1,4 @@
--- Rollback for 20261213164000_admin_cert_docs_and_checklist.sql. Apply by hand (owner); it is not in supabase/migrations on purpose.
+-- Rollback for 20261225151500_admin_cert_docs_and_checklist.sql. Apply by hand (owner); it is not in supabase/migrations on purpose.
 --
 -- Puts admin_cert_file back exactly as 20261213063000_admin_certificate_files.sql made it (policies, both trigger functions, the
 -- one-current-file index, no kind / note / removed_* columns) and removes admin_cert_packet_template.

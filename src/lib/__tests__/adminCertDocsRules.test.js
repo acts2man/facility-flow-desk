@@ -34,13 +34,13 @@ beforeEach(() => { fake.log = []; fake.rows = []; fake.error = null; });
 
 describe("kinds match the database part", () => {
   it("the five kinds are the ones in the migration's CHECK", () => {
-    const sql = read("supabase/migrations/20261213164000_admin_cert_docs_and_checklist.sql");
+    const sql = read("supabase/migrations/20261225151500_admin_cert_docs_and_checklist.sql");
     const m = sql.match(/admin_cert_file_kind_check\s+check \(kind in \(([^)]*)\)\)/);
     const inDb = [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]);
     expect(CERT_DOC_KINDS.map((k) => k.value)).toEqual(inDb);
   });
   it("note and reason limits are the migration's", () => {
-    const sql = read("supabase/migrations/20261213164000_admin_cert_docs_and_checklist.sql");
+    const sql = read("supabase/migrations/20261225151500_admin_cert_docs_and_checklist.sql");
     expect(sql).toContain("length(btrim(note)) between 1 and 200");
     expect(sql).toContain("length(btrim(removed_reason)) between 5 and 200");
     expect(validateDocNote("n".repeat(200))).toBeNull();

@@ -1,4 +1,4 @@
--- ROLLED-BACK PROOF for 20261213164000_admin_cert_docs_and_checklist.sql. NOT a migration.
+-- ROLLED-BACK PROOF for 20261225151500_admin_cert_docs_and_checklist.sql. NOT a migration.
 -- assemble.py replaces the marker line below with the COMMITTED migration text, so what is proven is the file as committed.
 -- The batch is BEGIN; one DO block; ROLLBACK. The DO block applies the migration, probes it, and ALWAYS ends in RAISE EXCEPTION,
 -- so nothing persists whatever client runs it and the migration ledger is untouched. The result is the exception text.

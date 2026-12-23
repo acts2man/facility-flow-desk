@@ -44,9 +44,9 @@
 --     path (that policy is unchanged and has no knowledge of the table).
 --   * Row security is row-level: a seat that may read a row reads every column of it.
 --
--- Version stamp is later than the live ledger max when written (20261213063000, read 2026-12-13). Re-check the ledger
+-- Version stamp is later than the live ledger max when written (20261225133000, read 2026-12-23). Re-check the ledger
 -- right before merging (CLAUDE.md section 0A rule 3). Pinned by src/lib/__tests__/adminCertDocsChecklistSchema.test.js.
--- Rollback: supabase/rollbacks/20261213164000_rollback_admin_cert_docs_and_checklist.sql
+-- Rollback: supabase/rollbacks/20261225151500_rollback_admin_cert_docs_and_checklist.sql
 
 -- ── 1. Dependency check
 do $guard$

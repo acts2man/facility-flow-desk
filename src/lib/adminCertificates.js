@@ -296,7 +296,7 @@ export const PACKET_LISTS = {
 };
 export const packetStorageKey = (list, key) => `${list}:${key}`;
 
-// The lists the screen shows come from public.admin_cert_packet_template (migration 20261213164000), which was seeded from
+// The lists the screen shows come from public.admin_cert_packet_template (migration 20261225151500), which was seeded from
 // PACKET_LISTS above. PACKET_LISTS stays here as the seed's source and as the fallback when the template cannot be read.
 // The template's kind new_certificate is the stored-key prefix "new"; renewal is "renewal".
 export const TEMPLATE_KIND_BY_LIST = { new: "new_certificate", renewal: "renewal" };
