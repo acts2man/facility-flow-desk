@@ -608,6 +608,26 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
+- **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
+  administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
+  back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
+  Plaid's window). Each bank account is mapped to one CRM `bank_account` (suggested by last four; "Do not import" for any
+  other) with a start date (default: the day after the last manual import row). A new login imports nothing until a
+  person looks at the preview (a dry run) and presses Start importing (`plaid_item.sync_enabled`). Rows reach
+  `bank_transaction` only through `plaid_ingest_transactions()` (service role): posted rows only, nothing before the
+  start date, a Plaid id is never written twice, and a same-account / same-date / same-amount / same-direction manual row
+  that has no Plaid id yet is CLAIMED (stamped with the Plaid id, its coding untouched; one Plaid row per manual row)
+  instead of adding a copy. A transaction the bank later removes gets a note and is never deleted; one it changes gets a note (the
+  amount is not overwritten); one it removes and re-sends under a new id is matched back to the existing row. Once a
+  login is importing, a manual (csv) row dated on or after its start is refused, on insert or on a date / account
+  change (trigger `bank_transaction_block_csv_over_plaid`), because Plaid's wording differs from the download file.
+  After a disconnect only the days the feed already wrote are refused, so downloads can take over again. A re-sent row
+  is matched back only while the old row is still `pending_coding`. A login's accounts are saved by `plaid_save_mapping()` (one
+  transaction), which refuses a start date on or before the last day the feed already wrote for that account, since a
+  reconnected login gets new Plaid ids. New rows land as
+  `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
+  production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
+  matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
