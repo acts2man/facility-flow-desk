@@ -6,6 +6,7 @@ import {
   PROFILE_HISTORY_SOURCES,
   billingProfileStatusLabel,
   profileDeleteBlock,
+  deleteErrorMessage,
 } from "@/lib/billingProfileStatus";
 
 const zero = Object.fromEntries(PROFILE_HISTORY_SOURCES.map((s) => [s.table, 0]));
@@ -28,6 +29,8 @@ describe("billing profile statuses", () => {
     expect(page).toMatch(/BILLING_PROFILE_STATUSES\.map/);
     // An ended profile must never be saved with recurring still on.
     expect(section).toMatch(/payload\.status === 'ended'/);
+    // Ended / Paused also turn billing_active off, like the database's writers.
+    expect(section).toMatch(/payload\.status === 'ended' \|\| payload\.status === 'paused'\) \{\s*payload\.billing_active = false;/);
   });
 });
 
@@ -43,8 +46,20 @@ describe("profileDeleteBlock", () => {
     expect(r.reason).toContain("Ended");
   });
   it("fails closed when a count could not be read", () => {
-    expect(profileDeleteBlock({ ...zero, resident_autopay: null }).blocked).toBe(true);
+    expect(profileDeleteBlock({ ...zero, resident_hold_event: null }).blocked).toBe(true);
     expect(profileDeleteBlock({}).blocked).toBe(true);
     expect(profileDeleteBlock(undefined).blocked).toBe(true);
+  });
+});
+
+describe("delete guard sources", () => {
+  it("only counts tables a signed-in login can read", () => {
+    expect(PROFILE_HISTORY_SOURCES.map((s) => s.table)).toEqual(["accounting_invoice", "resident_hold_event"]);
+  });
+  it("turns a foreign-key refusal into plain words", () => {
+    expect(deleteErrorMessage({ code: "23503", message: "violates foreign key constraint" })).toMatch(/can't be deleted/);
+    expect(deleteErrorMessage({ message: "update or delete on table violates foreign key constraint" })).toMatch(/Ended or Inactive/);
+    expect(deleteErrorMessage({ message: "network down" })).toBe("network down");
+    expect(deleteErrorMessage(null)).toBe("The profile could not be deleted.");
   });
 });

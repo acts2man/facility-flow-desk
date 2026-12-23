@@ -31,16 +31,27 @@ export function billingProfileStatusLabel(status) {
   return String(status).charAt(0).toUpperCase() + String(status).slice(1);
 }
 
-// Tables that point at a billing profile and keep it from being deleted.
-// accounting_invoice has ON DELETE RESTRICT and the other three NO ACTION
-// (read live 2026-12-23), so the database already refuses the delete; this
-// list lets the screen say why before anyone presses Delete.
+// Tables that point at a billing profile and keep it from being deleted, that
+// a signed-in login can read. accounting_invoice has ON DELETE RESTRICT and
+// resident_hold_event NO ACTION (read live 2026-12-23), so the database
+// refuses the delete anyway; this list lets the screen say why first.
+// resident_autopay and autopay_enroll_link also block a delete (NO ACTION) but
+// have no SELECT grant for signed-in logins, so the screen cannot count them;
+// the database refusal is turned into plain words by deleteErrorMessage().
 export const PROFILE_HISTORY_SOURCES = [
   { table: "accounting_invoice", label: "invoice" },
   { table: "resident_hold_event", label: "hold record" },
-  { table: "resident_autopay", label: "autopay setup" },
-  { table: "autopay_enroll_link", label: "autopay link" },
 ];
+
+// Plain message for an error returned by the delete itself.
+export function deleteErrorMessage(err) {
+  const code = err?.code || err?.details?.code;
+  const text = String(err?.message || "");
+  if (code === "23503" || /foreign key/i.test(text)) {
+    return "This profile is linked to other records (such as an autopay setup), so it can't be deleted. Set its status to Ended or Inactive and add an end date instead.";
+  }
+  return text || "The profile could not be deleted.";
+}
 
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;

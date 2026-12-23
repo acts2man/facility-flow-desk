@@ -52,7 +52,7 @@ import { resolveContactForProfile } from "@/lib/billingContactSave";
 import { todayLA } from "@/lib/dateLA";
 import { CustomRateChip } from "@/components/residents/CustomRateBanner";
 import { BadgeDollarSign } from "lucide-react";
-import { BILLING_PROFILE_STATUSES, PROFILE_HISTORY_SOURCES, profileDeleteBlock } from "@/lib/billingProfileStatus";
+import { BILLING_PROFILE_STATUSES, PROFILE_HISTORY_SOURCES, profileDeleteBlock, deleteErrorMessage } from "@/lib/billingProfileStatus";
 import StorageLink from "@/components/ui/StorageLink";
 import {
   RATE_EXCEPTION_AUTHORIZERS,
@@ -859,6 +859,15 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       const endDateIsPast = payload.end_date && payload.end_date < new Date().toISOString().slice(0, 10);
       if (payload.status === 'inactive' || payload.status === 'paused' || payload.status === 'ended' || endDateIsPast) {
         payload.recurring_enabled = false;
+      }
+      // Ended and Paused also turn billing_active off, as the database's own
+      // writers do (run_recuperative_autostop, ensure_mc_lt_billing_on_wrap).
+      // Readers such as the collections worklist and the payer roster exclude
+      // a profile by billing_active OR status 'inactive', so without this an
+      // Ended / Paused profile set here would still count there. To bring a
+      // paused profile back, set Active and tick Billing Active again.
+      if (payload.status === 'ended' || payload.status === 'paused') {
+        payload.billing_active = false;
       }
 
       // Bed-lease residents: the Private Pay portion is collected by the leasing
@@ -2383,6 +2392,8 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                         .eq("billing_profile_id", editing.id);
                       counts[table] = error ? null : (count ?? null);
                     }));
+                  } catch {
+                    // a thrown request leaves its count unset: profileDeleteBlock fails closed
                   } finally {
                     setDeleteChecking(false);
                   }
@@ -2398,7 +2409,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       setEditing(null);
                       setForm(empty);
                       toast({ title: "Profile deleted" });
-                    }).catch(err => toast({ title: "Error", description: err.message, variant: "destructive" }));
+                    }).catch(err => toast({ title: "Error", description: deleteErrorMessage(err), variant: "destructive" }));
                   }
                 }}
               >

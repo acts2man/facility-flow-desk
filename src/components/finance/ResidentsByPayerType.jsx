@@ -172,12 +172,12 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
 
   // ── Profile-active rule (applies to charity worklist + the whole roster) ──
   // A billing profile counts as active for the roster ONLY when it is actively
-  // billing, not flagged inactive, and not past its end_date. end_date is compared
+  // billing, its status is Active (not inactive / paused / ended), and not past its end_date. end_date is compared
   // as a calendar day (string compare) so a profile ending *today* still counts.
   const todayStr = asOf || format(new Date(), "yyyy-MM-dd");
   const isProfileActive = (p) =>
     p.billing_active === true &&
-    p.status !== "inactive" &&
+    (p.status ?? "active") === "active" &&
     (p.end_date == null || String(p.end_date).slice(0, 10) >= todayStr);
 
   // One row per (non-soft-deleted) billing profile whose resident survived the
