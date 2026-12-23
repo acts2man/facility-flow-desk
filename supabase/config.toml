@@ -190,3 +190,10 @@ verify_jwt = true
 # verify_jwt stays ON, matching live.
 [functions.triggerCatchUpOnProfileCreate]
 verify_jwt = true
+
+# plaid-bank: the live bank feed (Plaid Link token, token exchange, preview, import, daily sync, disconnect). Declared
+# 2026-12-24 so the merge deploys it. verify_jwt ON: a signed-in caller must pass plaid_credentials_status().can_manage
+# (asked with their own token); the daily cron job sends body.cron_token (= CRON_TOKEN) plus the Vault service key header.
+# Plaid keys live in Vault (saved from the Bank Connections page), never in a function secret or this repo.
+[functions.plaid-bank]
+verify_jwt = true
