@@ -364,6 +364,42 @@ export function validateEntry(form) {
   return null;
 }
 
+/**
+ * Double-booking check (owner 2026-12-22: warn, never block). What already fills a person's time on that day: her own activities
+ * and meetings and her walkthrough visits that overlap the new start-end, and a day off. Tasks, duties, birthdays, holidays and
+ * resident appointments do not count (they are reminders, not her time). The entry being changed is skipped.
+ * Returns [{ userId, item }] in time order.
+ */
+export function findConflicts(items, { date, start, end, peopleIds = [], entryId = null } = {}) {
+  const s = minutesOf(start); const e = minutesOf(end);
+  if (!isDateString(date) || s == null || e == null || e <= s) return [];
+  const who = new Set((peopleIds || []).filter(Boolean));
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || !who.has(it.user_id)) continue;
+    if (it.source === "time_off") {
+      const last = it.end_date && it.end_date > it.date ? it.end_date : it.date;
+      if (it.date <= date && date <= last) out.push({ userId: it.user_id, item: it });
+      continue;
+    }
+    if (it.source !== "entry" && it.source !== "walkthrough") continue;
+    if (it.source === "entry" && entryId && it.entry_id === entryId) continue;
+    if (it.date !== date) continue;
+    const slot = itemSlot(it);
+    if (slot.timed && slot.start < e && s < slot.end) out.push({ userId: it.user_id, item: it });
+  }
+  return out.sort((a, b) => (itemSlot(a.item).start ?? -1) - (itemSlot(b.item).start ?? -1));
+}
+
+/** The pop-up's heading: "You are already scheduled", "Kristine Griffis is already scheduled", or two or more names. */
+export function conflictHeading(conflicts, me, nameOf = () => "") {
+  const ids = [...new Set((conflicts || []).map((c) => c.userId))];
+  if (!ids.length) return "";
+  if (ids.length === 1) return ids[0] === me ? "You are already scheduled at this time" : `${nameOf(ids[0]) || "This person"} is already scheduled at this time`;
+  const names = ids.map((id) => (id === me ? "You" : nameOf(id) || "Someone"));
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are already scheduled at this time`;
+}
+
 /** The arguments calendar_entry_save takes. */
 export function entrySaveArgs(form, { id = null, people = null, addTasks = false } = {}) {
   return {
