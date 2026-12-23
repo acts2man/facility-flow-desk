@@ -23,7 +23,7 @@ import { format } from "date-fns";
 import SSNField from "@/components/security/SSNField";
 import InsuranceWorkflowPanel from "@/components/insurance/InsuranceWorkflowPanel";
 import { statusLabel, relativeDays, TERMINAL_STATUSES } from "@/components/insurance/insuranceWorkflowConstants";
-import { canAccessSSN, hasPermission, canVerifyInsuranceAddress } from "@/lib/permissions";
+import { canAccessSSN, hasPermission, canVerifyInsuranceAddress, insuranceAddressSavedByLabel } from "@/lib/permissions";
 
 const POLICY_OPTIONS = [
   "Anthem Blue Cross (Medi-Cal)",
@@ -48,7 +48,7 @@ const EMPTY_FORM = {
 };
 
 export default function InsuranceTab({ residentId, resident }) {
-  const { user, functionalRole } = useAuth();
+  const { user, functionalRole, additionalRoles } = useAuth();
   // CRUD on policies/workflows is gated by the manage_insurance permission
   // (covers accounting_manager, resident_services_coordinator, executive_director,
   // app_manager, and platform admin). SSN reveal/edit is a separate gate below.
@@ -57,7 +57,7 @@ export default function InsuranceTab({ residentId, resident }) {
   // "Verify Mailing Address" is a narrower gate than manage_insurance: it also
   // includes home_admin (who lacks manage_insurance), so it must be checked
   // independently of canManageInsurance for the button to appear for that role.
-  const canVerifyAddress = canVerifyInsuranceAddress(functionalRole, user?.role);
+  const canVerifyAddress = canVerifyInsuranceAddress(functionalRole, user?.role, additionalRoles);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -226,7 +226,7 @@ export default function InsuranceTab({ residentId, resident }) {
         p_policy_id: policy.id,
         p_mailing_address: address,
         p_source: source,
-        p_saved_by: user?.full_name || user?.email || "Unknown user",
+        p_saved_by: insuranceAddressSavedByLabel(functionalRole, user?.role, user?.full_name || user?.email),
       });
       if (error) throw new Error(error.message);
       if (!data?.ok) throw new Error(data?.error || "Could not save mailing address.");
@@ -811,6 +811,23 @@ export default function InsuranceTab({ residentId, resident }) {
                 <Input type="date" className="mt-1" value={form.insurance_expiration_date} onChange={e => setForm({ ...form, insurance_expiration_date: e.target.value })} />
               </div>
             </div>
+            {editing && canVerifyAddress && (editing.policy_name || "").includes("Medi-Cal") && (
+              <div className="rounded border p-3 space-y-2">
+                <Label className="text-xs text-muted-foreground">Mailing address (Medi-Cal mail)</Label>
+                <p className="text-sm">
+                  {editing.mailing_address || "Not entered yet"}
+                  {editing.address_verified_at && (
+                    <span className="text-xs text-emerald-700">
+                      {" — confirmed "}{format(new Date(editing.address_verified_at), "MMM d, yyyy")}
+                      {editing.address_verified_by ? ` by ${editing.address_verified_by}` : ""}
+                    </span>
+                  )}
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={() => handleOpenAddress(editing)}>
+                  <ShieldCheck className="w-3 h-3 mr-1" />{editing.address_verified_at ? "Change / re-verify mailing address" : "Verify mailing address"}
+                </Button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Switch checked={form.is_primary} onCheckedChange={v => setForm({ ...form, is_primary: v })} id="is-primary" />
               <Label htmlFor="is-primary">Primary insurance</Label>
