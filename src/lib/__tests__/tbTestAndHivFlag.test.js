@@ -54,3 +54,12 @@ describe("TB labels and yearly renewal", () => {
     expect(tbOneYearLater("")).toBe("");
   });
 });
+
+describe("every catalog health flag has its own color", () => {
+  it("gives each standard flag a distinct background", async () => {
+    const { STANDARD_HEALTH_FLAGS } = await import("@/lib/healthFlags");
+    const bgs = STANDARD_HEALTH_FLAGS.map((f) => f.bg);
+    expect(new Set(bgs).size).toBe(bgs.length);
+    expect(getFlagColorClass("Mild Cognitive")).toContain("fuchsia");
+  });
+});

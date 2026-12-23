@@ -20,6 +20,19 @@ export const STANDARD_HEALTH_FLAGS = [
   // Sensitive: the database hides this flag from every role that cannot manage sensitive resident data
   // (can_manage_sensitive_resident_data), so only those seats ever receive it.
   { name: "HIV/AIDS",         bg: "bg-rose-700",   text: "text-white" },
+  // Added in the catalog after the original set; each has its own color (owner request 2026-12-22).
+  { name: "OXYGEN",                              bg: "bg-sky-500",     text: "text-white" },
+  { name: "HOSPICE",                             bg: "bg-slate-700",   text: "text-white" },
+  { name: "Traumatic Brain Injury",              bg: "bg-indigo-600",  text: "text-white" },
+  { name: "Mild Cognitive",                      bg: "bg-fuchsia-500", text: "text-white" },
+  { name: "Not Cognitive",                       bg: "bg-zinc-400",    text: "text-gray-900" },
+  { name: "Non-ambulatory, manual wheelchair",   bg: "bg-cyan-700",    text: "text-white" },
+  { name: "Home Health",                         bg: "bg-lime-500",    text: "text-gray-900" },
+  { name: "PAROLE",                              bg: "bg-amber-800",   text: "text-white" },
+  { name: "Unable to leave facility unassisted", bg: "bg-violet-600",  text: "text-white" },
+  { name: "Spanish",                             bg: "bg-green-600",   text: "text-white" },
+  { name: "Wandering Behavior",                  bg: "bg-orange-700",  text: "text-white" },
+  { name: "Sundowning Behavior",                 bg: "bg-purple-900",  text: "text-white" },
 ];
 
 export const STANDARD_HEALTH_FLAG_NAMES = STANDARD_HEALTH_FLAGS.map(f => f.name);
@@ -36,7 +49,7 @@ export function getFlagColorClass(name) {
 }
 
 // Sort key: index in the canonical order, or 999 for non-standard names so
-// they sort after the 7 standards.
+// they sort after the standards.
 export function flagSortIndex(name) {
   const i = STANDARD_HEALTH_FLAG_NAMES.indexOf(name);
   return i === -1 ? 999 : i;
