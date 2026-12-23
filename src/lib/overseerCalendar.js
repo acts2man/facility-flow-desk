@@ -174,6 +174,7 @@ export function formatHour(h) { return `${((h + 11) % 12) + 1} ${h >= 12 ? "PM" 
 export const ENTRY_KINDS = Object.freeze([
   { id: "resident_visit", label: "Resident visit" },
   { id: "caregiver_training", label: "Caregiver training" },
+  { id: "doctor_appointment", label: "Doctor's appointment" },
   { id: "doctor_call", label: "Doctor call" },
   { id: "meeting", label: "Meeting" },
   { id: "purchasing", label: "Purchasing" },
@@ -182,14 +183,49 @@ export const ENTRY_KINDS = Object.freeze([
 ]);
 export const entryKindLabel = (id) => ENTRY_KINDS.find((k) => k.id === id)?.label || "Activity";
 
+/**
+ * Where an activity takes place (Kristine, 2026-12-23). The same five types the database allows
+ * (calendar_entry_location_check). A care home picked from the list carries its facility id; the database fills its name and
+ * address from the home itself.
+ */
+export const LOCATION_TYPES = Object.freeze([
+  { id: "care_home", label: "Care home" },
+  { id: "hospital", label: "Hospital" },
+  { id: "emergency_room", label: "Emergency room" },
+  { id: "doctor_office", label: "Doctor's office" },
+  { id: "other", label: "Other place" },
+]);
+export const locationTypeLabel = (id) => LOCATION_TYPES.find((t) => t.id === id)?.label || "";
+
+/** The place type a kind usually happens at, offered when the person picks the kind (they can change it). */
+export function defaultLocationType(kind, facilityId) {
+  if (kind === "doctor_appointment") return "doctor_office";
+  if (kind === "resident_visit" || kind === "caregiver_training") return facilityId ? "care_home" : "";
+  return "";
+}
+
+/** One line for a place: "Mercy Hospital, 9 Hill Rd". */
+export function locationText(loc) {
+  if (!loc) return "";
+  return [String(loc.name || "").trim(), String(loc.address || "").trim()].filter(Boolean).join(", ");
+}
+
+/** A map search link for a place (opens in a new tab), or null when there is nothing to look up. */
+export function mapsUrl(loc) {
+  const q = String(loc?.address || "").trim() || String(loc?.name || "").trim();
+  return q ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}` : null;
+}
+
 /** Kristine's four tags: what put the item on the calendar. */
-export const TAGS = Object.freeze({ AUTO: "Auto-logged", MANUAL: "Manual", REMINDER: "Reminder", ASSIGNED: "Assigned" });
+export const TAGS = Object.freeze({ AUTO: "Auto-logged", MANUAL: "Manual", REMINDER: "Reminder", ASSIGNED: "Assigned", REQUEST: "Request" });
 export function itemTag(item) {
   if (!item) return null;
   switch (item.source) {
     case "walkthrough": return TAGS.AUTO;
     case "duty": return item.state === "done" ? TAGS.AUTO : TAGS.REMINDER;
-    case "entry": return item.added_by_leadership ? TAGS.ASSIGNED : TAGS.MANUAL;
+    case "entry":
+      if (item.my_response === "invited") return TAGS.REQUEST;
+      return item.added_by_leadership ? TAGS.ASSIGNED : TAGS.MANUAL;
     case "task": return TAGS.ASSIGNED;
     default: return TAGS.REMINDER;
   }
@@ -205,6 +241,7 @@ const STYLES = {
   task_late: { block: "bg-red-50 border-red-500 text-red-900", dot: "bg-red-500" },
   entry: { block: "bg-violet-50 border-violet-500 text-violet-900", dot: "bg-violet-500" },
   meeting: { block: "bg-indigo-50 border-indigo-500 text-indigo-900", dot: "bg-indigo-500" },
+  request: { block: "bg-white border-dashed border-sky-500 text-sky-900", dot: "bg-sky-400" },
   appointment: { block: "bg-teal-50 border-teal-500 text-teal-900", dot: "bg-teal-500" },
   birthday: { block: "bg-pink-50 border-pink-400 text-pink-900", dot: "bg-pink-400" },
   licensing_visit: { block: "bg-orange-50 border-orange-500 text-orange-900", dot: "bg-orange-500" },
@@ -217,7 +254,10 @@ export function itemStyle(item) {
   if (s === "walkthrough") return STYLES.walkthrough;
   if (s === "duty") return item.state === "done" ? STYLES.done : item.state === "late" ? STYLES.duty_late : STYLES.duty;
   if (s === "task") return item.state === "done" ? STYLES.done : item.state === "late" ? STYLES.task_late : STYLES.task;
-  if (s === "entry") return item.kind === "meeting" ? STYLES.meeting : STYLES.entry;
+  if (s === "entry") {
+    if (item.my_response === "invited") return STYLES.request;
+    return item.kind === "meeting" ? STYLES.meeting : STYLES.entry;
+  }
   if (s === "appointment") return STYLES.appointment;
   if (s === "birthday") return STYLES.birthday;
   if (s === "licensing_visit") return STYLES.licensing_visit;
@@ -360,6 +400,18 @@ export function validateEntry(form) {
   const s = minutesOf(f.start); const e = minutesOf(f.end);
   if (s == null || e == null || e <= s) return "The end time must be after the start time, on the same day.";
   if (f.kind === "resident_visit" && !f.residentId) return "Pick the resident you are visiting.";
+  if (f.kind === "other") {
+    const r = String(f.otherReason || "").trim();
+    if (!r) return "Say what it is for (the reason box under \"What is it?\").";
+    if (r.length > 200) return "Keep the reason to 200 characters.";
+  }
+  if (f.locationType) {
+    if (!LOCATION_TYPES.some((t) => t.id === f.locationType)) return "Pick where it is.";
+    const hasHome = f.locationType === "care_home" && f.locationFacilityId;
+    if (!hasHome && !String(f.locationName || "").trim() && !String(f.locationAddress || "").trim()) return "Give the place a name or an address.";
+    if (String(f.locationName || "").length > 200) return "Keep the place name to 200 characters.";
+    if (String(f.locationAddress || "").length > 300) return "Keep the address to 300 characters.";
+  }
   if (f.residentId && !f.facilityId) return "Pick the home first, then the resident.";
   return null;
 }
@@ -401,7 +453,9 @@ export function conflictHeading(conflicts, me, nameOf = () => "") {
 }
 
 /** The arguments calendar_entry_save takes. */
-export function entrySaveArgs(form, { id = null, people = null, addTasks = false } = {}) {
+export function entrySaveArgs(form, { id = null, people = null, addTasks = false, invites = null } = {}) {
+  const lt = form.locationType || null;
+  const homePlace = lt === "care_home" && form.locationFacilityId ? form.locationFacilityId : null;
   return {
     p_id: id,
     p_kind: form.kind,
@@ -413,6 +467,13 @@ export function entrySaveArgs(form, { id = null, people = null, addTasks = false
     p_notes: String(form.notes || "").trim() || null,
     p_people: people,
     p_add_tasks: !!addTasks,
+    p_location_type: lt,
+    p_location_name: lt && !homePlace ? String(form.locationName || "").trim() || null : null,
+    p_location_address: lt && !homePlace ? String(form.locationAddress || "").trim() || null : null,
+    p_location_facility_id: homePlace,
+    p_other_reason: form.kind === "other" ? String(form.otherReason || "").trim() || null : null,
+    // null = leave the list as it is; [] = nobody asked; a list = exactly these people asked.
+    p_invites: Array.isArray(invites) ? invites : null,
   };
 }
 
@@ -427,12 +488,41 @@ export function formFromEntry(item) {
     start: pacificTime(item.starts_at) || "09:00",
     end: pacificTime(item.ends_at) || "10:00",
     notes: item.notes || "",
+    otherReason: item.other_reason || "",
+    locationType: item.location?.type || "",
+    locationName: item.location?.facility_id ? "" : item.location?.name || "",
+    locationAddress: item.location?.facility_id ? "" : item.location?.address || "",
+    locationFacilityId: item.location?.facility_id || "",
   };
+}
+
+/** The people asked to join a saved entry (invited, accepted after an invite, or declined): their user ids. */
+export function invitedIds(item) {
+  return (item?.people || []).filter((p) => p.invited).map((p) => p.user_id);
+}
+
+/** "Waiting", "Accepted", "Declined" for a person on an entry. */
+export function responseLabel(person) {
+  if (!person?.invited) return "";
+  if (person.response === "accepted") return "Accepted";
+  if (person.response === "declined") return "Declined";
+  return "Waiting for an answer";
+}
+
+/**
+ * Moving a task on the calendar ("Show on another day"): it changes only the day the task shows on her calendar, never its due
+ * date. A day after the due date is allowed but the task stays late; to really get more time she asks on the task.
+ */
+export function taskPlanNote(dueDate, planDate) {
+  if (!isDateString(planDate) || !isDateString(dueDate)) return "";
+  if (planDate > dueDate) return `That is after the due date (${formatDateLong(dueDate)}). The task stays late until it is done; to get more time, ask on the task.`;
+  return "";
 }
 
 /** Title the form suggests until the person types their own. */
 export function suggestedTitle(kind, residentName) {
   if (kind === "resident_visit") return residentName ? `Visit ${residentName}` : "Resident visit";
+  if (kind === "doctor_appointment") return residentName ? `${residentName}: doctor's appointment` : "Doctor's appointment";
   return entryKindLabel(kind);
 }
 
