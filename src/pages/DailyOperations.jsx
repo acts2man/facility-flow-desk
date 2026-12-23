@@ -1,4 +1,5 @@
 import { listAll } from "@/lib/paginatedFetch";
+import { isMissingReceipt } from "@/lib/receiptRequired";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -224,7 +225,7 @@ export default function DailyOperations() {
 
   // Missing receipts on coded transactions
   const missingReceiptCount = transactions.filter(t =>
-    t.status === "coded" && !t.receipt_url && txnInLlc(t)
+    isMissingReceipt(t) && txnInLlc(t)
   ).length;
 
   // Unreconciled deposits (possible matches)
