@@ -127,3 +127,48 @@ describe("backfill cutoff", () => {
     expect(out.map((t) => t.id)).toEqual(["new"]);
   });
 });
+
+// Owner rule 2026-12-23: rent, utilities, insurance and recurring bills stay in Expense Coding
+// with no receipt email; store and online purchases still go to the card holder.
+describe("recurring bills get no receipt request", () => {
+  const d = (merchant, kind = "PURCHASE") =>
+    `${kind}                                AUTHORIZED ON   12/10 ${merchant}        SACRAMENTO    CA  S586344539104833   CARD 2117`;
+
+  it.each([
+    d("PG&E/EZ-PAY", "RECURRING PAYMENT"),
+    d("Walmart+ Member 12", "RECURRING PAYMENT"),
+    d("SMUD UTILITY BILL"),
+    d("CITYOFSAC-UTILITIE"),
+    d("FLORIN COUNTY WATER DIST"),
+    d("STATE FARM INSURANCE"),
+    d("ABC PROPERTY MGMT RENT"),
+  ])("exempts %s", (desc) => {
+    expect(mod.isRecurringBill({ description: desc })).toBe(true);
+  });
+
+  it.each([
+    d("WALMART.COM 800-925"), d("AMAZON MARK* 5X1"), d("THE HOME DEPOT"), d("TARGET T-1025"),
+    d("DOLLARTREE"), d("COSTCO WHSE #0"), d("CURRENT PARENTS STORE"), d("LYFT   *STANDARD"),
+  ])("still emails %s", (desc) => {
+    expect(mod.isRecurringBill({ description: desc })).toBe(false);
+  });
+
+  it("reads the vendor name too", () => {
+    expect(mod.isRecurringBill({ description: d("FLORIN COUNTY WD"), vendor_name: "Florin County Water Dist" })).toBe(true);
+  });
+
+  it("stops before any receipt request is opened", async () => {
+    const res = await mod.createReceiptRequestForTransaction({
+      id: "t1", direction: "debit", amount: 339.29, card_last_four: "2117", description: d("PG&E/EZ-PAY", "RECURRING PAYMENT"),
+    });
+    expect(res).toMatchObject({ matched: false, reason: "recurring_bill" });
+    expect(calls.some((c) => c.name === "ReceiptPending" || c.name === "CardHolder")).toBe(false);
+  });
+
+  it("counts them on the import result screen", () => {
+    const run = { requested: 0, emailed: 0, noContact: 0, recurringBills: 0, unmatchedCards: new Set(), failed: 0 };
+    mod.tallyReceiptResult(run, { matched: false, reason: "recurring_bill" });
+    expect(run.recurringBills).toBe(1);
+    expect(mod.describeReceiptRun({ ...run, unmatchedCards: [] })).toMatch(/1 recurring bill .* left in Expense Coding/);
+  });
+});

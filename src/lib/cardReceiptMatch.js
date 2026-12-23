@@ -34,6 +34,42 @@ const LLC_EMAIL_DISPLAY_NAME = {
 
 const normalizeDesc = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
 
+/**
+ * Charges that never get a receipt email (owner rule 2026-12-23): rent,
+ * utilities, insurance and other recurring bills stay in Expense Coding only.
+ * Only store and online purchases (Walmart, Amazon, ...) go to the card holder.
+ *
+ * Two tests, both read from the bank's own text:
+ *  1. The bank marks automatic charges "RECURRING PAYMENT" (PG&E autopay,
+ *     subscriptions, memberships).
+ *  2. A one-off payment to a utility, landlord or insurer, found by name.
+ * To exempt another kind of bill, add a pattern to RECURRING_BILL_PATTERNS.
+ */
+export const RECURRING_BILL_PATTERNS = [
+  /^\s*RECURRING PAYMENT\b/i,
+  /\bSMUD\b/i,
+  /\bSACRAMENTO MUNICIP/i,
+  /\bPG\s*&\s*E\b/i,
+  /\bPGE\b/i,
+  /UTILIT|UTIL\b/i,
+  /\bWATER\s+(DIST|DISTRICT|CO\b|COMPANY|AGENCY|DEPT|DEPARTMENT|BILL)/i,
+  /\bSEWER\b/i,
+  /\bREPUBLIC\s+SERVICES\b/i,
+  /\bWASTE\s+(MGMT|MANAGEMENT)\b/i,
+  /\bGARBAGE\b/i,
+  /\bCOMCAST\b|\bXFINITY\b|\bSPECTRUM\b|\bAT\s*&\s*T\b|\bVERIZON\b|\bT-?MOBILE\b/i,
+  /\bINSUR(ANCE)?\b|\bINS\s+(CO|PREM|PMT)\b/i,
+  /\bGEICO\b|\bSTATE\s+FARM\b|\bALLSTATE\b|\bPROGRESSIVE\b|\bFARMERS\s+INS/i,
+  /\bRENT\b|\bLEASE\s+(PMT|PAYMENT)\b|\bPROPERTY\s+(MGMT|MANAGEMENT)\b|\bHOA\b/i,
+];
+
+/** True when a charge is a recurring bill that stays in Expense Coding with no receipt email. */
+export function isRecurringBill(txn) {
+  const text = [txn?.description, txn?.vendor_name].filter(Boolean).join(" ");
+  if (!text) return false;
+  return RECURRING_BILL_PATTERNS.some((re) => re.test(text));
+}
+
 /** Extract the 4-digit card tail from a transaction description, or null. */
 export function parseCardLast4(description) {
   const m = CARD_RE.exec(description || "");
@@ -153,6 +189,9 @@ export async function createReceiptRequestForTransaction(txn) {
     // Prefer the server-set value; fall back to parsing the description.
     const last4 = txn.card_last_four || parseCardLast4(txn.description);
     if (!last4) return { matched: false, reason: "no_card" };
+
+    // Rent, utilities, insurance and other recurring bills: no receipt request.
+    if (isRecurringBill(txn)) return { matched: false, reason: "recurring_bill", last4 };
 
     // Persist the parsed last-4 if the row doesn't already carry it. Done BEFORE
     // any cardholder lookup so it lands even when no card holder matches.
@@ -295,6 +334,8 @@ export function tallyReceiptResult(run, res) {
     if (res.notified > 0) run.emailed += 1;
     else if (res.contacts > 0) run.sendFailed = (run.sendFailed || 0) + 1;
     else run.noContact += 1;
+  } else if (res.reason === "recurring_bill") {
+    run.recurringBills = (run.recurringBills || 0) + 1;
   } else if (res.reason === "no_card_holder" && res.last4) {
     run.unmatchedCards.add(res.last4);
   } else if (res.error || res.reason === "row_not_found") {
@@ -309,6 +350,7 @@ export function describeReceiptRun(run) {
   parts.push(`${run.requested} receipt request${run.requested === 1 ? "" : "s"} opened, ${run.emailed} emailed to the card holder`);
   if (run.noContact > 0) parts.push(`${run.noContact} on a card with no email contact (add one on Card Holders)`);
   if (run.sendFailed > 0) parts.push(`${run.sendFailed} email${run.sendFailed === 1 ? "" : "s"} failed to send (the request is still on Receipts Review)`);
+  if (run.recurringBills > 0) parts.push(`${run.recurringBills} recurring bill${run.recurringBills === 1 ? "" : "s"} (rent, utilities, insurance, subscriptions) left in Expense Coding with no email`);
   const cards = run.unmatchedCards || [];
   if (cards.length > 0) parts.push(`no card holder set up for card${cards.length === 1 ? "" : "s"} ending ${cards.join(", ")}, so no email was sent`);
   if (run.failed > 0) parts.push(`${run.failed} could not be checked`);

@@ -254,7 +254,7 @@ export default function BankImportPage() {
     const dedupedCount = importAnyway ? 0 : Array.from(dedupMap.values()).length;
     const errors = []; // { rowIndex, error }
     // Card receipt requests opened by this run (src/lib/cardReceiptMatch.js).
-    const receiptRun = { requested: 0, emailed: 0, noContact: 0, unmatchedCards: new Set(), failed: 0 };
+    const receiptRun = { requested: 0, emailed: 0, noContact: 0, recurringBills: 0, unmatchedCards: new Set(), failed: 0 };
 
     // Track skipped (status filter, invalid rows)
     normalized.forEach((r, i) => {
@@ -1041,7 +1041,7 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
           </Alert>
         )}
 
-        {result.receiptRun && (result.receiptRun.requested > 0 || result.receiptRun.unmatchedCards.length > 0 || result.receiptRun.failed > 0) && (
+        {result.receiptRun && (result.receiptRun.requested > 0 || result.receiptRun.recurringBills > 0 || result.receiptRun.unmatchedCards.length > 0 || result.receiptRun.failed > 0) && (
           <Alert className="bg-blue-50 border-blue-200">
             <AlertDescription className="text-blue-900 text-xs">
               <strong>Card receipts:</strong> {describeReceiptRun(result.receiptRun)}
