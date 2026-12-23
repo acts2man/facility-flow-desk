@@ -96,6 +96,8 @@ export const ALL_NAV_ITEMS = [
   // overseer, Layout and the phone drawer also hide it while the page switch is closed (calendarOpenFor).
   { group: "Facilities", label: "Overseer Calendar",  path: CALENDAR_PATH,         icon: CalendarDays },
   { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
+  // Company offices (SSC main office, SSP office): the Company Offices tab of the Facilities page. Same /facilities route and gate as Care Homes.
+  { group: "Facilities", label: "Company Offices",    path: "/facilities?tab=offices", icon: Building2 },
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
