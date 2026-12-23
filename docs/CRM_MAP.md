@@ -138,6 +138,7 @@ including the 83 tables no migration creates).
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
 | Office Files | `/office-files` (sidebar Documents) | Office-wide documents that belong to no home and no one person (imported Trello office boards). Table `office_file`, private bucket `office-files`, read/insert/update only for primary or backup role `accounting_manager`, `office_manager`, `executive_director`, `app_manager` (`public.can_use_office_files()` / `canUseOfficeFiles()`, migration `20261222144500`); no delete grant; list is read-only, files open through a signed link made at click time. |
+| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
 | Executive | `/admin-personnel`, `/lawsuits`, `/permits-projects` | Executive-only sections, each with its own SQL gate |
 | Security / System | `/security-policies`, `/access-reviews`, `/user-management`, `/AdminUsers`, `/system-health`, `/ai-developer`, `/audit-log`, `/admin/impersonation-audit` | Users, roles, audit, AI developer |
 | Overseer portal | `/care-home?facility_id=...` with tabs (today, walkthrough, MAR check, scorecard, staff, reports) | Administrator Overseers (`home_overseer`) see only their own homes; see `docs/overseer-portal/` |
@@ -559,7 +560,13 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   demand (`base44.functions.invoke("resendInvoice")` routes there).
 - Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
   (`notify_delivery_queues` cron reminds the team three times a day).
-- The scheduled sweep cron `invoice-resend-sweep` is **inactive** (see §9, finding 1).
+- The scheduled sweep cron `invoice-resend-sweep` (every 10 min, 10 invoices a run) is **active again since migration
+  `20261224162300`** (owner decision 2026-12-22). It was off from 2026-10-28 (after that day's double send) until then, so
+  the 2026-12-20 private-pay invoices sat in `queued` unsent. The sweep never emails a `void` or soft-deleted invoice.
+- **Send watchdog (2026-12-22).** `invoice_send_watchdog()` (cron `invoice-send-watchdog`, hourly at :37) raises one
+  critical `invoice_send_stalled` billing alert (accounting_manager + executive_director) when any invoice has waited in
+  `queued` more than 3 hours past its send time while sending is not moving (sweep off, pause on, or no invoice email in the last hour), naming whether the sweep job is on and the pause switch value; it
+  resolves the alert once the queue is clear.
 - **Auto-send kill switch (2026-12-15, migration `20261215175000`, doc `docs/INVOICE_AUTO_SEND_KILL_SWITCH.md`).**
   `app_config.invoice_auto_send_paused`; fails closed. While `'true'` the blanket sweep, automatic reminders and every
   real `send-collections-reminders` batch run (also one a person starts, since that run sends with the service key) send
@@ -608,7 +615,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
-<<<<<<< HEAD
 - **Card receipt requests (fixed 2026-12-23).** Corporate cards live on `/cardholders` (`card_holder`: LLC, last 4,
   homes, nickname = who carries it; `cardholder_contact`: who is emailed, `notification_email`). When `/bank-import`
   or the manual-transaction dialog CREATES a row (never a deduped one), `src/lib/cardReceiptMatch.js` finds that row by
@@ -621,7 +627,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
   (needs a finance seat); Plaid rows and SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
   CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction.
-=======
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
@@ -642,7 +647,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
   production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
   matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
->>>>>>> origin/main
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
@@ -900,6 +904,19 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
+- **Task alerts clear themselves (since 2026-12-24, migration `20261224164300`).** Task alerts carry
+  `source_entity_id` = the task id. Before this only the browser (`src/lib/taskAlerts.js` `resolveTaskAlerts`) resolved
+  them, so a task closed or deleted any other way left its alerts open. Triggers `trg_task_resolve_own_alerts_upd` /
+  `_del` (`task_resolve_own_alerts()`, SECURITY DEFINER) now resolve, as `System`: every open task-domain alert of a
+  deleted task, and the action alerts (assigned, reminder, overdue, escalated, review, rework, comment, question,
+  approval, reassign, error, due today) when a task becomes `approved` or `cancelled`. FYI notices stay. A failure only
+  raises a WARNING, never blocks the task save.
+- **Billing gap alerts clear themselves.** `billing_gap_detected` (raised by the 11:30 UTC reconcile, before the 13:00
+  billing run) never resolved its own rows. `resolve_cleared_billing_gap_alerts(p_dry_run default true)` (cron
+  `resolve-cleared-billing-gap-alerts`, 13:40 UTC, after the billing run) resolves an open one once
+  `billing_expected_periods()` shows no due, unbilled period for that profile. It writes `system_alert` only.
+- `sync_payer_auth_tasks()` now assigns its tasks to `weekly_insurance_rsc_assignee()` (the active RSC) instead of a
+  hard-coded inactive login, and uses the Pacific date.
 - `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
   reminders for any open task with an assignee; it has a skip list (`SKIP_SWEEP_TASK_TYPES`) and no other task-type filter.
   **One run sends at most 25 emails** (`MAX_EMAILS_PER_RUN`): measured 2026-12-23, after exactly 30 `crm-send-messages` calls in one
@@ -1405,7 +1422,7 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 
 ## 9. Known gaps found while building this map (2026-12-14)
 
-1. **Queued invoices are not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
+1. **(Resolved 2026-12-22, migration `20261224162300`: sweep back on + watchdog.) Queued invoices were not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
    queued invoices) last ran 2026-10-28 and is inactive. Since then a send happens only when someone clicks send. Effect:
    `run_late_fees` adds a late fee and sets `delivery_status = 'queued'` with a send time 15 minutes out, so the updated
    invoice is never re-sent. On 2026-12-14, 16 invoices dated 2026-11-20 were in that state (fee added Dec 11; 2 already

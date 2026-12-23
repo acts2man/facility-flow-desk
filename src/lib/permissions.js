@@ -1078,6 +1078,22 @@ export function canUseOfficeFiles(functionalRole, additionalRoles = []) {
     .some((r) => OFFICE_FILE_ROLES.has(r));
 }
 
+// Dropbox import landing page (/dropbox-import, Executive group): files imported from Dropbox that have no clear home yet.
+// PRIMARY functional role executive_director or app_manager only; tab_access, backup roles and platform 'admin' do not
+// widen it. Client twin of public.can_use_dropbox_import() (migration 20261224171500); dropboxImport.test.js compares them.
+export const DROPBOX_IMPORT_PATH = "/dropbox-import";
+export const DROPBOX_IMPORT_ROLES = new Set(["executive_director", "app_manager"]);
+
+/** Whether this seat may open the Dropbox import page (and delete its files). */
+export function canUseDropboxImport(functionalRole) {
+  return DROPBOX_IMPORT_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Dropbox import route (case-insensitive, trailing slash ignored). */
+export function isDropboxImportPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === DROPBOX_IMPORT_PATH;
+}
+
 /** True when `path` is the Office Files route (case-insensitive, trailing slash ignored). */
 export function isOfficeFilesPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === OFFICE_FILES_PATH;
@@ -2239,6 +2255,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // blanket-role short-circuits (compliance_manager / office_manager would
   // otherwise be let in on functional role alone). See canViewLawsuits.
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
+  // Dropbox import — same shape, its own rule (canUseDropboxImport).
+  if (isDropboxImportPath(path)) return canUseDropboxImport(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).

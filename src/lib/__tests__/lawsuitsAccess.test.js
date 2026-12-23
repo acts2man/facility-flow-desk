@@ -57,9 +57,9 @@ describe("Executive sidebar group", () => {
     expect(GROUP_ORDER).not.toContain("Administrative");
     expect(ALL_NAV_ITEMS.some((i) => i.group === "Administrative")).toBe(false);
   });
-  it("holds Administrative Personnel, Lawsuits and Permits & Projects, nothing else", () => {
+  it("holds Administrative Personnel, Lawsuits, Permits & Projects and Dropbox Import, nothing else", () => {
     const items = ALL_NAV_ITEMS.filter((i) => i.group === "Executive").map((i) => i.path).sort();
-    expect(items).toEqual([ADMIN_PERSONNEL_PATH, LAWSUITS_PATH, "/permits-projects"].sort());
+    expect(items).toEqual([ADMIN_PERSONNEL_PATH, LAWSUITS_PATH, "/permits-projects", "/dropbox-import"].sort());
   });
   it("Executive is not a grantable tab, so no token can light the group", () => {
     expect(AVAILABLE_TABS).not.toContain("Executive");

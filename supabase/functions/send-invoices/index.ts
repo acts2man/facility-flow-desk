@@ -292,7 +292,11 @@ Deno.serve(async (req) => {
       `and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),` +
       `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${SWEEP_MAY_RETRY}),` +
       `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${SWEEP_MAY_RETRY})`
-    );
+    )
+      // The sweep never emails a voided or deleted invoice, whatever its delivery_status says
+      // (2026-12-22: a voided invoice was found still marked 'queued').
+      .not("status", "eq", "void")
+      .not("is_soft_deleted", "is", true);
     const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? SWEEP_BATCH_SIZE : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
