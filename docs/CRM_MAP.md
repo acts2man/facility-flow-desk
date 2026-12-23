@@ -861,7 +861,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
   (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
   zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
-  Balance.
+  Balance. The Admin Settings > Maintenance "Backfill card receipts" button follows the same rule: it offers only charges dated on/after that day.
 
 Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
 
