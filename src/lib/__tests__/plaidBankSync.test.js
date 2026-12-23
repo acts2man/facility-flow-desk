@@ -59,7 +59,7 @@ describe("Plaid feed: edge function", () => {
     expect(FN).toMatch(/\.eq\("environment", "production"\)\.eq\("sync_enabled", true\)/);
   });
   it("moves the cursor only after the rows are in, and never on a preview", () => {
-    expect(FN).toMatch(/opts\.dryRun \? null : item\.sync_cursor/);
+    expect(FN).toMatch(/opts\.dryRun \|\| opts\.keepCursor \? null : item\.sync_cursor/);
     const ingestAt = FN.indexOf('svc.rpc("plaid_ingest_transactions"');
     const saveAt = FN.indexOf('p_cursor: pulled.nextCursor');
     expect(ingestAt).toBeGreaterThan(0);
@@ -78,5 +78,36 @@ describe("Plaid feed: page", () => {
     expect(lines[1]).toMatch(/2 would be matched/);
     expect(lines.join(" ")).toMatch(/4 are dated before the start date/);
     expect(summaryLines({ inserted: 1 }, false)[0]).toMatch(/were added/);
+  });
+});
+
+describe("Plaid feed: add accounts to an importing login", () => {
+  const ADD = read("supabase/migrations/20261224201500_plaid_add_accounts.sql");
+  it("the SQL only inserts, never deletes or rewrites existing rows, and is service role only", () => {
+    expect(ADD).not.toMatch(/delete\s+from/i);
+    expect(ADD).toMatch(/environment = 'production' and sync_enabled/);
+    expect(ADD).toMatch(/already on this login/);
+    expect(ADD).toMatch(/already fed by another bank login/);
+    expect(ADD).toMatch(/revoke all on function public\.plaid_add_accounts\(uuid, jsonb, boolean\) from public, anon, authenticated;/);
+    expect(ADD).toMatch(/grant execute on function public\.plaid_add_accounts\(uuid, jsonb, boolean\) to service_role;/);
+  });
+  it("the link token turns the account picker on only for Add accounts, on the same login", () => {
+    expect(FN).toMatch(/if \(body\.add_accounts === true\) req\.update = \{ account_selection_enabled: true \};/);
+  });
+  it("the real run never re-reads the accounts already importing from the start", () => {
+    const block = FN.slice(FN.indexOf('action === "add_accounts"'), FN.indexOf('action === "preview"'));
+    expect(block).toMatch(/keepCursor: true, mapping: onlyNew/);
+    expect(block).toMatch(/const onlyNew = \{ accountToBank: m\.accountToBank/);
+    expect(block).toMatch(/body\.dry_run !== false/);
+    // checks first, then the history read, then the save, then the normal sync
+    const iCheck = block.indexOf("p_dry_run: true"), iFresh = block.indexOf("keepCursor: true"), iSave = block.indexOf("p_dry_run: false"), iNormal = block.indexOf("const normal");
+    expect(iCheck).toBeGreaterThan(0);
+    expect(iCheck < iFresh && iFresh < iSave && iSave < iNormal).toBe(true);
+    expect(block).toMatch(/was unticked at the bank/);
+  });
+  it("the page offers only accounts not already on the login and previews first", () => {
+    expect(PAGE).toMatch(/filter\(\(a\) => !onLogin\[a\.account_id\]\)/);
+    expect(PAGE).toMatch(/dry_run: true/);
+    expect(PAGE).toMatch(/Add accounts/);
   });
 });
