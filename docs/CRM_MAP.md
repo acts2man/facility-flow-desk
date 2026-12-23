@@ -871,8 +871,13 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
-- `task-reminder-sweep` (edge function, 15:00 UTC, deployed by hand) emails reminders for any open task with an assignee;
-  it has a skip list (`SKIP_SWEEP_TASK_TYPES`) and no other task-type filter.
+- `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
+  reminders for any open task with an assignee; it has a skip list (`SKIP_SWEEP_TASK_TYPES`) and no other task-type filter.
+  **One run sends at most 25 emails** (`MAX_EMAILS_PER_RUN`): measured 2026-12-23, after exactly 30 `crm-send-messages` calls in one
+  invocation every further call fails at once ("Failed to send a request to the Edge Function"; 15 to 49 emails a day failed from
+  Dec 12 to Dec 22, all single-task reminders and escalations, never the walkthrough summaries, which go first). The overflow is
+  recorded as `reminder_deferred` and goes first on the next run (jobs `task-reminder-sweep-daily` and `-daily-2` to `-5`); a task
+  already reminded today is skipped, so a repeat run never double-sends. Failures are listed in `task_sweep_send_failure`.
 
 ### 6.7 Communications
 - Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
@@ -1190,6 +1195,29 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
   still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
   `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
+- Two questions on every driver ride (2026-12-23, replaces the "Who drove?" choice): "Are we paying this driver?"
+  (yes + amount -> `driver_pay_amount`, Transportation Payouts and the driver's 1099 payout history; no -> 0,
+  `excluded`) and "Are we charging the resident?" (yes + amount -> `who_pays` resident_rp / backbill and the PNI back
+  bill through `ride_total`, `override_total` holding the typed charge when it differs from the calculated rate;
+  no -> `who_pays` llc, no PNI charge). Listed drivers (Jim $65) and write-ins (a caregiver $50) work the same way,
+  so the typed pay never becomes the resident charge. A write-in's rate is the pay on a new ride and kept on edit; an
+  unchanged re-save leaves money and payer columns out (paid-ride lock); a ride whose payer was set to Modivcare /
+  pays company directly / home covers keeps its payer and amounts. Rules: `rideFormError` / `buildRidePayload` /
+  `payChargeFromRecord` in `src/lib/transportRides.js`, fields in `TransportRideDriverFields.jsx`. Completion gate
+  (owner decision 2026-12-23, migration `20261224123500`): `transport_ride_pni_sync` creates a NEW PNI charge only
+  once the ride's status is `completed` (the overseer's day-after "mark completed", or a ride entered as completed);
+  a charge that already exists keeps its old behaviour. Until then the ride card says "charged after the ride is
+  marked completed". Driver payouts have no such gate (some old rides were paid while still "scheduled").
+- Family / responsible party appointments (2026-12-23): third "Who is driving?" choice. `transport_type` 'family',
+  `who_pays` 'family': a reminder only, no driver, pay, charge or Modivcare fields, never on payouts (`excluded`) or the
+  PNI back bill, no payer dialog. The overseer's day-before / day-after tasks are made as for any appointment. CHECK
+  `resident_transportation_family_no_money_check` (migration `20261224110700`) refuses a family row with a driver,
+  pay, payout or PNI link.
+- Modivcare notice (2026-12-23): the 6-day date floor, the "Pre-scheduled 6+ days in advance" switch and the "Date
+  booked with broker" box are gone. A Modivcare date fewer than 6 business days (Mon-Fri) out shows a soft warning
+  ("Don't forget: Modivcare requires a minimum of 6 business days notice for appointments.") and still saves.
+  `prescheduled_6_days` / `scheduled_on` are no longer written; saved values stay. Rule:
+  `needsModivcareNoticeWarning` in `src/lib/transportationType.js`.
 - Card payouts (2026-12-15): Record Payout offers "Credit / debit card" for a driver paid by a company card (Square,
   Stripe and the like). Only the card's last 4 digits are kept (reference `Card ending NNNN`); no bank account and NO
   `check_register` row, because no money leaves a CRM bank account. The `contractor_payment` row is method `other`,
@@ -1238,7 +1266,7 @@ Active: `run-recurring-billing-daily` 13:00, `billing-date-reconcile` 11:30, `ru
 `admission-catchup-retry-daily` 12:40,
 `refresh-compliance-alerts-daily` 14:00, `sync-payer-auth-tasks-daily` 14:10, `run-collections-automation-daily` 14:30,
 `check-wrapped-unbilled-mc-lt-daily` 14:35, `resolve-promises-daily` 14:40, collections worklist 14:44-14:50,
-`notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00, `close-lapsed-pay-periods` 15:15,
+`notify-delivery-queues` 14:52/17:52/20:52, `task-reminder-sweep-daily` 15:00 (+ `-2` to `-5` at 15:10/15:20/15:30/15:40), `close-lapsed-pay-periods` 15:15,
 `run-late-fees-daily` 15:15, `check-pay-period-coverage-daily` / `birthday-report-tasks-daily` 15:20,
 `check-ach-enrollment-gaps-daily` 15:25, `bed-lease-payout-due-daily` / `transportation-payment-tasks-daily` 15:30,
 `fire-extinguisher-reminders-daily` / `coverage-lapse-daily` 15:35,
