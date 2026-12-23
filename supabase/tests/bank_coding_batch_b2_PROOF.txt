@@ -1,4 +1,4 @@
-Bank coding 2026 batch B2 - local proof (PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1), 2026-12-23T07:13Z)
+Bank coding 2026 batch B2 - local proof (PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1), 2026-12-23T07:38Z)
 Fixture: the planned bank lines exactly as live has them (pending_coding debits, no allocations,
 no payments; live fingerprint md5 matched before the build), the CRM payments they name, the homes
 with their companies, and public.code_transaction with the same logic as live. Ids only.
@@ -7,7 +7,7 @@ with their companies, and public.code_transaction with the same logic as live. I
 --- before
  coded | pending 
 -------+---------
-     0 |     547
+     0 |     541
 (1 row)
 
  allocations | total | lines | no_staff | no_home 
@@ -19,64 +19,66 @@ with their companies, and public.code_transaction with the same logic as live. I
 --------+-------+-------
 (0 rows)
 
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: NOTICE:  coding batch B2: 547 coded, 0 skipped
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 541 coded, 0 skipped
 --- after run 1
  coded | pending 
 -------+---------
-   547 |       0
+   541 |       0
 (1 row)
 
  allocations |   total   | lines | no_staff | no_home 
 -------------+-----------+-------+----------+---------
-        1006 | 890162.64 |   547 |        0 |       3
+         998 | 877769.74 |   541 |        0 |       2
 (1 row)
 
   llc_id  | lines |   total   
 ----------+-------+-----------
  LLC-0001 |    59 |  55485.81
  LLC-0003 |    21 |  27485.07
- LLC-0004 |    42 |  80339.05
- LLC-0006 |    80 | 183481.97
+ LLC-0004 |    38 |  71379.05
+ LLC-0006 |    79 | 183449.07
  LLC-0007 |    67 |  121679.5
  LLC-0008 |    17 |     30960
  LLC-0009 |    66 |  87572.58
  LLC-0010 |    98 | 131082.12
  LLC-0012 |    94 | 165826.54
- LLC-0013 |     3 |      6250
+ LLC-0013 |     2 |      2850
 (10 rows)
 
 === A. second run (same database)
-      1 psql:20261224184500_bank_coding_2026_batch_b2.sql:632: NOTICE:  coding batch B2: 0 coded, 547 skipped
-    547 psql:20261224184500_bank_coding_2026_batch_b2.sql:632: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+      1 psql:20261224194500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 0 coded, 541 skipped
+    541 psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
 --- after run 2
  coded | pending 
 -------+---------
-   547 |       0
+   541 |       0
 (1 row)
 
  allocations |   total   | lines | no_staff | no_home 
 -------------+-----------+-------+----------+---------
-        1006 | 890162.64 |   547 |        0 |       3
+         998 | 877769.74 |   541 |        0 |       2
 (1 row)
-=== B. fresh fixture with 4 changes: one payment voided, one payment amount changed,
-    one line already holding an allocation, one bank amount changed
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
-psql:20261224184500_bank_coding_2026_batch_b2.sql:632: NOTICE:  coding batch B2: 543 coded, 4 skipped
+=== B. fresh fixture with 5 changes: one payment voided, one payment amount changed,
+    one payment moved to another company, one line already holding an allocation,
+    one bank amount changed
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224194500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 536 coded, 5 skipped
  coded | pending 
 -------+---------
-   543 |       4
+   536 |       5
 (1 row)
 
  allocations |   total   | lines | no_staff | no_home 
 -------------+-----------+-------+----------+---------
-         990 | 877513.64 |   544 |        1 |       4
+         979 | 862800.74 |   537 |        1 |       3
 (1 row)
 === C. plan check: one planned amount altered in a copy of the file
-psql:bad.sql:632: WARNING:  coding batch B2: plan check failed (547 lines, 900162.64, 1006 parts), nothing changed
+psql:bad.sql:633: WARNING:  coding batch B2: plan check failed (541 lines, 887769.74, 998 parts), nothing changed
  coded | pending 
 -------+---------
-     0 |     547
+     0 |     541
 (1 row)
