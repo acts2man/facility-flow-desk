@@ -9,6 +9,7 @@ import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } fr
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
 import { setDualRoles } from '@/lib/dualRoles';
 import { clearAllDrafts } from '@/lib/assessmentDraft';
+import { releasePhonePushBeforeSignOut, syncPhonePushOwner } from '@/lib/calendarPushApi';
 
 const AuthContext = createContext();
 
@@ -138,6 +139,8 @@ export const AuthProvider = ({ children }) => {
     const runForSession = async (session) => {
       if (!mounted) return;
       const userId = session?.user?.id || null;
+      // a phone's calendar notifications belong to the login that turned them on; another login lets go of them
+      syncPhonePushOwner(userId);
       if (userId) {
         if (lastBootstrappedUserId.current === userId) return; // already bootstrapped this session
         lastBootstrappedUserId.current = userId;
@@ -355,8 +358,9 @@ export const AuthProvider = ({ children }) => {
     setImpersonationLogId(null);
     setIsAuthenticated(false);
 
-    // Supabase sign-out + redirect home (where the <Login/> gate renders).
-    base44.auth.logout(true);
+    // Supabase sign-out + redirect home (where the <Login/> gate renders). First this phone stops getting this
+    // person's calendar notifications (capped at 2 seconds), so the next person to sign in here never gets them.
+    releasePhonePushBeforeSignOut().finally(() => base44.auth.logout(true));
   };
 
   // Load a user record + their functional role + facility access into the

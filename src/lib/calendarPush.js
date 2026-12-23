@@ -72,3 +72,17 @@ export function devicesLabel(n) {
 
 export const PUSH_SW_URL = "/push-sw.js";
 export const PUSH_SW_SCOPE = "/push-sw/";
+
+/** Where this browser remembers whose CRM login turned its notifications on. */
+export const PUSH_OWNER_KEY = "crm.calendarPush.owner";
+
+/**
+ * A phone's notifications belong to the login that turned them on. When nobody is signed in, or a different login
+ * is signed in, the phone must stop getting that person's notifications ("forget"). A subscription with no recorded
+ * owner is forgotten too, because we cannot tell whose it is.
+ */
+export function phonePushAction({ hasSubscription, ownerId, userId }) {
+  if (!hasSubscription) return "keep";
+  if (!userId || !ownerId || ownerId !== userId) return "forget";
+  return "keep";
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { base64UrlToBytes, dateFromSearch, devicesLabel, pushSupport, subscriptionParts, PUSH_SW_SCOPE, PUSH_SW_URL } from "../calendarPush.js";
+import { base64UrlToBytes, dateFromSearch, devicesLabel, phonePushAction, pushSupport, subscriptionParts, PUSH_SW_SCOPE, PUSH_SW_URL } from "../calendarPush.js";
 
 const root = process.cwd();
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
@@ -66,5 +66,33 @@ describe("calendar phone notifications: the pieces stay where they belong", () =
   it("the tables are closed to every client role", () => {
     expect(MIG).toMatch(/revoke all on public\.push_subscription from public, anon, authenticated;/);
     expect(MIG).toMatch(/revoke all on public\.calendar_push_sent from public, anon, authenticated;/);
+  });
+});
+
+describe("calendar phone notifications: a phone only gets the signed-in person's own reminders", () => {
+  it("lets go of the subscription when nobody, or a different login, is signed in", () => {
+    const a = "11111111-1111-1111-1111-111111111111";
+    const b = "22222222-2222-2222-2222-222222222222";
+    expect(phonePushAction({ hasSubscription: true, ownerId: a, userId: a })).toBe("keep");
+    expect(phonePushAction({ hasSubscription: true, ownerId: a, userId: b })).toBe("forget");
+    expect(phonePushAction({ hasSubscription: true, ownerId: a, userId: null })).toBe("forget");
+    expect(phonePushAction({ hasSubscription: true, ownerId: null, userId: a })).toBe("forget");
+    expect(phonePushAction({ hasSubscription: false, ownerId: a, userId: b })).toBe("keep");
+  });
+  it("every sign-in and sign-out checks the owner, and Log out removes the phone on the server first", () => {
+    const auth = read("src/lib/AuthContext.jsx");
+    const run = auth.slice(auth.indexOf("const runForSession"), auth.indexOf("const runForSession") + 600);
+    expect(run).toMatch(/syncPhonePushOwner\(userId\)/);
+    expect(auth).toMatch(/releasePhonePushBeforeSignOut\(\)\.finally\(\(\) => base44\.auth\.logout\(true\)\)/);
+  });
+  it("the owner is recorded before the phone subscribes", () => {
+    const api = read("src/lib/calendarPushApi.js");
+    const on = api.slice(api.indexOf("export async function turnOnNotifications"));
+    expect(on.indexOf("setOwner(who.user.id)")).toBeGreaterThan(0);
+    expect(on.indexOf("setOwner(who.user.id)")).toBeLessThan(on.indexOf("pushManager.subscribe"));
+  });
+  it("the server sends only to the people on the activity who accepted it, on their own phones", () => {
+    expect(MIG).toMatch(/cp\.response = 'accepted'/);
+    expect(MIG).toMatch(/s\.user_id = d\.uid/);
   });
 });
