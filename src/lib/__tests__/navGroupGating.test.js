@@ -45,10 +45,10 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
     expect(labels).not.toContain("Payroll");
   });
 
-  it("Facilities shows only the granted Care Homes child (plus the role-locked Overseer Calendar)", () => {
+  it("Facilities shows only the granted Care Homes and Company Offices children (plus the role-locked Overseer Calendar)", () => {
     // Overseer Calendar is role-locked like Administrator Certificates: Team Leads are Leadership for the overseers
     // (overseer__is_leadership), so they see it without a tab grant.
-    expect(labelsFor(groups, "Facilities")).toEqual(["Care Homes", "Overseer Calendar"]);
+    expect(labelsFor(groups, "Facilities")).toEqual(["Care Homes", "Company Offices", "Overseer Calendar"]);
   });
 
   it("Workforce shows only the granted children, not Staff Directory", () => {
