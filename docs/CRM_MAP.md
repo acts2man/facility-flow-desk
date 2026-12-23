@@ -1297,7 +1297,7 @@ agreement, CDSS application / submission) as `facility_document` rows with `enti
 restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
 per home, so a company with several homes keeps its filings on each home it should appear under.
 
-**Company offices (added 2026-12-22, migration `20261223080900`, `src/lib/officeFacility.js`).** Sacramento Senior Care's main office
+**Company offices (added 2026-12-22, migration `20261223080900`, `src/lib/officeFacility.js`).** Sacramento Senior Care's main office A "Company Offices" item under Facilities in the sidebar opens `/facilities?tab=offices` (the same page and gate as Care Homes, landing on the Company Offices tab).
 (7000 Franklin Blvd Ste 140, LLC-0013) and Sacramento Senior Placement's office (Ste 145, LLC-0014) are `facility` rows with
 `facility_type 'office'`, so they hold the same Operations records (utilities, insurance, services, maintenance, associations),
 Documents, Taxes and Company Filings as a home, under the same `can_use_facility_ops_records()` gate. They are NOT care homes: no
