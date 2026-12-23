@@ -1,4 +1,4 @@
-// Sharing between overseers (calendar_share_set). Leadership always sees every overseer's calendar; another overseer sees
+// Sharing between people in the same group (overseers, placement, office) (calendar_share_set). Leadership always sees every overseer's calendar; another overseer sees
 // hers only while she turns it on here, and never her tasks or residents she cannot open herself.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -30,13 +30,13 @@ export default function ShareCalendarDialog({ open, onOpenChange }) {
         <DialogHeader>
           <DialogTitle>Share my calendar</DialogTitle>
           <DialogDescription>
-            Leadership always sees your calendar. Turn a name on to let that overseer see it too (your tasks stay private).
+            Executives and leadership always see your calendar. Turn a name on to let a teammate in your group see it too (your tasks stay private).
           </DialogDescription>
         </DialogHeader>
         {q.isLoading ? (
           <div className="py-6 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
         ) : list.length === 0 ? (
-          <p className="text-sm text-muted-foreground">There are no other overseers.</p>
+          <p className="text-sm text-muted-foreground">There is nobody else in your group.</p>
         ) : (
           <ul className="divide-y">
             {list.map((p) => (
