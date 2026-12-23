@@ -42,5 +42,14 @@ same Plaid id can never be inserted twice.
 ## Rollout suggestion for the next session
 
 1. Write the matcher as a dry-run function that only REPORTS matches/new rows.
-2. Review the report on "Abundant Peace" (Wells Fargo 1364) before enabling
-   writes.
+2. Review the report on Abounding Peace (LLC-0001, Wells Fargo 2233) before enabling
+   writes. (An earlier version of this note said "Wells Fargo 1364"; that account is LLC-0002.)
+
+## As built (2026-12-24, migration `20261224141700_plaid_bank_sync.sql`)
+
+`plaid_ingest_transactions()` matches on **account + date + amount + direction**, not the description: Plaid's text
+for a transaction is not the bank download file's text, so an exact-description rule would never match. It stays
+count-aware and one-to-one (a manual row is claimed by at most one Plaid row, oldest `import_seq` first), and only an
+unclaimed `source = 'csv'` row can be claimed. To keep the two paths from overlapping at all, each mapped account has
+a start date (`plaid_item_account.sync_from`): the feed writes nothing before it, and once the login is importing a
+manual import dated on or after it is refused. The claim rule is the safety net for the overlap day.
