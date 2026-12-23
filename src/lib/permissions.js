@@ -1772,14 +1772,28 @@ export function canSwapBeds(functionalRole, platformRole) {
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
  */
-export function canVerifyInsuranceAddress(functionalRole, platformRole) {
-  if (
-    functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager" ||
-    functionalRole === "home_admin"
-  ) return true;
+export const INSURANCE_ADDRESS_ROLES = [
+  "resident_services_coordinator",
+  "accounting_manager",
+  "home_admin",
+  "executive_director",
+  "app_manager",
+];
+// Leadership seats: their saves are recorded as "Leadership", never by name (owner rule 2026-12-16).
+export const INSURANCE_ADDRESS_LEADERSHIP_ROLES = ["executive_director", "app_manager"];
+// Primary role OR a backup role in additional_roles (owner decision 2026-12-23: Julie is a Team Lead
+// with Resident Services as an additional role and must get the same button).
+export function canVerifyInsuranceAddress(functionalRole, platformRole, additionalRoles = []) {
+  const roles = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])].filter(Boolean);
+  if (roles.some((r) => INSURANCE_ADDRESS_ROLES.includes(r))) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
+}
+export function insuranceAddressSavedByLabel(functionalRole, platformRole, fallbackName) {
+  if (INSURANCE_ADDRESS_LEADERSHIP_ROLES.includes(functionalRole) || (!functionalRole && platformRole === "admin")) {
+    return "Leadership";
+  }
+  return fallbackName || "Unknown user";
 }
 
 // Functional roles permitted to fast-track a lead straight to "Placed" — and,
