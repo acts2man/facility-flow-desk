@@ -1447,6 +1447,9 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    Team Lead trimmed alert view and three RSC banners. **Not covered (follow-up):** single-person RSC tasks (the weekly
    insurance PCP tasks go to one RSC, Sophia, see `weekly_insurance_rsc_assignee()`), role dashboards and mobile home, which stay
    on her primary (Team Lead) layout. To give someone else the same, add a row by migration.
+   **Admin team inbox for named people (2026-12-23):** `public.admin_inbox_member` (RLS on, no client grant, migration only; seeded with one login by id) lets a non-owner-tier login open the Admin inbox without any role change. `my_admin_inbox_access()` answers for the
+   caller; `email_recipient_access()` and the client flag `src/lib/adminInboxGrant.js` (read by `getAccessibleDepartments`, cleared
+   during "view as") add `admin`. Nothing else about her access moves. To add someone, add a row by migration.
 9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
 10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
     inactive) and are turned on by the owner.

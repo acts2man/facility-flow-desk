@@ -4,6 +4,7 @@
  */
 
 import { getDualRoles } from "@/lib/dualRoles";
+import { isAdminInboxMember } from "@/lib/adminInboxGrant";
 
 const SUPERVISOR_FUNCTIONAL_ROLES = new Set([
   "executive_director", "app_manager", "executive", "director",
@@ -70,7 +71,9 @@ export function getAccessibleDepartments(user, functionalRole) {
   for (const d of (ROLE_INBOX_GRANTS[functionalRole] || [])) set.add(d);
   // A dual-role holder (src/lib/dualRoles.js) also gets that role's grants (twin: email_recipient_access()).
   for (const r of getDualRoles()) for (const d of (ROLE_INBOX_GRANTS[r] || [])) set.add(d);
+  // A named Admin-inbox member (public.admin_inbox_member) keeps Admin; nobody else without ADMIN_INBOX_ROLES does.
   if (!ADMIN_INBOX_ROLES.has(functionalRole)) set.delete(ADMIN_DEPARTMENT_KEY);
+  if (isAdminInboxMember()) set.add(ADMIN_DEPARTMENT_KEY);
   return [...set];
 }
 
