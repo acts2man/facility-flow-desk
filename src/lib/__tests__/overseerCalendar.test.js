@@ -187,3 +187,18 @@ describe("the Add activity form", () => {
     expect(canCheckIn({ ...e, source: "task" }, "2026-12-22")).toBe(false);
   });
 });
+
+// The "test" switch reads user.exclude_from_task_assignment, so the signed-in user object must carry it (2026-12-23: it did not,
+// and "test" would have opened the calendar for nobody).
+import { readFileSync } from "node:fs";
+describe("calendar test mode reaches the test login", () => {
+  it("auth.me() puts exclude_from_task_assignment on the user", () => {
+    const src = readFileSync(new URL("../../api/base44Client.js", import.meta.url), "utf8");
+    expect(src).toMatch(/exclude_from_task_assignment:\s*profile\.exclude_from_task_assignment === true/);
+  });
+  it("the test-mode migration only moves the switch from \"false\" to \"test\"", () => {
+    const sql = readFileSync(new URL("../../../supabase/migrations/20261224013700_overseer_calendar_test_mode.sql", import.meta.url), "utf8");
+    expect(sql).toMatch(/set value = '"test"'::jsonb/);
+    expect(sql).toMatch(/and value = '"false"'::jsonb/);
+  });
+});
