@@ -160,6 +160,13 @@ verify_jwt = false
 [functions.read-deposit-receipt]
 verify_jwt = true
 
+# read-med-list: AI reads an uploaded medication list and PROPOSES MAR changes for a person to approve (never writes the MAR).
+# Declared 2026-12-23 so the merge deploys it. verify_jwt ON; who may ask, which file and the cost limits are decided in SQL by
+# med_list_read_start(), called with the caller's own token. Uses the existing ANTHROPIC_API_KEY secret; model override
+# MED_LIST_MODEL.
+[functions.read-med-list]
+verify_jwt = true
+
 # ai-help-assistant: the in-app "Ask AI" panel. Declared 2026-12-22 so the merge deploys the login-checked version (live was a
 # temporary 503 shut-off stub). verify_jwt ON; the function also requires an active staff login, tells the caller only what
 # the caller's role may open (functional_assignment, read on the server), and reads Team Hub / policies as the caller.

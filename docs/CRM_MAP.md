@@ -1112,6 +1112,26 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- **Medication list upload, AI read, compare to the MAR (2026-12-24, migration `20261224041700`, edge function `read-med-list`).**
+  On a resident's MAR tab (desktop and phone) the "Medication list" card lets an edit-level login upload an updated list (PDF or
+  photo, one file per upload) and say whether it is the whole current list or only changes. The AI only READS the sheet
+  (`_shared/medListRead.ts`: name, dose, how often, times, route, prescriber, the printed line, how sure); the comparison with the
+  resident's active `medication` rows is plain code (`compareToMar`), and SQL re-validates it. The result is one proposed line per
+  medication: **add / change / stop / already matches / unclear**, each showing the line of the sheet it came from. **The AI never
+  changes the MAR.** A person presses Apply or Reject on each line (`med_list_line_decide`); Apply writes `public.medication` only
+  then, refuses when the MAR row changed after the read, never deletes (stop = `status 'discontinued'`), never applies an unclear
+  line, and never invents a start date or prescriber (left blank unless on the sheet). Times go in brackets at the end of
+  Frequency, as the hand-entered MARs do. A medication missing from a "whole list" upload is proposed as a stop (medium
+  confidence), but only when every row of the sheet was readable; a "changes only" upload never proposes a stop on absence.
+  Tables `med_list_import` (also the cost log) and `med_list_import_line` (RLS on, SELECT only for the 'edit' level and for an
+  overseer on her own homes' residents, no client write grant); private bucket `medication-lists`; functions `med_list_read_start`
+  (caller; limits 20/login/hour, 15/resident/day, 200/day), `med_list_read_finish` (service_role only), `med_list_line_decide`,
+  `med_list_import_close`. One gate, `med_list_can_review()` = `medication_access_level() = 'edit'` (client
+  `canReviewMedList`, `src/lib/medListReview.js`); the Administrator Overseer sees the list read-only because her MAR is view-only
+  (phase 1) and will approve only if that one function is changed. No resident name goes to the model and no alert, email or log
+  carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
+  deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
+  `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.
 - **Insurance coverage lapse (MasterCare / Anthem).** A lapse is a `coverage_lapse_event` row, written by "Mark Coverage
   Lapsed" on the Insurance tab or by a Lapsed save on `/weekly-insurance-check`. **Saving a lapse never pauses billing**
   (owner decision 2026-10-28; migration `20261216051500_coverage_lapse_notice_tasks.sql`). The 30-day clock runs from
