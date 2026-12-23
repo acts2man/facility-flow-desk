@@ -37,7 +37,7 @@ import {
   fingerprintCounts,
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
-import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
+import { handleImportedTransactionForReceipt, tallyReceiptResult, describeReceiptRun } from "@/lib/cardReceiptMatch";
 import { dragHasFiles, pickDroppedCsv } from "@/lib/csvFileDrop";
 import { describeApplyResult } from "@/lib/vendorRules";
 import {
@@ -253,6 +253,8 @@ export default function BankImportPage() {
     // deduped — so they don't count as "already in CRM" on the result screen.
     const dedupedCount = importAnyway ? 0 : Array.from(dedupMap.values()).length;
     const errors = []; // { rowIndex, error }
+    // Card receipt requests opened by this run (src/lib/cardReceiptMatch.js).
+    const receiptRun = { requested: 0, emailed: 0, noContact: 0, unmatchedCards: new Set(), failed: 0 };
 
     // Track skipped (status filter, invalid rows)
     normalized.forEach((r, i) => {
@@ -285,13 +287,15 @@ export default function BankImportPage() {
           createdCount += 1;
           if (data.import_batch_id) importedBatchIds.push(data.import_batch_id);
           // Card-charge -> receipt-request loop. Best-effort; never blocks import.
-          await handleImportedTransactionForReceipt({
+          const rr = await handleImportedTransactionForReceipt({
+            import_batch_id: data.import_batch_id,
             bank_account_id: bankAccountId,
             transaction_date: r.row.transaction_date,
             amount: r.row.amount,
             description: r.row.description,
             external_id: r.row.external_id,
           });
+          tallyReceiptResult(receiptRun, rr);
         }
       } catch (err) {
         errors.push({ rowIndex: idx, error: err?.message || "Network error" });
@@ -374,6 +378,7 @@ export default function BankImportPage() {
       ruleApplyError,
       payeeMatchApply,
       payeeMatchApplyError,
+      receiptRun: { ...receiptRun, unmatchedCards: [...receiptRun.unmatchedCards].sort() },
     });
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
     // Auto-coding writes allocations and flips statuses — refresh those views too.
@@ -1032,6 +1037,14 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
             <AlertDescription className="text-xs">
               Transactions imported fine, but the payee auto-match did not fully run: {result.payeeMatchApplyError}.
               Use <strong>Re-run payee auto-match</strong> below to retry for this LLC — no re-import needed.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {result.receiptRun && (result.receiptRun.requested > 0 || result.receiptRun.unmatchedCards.length > 0 || result.receiptRun.failed > 0) && (
+          <Alert className="bg-blue-50 border-blue-200">
+            <AlertDescription className="text-blue-900 text-xs">
+              <strong>Card receipts:</strong> {describeReceiptRun(result.receiptRun)}
             </AlertDescription>
           </Alert>
         )}
