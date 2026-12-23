@@ -86,3 +86,13 @@ export function phonePushAction({ hasSubscription, ownerId, userId }) {
   if (!userId || !ownerId || ownerId !== userId) return "forget";
   return "keep";
 }
+
+/** What the page says after Send a test: when it comes and that the person must leave the CRM to see it. */
+export function testSentMessage(res) {
+  const secs = Number(res?.delay) > 0 ? Number(res.delay) : 15;
+  const where = Number(res?.devices) > 1 ? `your ${res.devices} phones` : "your phone";
+  return {
+    title: `Test coming to ${where} in ${secs} seconds`,
+    description: "Go to your Home Screen or lock your phone now. A phone does not show the CRM's notifications while the CRM is open on the screen.",
+  };
+}

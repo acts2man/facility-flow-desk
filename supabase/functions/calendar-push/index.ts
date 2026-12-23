@@ -3,13 +3,16 @@
 //                 calendar_push_due() says are due: the morning of an activity and one hour before it.
 //   * init      - a signed-in calendar user, the first time anyone turns notifications on: makes the signing key (kept in
 //                 Vault through push_vapid_init) and returns the public half the phone needs.
-//   * test      - a signed-in calendar user: sends a test notification to their own phones.
+//   * test      - a signed-in calendar user: sends a test notification to their own phones, 15 seconds later (an iPhone
+//                 shows nothing from a Home Screen web app while it is open, so the person leaves the CRM first).
 // verify_jwt is ON (supabase/config.toml). Who may use it is decided by the database (push_status() refuses anyone who
 // cannot open the calendar), asked with the caller's own token.
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import * as webpush from "jsr:@negrel/webpush@0.5.0";
 import { bearerToken, safeEqual } from "../_shared/crmSendAuth.ts";
 import { decideCaller, type Device, type DueReminder, isUsableDevice, payloadFor, statusOf, testPayload } from "./rules.ts";
+
+const TEST_DELAY_SECONDS = 15;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -118,14 +121,28 @@ Deno.serve(async (req) => {
       return json({ ok: true, public_key: keys.publicKey });
     }
 
-    // test: the caller's own phones only
+    // test: the caller's own phones only. It goes out TEST_DELAY_SECONDS later, because an iPhone does not show a
+    // notification from a Home Screen web app while that app is open: the person leaves the CRM, then it arrives.
     const keys = await loadKeys(svc, false);
     if (!keys) return json({ ok: false, reason: "no_key", message: "Turn notifications on first." });
     const vapidKeys = await webpush.importVapidKeys(keys.vapid, { extractable: false });
     const { data: devices, error } = await svc.rpc("push_devices_of", { p_user: uid });
     if (error) return json({ ok: false, reason: "devices_failed" }, 500);
-    const res = await sendToDevices(svc, vapidKeys, devices, testPayload(), 600, { entry: null, user: null, kind: null, starts: null });
-    return json({ ok: true, ...res });
+    const list = Array.isArray(devices) ? devices : [];
+    if (!list.length) return json({ ok: true, devices: 0, delivered: 0, delay: 0 });
+    const later = (async () => {
+      await new Promise((r) => setTimeout(r, TEST_DELAY_SECONDS * 1000));
+      try {
+        await sendToDevices(svc, vapidKeys, list, testPayload(), 600, { entry: null, user: null, kind: null, starts: null });
+      } catch (e) {
+        console.error("calendar-push test", e instanceof Error ? e.message : String(e));
+      }
+    })();
+    // keep the function alive after answering (the page may already be in the background)
+    // deno-lint-ignore no-explicit-any
+    const rt = (globalThis as any).EdgeRuntime;
+    if (rt && typeof rt.waitUntil === "function") rt.waitUntil(later); else await later;
+    return json({ ok: true, devices: list.length, delay: TEST_DELAY_SECONDS });
   } catch (e) {
     console.error("calendar-push", e instanceof Error ? e.message : String(e));
     return json({ ok: false, reason: "error" }, 500);
