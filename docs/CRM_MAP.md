@@ -156,6 +156,8 @@ rules are CLAUDE.md §10.
 
 **Staying on the newest deploy (added 2026-12-15).** A home-screen copy on an iPhone is resumed from memory, not reloaded, so it can keep running an old build. `src/lib/appUpdate.js` (started from `src/main.jsx` on the live host only) fetches `/` with no cache and compares its hashed entry script with the running one: at launch a newer build reloads the page once (a sessionStorage guard stops loops); later, on a return to the app or every 15 minutes, the next in-app navigation becomes a full page load and `AppUpdateBar` offers "Refresh". Nothing typed is thrown away. `public/_headers` keeps `/`, `/index.html`, `/sw.js` and the manifest uncached and the hashed `/assets/*` files cacheable. `/sw.js` is still only the kill switch for the retired offline cache.
 
+**Pop-up notices on phones (added 2026-12-15).** The shared toast (`src/components/ui/toast.jsx`, `toaster.jsx`), used by the new-email notice and every other pop-up, stacks on phones: text first (a long sender address wraps instead of pushing the Open button off screen), then a full-width action button, with the close X always visible (it was hover-only) and the top inset clear of the notch. All of it is `max-md:` only; desktop is unchanged.
+
 Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,
 page title, search, Ask AI, alerts bell), the page in a scrolling `<main>`, `MobileBottomTabBar`, and `MobileDrawer`
 (the full menu, built from the same `navConfig.js` groups as the sidebar; the light/dark switch is in its footer).
