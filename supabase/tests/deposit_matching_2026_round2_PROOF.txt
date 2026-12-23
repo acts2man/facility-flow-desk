@@ -1,0 +1,88 @@
+Deposit matching 2026 round 2 - local proof (PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, 2026-12-23T15:39Z)
+Model: supabase/tests/bank_coding_2026/schema.sql (as in round 1) + reconcile_deposit_to_payments__impl
+copied from live with pg_get_functiondef (md5(prosrc) 5c513c9f8acb8334fefc57d92d73a469) and the
+bank_transaction matched-flag guard. Fixture: the 134 planned deposits as live has them (pending_coding
+credits, has_matched_payments false, no allocations; live fingerprint 999ad27c8fe8ff91703c11ea2f35be4f
+matched) and their 142 payments with their live amounts (open, in the deposit's company, not
+cash-not-deposited, none linked), plus 3 unrelated pending credits the migration must not touch. Ids only.
+
+=== A. first run
+--- before
+ direction |     status     | has_matched_payments | deposits |   total   
+-----------+----------------+----------------------+----------+-----------
+ credit    | pending_coding | f                    |      137 | 460164.19
+
+ linked | payments |   total   
+--------+----------+-----------
+ f      |      142 | 459861.19
+
+ llc_id | deposits | payments | total 
+--------+----------+----------+-------
+
+--- migration output
+NOTICE:  deposit matching 2026 round 2: 134 matched (459861.19 total), 0 skipped, of 134; planned deposits now reconciled: 134 (459861.19), payments linked to them: 142 (459861.19)
+DO
+--- after
+ direction |     status     | has_matched_payments | deposits |   total   
+-----------+----------------+----------------------+----------+-----------
+ credit    | pending_coding | f                    |        3 |       303
+ credit    | reconciled     | t                    |      134 | 459861.19
+
+ linked | payments |   total   
+--------+----------+-----------
+ t      |      142 | 459861.19
+
+  llc_id  | deposits | payments |   total   
+----------+----------+----------+-----------
+ LLC-0001 |        5 |        5 |   16233.0
+ LLC-0002 |        1 |        1 |   4356.46
+ LLC-0003 |       51 |       57 | 130653.95
+ LLC-0004 |       18 |       19 |  60420.13
+ LLC-0005 |        9 |        9 |   37709.6
+ LLC-0006 |       10 |       10 |  59783.10
+ LLC-0007 |       10 |       10 |   30225.9
+ LLC-0010 |        5 |        5 |   22891.8
+ LLC-0011 |        1 |        1 |    6000.0
+ LLC-0012 |       20 |       21 |  70306.25
+ LLC-0013 |        4 |        4 |   21281.0
+
+=== second run (same file again)
+NOTICE:  deposit matching 2026 round 2: 0 matched (0 total), 134 skipped, of 134; planned deposits now reconciled: 134 (459861.19), payments linked to them: 142 (459861.19)
+per-deposit warnings: 134 x 'no longer an unmatched pending credit'. Tables identical to after the first run (diff empty: yes).
+
+=== B. sabotaged fixture (6 LLC-0003 deposits changed before the run)
+  - deposit amount changed by $1           -> skipped
+  - deposit already marked coded           -> skipped
+  - deposit already has an allocation row  -> skipped
+  - its payment soft-deleted               -> skipped
+  - its payment cash-not-deposited         -> skipped
+  - its payment moved to LLC-0004          -> skipped
+WARNING:  deposit <id> skipped: no longer an unmatched pending credit of 1420.07
+WARNING:  deposit <id> skipped: a payment is linked, deleted or in another company
+WARNING:  deposit <id> skipped: no longer an unmatched pending credit of 571.5
+WARNING:  deposit <id> skipped: a payment is linked, deleted or in another company
+WARNING:  deposit <id> skipped: no longer an unmatched pending credit of 2899.8
+WARNING:  deposit <id> skipped: a payment is linked, deleted or in another company
+NOTICE:  deposit matching 2026 round 2: 128 matched (447026.42 total), 6 skipped, of 134; planned deposits now reconciled: 128 (447026.42), payments linked to them: 136 (447026.42)
+WARNING:  deposit matching 2026 round 2: 6 planned deposit(s) not reconciled as planned (see the warnings above)
+DO
+  after: 128 deposits reconciled (447026.42), 136 payments linked; the 6 changed deposits and their payments untouched
+
+=== C. plan check: a copy with one deposit amount changed 2027 -> 2028
+WARNING:  deposit matching 2026 round 2: plan check failed (134 deposits, 459862.19, 142 payments), nothing changed
+  after: 0 payments linked, 0 deposits reconciled
+
+=== Migration lints (scripts/lint-*.mjs)
+migration guard: OK — 961 migration files (242 recovered, content-guard-exempt), no privileged-catalog writes, no duplicate versions
+definer-grant guard: OK — 1 changed migration file(s), every new SECURITY DEFINER function revokes PUBLIC/anon (or is a reviewed exception: 0).
+secure-by-default guard: OK — 1 changed migration file(s) after the cutoff 20261124033500, 0 new table(s), every one locked in this pull request (reviewed exceptions: 1 table(s), 4 public function(s)).
+
+Not modelled locally: the accounting_payment triggers (cash allocation, check-deposit queue,
+matched-flag sync, audit). They fire exactly as when the Deposit Matching screen calls the same function.
+
+Live checks (read-only SELECTs, 2026-12-23): 134 of 134 planned deposits are unmatched pending credits
+with the planned amount and company and no allocation; 142 of 142 payments are open, unlinked, not
+deleted, not cash-not-deposited and in the deposit's company; every group sums exactly to its deposit;
+payments total 459861.19; 0 bank_payment_match rows on these deposits; fingerprint
+999ad27c8fe8ff91703c11ea2f35be4f matches the plan.
+Ledger max(version) 20261224230500; open PR stamps up to 20261225031500; this file is 20261225041500.
