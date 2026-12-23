@@ -1,0 +1,113 @@
+Bank coding 2026 batch B3 - local proof (PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1), 2026-12-23T08:57Z)
+Fixture: the 128 planned bank lines exactly as live has them (pending_coding debits, no allocations,
+no payments; live fingerprint md5 matched before the build), the homes with their companies, the
+categories used, and public.code_transaction with the same logic as live. Ids only.
+
+=== A. first run
+--- before
+ coded | pending 
+-------+---------
+     0 |     128
+(1 row)
+
+ allocations | total | lines | no_home 
+-------------+-------+-------+---------
+           0 |       |     0 |       0
+(1 row)
+
+ code | lines | allocations | total 
+------+-------+-------------+-------
+(0 rows)
+
+ llc_id | lines | total 
+--------+-------+-------
+(0 rows)
+
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: NOTICE:  coding batch B3: 128 coded, 0 skipped
+--- after run 1
+ coded | pending 
+-------+---------
+   128 |       0
+(1 row)
+
+ allocations |  total   | lines | no_home 
+-------------+----------+-------+---------
+         237 | 78756.56 |   128 |      42
+(1 row)
+
+ code | lines | allocations |  total   
+------+-------+-------------+----------
+ 210  |    74 |         117 | 28216.50
+ 220  |     5 |           5 |  1510.00
+ 240  |    31 |          79 |  6215.00
+ 250  |     9 |          16 |  3360.00
+ 510  |     3 |           5 | 37385.98
+ 520  |     4 |          12 |  2010.00
+ 550  |     1 |           1 |     2.50
+ 950  |     1 |           2 |    56.58
+(8 rows)
+
+  llc_id  | lines |  total   
+----------+-------+----------
+ LLC-0001 |    16 |  3261.00
+ LLC-0003 |     5 |  1520.00
+ LLC-0004 |    13 |  3155.00
+ LLC-0006 |    13 | 31085.00
+ LLC-0007 |     8 |  8144.00
+ LLC-0008 |     1 |     2.50
+ LLC-0009 |     7 |  5787.56
+ LLC-0010 |     7 |  1060.00
+ LLC-0012 |    16 |  3445.00
+ LLC-0013 |    42 | 21296.50
+(10 rows)
+
+=== A. second run (same database)
+      1 psql:20261224213000_bank_coding_2026_batch_b3.sql:204: NOTICE:  coding batch B3: 0 coded, 128 skipped
+    128 psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+--- after run 2
+ coded | pending 
+-------+---------
+   128 |       0
+(1 row)
+
+ allocations |  total   | lines | no_home 
+-------------+----------+-------+---------
+         237 | 78756.56 |   128 |      42
+(1 row)
+=== B. fresh fixture with 5 changes: one line already coded, one line already holding an
+    allocation, one bank amount changed, one line moved to another company, one payment linked
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: WARNING:  coding batch B3: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224213000_bank_coding_2026_batch_b3.sql:204: NOTICE:  coding batch B3: 123 coded, 5 skipped
+ coded | pending 
+-------+---------
+   124 |       4
+(1 row)
+
+ allocations |  total   | lines | no_home 
+-------------+----------+-------+---------
+         227 | 76792.56 |   124 |      41
+(1 row)
+=== C. plan check: one planned amount altered in a copy of the file
+psql:bad.sql:204: WARNING:  coding batch B3: plan check failed (128 lines, 88756.56, 237 parts), nothing changed
+ coded | pending 
+-------+---------
+     0 |     128
+(1 row)
+
+=== Migration lints (scripts/lint-*.mjs)
+definer-grant guard: OK — 1 changed migration file(s), every new SECURITY DEFINER function revokes PUBLIC/anon (or is a reviewed exception: 0).
+Fetch-limit guard: OK — no raw entity call requests >= 1,000 rows outside paginatedFetch.js.
+Circular-import guard: OK — no cycles in src/lib, src/hooks, src/components/payments.
+migration guard: OK — 954 migration files (242 recovered, content-guard-exempt), no privileged-catalog writes, no duplicate versions
+secure-by-default guard: OK — 1 changed migration file(s) after the cutoff 20261124033500, 0 new table(s), every one locked in this pull request (reviewed exceptions: 1 table(s), 4 public function(s)).
+
+Live checks (read-only SELECTs, 2026-12-23): 128 of 128 planned lines are pending_coding debits with no allocation and no payment,
+total 78756.56; fingerprint md5(id|amount|llc) 601f5348c53c51128148c45d3c775158 matches the plan;
+ledger max(version) 20261224191000; open PR stamps up to 20261224210000; this file is 20261224213000.
+Review exclusions: 13 lines ($4,828.07, 22 allocation rows) removed after the independent review
+(category guesses, a low-confidence payee match, and lines whose CRM check register row carries a
+different category: 225 or 320). Listed in the batch's excluded.csv.
