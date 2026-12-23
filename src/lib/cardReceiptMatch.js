@@ -41,15 +41,38 @@ export function parseCardLast4(description) {
 }
 
 /**
- * Locate the row importBankTransaction just inserted. The RPC returns no id, so
- * re-find by the same fingerprint the server dedups on: (bank_account_id,
- * transaction_date, amount), then prefer an external_id or description match,
- * newest first. Returns the row or null.
+ * Locate the row importBankTransaction just inserted.
+ *
+ * Preferred: by import_batch_id. ingest_bank_transactions mints a fresh batch id
+ * on EVERY call and both import screens send one row per call, so the batch id
+ * names exactly one row.
+ *
+ * Fallback (no batch id): the dedup fingerprint (bank_account_id,
+ * transaction_date, amount, direction). The server stores amount as abs() with a
+ * separate direction, while the screens send a SIGNED amount (outflow negative).
+ * Filtering on the signed amount never matched a card charge, which is why no
+ * receipt request was opened for a CSV debit from July to December 2026.
+ * Returns the row or null.
  */
-export async function findInsertedBankTransaction({ bank_account_id, transaction_date, amount, external_id, description }) {
+export function storedAmountAndDirection(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return { amount: null, direction: null };
+  return { amount: Math.abs(n), direction: n < 0 ? "debit" : "credit" };
+}
+
+export async function findInsertedBankTransaction({ import_batch_id, bank_account_id, transaction_date, amount, external_id, description }) {
+  if (import_batch_id) {
+    const byBatch = await base44.entities.BankTransaction
+      .filter({ import_batch_id }, "-created_date", 2)
+      .catch(() => []);
+    if (byBatch.length === 1) return byBatch[0];
+    if (byBatch.length > 1) return null; // never guess between rows
+  }
   if (!bank_account_id || !transaction_date || amount == null) return null;
+  const stored = storedAmountAndDirection(amount);
+  if (stored.amount == null) return null;
   const rows = await base44.entities.BankTransaction
-    .filter({ bank_account_id, transaction_date, amount }, "-created_date", 50)
+    .filter({ bank_account_id, transaction_date, amount: stored.amount, direction: stored.direction }, "-created_date", 50)
     .catch(() => []);
   if (!rows.length) return null;
   if (external_id) {
@@ -69,7 +92,7 @@ export async function findInsertedBankTransaction({ bank_account_id, transaction
 // and sign-off — so it doesn't read as a generic SSC message.
 function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, llcName }) {
   const name = contactName || "there";
-  const subject = `Action needed: code your $${amount} charge at ${merchant}`;
+  const subject = `Receipt needed: expense code your $${amount} charge at ${merchant}`;
   const text =
     `Hi ${name},\n\n` +
     `We've got a new charge to account for:\n\n` +
@@ -77,9 +100,9 @@ function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, l
     `  • Where: ${merchant}\n` +
     `  • Date: ${dateStr}\n` +
     `  • Card: ending ${cardLast4}\n\n` +
-    `When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:\n` +
+    `This charge needs to be expense coded. Tap the link below, attach the receipt, and pick the home and category it belongs to:\n` +
     `${link}\n\n` +
-    `Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!\n\n` +
+    `You will need to sign in to the CRM. Please do this within 24 hours. Thank you!\n\n` +
     `— ${llcName}`;
   const body_html =
     `<p>Hi ${name},</p>` +
@@ -90,9 +113,9 @@ function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, l
     `<li><strong>Date:</strong> ${dateStr}</li>` +
     `<li><strong>Card:</strong> ending ${cardLast4}</li>` +
     `</ul>` +
-    `<p>When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:</p>` +
-    `<p><a href="${link}">Upload your receipt &amp; code the charge</a></p>` +
-    `<p>Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!</p>` +
+    `<p>This charge needs to be expense coded. Tap the link below, attach the receipt, and pick the home and category it belongs to:</p>` +
+    `<p><a href="${link}">Attach the receipt &amp; expense code this charge</a></p>` +
+    `<p>You will need to sign in to the CRM. Please do this within 24 hours. Thank you!</p>` +
     `<p>— ${llcName}</p>`;
   return { subject, text, body_html };
 }
@@ -253,4 +276,33 @@ export async function handleImportedTransactionForReceipt(payload) {
     console.warn("[cardReceiptMatch] handleImportedTransactionForReceipt error", err?.message);
     return { matched: false, error: err?.message };
   }
+}
+
+/**
+ * Fold one createReceiptRequestForTransaction result into an import run's
+ * summary. Pure; used by the Bank Import result screen.
+ */
+export function tallyReceiptResult(run, res) {
+  if (!run || !res) return run;
+  if (res.matched) {
+    run.requested += 1;
+    if (res.notified > 0) run.emailed += 1;
+    else run.noContact += 1;
+  } else if (res.reason === "no_card_holder" && res.last4) {
+    run.unmatchedCards.add(res.last4);
+  } else if (res.error || res.reason === "row_not_found") {
+    run.failed += 1;
+  }
+  return run;
+}
+
+/** One plain sentence for the import result screen. */
+export function describeReceiptRun(run) {
+  const parts = [];
+  parts.push(`${run.requested} receipt request${run.requested === 1 ? "" : "s"} opened, ${run.emailed} emailed to the card holder`);
+  if (run.noContact > 0) parts.push(`${run.noContact} on a card with no email contact (add one on Card Holders)`);
+  const cards = run.unmatchedCards || [];
+  if (cards.length > 0) parts.push(`no card holder set up for card${cards.length === 1 ? "" : "s"} ending ${cards.join(", ")}, so no email was sent`);
+  if (run.failed > 0) parts.push(`${run.failed} could not be checked`);
+  return parts.join("; ") + ".";
 }
