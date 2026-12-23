@@ -376,9 +376,29 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
   money (scheduled row, duplicate check) uses `payout_rate_at_home()`. See CLAUDE.md
   "1099 Payout Statements".
 
-**Open:** the threshold is applied per payee across all LLCs, as requested for the
-first cut; the IRS floor is per issuer (EIN), so a per-(payee, LLC) view and the
-IRIS export below are still 📐. Attorney gross-proceeds routing is still 📐.
+- **`/form-1099-filing`** (🔶 BUILT 2026-12-24, draft PR #1871, migration
+  `20261224210000_form_1099_filing.sql`) — the per-(payee, LLC) view and the IRIS
+  data file. `form_1099_filing_rows(year)` splits the same 1099 sum
+  (`form_1099_report_rows`' `by_llc`) by paying company and applies the floor to
+  what THAT company paid (the IRS floor is per issuer / EIN); TIN last 4 only;
+  gate `has_finance_access()`. `form_1099_iris_export(pin, year, llc)` returns the
+  full recipient TINs for one company: `has_finance_access()` AND `_can_access_ssn()`
+  AND `can_run_payout()` (the page's payroll seats, no wider) AND the 6-digit PIN,
+  one `ssn_access_log` row per number. It refuses, before the PIN, a company with
+  no `llc` row (e.g. `UNASSIGNED`) and any year from 2027 on (no floor set yet),
+  and skips recipients with no TIN, no TIN type, or a missing / malformed address
+  (ZIP must be 5 digits or ZIP+4, state two letters). The page prints **Copy B**
+  recipient PDFs (masked TIN, "not the official Copy A") for ready recipients of a
+  ready company only. Nothing is stored. The data file's column order is **not yet
+  checked against the official IRIS template** (`docs/IRIS_1099_FORMAT.md`).
+
+**Open:** the 1099 Report (`/form-1099-report`) still applies the threshold per
+payee across all LLCs; `/form-1099-filing` applies it per paying company, so the
+two can differ for a payee paid by several companies. The IRIS column order is
+unverified against the official template. No floor is set for 2027 on (the IRS
+adjusts it for inflation): `/form-1099-filing` blocks those years until
+`form_1099_threshold()` and `form1099FilingThreshold()` are updated. Attorney
+gross-proceeds routing is still 📐.
 
 ### Form type is driven by `vendor.form_1099_type` (`payee_type` is the hint)
 
@@ -448,7 +468,11 @@ where each row is one 1099 to issue:
 ### Filing target
 
 SSC files via the **IRS IRIS portal**. The CRM's job is to produce **IRIS-ready exports**
-(per form type, per LLC) for portal upload — NOT to generate PDF forms (IRIS does that).
+(per form type, per LLC) for portal upload. It does NOT generate the official Copy A
+(IRIS does that). It does print **recipient Copy B PDFs** (`/form-1099-filing`,
+`src/lib/form1099CopyBPdf.js`): masked recipient TIN, labelled as the payer's own
+recipient copy, not the official IRS form, and only for a ready recipient of a ready
+company.
 
 - **MVP:** CRM produces an IRIS-compatible export; human uploads via the IRIS Taxpayer
   Portal and verifies before submitting. Human-in-the-loop is a feature for IRS filings.
@@ -584,7 +608,7 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
 | W-9 Part 2 | Renewal alerts + missing-W-9 reminders | 📐 NEXT |
 | 1b | CheckRegister + auto-match (Deborah's workflow) + payee_vendor_id on payment records | 🔶 PARTIAL — contractor payouts forward-record automatically from the Payout Run (§5); bank auto-match still 📐 |
 | — | Description-name matching for ACH/Zelle (three-state model) | 📐 DESIGNED |
-| 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 🔶 PARTIAL — `get_form_1099_report()` + `/form-1099-report` built (per-payee threshold, per-LLC split shown); IRIS export and per-LLC threshold still 📐 |
+| 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 🔶 PARTIAL — `get_form_1099_report()` + `/form-1099-report` built (per-payee threshold, per-LLC split shown); `/form-1099-filing` built in draft PR #1871 (per-LLC threshold, Copy B PDFs, PIN-gated IRIS data file); IRIS column order not yet checked against the official template; no floor for 2027+ |
 | Future | IRIS A2A direct integration; Stripe revenue reconciliation | 📐 LATER / OPTIONAL |
 
 Phase 1b is the critical next build after W-9 Part 2 — without payment-to-vendor linking,

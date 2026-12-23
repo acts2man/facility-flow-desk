@@ -149,6 +149,7 @@ export const ALL_NAV_ITEMS = [
   // the reporting threshold and W-9 status. Reads the 1099 ledger plus
   // contractor checks, never a stored total.
   { group: "Payroll", label: "1099 Report",          path: "/form-1099-report",               icon: FileText },
+  { group: "Payroll", label: "1099 Filing",          path: "/form-1099-filing",               icon: FileText },
   // Resident transportation drivers (Gina, Jim, Compass, write-ins): twice-
   // monthly preview by LLC and driver, and Record Payment, which writes the
   // check register + 1099 ledger rows. Same tier as the rest of the group.
