@@ -92,11 +92,11 @@ export const ALL_NAV_ITEMS = [
   { group: "Residents", label: "Transfers",          path: "/transfers",   icon: ArrowLeftRight },
 
   { group: "Facilities", label: "Care Homes",         path: "/facilities",         icon: Building2 },
-  { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
-  { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
-  // Overseer calendar (owner 2026-12-22): Leadership's Team calendar and the overseer's own. Shown by role (navHardGate); for an
+  // Overseer calendar (owner 2026-12-22; sits directly under Care Homes by his request): Leadership's Team calendar and the overseer's own. Shown by role (navHardGate); for an
   // overseer, Layout and the phone drawer also hide it while the page switch is closed (calendarOpenFor).
   { group: "Facilities", label: "Overseer Calendar",  path: CALENDAR_PATH,         icon: CalendarDays },
+  { group: "Facilities", label: "Room & Board",      path: "/bed-lease",          icon: Briefcase },
+  { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },

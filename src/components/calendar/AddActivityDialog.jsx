@@ -1,7 +1,7 @@
 // Add or change one activity (calendar_entry_save). The homes come from the CRM (calendar_people: the person's own homes),
 // the residents from the CRM (calendar_home_residents: who lives in that home today). Leadership may put an activity on one or
 // more overseers' calendars and, if they choose, in their task queue. Every rule is checked again by the database.
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
@@ -11,9 +11,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  ENTRY_KINDS, validateEntry, entrySaveArgs, suggestedTitle, homeText, minutesOf,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  ENTRY_KINDS, validateEntry, entrySaveArgs, suggestedTitle, homeText, minutesOf, findConflicts, conflictHeading, itemTimeLabel,
 } from "@/lib/overseerCalendar";
-import { calendarHomeResidents, calendarEntrySave } from "@/lib/calendarApi";
+import { calendarHomeResidents, calendarEntrySave, calendarRead } from "@/lib/calendarApi";
 
 const selectCls = "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
 
@@ -40,10 +44,11 @@ export default function AddActivityDialog({ open, onOpenChange, initial, entryId
   const [addTasks, setAddTasks] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [conflicts, setConflicts] = useState(null); // double-booking warning (owner 2026-12-22): shown, never blocking
 
   useEffect(() => {
     if (open) {
-      setForm(initial); setTitleTouched(!!entryId); setWho(defaultPeople); setAddTasks(false); setError(null); setSaving(false);
+      setForm(initial); setTitleTouched(!!entryId); setWho(defaultPeople); setAddTasks(false); setError(null); setSaving(false); setConflicts(null);
     }
   }, [open]);
 
@@ -77,14 +82,27 @@ export default function AddActivityDialog({ open, onOpenChange, initial, entryId
     return next;
   });
 
-  const save = async () => {
+  const nameOf = (uid) => people.find((p) => p.user_id === uid)?.name || "";
+  const peopleIds = forOthers ? who : [me];
+
+  const save = async ({ overlapOk = false } = {}) => {
     const problem = validateEntry(form) || (forOthers && who.length === 0 ? "Pick at least one overseer." : null);
     if (problem) { setError(problem); return; }
     setSaving(true); setError(null);
+    if (!overlapOk) {
+      // Is anyone already busy then? A failed read never stops the save (the warning is a courtesy, not a rule).
+      let found = [];
+      try {
+        const read = await calendarRead(form.date, form.date, peopleIds);
+        found = findConflicts(read?.items, { date: form.date, start: form.start, end: form.end, peopleIds, entryId });
+      } catch { found = []; }
+      if (found.length) { setConflicts(found); setSaving(false); return; }
+    }
+    setConflicts(null);
     try {
       const args = entrySaveArgs(form, { id: entryId, people: forOthers ? who : null, addTasks: forOthers && addTasks });
       const result = await calendarEntrySave(args);
-      onSaved?.({ result, form: { ...form }, peopleIds: forOthers ? who : [me], residentName });
+      onSaved?.({ result, form: { ...form }, peopleIds, residentName });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -105,6 +123,13 @@ export default function AddActivityDialog({ open, onOpenChange, initial, entryId
           {forOthers && (
             <div>
               <Label>For</Label>
+              {overseers.length > 1 && (
+                <label className="flex items-center gap-2 text-sm mt-1 font-medium">
+                  <Checkbox checked={overseers.every((p) => who.includes(p.user_id))}
+                    onCheckedChange={(v) => setWho(v ? overseers.map((p) => p.user_id) : [])} />
+                  Select all
+                </label>
+              )}
               <div className="mt-1 grid grid-cols-2 gap-1.5">
                 {overseers.map((p) => (
                   <label key={p.user_id} className="flex items-center gap-2 text-sm">
@@ -181,12 +206,36 @@ export default function AddActivityDialog({ open, onOpenChange, initial, entryId
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
-          <Button onClick={save} disabled={saving}>
+          <Button onClick={() => save()} disabled={saving}>
             {saving && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
             {entryId ? "Save changes" : "Add to calendar"}
           </Button>
         </DialogFooter>
       </DialogContent>
+      <AlertDialog open={!!conflicts} onOpenChange={(v) => { if (!v) setConflicts(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{conflictHeading(conflicts, me, nameOf)}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <ul className="space-y-1">
+                  {(conflicts || []).map((c) => (
+                    <li key={`${c.userId}:${c.item.id}`} className="text-foreground">
+                      {forOthers && who.length > 1 && <span className="font-medium">{c.userId === me ? "You" : nameOf(c.userId)}: </span>}
+                      {c.item.source === "time_off" ? "Day off" : c.item.title} <span className="text-muted-foreground">({itemTimeLabel(c.item)})</span>
+                    </li>
+                  ))}
+                </ul>
+                <p>Are you sure you still want to double-book this?</p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back</AlertDialogCancel>
+            <AlertDialogAction onClick={() => save({ overlapOk: true })}>Book it anyway</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   );
 }

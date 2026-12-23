@@ -202,3 +202,48 @@ describe("calendar test mode reaches the test login", () => {
     expect(sql).toMatch(/and value = '"false"'::jsonb/);
   });
 });
+
+describe("double-booking warning (owner 2026-12-22)", () => {
+  const cal = () => import("@/lib/overseerCalendar");
+  const at = (date, hhmm) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    return new Date(Date.UTC(...date.split("-").map((x, i) => (i === 1 ? Number(x) - 1 : Number(x))), h + 8, m)).toISOString();
+  };
+  const entry = (uid, start, end, extra = {}) => ({ id: `entry:${start}:${uid}`, entry_id: extra.entry_id || `e-${start}`, user_id: uid,
+    source: "entry", kind: "meeting", title: "Meeting", date: "2026-12-28", starts_at: at("2026-12-28", start), ends_at: at("2026-12-28", end), ...extra });
+  it("finds an overlapping activity, walkthrough and day off for the people it is for only", async () => {
+    const { findConflicts } = await cal();
+    const items = [
+      entry("a", "09:30", "10:30"),
+      entry("a", "10:00", "11:00"), // touches the end: not an overlap
+      entry("b", "09:00", "09:15"),
+      { id: "w1", user_id: "b", source: "walkthrough", title: "Walkthrough", date: "2026-12-28", starts_at: at("2026-12-28", "08:00"), ends_at: at("2026-12-28", "09:30") },
+      { id: "t1", user_id: "c", source: "time_off", title: "Away", all_day: true, date: "2026-12-27", end_date: "2026-12-29" },
+      { id: "k1", user_id: "a", source: "task", title: "Task", all_day: true, date: "2026-12-28" },
+      { id: "ap", user_id: "a", source: "appointment", title: "Ride", date: "2026-12-28", time: "09:00", end_time: "10:00" },
+      entry("z", "09:00", "10:00"),
+    ];
+    const found = findConflicts(items, { date: "2026-12-28", start: "09:00", end: "10:00", peopleIds: ["a", "b", "c"] });
+    expect(found.map((f) => f.item.id).sort()).toEqual(["entry:09:30:a", "entry:09:00:b", "t1", "w1"].sort());
+  });
+  it("skips the entry being changed and answers nothing for a bad time", async () => {
+    const { findConflicts } = await cal();
+    const items = [entry("a", "09:00", "10:00", { entry_id: "same" })];
+    expect(findConflicts(items, { date: "2026-12-28", start: "09:00", end: "10:00", peopleIds: ["a"], entryId: "same" })).toEqual([]);
+    expect(findConflicts(items, { date: "2026-12-28", start: "10:00", end: "09:00", peopleIds: ["a"] })).toEqual([]);
+  });
+  it("says You / a name / several names", async () => {
+    const { conflictHeading } = await cal();
+    const nameOf = (id) => ({ k: "Kristine Griffis", d: "Diana Garcia Lara" })[id];
+    expect(conflictHeading([{ userId: "me" }], "me", nameOf)).toBe("You are already scheduled at this time");
+    expect(conflictHeading([{ userId: "k" }], "me", nameOf)).toBe("Kristine Griffis is already scheduled at this time");
+    expect(conflictHeading([{ userId: "k" }, { userId: "d" }, { userId: "k" }], "me", nameOf)).toBe("Kristine Griffis and Diana Garcia Lara are already scheduled at this time");
+  });
+  it("the sidebar puts Overseer Calendar directly under Care Homes, and the launch migration turns it on", () => {
+    const nav = fs.readFileSync(new URL("../navConfig.js", import.meta.url), "utf8");
+    const i = nav.indexOf('label: "Care Homes"'); const j = nav.indexOf('label: "Overseer Calendar"'); const k = nav.indexOf('label: "Room & Board"');
+    expect(i).toBeGreaterThan(-1); expect(j).toBeGreaterThan(i); expect(k).toBeGreaterThan(j);
+    const sql = fs.readFileSync(new URL("../../../supabase/migrations/20261224043100_overseer_calendar_on.sql", import.meta.url), "utf8");
+    expect(sql).toMatch(/set value = '"true"'::jsonb/);
+  });
+});
