@@ -123,6 +123,7 @@ export default function ManualBankTransactionDialog({
       // server-deduped). Best-effort; never blocks the create.
       if (!data.duplicate) {
         await handleImportedTransactionForReceipt({
+          import_batch_id: data.import_batch_id,
           bank_account_id: bankAccountId,
           transaction_date: transactionDate,
           amount: signedAmount,
