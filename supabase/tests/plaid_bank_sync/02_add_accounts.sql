@@ -1,4 +1,4 @@
--- Behaviour checks for 20261224183300_plaid_add_accounts.sql. Runs after 01_checks.sql: login 3333... is importing
+-- Behaviour checks for 20261224201500_plaid_add_accounts.sql. Runs after 01_checks.sql: login 3333... is importing
 -- with one account (2233, from 2026-12-25). Each check prints PASS or FAIL.
 create or replace function pg_temp.ok(c boolean, label text) returns void language plpgsql as
 $$ begin raise notice '%', case when coalesce(c,false) then 'PASS ' else 'FAIL ' end || label; end $$;

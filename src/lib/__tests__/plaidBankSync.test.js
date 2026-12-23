@@ -82,7 +82,7 @@ describe("Plaid feed: page", () => {
 });
 
 describe("Plaid feed: add accounts to an importing login", () => {
-  const ADD = read("supabase/migrations/20261224183300_plaid_add_accounts.sql");
+  const ADD = read("supabase/migrations/20261224201500_plaid_add_accounts.sql");
   it("the SQL only inserts, never deletes or rewrites existing rows, and is service role only", () => {
     expect(ADD).not.toMatch(/delete\s+from/i);
     expect(ADD).toMatch(/environment = 'production' and sync_enabled/);

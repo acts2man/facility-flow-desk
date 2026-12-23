@@ -25,8 +25,8 @@ run -q -f "$M/20261120163628_bank_transaction_plaid_columns_guard.sql" >/dev/nul
 run -q -f "$M/20261224141700_plaid_bank_sync.sql" >/dev/null
 run -q -f "$M/20261224141700_plaid_bank_sync.sql" >/dev/null   # re-runs cleanly
 OUT="$(run -q -f "$T/01_checks.sql" 2>&1)" || { echo "$OUT" | grep -vE "NOTICE: +(PASS|column)" | tail -5; echo "plaid bank sync proof: the checks stopped on an error"; exit 1; }
-run -q -f "$M/20261224183300_plaid_add_accounts.sql" >/dev/null
-run -q -f "$M/20261224183300_plaid_add_accounts.sql" >/dev/null   # re-runs cleanly
+run -q -f "$M/20261224201500_plaid_add_accounts.sql" >/dev/null
+run -q -f "$M/20261224201500_plaid_add_accounts.sql" >/dev/null   # re-runs cleanly
 OUT2="$(run -q -f "$T/02_add_accounts.sql" 2>&1)" || { echo "$OUT2" | tail -5; echo "plaid add-accounts proof stopped on an error"; exit 1; }
 OUT="$OUT
 $OUT2"

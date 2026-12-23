@@ -647,7 +647,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
   production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
   matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
-  **Add accounts (migration `20261224183300`):** a login that is already importing gets more accounts through "Add
+  **Add accounts (migration `20261224201500`):** a login that is already importing gets more accounts through "Add
   accounts", which opens Plaid Link in update mode on the SAME login with the bank's account picker shown again
   (`update.account_selection_enabled`; no second connection). Only accounts not yet on the login are offered;
   `plaid_add_accounts()` inserts them (same checks as `plaid_save_mapping()`, never touches the existing rows). The
