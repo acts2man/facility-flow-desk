@@ -35,7 +35,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
   const writeIn = !!driver?.is_write_in;
   // A written-in driver has no rate of their own: the preview prices extras only.
   const preview = driver ? calcRideTotalForDriver(driver, writeIn ? { ...form, driver_other_rate: 0 } : form) : null;
-  const special = hasSpecialPayer(editing);
+  const special = hasSpecialPayer(editing, form);
 
   return (
     <div className="rounded-lg border border-sky-200 bg-sky-50/40 p-3 space-y-3">
@@ -114,7 +114,11 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
           {special ? (
             <p className="rounded border bg-white p-2 text-xs text-muted-foreground">
               This ride's payer is set to <span className="font-medium text-foreground">{payerLabel(editing)}</span>, so
-              driver pay and resident charge are left as they are. Use "Change payer" on the ride to change it.
+              driver pay and resident charge are left as they are.{" "}
+              <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs"
+                onClick={() => set({ manage_money: true, pay_driver: "", pay_amount: "", charge_resident: "", charge_amount: "" })}>
+                Answer the pay and charge questions instead
+              </Button>
             </p>
           ) : (
             <>
@@ -150,9 +154,18 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
                 {form.charge_resident === YES && (
                   <div>
                     <Label className="text-xs">Amount we charge the resident *</Label>
-                    <Input className="mt-1 w-36" type="number" min="0" step="0.01" value={form.charge_amount}
-                      onChange={e => set({ charge_amount: e.target.value })} placeholder="0.00" />
-                    <p className="text-[11px] text-muted-foreground mt-1">Goes to the resident's PNI back bill only. It does not change what the driver is paid.</p>
+                    <div className="flex items-center gap-2">
+                      <Input className="mt-1 w-36" type="number" min="0" step="0.01" value={form.charge_amount}
+                        onChange={e => set({ charge_amount: e.target.value })} placeholder="0.00" />
+                      {!writeIn && preview != null && !sameMoney(form.charge_amount, preview) && (
+                        <Button type="button" variant="link" size="sm" className="h-7 px-1 text-xs"
+                          onClick={() => set({ charge_amount: String(preview) })}>
+                          Use calculated rate {USD.format(preview)}
+                        </Button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-1">Goes to the resident's PNI back bill only. It does not change what the driver is paid.
+                      Typed amounts stay as typed when hours, mileage or wheelchair change.</p>
                   </div>
                 )}
                 {form.charge_resident === NO && (

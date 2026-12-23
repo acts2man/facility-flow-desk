@@ -229,6 +229,15 @@ describe("driver pay and resident charge are separate (owner rule 2026-12-23)", 
     const p = buildRidePayload({ ...base, driver_id: "j", pay_driver: "", charge_resident: "" }, jim, editing);
     for (const k of ["driver_pay_amount", "override_total", "who_pays"]) expect(k in p).toBe(false);
   });
+  it("'Answer the pay and charge questions instead' takes a special payer back, clearing home-covered fields", () => {
+    const editing = { driver_id: "j", who_pays: "home_covered", covered_charge: 80, payout_amount: 65, ride_total: 65 };
+    const f = { ...base, driver_id: "j", manage_money: true, pay_driver: "yes", pay_amount: "65", charge_resident: "yes", charge_amount: "120" };
+    expect(rideFormError({ ...f, charge_resident: "" }, jim, editing)).toMatch(/charging the resident/);
+    expect(buildRidePayload(f, jim, editing)).toMatchObject({
+      who_pays: "resident_rp", resident_pay_method: "backbill", driver_pay_amount: 65, override_total: 120,
+      covered_charge: null, covered_recovered_on: null, covered_recovered_note: null,
+    });
+  });
   it("reads a saved ride back into the two answers", () => {
     expect(rideFormFromRecord({ driver_id: "w", who_pays: "llc", payout_amount: 0 })).toMatchObject({ pay_driver: "no", charge_resident: "no" });
     expect(rideFormFromRecord({ driver_id: "w", who_pays: "resident_rp", resident_pay_method: "backbill", payout_amount: 50, ride_total: 150 }))

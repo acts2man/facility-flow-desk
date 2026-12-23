@@ -79,7 +79,9 @@ export const NO = "no";
 
 // Payers the ride form does not manage (set with "Change payer"): the form
 // leaves the payer and both amounts exactly as they are.
-export function hasSpecialPayer(ride) {
+export function hasSpecialPayer(ride, form = null) {
+  // "Answer the pay / charge questions instead" on the edit form takes it back.
+  if (form?.manage_money) return false;
   if (!ride?.who_pays) return false;
   if (ride.who_pays === "llc") return false;
   if (ride.who_pays === "resident_rp" && ride.resident_pay_method === "backbill") return false;
@@ -137,7 +139,7 @@ export function rideFormError(form, driver, editing = null) {
   if (form.extra_mileage && (blank(form.extra_mileage_amount) || !(Number(form.extra_mileage_amount) >= 0))) {
     return "Enter the extra mileage amount agreed with the driver.";
   }
-  if (hasSpecialPayer(editing)) return null; // payer and amounts are left as they are
+  if (hasSpecialPayer(editing, form)) return null; // payer and amounts are left as they are
   if (form.pay_driver !== YES && form.pay_driver !== NO) return "Answer: are we paying this driver?";
   if (form.pay_driver === YES && (blank(form.pay_amount) || !(Number(form.pay_amount) > 0))) {
     return "Enter what we pay the driver (more than $0), or choose No.";
@@ -205,7 +207,7 @@ export function buildRidePayload(form, driver, editing = null) {
       Object.assign(payload, { who_pays: "family", resident_pay_method: null, driver_pay_amount: null });
     }
   } else {
-    const special = hasSpecialPayer(editing);
+    const special = hasSpecialPayer(editing, form);
     const writeIn = !!driver?.is_write_in;
     const pay = driverPayAmountFor(form);
     const charging = form.charge_resident === YES;
@@ -245,7 +247,14 @@ export function buildRidePayload(form, driver, editing = null) {
         && (charging ? sameNum(editing.ride_total, charge) : true)
         && editing.who_pays === money3.who_pays
         && (editing.resident_pay_method ?? null) === money3.resident_pay_method;
-      if (!unchanged) Object.assign(payload, money3);
+      if (!unchanged) {
+        Object.assign(payload, money3);
+        // Leaving "home covers" clears its charge and recovery fields
+        // (resident_transportation_home_covered_check).
+        if (editing?.who_pays === "home_covered") {
+          Object.assign(payload, { covered_charge: null, covered_recovered_on: null, covered_recovered_note: null });
+        }
+      }
     }
   }
 

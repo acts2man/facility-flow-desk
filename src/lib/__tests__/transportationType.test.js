@@ -73,3 +73,12 @@ describe("Modivcare 6-business-day soft warning", () => {
     expect(isFamilyAppointment({})).toBe(false);
   });
 });
+
+import { preschedulingRecorded } from "../transportationPrescheduling";
+describe("pre-scheduling is only rated where it was asked", () => {
+  it("old rows keep their answer; new rows with no answer are not rated", () => {
+    expect(preschedulingRecorded({ created_at: "2026-12-01T10:00:00Z", prescheduled_6_days: false })).toBe(true);
+    expect(preschedulingRecorded({ created_at: "2026-12-24T10:00:00Z", prescheduled_6_days: false })).toBe(false);
+    expect(preschedulingRecorded({ created_at: "2026-12-24T10:00:00Z", scheduled_on: "2026-12-20" })).toBe(true);
+  });
+});
