@@ -755,7 +755,10 @@ export default function TransportationTab({ residentId, resident }) {
                   </Badge>
                   {!isPrivate && !isFamily && <PrescheduledPill appt={appt} />}
                   {appt.driver_id && appt.who_pays === "resident_rp" && appt.resident_pay_method === "backbill" && appt.ride_total != null && (
-                    <Badge className="bg-white text-foreground border text-xs">Resident charge {USD.format(Number(appt.ride_total))}</Badge>
+                    <Badge className="bg-white text-foreground border text-xs">
+                      Resident charge {USD.format(Number(appt.ride_total))}
+                      {appt.status !== "completed" && appt.status !== "cancelled" && !appt.contractor_payment_id && !appt.pni_transaction_id && Number(appt.ride_total) > 0 ? " (charged after the ride is marked completed)" : ""}
+                    </Badge>
                   )}
                   {appt.driver_id && appt.payout_amount != null && (appt.who_pays === "llc" || (appt.who_pays === "resident_rp" && appt.resident_pay_method === "backbill")) && (
                     <Badge className="bg-white text-foreground border text-xs">
