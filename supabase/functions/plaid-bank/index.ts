@@ -313,6 +313,7 @@ Deno.serve(async (req) => {
   // Add more accounts to a login that is already importing (after "Add accounts" in Plaid update mode). Only NEW
   // accounts are sent; the ones already importing keep their rows and dates. Order, so a failure never strands a new
   // account without its history:
+  //   0. the new accounts' Plaid transaction ids are read (own_ids, see migration 20261225043000);
   //   1. every SQL check runs first (plaid_add_accounts dry run) and every account already on the login must still be
   //      shared (an account unticked at the bank is refused, never silently dropped);
   //   2. the NEW accounts alone are read once from the start (saved position untouched; rows are keyed by Plaid id,
@@ -334,9 +335,20 @@ Deno.serve(async (req) => {
     for (const [pa, bank] of newPairs) {
       if (current.accountToBank[pa] || currentBanks.has(bank)) return json({ ok: false, message: "One of those accounts is already on this login." });
     }
+    // The Plaid ids of every transaction on the new accounts, read before anything is checked or written. The save
+    // check leaves rows with these ids out of "the feed already wrote this account" (they come from this add, or from
+    // an earlier try of it whose save failed), so the history read below can never block its own save.
+    const token = await accessToken(svc, item.id);
+    if (!token) return refuse("NO_TOKEN");
+    const peek = await pullAll(svc, item.environment, token, null);
+    if (!peek.ok) return refuse(peek.code);
+    const ownIds: Record<string, string[]> = {};
+    for (const t of [...peek.added, ...peek.modified]) {
+      if (m.accountToBank[t.account_id]) (ownIds[t.account_id] ??= []).push(t.transaction_id);
+    }
     const rows = newPairs.map(([pa, bank]) => {
       const a = m.plaidAccounts.find((x) => x.account_id === pa);
-      return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank] };
+      return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank], own_ids: ownIds[pa] ?? [] };
     });
     const check = await svc.rpc("plaid_add_accounts", { p_item: item.id, p_rows: rows, p_dry_run: true });
     const chk = (check.data ?? {}) as { ok?: boolean; error?: string };
