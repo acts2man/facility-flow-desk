@@ -52,6 +52,7 @@ import PayoutRuns from '@/pages/PayoutRuns';
 import Loans from '@/pages/Loans';
 import PayoutSummary from '@/pages/PayoutSummary';
 import Form1099Report from '@/pages/Form1099Report';
+import Form1099Filing from '@/pages/Form1099Filing';
 import TransportationPayouts from '@/pages/TransportationPayouts';
 import PlacementPayouts from '@/pages/PlacementPayouts';
 import PayoutStatements from '@/pages/PayoutStatements';
@@ -425,6 +426,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/loans" element={<Loans />} />
         <Route path="/payout-summary" element={<PayoutSummary />} />
         <Route path="/form-1099-report" element={<Form1099Report />} />
+        <Route path="/form-1099-filing" element={<Form1099Filing />} />
         <Route path="/transportation-payouts" element={<TransportationPayouts />} />
         <Route path="/placement-payouts" element={<PlacementPayouts />} />
         <Route path="/payout-statements" element={<PayoutStatements />} />

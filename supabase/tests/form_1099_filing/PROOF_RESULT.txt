@@ -1,0 +1,27 @@
+PASS: anon cannot run filing rows
+PASS: anon cannot run export
+PASS: authenticated can run export
+PASS: export is definer, search_path public, pg_temp
+PASS: filing rows is definer, search_path public, pg_temp
+PASS: five (company, recipient, form) rows; none-form excluded
+PASS: LLC-B 2000.00 meets the 2026 floor
+PASS: 1999.99 rent is below the floor
+PASS: retired-format TIN flagged unreadable
+PASS: missing TIN flagged
+PASS: filing rows never returns a full TIN column
+PASS: non-finance gets 42501
+PASS: export: non-finance refused
+PASS: export: finance without SSN gate refused
+PASS: refused callers never reach the PIN check
+PASS: wrong PIN refused
+PASS: wrong PIN logged
+PASS: internal attempt_failed flag not returned
+PASS: LLC-A: one ready recipient returned
+PASS: LLC-A: decrypted TIN returned
+PASS: LLC-A: two skipped (no TIN, retired TIN); below-floor rent not listed
+PASS: LLC-A: below-floor recipient TIN never returned
+PASS: one log row per TIN returned
+PASS: every export call checks the PIN
+PASS: LLC-B returns only its own recipient
+PASS: blank company refused
+ALL CHECKS PASSED

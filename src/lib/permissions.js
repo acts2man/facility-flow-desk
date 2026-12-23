@@ -477,6 +477,7 @@ const PAYROLL_PATHS = new Set([
   // Year-end 1099 report: per-payee totals from the 1099 ledger and the
   // contractor check register, with W-9 status. Same pay-rate tier.
   "/form-1099-report",
+  "/form-1099-filing",
   // Transportation driver payouts: records payments to drivers (check
   // register + 1099 ledger). Same pay-rate tier; record_transport_payout()
   // re-checks can_run_payout() in Postgres.
