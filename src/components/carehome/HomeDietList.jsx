@@ -1,0 +1,73 @@
+import React, { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { supabase } from "@/lib/supabaseClient";
+import { DIET_TYPES, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate } from "@/lib/residentDiet";
+
+function DietRow({ r, facilityId, onSaved }) {
+  const [f, setF] = useState({
+    diet_type: r.diet_type || "", food_texture: r.food_texture || "",
+    allergies: (r.food_allergies || []).join(", "), note: r.diet_note || "", order_date: r.diet_order_date || "",
+  });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const needsDate = dietNeedsOrderDate(f);
+  const save = async () => {
+    if (needsDate && !f.order_date) { setMsg("Enter the date of the doctor's order first."); return; }
+    setBusy(true); setMsg("");
+    const { error } = await supabase.rpc("home_diet_save", {
+      p_facility_id: facilityId, p_resident_id: r.id, p_diet_type: f.diet_type, p_food_texture: f.food_texture,
+      p_food_allergies: parseAllergies(f.allergies), p_diet_note: f.note, p_order_date: f.order_date || null,
+    });
+    setBusy(false);
+    if (error) { setMsg("Could not save. Nothing was changed."); return; }
+    setMsg("Saved."); onSaved();
+  };
+  const sel = "border rounded px-2 py-1 text-sm bg-background";
+  return (
+    <div className="border rounded-md p-2 space-y-2" data-testid="home-diet-row">
+      <p className="text-sm font-medium">{r.first_name} {r.last_name} <span className="text-muted-foreground font-normal">Room {r.room_number}</span></p>
+      {r.allergies_text && <p className="text-xs text-muted-foreground">Allergies on the resident record: {r.allergies_text}</p>}
+      <div className="flex flex-wrap gap-2 items-center">
+        <select aria-label={`${r.first_name} diet`} className={sel} value={f.diet_type} onChange={(e) => setF({ ...f, diet_type: e.target.value })}>
+          <option value="">Diet (not set)</option>{DIET_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+        <select aria-label={`${r.first_name} texture`} className={sel} value={f.food_texture} onChange={(e) => setF({ ...f, food_texture: e.target.value })}>
+          <option value="">Food texture (not set)</option>{FOOD_TEXTURES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+        <label className="text-xs flex items-center gap-1">Doctor's order date
+          <Input type="date" className="w-40 h-8" value={f.order_date} onChange={(e) => setF({ ...f, order_date: e.target.value })} />
+        </label>
+      </div>
+      <Input placeholder="Food allergies, separated by commas (e.g. peanuts, shellfish)" aria-label={`${r.first_name} food allergies`} value={f.allergies} onChange={(e) => setF({ ...f, allergies: e.target.value })} />
+      <Input placeholder="Short diet note (optional)" maxLength={500} aria-label={`${r.first_name} diet note`} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+      <div className="flex items-center gap-3">
+        <Button size="sm" onClick={save} disabled={busy}>{busy ? "Saving..." : "Save"}</Button>
+        {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+      </div>
+    </div>
+  );
+}
+
+// Home Setup: each resident's diet, food texture and food allergies. Feeds the home menus (cook screen, headcounts) later.
+export default function HomeDietList({ facilityId }) {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["home-diet", facilityId], enabled: !!facilityId,
+    queryFn: async () => {
+      const { data: res, error: err } = await supabase.rpc("home_diet_list", { p_facility_id: facilityId });
+      if (err) throw err;
+      return Array.isArray(res) ? res : [];
+    },
+  });
+  if (isLoading) return null;
+  if (error) return null; // the database function is not applied yet, or this login may not see this home
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-medium">Resident diets ({data.length}) - pick each resident's diet and food texture, and list food allergies</p>
+      {data.length === 0 && <p className="text-sm text-muted-foreground">No residents are placed in this home right now.</p>}
+      {data.map((r) => <DietRow key={`${r.id}-${r.diet_updated_at || ""}`} r={r} facilityId={facilityId} onSaved={() => qc.invalidateQueries({ queryKey: ["home-diet", facilityId] })} />)}
+    </div>
+  );
+}

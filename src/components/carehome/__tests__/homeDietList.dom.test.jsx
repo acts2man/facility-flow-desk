@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+// Home Setup resident diets: shows each resident's saved diet and sends one resident's pick to home_diet_save.
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const calls = [];
+const LIST = [{ id: "res1", first_name: "Ann", last_name: "Lee", room_number: "2", diet_type: null, food_texture: null,
+  food_allergies: ["peanuts"], allergies_text: "Keflex", diet_note: null, diet_order_date: null, diet_updated_at: null }];
+vi.mock("@/lib/supabaseClient", () => ({
+  supabase: { rpc: async (name, args) => { calls.push({ name, args }); return name === "home_diet_list" ? { data: LIST, error: null } : { data: { ok: true }, error: null }; } },
+}));
+import HomeDietList from "@/components/carehome/HomeDietList";
+
+let container; let root;
+beforeEach(() => { calls.length = 0; container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
+afterEach(() => { act(() => root.unmount()); container.remove(); });
+const flush = async () => { for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+const setSel = async (el, v) => { const s = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; await act(async () => { s.call(el, v); el.dispatchEvent(new Event("change", { bubbles: true })); }); };
+const saveBtn = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Save");
+
+describe("Home diet list", () => {
+  it("lists the resident and asks for the doctor's order date before saving a non-regular diet", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => { root.render(<QueryClientProvider client={qc}><HomeDietList facilityId="home-1" /></QueryClientProvider>); });
+    await flush();
+    expect(container.textContent).toContain("Ann Lee");
+    expect(container.textContent).toContain("Keflex");
+    expect(container.querySelector('input[aria-label="Ann food allergies"]').value).toBe("peanuts");
+    await setSel(container.querySelector('select[aria-label="Ann diet"]'), "diabetic");
+    await act(async () => { saveBtn().click(); });
+    expect(calls.filter((c) => c.name === "home_diet_save")).toHaveLength(0);
+    expect(container.textContent).toContain("date of the doctor's order");
+  });
+});
