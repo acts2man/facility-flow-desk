@@ -119,7 +119,7 @@ function MappingDialog({ state, onClose, onSubmit }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader><DialogTitle>{sandbox ? "Sandbox test: pick a CRM account to compare against" : "Which CRM account does each bank account feed?"}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{sandbox ? "Sandbox test: pick a CRM account to compare against" : state.addMode ? "New accounts on this login: which CRM account does each feed?" : "Which CRM account does each bank account feed?"}</DialogTitle></DialogHeader>
         <div className="space-y-3 text-sm">
           <p className="text-muted-foreground">
             {sandbox
@@ -245,6 +245,13 @@ export default function BankConnections() {
 
   const submitMapping = async (map, syncFrom) => {
     const st = mapping;
+    if (st.addMode) {
+      const p = await plaidBank("add_accounts", { item_id: st.item_id, mapping: map, sync_from: syncFrom, dry_run: true });
+      if (!p.ok) return fail(p);
+      setMapping(null);
+      setResult({ title: "Preview of the new accounts (nothing written yet)", summary: p.summary, dryRun: true, addPayload: { item_id: st.item_id, mapping: map, sync_from: syncFrom } });
+      return;
+    }
     if (st.environment === "sandbox") {
       const p = await plaidBank("preview", { item_id: st.item_id, mapping: map, sync_from: syncFrom });
       if (!p.ok) return fail(p);
@@ -267,6 +274,14 @@ export default function BankConnections() {
     if (!r.ok) { setResult(null); return fail(r); }
     setResult({ title: "Import started", summary: r.summary, dryRun: false });
     toast({ title: "Importing", description: "This login now syncs once a day." });
+  };
+
+  const finishAdd = async (payload) => {
+    const r = await plaidBank("add_accounts", { ...payload, dry_run: false });
+    refresh();
+    if (!r.ok) { setResult(null); return fail(r); }
+    setResult({ title: `Added ${r.added} account(s)`, summary: r.summary, dryRun: false });
+    toast({ title: "Accounts added", description: "They now sync once a day with the rest of this login." });
   };
 
   const run = async (label, fn) => {
@@ -299,6 +314,28 @@ export default function BankConnections() {
       if (!r.ok) return fail(r);
     }
     toast({ title: "Reconnected", description: item.institution_name });
+  });
+  // Share more accounts from the same bank login (Plaid update mode with the account picker). Only the accounts that
+  // are not on this login yet are offered; the ones already importing are not touched.
+  const addAccounts = (item) => run(`add-${item.id}`, async () => {
+    const t = await plaidBank("link_token", { item_id: item.id, add_accounts: true });
+    if (!t.ok) return fail(t);
+    const linked = await openPlaidLink(t.link_token);
+    if (!linked) return;
+    const r = await plaidBank("accounts", { item_id: item.id });
+    if (!r.ok) return fail(r);
+    const onLogin = r.current?.accountToBank || {};
+    const sharedIds = new Set((r.accounts || []).map((a) => a.account_id));
+    if (Object.keys(onLogin).some((pa) => !sharedIds.has(pa))) {
+      return fail({ message: "An account that is already importing was unticked at the bank. Nothing was changed. Press Add accounts again and keep every account that is importing ticked." });
+    }
+    const fresh = (r.accounts || []).filter((a) => !onLogin[a.account_id]);
+    if (fresh.length === 0) return toast({ title: "No new accounts", description: "The bank did not share any account that is not already here." });
+    const taken = new Set(Object.values(onLogin));
+    setMapping({
+      ...r, accounts: fresh, current: null, item_id: item.id, environment: item.environment, addMode: true,
+      crm_accounts: (r.crm_accounts || []).filter((c) => !taken.has(c.id)),
+    });
   });
   const remove = (item) => run(`rm-${item.id}`, async () => {
     const r = await plaidBank("remove", { item_id: item.id });
@@ -385,9 +422,14 @@ export default function BankConnections() {
                     </>
                   )}
                   {item.environment === "production" && item.sync_enabled && (
-                    <Button size="sm" variant="outline" disabled={!!busy} onClick={() => syncNow(item)}>
-                      {busy === `sync-${item.id}` ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}Sync now
-                    </Button>
+                    <>
+                      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => syncNow(item)}>
+                        {busy === `sync-${item.id}` ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}Sync now
+                      </Button>
+                      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => addAccounts(item)}>
+                        {busy === `add-${item.id}` ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Plug className="h-4 w-4 mr-1" />}Add accounts
+                      </Button>
+                    </>
                   )}
                   {item.environment === "production" && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => reconnect(item)}>Reconnect</Button>}
                   <Button size="sm" variant="ghost" className="text-red-600" disabled={!!busy} onClick={() => setConfirmRemove(item)}>
@@ -405,7 +447,7 @@ export default function BankConnections() {
       <SummaryDialog
         result={result}
         onClose={() => { if (result?.sandboxItem) endSandbox(result.sandboxItem); setResult(null); }}
-        onStart={result?.startItem ? () => startImport(result.startItem) : null}
+        onStart={result?.startItem ? () => startImport(result.startItem) : result?.addPayload ? () => finishAdd(result.addPayload) : null}
       />
       <Dialog open={!!confirmRemove} onOpenChange={(o) => !o && setConfirmRemove(null)}>
         <DialogContent>
