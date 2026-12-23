@@ -23,15 +23,19 @@ describe("rideFormError", () => {
     expect(rideFormError(form({ appointment_category: "medical" }), null)).toMatch(/driver/);
     expect(rideFormError(form({ appointment_category: "medical", transport_type: "motivecare" }), null)).toBeNull();
   });
-  it("write-in driver needs a name and an amount", () => {
-    expect(rideFormError(form({ appointment_category: "medical", driver_id: "o" }), other)).toMatch(/name/);
-    expect(rideFormError(form({ appointment_category: "medical", driver_id: "o", driver_other_name: "Bob" }), other)).toMatch(/amount/);
-    expect(rideFormError(form({ appointment_category: "medical", driver_id: "o", driver_other_name: "Bob", driver_other_rate: "80" }), other)).toBeNull();
+  it("write-in driver needs a name, then both pay and charge answers", () => {
+    const b = { appointment_category: "medical", driver_id: "o" };
+    expect(rideFormError(form(b), other)).toMatch(/name/);
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob" }), other)).toMatch(/paying this driver/);
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob", pay_driver: "yes" }), other)).toMatch(/what we pay/);
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob", pay_driver: "yes", pay_amount: "50" }), other)).toMatch(/charging the resident/);
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob", pay_driver: "yes", pay_amount: "50", charge_resident: "yes" }), other)).toMatch(/what we charge/);
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob", pay_driver: "yes", pay_amount: "50", charge_resident: "yes", charge_amount: "150" }), other)).toBeNull();
+    expect(rideFormError(form({ ...b, driver_other_name: "Bob", pay_driver: "no", charge_resident: "no" }), other)).toBeNull();
   });
-  it("extra mileage ticked needs an amount; override ticked needs a total", () => {
-    const base = { appointment_category: "medical", driver_id: "g" };
+  it("extra mileage ticked needs an amount", () => {
+    const base = { appointment_category: "medical", driver_id: "g", pay_driver: "no", charge_resident: "no" };
     expect(rideFormError(form({ ...base, extra_mileage: true }), gina)).toMatch(/mileage/);
-    expect(rideFormError(form({ ...base, override_on: true }), gina)).toMatch(/override/);
   });
 });
 
@@ -51,9 +55,9 @@ describe("buildRidePayload", () => {
     const c = buildRidePayload(form({ appointment_category: "medical", driver_id: "c", wheelchair: true }), compass);
     expect(c.wheelchair).toBe(true);
   });
-  it("drops the mileage amount when unticked, and the override when unticked", () => {
+  it("drops the mileage amount when unticked; no override when the charge equals the rate", () => {
     const p = buildRidePayload(form({ appointment_category: "medical", driver_id: "g", extra_mileage: false,
-      extra_mileage_amount: "30", override_on: false, override_total: "50" }), gina);
+      extra_mileage_amount: "30", pay_driver: "yes", pay_amount: "100", charge_resident: "yes", charge_amount: "100" }), gina);
     expect(p).toMatchObject({ extra_mileage: false, extra_mileage_amount: null, override_total: null });
   });
   it("Other keeps its subtype; Medical never has one", () => {
@@ -85,8 +89,9 @@ describe("labels", () => {
     expect(driverRateSummary(gina)).toBe("$100 per ride · includes up to 20 miles from home");
   });
   it("round-trips a saved ride into the form", () => {
-    const f = rideFormFromRecord({ appointment_category: "other", other_subtype: "dmv", driver_id: "g", override_total: 90, extra_mileage: true, extra_mileage_amount: 10 });
-    expect(f).toMatchObject({ override_on: true, override_total: 90, extra_mileage: true, extra_mileage_amount: 10 });
+    const f = rideFormFromRecord({ appointment_category: "other", other_subtype: "dmv", driver_id: "g", extra_mileage: true, extra_mileage_amount: 10,
+      who_pays: "resident_rp", resident_pay_method: "backbill", ride_total: 90, payout_amount: 65 });
+    expect(f).toMatchObject({ extra_mileage: true, extra_mileage_amount: 10, pay_driver: "yes", pay_amount: "65", charge_resident: "yes", charge_amount: "90" });
     expect(usesDriver({ ...f, transport_type: "private" })).toBe(true);
   });
 });
@@ -179,34 +184,77 @@ describe("Other rides through MotiveCare", () => {
   it("still requires a driver for a private Other ride", () => {
     const ride = brokerRide({ transport_type: "private" });
     expect(rideFormError(ride, null)).toMatch(/driver/);
-    expect(rideFormError({ ...ride, driver_id: gina.id }, gina)).toBeNull();
+    expect(rideFormError({ ...ride, driver_id: gina.id, pay_driver: "yes", pay_amount: "100", charge_resident: "no" }, gina)).toBeNull();
   });
 });
 
-describe("driver pay split (who drove)", () => {
-  const writeIn = { id: "w", is_write_in: true };
-  const base = { ...form({}), appointment_category: "medical", driver_id: "w", driver_other_name: "Sam", driver_other_rate: "150" };
-  it("outside driver: driver pay stays empty (paid the ride total)", () => {
-    expect(buildRidePayload({ ...base }, writeIn).driver_pay_amount ?? null).toBeNull();
+describe("driver pay and resident charge are separate (owner rule 2026-12-23)", () => {
+  const writeIn = { id: "w", is_write_in: true, included_hours: 4, extra_half_hour_rate: 25 };
+  const jim = { id: "j", display_name: "Jim", base_rate: 65, included_hours: 4, extra_half_hour_rate: 25, wheelchair_addon: null };
+  const base = { ...form({}), appointment_category: "medical", driver_id: "w", driver_other_name: "Dylan Williams" };
+
+  it("write-in caregiver: pay $50 goes to driver pay, charge $150 is the resident charge", () => {
+    const p = buildRidePayload({ ...base, pay_driver: "yes", pay_amount: "50", charge_resident: "yes", charge_amount: "150" }, writeIn);
+    expect(p).toMatchObject({ driver_pay_amount: 50, override_total: 150, who_pays: "resident_rp", resident_pay_method: "backbill" });
+    // The typed pay is the write-in's rate, so the calculated price is NOT the charge.
+    expect(p.driver_other_rate).toBe(50);
   });
-  it("overseer: driver pay is the typed amount, resident charge is the agreed amount", () => {
-    const p = buildRidePayload({ ...base, driver_pay_mode: "overseer", driver_pay_amount: "50" }, writeIn);
+  it("listed driver (Jim): pay $65, charge $100", () => {
+    const p = buildRidePayload({ ...base, driver_id: "j", driver_other_name: "", pay_driver: "yes", pay_amount: "65", charge_resident: "yes", charge_amount: "100" }, jim);
+    expect(p).toMatchObject({ driver_pay_amount: 65, override_total: 100, who_pays: "resident_rp", driver_other_rate: null });
+  });
+  it("overseer drives, not paid, resident charged: pay 0 (off payouts), charge kept", () => {
+    const p = buildRidePayload({ ...base, pay_driver: "no", charge_resident: "yes", charge_amount: "150" }, writeIn);
+    expect(p).toMatchObject({ driver_pay_amount: 0, override_total: 150, who_pays: "resident_rp", resident_pay_method: "backbill" });
+  });
+  it("paid but not charged: company pays, no PNI charge", () => {
+    const p = buildRidePayload({ ...base, pay_driver: "yes", pay_amount: "50", charge_resident: "no" }, writeIn);
+    expect(p).toMatchObject({ driver_pay_amount: 50, override_total: null, who_pays: "llc", resident_pay_method: null });
+  });
+  it("editing a write-in keeps its saved rate, so extras on the price never move", () => {
+    const editing = { driver_id: "w", driver_other_rate: 150, who_pays: "llc", payout_amount: 150, ride_total: 150 };
+    const p = buildRidePayload({ ...base, pay_driver: "yes", pay_amount: "50", charge_resident: "no" }, writeIn, editing);
+    expect(p.driver_other_rate).toBe(150);
     expect(p.driver_pay_amount).toBe(50);
-    expect(p.driver_other_rate).toBe(150);
   });
-  it("family / in-house: driver pay 0 and the charge is kept", () => {
-    const p = buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, writeIn);
-    expect(p.driver_pay_amount).toBe(0);
-    expect(p.driver_other_rate).toBe(150);
+  it("an unchanged re-save leaves money and payer out (paid-ride lock never trips)", () => {
+    const editing = { driver_id: "j", driver_other_rate: null, total_hours: null, extra_mileage_amount: null, wheelchair: false,
+      who_pays: "resident_rp", resident_pay_method: "backbill", payout_amount: 65, ride_total: 100, appointment_date: "2026-10-20" };
+    const p = buildRidePayload({ ...base, driver_id: "j", driver_other_name: "", ...rideFormFromRecord(editing) }, jim, editing);
+    for (const k of ["driver_pay_amount", "override_total", "who_pays", "resident_pay_method"]) expect(k in p).toBe(false);
   });
-  it("overseer needs an amount", () => {
-    expect(rideFormError({ ...base, driver_pay_mode: "overseer" }, writeIn)).toMatch(/what we pay/);
+  it("a ride whose payer was set elsewhere keeps payer and amounts, and skips the two questions", () => {
+    const editing = { driver_id: "j", who_pays: "motivecare", payout_amount: 65, ride_total: 65 };
+    expect(rideFormError({ ...base, driver_id: "j", pay_driver: "", charge_resident: "" }, jim, editing)).toBeNull();
+    const p = buildRidePayload({ ...base, driver_id: "j", pay_driver: "", charge_resident: "" }, jim, editing);
+    for (const k of ["driver_pay_amount", "override_total", "who_pays"]) expect(k in p).toBe(false);
   });
-  it("round-trips a saved ride and a non write-in driver never carries driver pay", () => {
-    expect(rideFormFromRecord({ driver_pay_amount: 0 }).driver_pay_mode).toBe("inhouse");
-    expect(rideFormFromRecord({ driver_pay_amount: 50 }).driver_pay_mode).toBe("overseer");
-    expect(rideFormFromRecord({}).driver_pay_mode).toBe("outside");
-    expect(buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, { id: "x", is_write_in: false }).driver_pay_amount ?? null).toBeNull();
+  it("'Answer the pay and charge questions instead' takes a special payer back, clearing home-covered fields", () => {
+    const editing = { driver_id: "j", who_pays: "home_covered", covered_charge: 80, payout_amount: 65, ride_total: 65 };
+    const f = { ...base, driver_id: "j", manage_money: true, pay_driver: "yes", pay_amount: "65", charge_resident: "yes", charge_amount: "120" };
+    expect(rideFormError({ ...f, charge_resident: "" }, jim, editing)).toMatch(/charging the resident/);
+    expect(buildRidePayload(f, jim, editing)).toMatchObject({
+      who_pays: "resident_rp", resident_pay_method: "backbill", driver_pay_amount: 65, override_total: 120,
+      covered_charge: null, covered_recovered_on: null, covered_recovered_note: null,
+    });
+  });
+  it("reads a saved ride back into the two answers", () => {
+    expect(rideFormFromRecord({ driver_id: "w", who_pays: "llc", payout_amount: 0 })).toMatchObject({ pay_driver: "no", charge_resident: "no" });
+    expect(rideFormFromRecord({ driver_id: "w", who_pays: "resident_rp", resident_pay_method: "backbill", payout_amount: 50, ride_total: 150 }))
+      .toMatchObject({ pay_driver: "yes", pay_amount: "50", charge_resident: "yes", charge_amount: "150" });
+  });
+});
+
+describe("family / responsible party appointment", () => {
+  const fam = form({ transport_type: "family", appointment_category: "medical", driver_id: "g", pay_driver: "yes", pay_amount: "50" });
+  it("needs no driver, pay or charge answer", () => {
+    expect(rideFormError(fam, null)).toBeNull();
+  });
+  it("saves payer family with every driver, pay and charge field empty", () => {
+    expect(buildRidePayload(fam, gina)).toMatchObject({
+      who_pays: "family", resident_pay_method: null, driver_pay_amount: null,
+      driver_id: null, driver_other_name: null, driver_other_rate: null, override_total: null,
+    });
   });
 });
 

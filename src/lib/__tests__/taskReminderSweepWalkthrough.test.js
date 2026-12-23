@@ -275,20 +275,20 @@ describe('walkthrough escalations join the same single email', () => {
 });
 
 describe('the email cap', () => {
-  it('the cap constant is 250', () => {
-    expect(SWEEP).toMatch(/const MAX_EMAILS_PER_RUN = 250;/);
+  it('the cap constant is 25 (the platform stops a run after 30 sends)', () => {
+    expect(SWEEP).toMatch(/const MAX_EMAILS_PER_RUN = 25;/);
   });
 
-  it('never sends more than the cap: 270 people to remind -> 250 emails, 20 left for the next run, unsent ones not stamped', async () => {
-    const tasks = Array.from({ length: 270 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
+  it('never sends more than the cap: 30 people to remind -> 25 emails, 5 left for the next run, unsent ones not stamped', async () => {
+    const tasks = Array.from({ length: 30 }, (_, i) => plain(`u${i + 1}`, `Task ${i + 1}`, { due_date: TODAY }));
     const { out, emails, writes } = await run(tasks);
-    expect(emails.length).toBe(250);
-    expect(out.emails).toBe(250);
-    expect(out.capped).toBe(20);
-    expect(out.email_cap).toBe(250);
-    expect(stampedIds(writes).length).toBe(250); // the 20 capped ones were neither alerted nor stamped
-    expect(writes.filter((w) => w.table === 'system_alert' && w.payload.alert_type !== 'task_sweep_issue').length).toBe(250);
-    expect(writes.filter((w) => w.table === 'task_event' && w.payload[0]?.event === 'reminder_deferred').flatMap((w) => w.payload).length).toBe(20);
+    expect(emails.length).toBe(25);
+    expect(out.emails).toBe(25);
+    expect(out.capped).toBe(5);
+    expect(out.email_cap).toBe(25);
+    expect(stampedIds(writes).length).toBe(25); // the 5 capped ones were neither alerted nor stamped
+    expect(writes.filter((w) => w.table === 'system_alert' && w.payload.alert_type !== 'task_sweep_issue').length).toBe(25);
+    expect(writes.filter((w) => w.table === 'task_event' && w.payload[0]?.event === 'reminder_deferred').flatMap((w) => w.payload).length).toBe(5);
   });
 
   it('a request can lower the cap but never raise it', async () => {
@@ -297,7 +297,7 @@ describe('the email cap', () => {
     expect(low.emails.length).toBe(3);
     expect(low.out.capped).toBe(7);
     const high = await run(tasks, { body: { max_emails: 5000 } });
-    expect(high.out.email_cap).toBe(250);
+    expect(high.out.email_cap).toBe(25);
   });
 
   it('walkthrough summaries are counted against the cap and go first, so they are not starved by other tasks', async () => {

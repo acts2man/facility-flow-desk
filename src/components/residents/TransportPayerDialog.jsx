@@ -77,7 +77,11 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-2">
             {PAYERS.map(p => {
-              const disabled = p.needsDriver && !hasDriver;
+              // A ride with one of our drivers gets "LLC" (pay, no charge) and
+              // backbill (charge) from the two questions on Edit, which store the
+              // typed charge. Picking them here would charge the resident the
+              // driver's pay (owner rule 2026-12-23), so they are not offered.
+              const disabled = (p.needsDriver && !hasDriver) || (hasDriver && p.value === "llc");
               return (
                 <Button key={p.value} type="button" size="sm" disabled={disabled}
                   variant={payer === p.value ? "default" : "outline"} aria-pressed={payer === p.value}
@@ -87,6 +91,12 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
               );
             })}
           </div>
+          {hasDriver && (
+            <p className="text-[11px] text-muted-foreground">
+              To pay the driver or charge the resident's PNI account, close this and use Edit (pencil): it asks what we pay
+              the driver and what we charge the resident as two separate amounts.
+            </p>
+          )}
           {!hasDriver && (
             <p className="text-[11px] text-muted-foreground">
               This ride has no driver of ours (MotiveCare is driving), so the LLC can't pay a driver for it.
@@ -111,7 +121,7 @@ export default function TransportPayerDialog({ ride, required, onDone, onCancel 
               <p className="text-sm font-medium">Backbill this resident, or will they pay the transport company directly?</p>
               <div className="grid grid-cols-1 gap-2">
                 {RESIDENT_PAY_METHODS.map(m => {
-                  const disabled = m.needsDriver && !hasDriver;
+                  const disabled = (m.needsDriver && !hasDriver) || (hasDriver && m.value === "backbill");
                   return (
                     <Button key={m.value} type="button" size="sm" disabled={disabled}
                       variant={method === m.value ? "default" : "outline"} aria-pressed={method === m.value}
