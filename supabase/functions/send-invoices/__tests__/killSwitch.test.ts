@@ -225,3 +225,25 @@ describe("delivery log kind", () => {
     expect(logRows()[0].caller_source).toBe("sweep");
   });
 });
+
+describe("the sweep never emails a voided or deleted invoice (2026-12-22)", () => {
+  it.each([
+    ["status void", { status: "void" }],
+    ["soft-deleted", { is_soft_deleted: true }],
+  ] as const)("a queued, due invoice that is %s is not selected", async (_label, extra) => {
+    setSwitch("false");
+    Object.assign(queuedDue(), extra);
+    const sweep = await h.sweep();
+    expect(sweep.note).toBe("nothing to send");
+    expect(h.resendCalls.length).toBe(0);
+    expect(inv1().delivery_status).toBe("queued");
+  });
+
+  it("an ordinary queued, due invoice (is_soft_deleted null) is still sent once", async () => {
+    setSwitch("false");
+    Object.assign(queuedDue(), { status: "open", is_soft_deleted: null });
+    await h.sweep();
+    expect(h.resendCalls.length).toBe(1);
+    expect(inv1().delivery_status).toBe("sent");
+  });
+});

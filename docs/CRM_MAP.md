@@ -559,7 +559,13 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   demand (`base44.functions.invoke("resendInvoice")` routes there).
 - Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
   (`notify_delivery_queues` cron reminds the team three times a day).
-- The scheduled sweep cron `invoice-resend-sweep` is **inactive** (see §9, finding 1).
+- The scheduled sweep cron `invoice-resend-sweep` (every 10 min, 10 invoices a run) is **active again since migration
+  `20261224162300`** (owner decision 2026-12-22). It was off from 2026-10-28 (after that day's double send) until then, so
+  the 2026-12-20 private-pay invoices sat in `queued` unsent. The sweep never emails a `void` or soft-deleted invoice.
+- **Send watchdog (2026-12-22).** `invoice_send_watchdog()` (cron `invoice-send-watchdog`, hourly at :37) raises one
+  critical `invoice_send_stalled` billing alert (accounting_manager + executive_director) when any invoice has waited in
+  `queued` more than 3 hours past its send time while sending is not moving (sweep off, pause on, or no invoice email in the last hour), naming whether the sweep job is on and the pause switch value; it
+  resolves the alert once the queue is clear.
 - **Auto-send kill switch (2026-12-15, migration `20261215175000`, doc `docs/INVOICE_AUTO_SEND_KILL_SWITCH.md`).**
   `app_config.invoice_auto_send_paused`; fails closed. While `'true'` the blanket sweep, automatic reminders and every
   real `send-collections-reminders` batch run (also one a person starts, since that run sends with the service key) send
@@ -1405,7 +1411,7 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 
 ## 9. Known gaps found while building this map (2026-12-14)
 
-1. **Queued invoices are not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
+1. **(Resolved 2026-12-22, migration `20261224162300`: sweep back on + watchdog.) Queued invoices were not being sent automatically.** The cron `invoice-resend-sweep` (calls `send-invoices` for
    queued invoices) last ran 2026-10-28 and is inactive. Since then a send happens only when someone clicks send. Effect:
    `run_late_fees` adds a late fee and sets `delivery_status = 'queued'` with a send time 15 minutes out, so the updated
    invoice is never re-sent. On 2026-12-14, 16 invoices dated 2026-11-20 were in that state (fee added Dec 11; 2 already

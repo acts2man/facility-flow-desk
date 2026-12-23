@@ -29,4 +29,4 @@ merge that changes either one deploys it.
 
 ## Deploying a change
 Both functions are declared in `supabase/config.toml` with `verify_jwt = true`: merging a change to either deploys it.
-Cron jobs 16 and 33 (the only automatic callers) stay OFF until the owner decides otherwise.
+Cron job 16 (the invoice sweep) is ON again since migration `20261224162300` (owner decision 2026-12-22); job 33 (collections reminders) stays OFF until the owner decides otherwise.
