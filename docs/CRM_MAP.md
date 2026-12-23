@@ -628,7 +628,11 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
   (needs a finance seat); Plaid rows and SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
-  CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction.
+  CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction. **Recurring bills get
+  no request (owner rule 2026-12-23):** a charge the bank marks "RECURRING PAYMENT" (autopay, subscriptions,
+  memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
+  `isRecurringBill()`) stays in Expense Coding with no email; only store and online purchases go to the card holder.
+  The import result screen counts them. Add a pattern there to exempt another kind of bill.
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
