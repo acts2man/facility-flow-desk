@@ -614,7 +614,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
-<<<<<<< HEAD
 - **Card receipt requests (fixed 2026-12-23).** Corporate cards live on `/cardholders` (`card_holder`: LLC, last 4,
   homes, nickname = who carries it; `cardholder_contact`: who is emailed, `notification_email`). When `/bank-import`
   or the manual-transaction dialog CREATES a row (never a deduped one), `src/lib/cardReceiptMatch.js` finds that row by
@@ -627,7 +626,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
   (needs a finance seat); Plaid rows and SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
   CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction.
-=======
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
@@ -648,7 +646,6 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
   production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
   matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
->>>>>>> origin/main
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
