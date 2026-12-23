@@ -617,9 +617,10 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   that has no Plaid id yet is CLAIMED (stamped with the Plaid id, its coding untouched; one Plaid row per manual row)
   instead of adding a copy. A transaction the bank later removes gets a note and is never deleted; one it changes gets a note (the
   amount is not overwritten); one it removes and re-sends under a new id is matched back to the existing row. Once a
-  login is importing, or once feed rows exist on an account (also after a disconnect), a manual (csv) row dated on or
-  after that line is refused, on insert or on a date / account change (trigger `bank_transaction_block_csv_over_plaid`),
-  because Plaid's wording differs from the download file. A login's accounts are saved by `plaid_save_mapping()` (one
+  login is importing, a manual (csv) row dated on or after its start is refused, on insert or on a date / account
+  change (trigger `bank_transaction_block_csv_over_plaid`), because Plaid's wording differs from the download file.
+  After a disconnect only the days the feed already wrote are refused, so downloads can take over again. A re-sent row
+  is matched back only while the old row is still `pending_coding`. A login's accounts are saved by `plaid_save_mapping()` (one
   transaction), which refuses a start date on or before the last day the feed already wrote for that account, since a
   reconnected login gets new Plaid ids. New rows land as
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started

@@ -86,6 +86,23 @@ select public.plaid_ingest_transactions('[{"plaid_transaction_id":"p4b","bank_ac
 select pg_temp.ok((select count(*) from public.bank_transaction where transaction_date = '2026-12-23' and amount = 90.5) = 1
   and exists (select 1 from public.bank_transaction where plaid_transaction_id = 'p4b' and notes like '%re-sent%'),
   'removed then re-sent under a new id moves the old row (no second row)');
+-- a removed row someone already coded is never taken over by a new transaction with the same amount
+select public.plaid_ingest_transactions('[{"plaid_transaction_id":"p5","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":40,"description":"CODED THEN REMOVED"}]'::jsonb,
+  '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+select public.plaid_ingest_transactions('[]'::jsonb, '["p5"]'::jsonb, '[]'::jsonb, '{}'::jsonb, false);
+reset role;
+update public.bank_transaction set status = 'coded' where plaid_transaction_id = 'p5';
+set role service_role;
+select pg_temp.ok((select (r->>'inserted')::int = 1 and (r->>'resent_moved')::int = 0 from (select public.plaid_ingest_transactions(
+  '[{"plaid_transaction_id":"p5b","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":40,"description":"NEW SAME AMOUNT"}]'::jsonb,
+  '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false) r) x)
+  and exists (select 1 from public.bank_transaction where plaid_transaction_id = 'p5' and status = 'coded'),
+  'a coded removed row keeps its id; the new transaction is its own row');
+-- a removal and a re-send in the same batch: the preview says the same as the real run
+select pg_temp.ok((select (r->>'resent_moved')::int = 1 and (r->>'inserted')::int = 0 from (select public.plaid_ingest_transactions(
+  '[{"plaid_transaction_id":"p3b","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":25,"description":"SAFEWAY #123"}]'::jsonb,
+  '["p3"]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, true) r) x),
+  'dry run of remove + re-send in one batch reports a move, not a new row');
 -- modified: a changed amount gets one note, coding untouched
 select public.plaid_ingest_transactions('[]'::jsonb, '[]'::jsonb,
   '[{"plaid_transaction_id":"p1","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":26,"description":"SAFEWAY"}]'::jsonb,
@@ -144,6 +161,13 @@ do $$ begin insert into public.bank_transaction (bank_account_id, transaction_da
 do $$ begin update public.bank_transaction set transaction_date = '2026-12-23' where description = 'EARLY CSV';
   perform pg_temp.ok(false,'moving a csv row into feed days accepted');
   exception when check_violation then perform pg_temp.ok(true,'moving a csv row into feed days refused'); end $$;
+do $$ begin insert into public.bank_transaction (bank_account_id, transaction_date, amount, direction, description)
+  values ('11111111-1111-1111-1111-111111111111','2026-12-28',5,'debit','BACK TO DOWNLOADS');
+  perform pg_temp.ok(true,'after a disconnect, csv rows after the last feed day import again');
+  exception when others then perform pg_temp.ok(false,'csv after last feed day refused: ' || sqlerrm); end $$;
+do $$ begin update public.bank_transaction set description = 'EDITED', transaction_date = transaction_date where description = 'BACK TO DOWNLOADS';
+  perform pg_temp.ok(true,'an edit that does not move a csv row is never refused');
+  exception when others then perform pg_temp.ok(false,'unchanged-date edit refused: ' || sqlerrm); end $$;
 reset role;
 insert into public.plaid_item (id, plaid_item_id, institution_name, environment) values ('33333333-3333-3333-3333-333333333333','item-y','Wells Fargo','production');
 set role service_role;

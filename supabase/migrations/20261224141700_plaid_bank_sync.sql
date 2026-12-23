@@ -172,6 +172,8 @@ declare
   v_claimed  jsonb := '[]'::jsonb;
   v_new      jsonb := '[]'::jsonb;
   v_claimed_ids uuid[] := '{}';
+  v_removed_ids text[] := '{}';
+  v_sample_resent jsonb := '[]'::jsonb;
   v_seen     text[] := '{}';
 begin
   if jsonb_typeof(coalesce(p_rows, '[]'::jsonb)) <> 'array' or jsonb_typeof(coalesce(p_removed, '[]'::jsonb)) <> 'array'
@@ -183,6 +185,7 @@ begin
   -- The bank removed a posted transaction: never delete, leave a note once. Done first, so a transaction removed and
   -- re-sent under a new id in the same batch is recognised below.
   for v_pid in select jsonb_array_elements_text(coalesce(p_removed, '[]'::jsonb)) loop
+    v_removed_ids := v_removed_ids || v_pid;
     if exists (select 1 from bank_transaction where plaid_transaction_id = v_pid
                 and coalesce(notes, '') not like '%[Plaid: bank removed this transaction%') then
       n_removed := n_removed + 1;
@@ -240,8 +243,9 @@ begin
     select bt.id into v_claim
       from bank_transaction bt
      where bt.bank_account_id = v_acct and bt.transaction_date = v_date and abs(bt.amount - v_amt) < 0.005
-       and bt.direction = v_dir and bt.source = 'plaid'
-       and coalesce(bt.notes, '') like '%[Plaid: bank removed this transaction%'
+       and bt.direction = v_dir and bt.source = 'plaid' and bt.status = 'pending_coding'
+       and (bt.plaid_transaction_id = any (v_removed_ids)
+            or coalesce(bt.notes, '') like '%[Plaid: bank removed this transaction%')
        and coalesce(bt.notes, '') not like '%[Plaid: bank re-sent this transaction%'
        and not (bt.id = any (v_claimed_ids))
      order by bt.created_at, bt.id
@@ -250,6 +254,10 @@ begin
     if v_claim is not null then
       v_claimed_ids := v_claimed_ids || v_claim;
       n_resent := n_resent + 1;
+      if jsonb_array_length(v_sample_resent) < 25 then
+        v_sample_resent := v_sample_resent || jsonb_build_object('bank_transaction_id', v_claim, 'date', v_date,
+                                                                 'amount', v_amt, 'direction', v_dir);
+      end if;
       if not p_dry_run then
         update bank_transaction
            set plaid_transaction_id = v_pid,
@@ -313,7 +321,7 @@ begin
     'inserted', n_inserted, 'matched_existing', n_claimed, 'already_in_crm', n_already,
     'before_start_date', n_before, 'pending_skipped', n_pending, 'not_mapped', n_unmapped,
     'unreadable', n_bad, 'removed_flagged', n_removed, 'changed_flagged', n_changed, 'resent_moved', n_resent,
-    'sample_new', v_new, 'sample_matched', v_claimed);
+    'sample_new', v_new, 'sample_matched', v_claimed, 'sample_resent', v_sample_resent);
 end
 $fn$;
 
@@ -334,6 +342,7 @@ declare
   v_from date;
   n      int := 0;
 begin
+  perform 1 from plaid_item where id = p_item for update;
   if not exists (select 1 from plaid_item where id = p_item and environment = 'production' and not sync_enabled) then
     return jsonb_build_object('ok', false, 'error', 'This login is not a production login waiting to start.');
   end if;
@@ -423,7 +432,9 @@ $fn$;
 -- ── 5b. no manual import over the live feed ─────────────────────────────────────────────────────────────────────
 -- Plaid's wording of a transaction differs from the bank's download file, so a manual (csv) row for a day the feed
 -- already covers would be a second copy that no description check can catch. Once an account is on a PRODUCTION
--- login that is importing (sync_enabled), or once feed rows exist on the account (also after a disconnect), a manual row dated on or after its sync_from is refused with a plain message. Earlier days still import.
+-- login that is importing (sync_enabled), a manual row dated on or after its start (or its first feed day) is refused.
+-- After a disconnect only the days the feed already wrote (first to last feed day) are refused, so bank downloads
+-- can take over again for later days. Earlier days always import. An edit that does not move a row is never refused.
 create or replace function public.bank_transaction_block_csv_over_plaid()
 returns trigger
 language plpgsql
@@ -433,20 +444,33 @@ as $fn$
 declare
   v_from date;
   v_first date;
+  v_last date;
 begin
   if new.source is distinct from 'csv' or new.bank_account_id is null then
+    return new;
+  end if;
+  -- An edit that does not move the row (same date, account and source) is never refused.
+  if tg_op = 'UPDATE' and new.transaction_date is not distinct from old.transaction_date
+     and new.bank_account_id is not distinct from old.bank_account_id and new.source is not distinct from old.source then
     return new;
   end if;
   select a.sync_from into v_from
     from plaid_item_account a join plaid_item i on i.id = a.plaid_item_uuid
    where a.bank_account_id = new.bank_account_id and i.environment = 'production' and i.sync_enabled;
-  -- Also after a login is disconnected: once feed rows exist on this account, its first feed day is the line.
-  select min(t.transaction_date) into v_first
+  select min(t.transaction_date), max(t.transaction_date) into v_first, v_last
     from bank_transaction t where t.bank_account_id = new.bank_account_id and t.source = 'plaid';
-  v_from := least(v_from, v_first);
-  if v_from is not null and new.transaction_date >= v_from then
-    raise exception 'This bank account gets its transactions from the live bank feed starting %. Import only rows dated before %.',
-      to_char(v_from, 'Mon DD, YYYY'), to_char(v_from, 'Mon DD, YYYY')
+  if v_from is not null then
+    -- A login is importing this account: everything from its first feed day on comes from the feed.
+    v_from := least(v_from, v_first);
+    if new.transaction_date >= v_from then
+      raise exception 'This bank account gets its transactions from the live bank feed starting %. Import only rows dated before %.',
+        to_char(v_from, 'Mon DD, YYYY'), to_char(v_from, 'Mon DD, YYYY')
+        using errcode = '23514';
+    end if;
+  elsif v_first is not null and new.transaction_date between v_first and v_last then
+    -- The feed was disconnected: only the days it already wrote are refused; later days import again.
+    raise exception 'The live bank feed already wrote this account''s transactions from % to %. Import only rows outside those days.',
+      to_char(v_first, 'Mon DD, YYYY'), to_char(v_last, 'Mon DD, YYYY')
       using errcode = '23514';
   end if;
   return new;

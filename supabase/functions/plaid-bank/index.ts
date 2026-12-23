@@ -124,7 +124,8 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
   }
   // A modified row that is posted and not yet in the CRM (a pending row that posted under the same id) is added the
   // normal way; one already in the CRM only gets a note (p_modified).
-  const { rows, unmapped } = toIngestRows([...pulled.added, ...pulled.modified], map.accountToBank);
+  const { rows } = toIngestRows([...pulled.added, ...pulled.modified], map.accountToBank);
+  const { unmapped } = toIngestRows(pulled.added, map.accountToBank);
   const changed = toIngestRows(pulled.modified, map.accountToBank).rows;
   const ing = await svc.rpc("plaid_ingest_transactions", {
     p_rows: rows, p_removed: pulled.removed, p_modified: changed, p_sync_from: map.syncFrom, p_dry_run: opts.dryRun,
