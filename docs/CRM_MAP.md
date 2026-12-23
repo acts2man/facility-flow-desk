@@ -885,7 +885,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
-- **Task alerts clear themselves (since 2026-12-24, migration `20261224160100`).** Task alerts carry
+- **Task alerts clear themselves (since 2026-12-24, migration `20261224164300`).** Task alerts carry
   `source_entity_id` = the task id. Before this only the browser (`src/lib/taskAlerts.js` `resolveTaskAlerts`) resolved
   them, so a task closed or deleted any other way left its alerts open. Triggers `trg_task_resolve_own_alerts_upd` /
   `_del` (`task_resolve_own_alerts()`, SECURITY DEFINER) now resolve, as `System`: every open task-domain alert of a

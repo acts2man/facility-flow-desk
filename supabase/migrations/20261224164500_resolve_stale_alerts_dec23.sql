@@ -2,7 +2,7 @@
 -- Each group lists the exact alert ids read on live and re-checks its stale condition,
 -- so an alert whose state changed since the review is left alone (no-op).
 -- Resolve only: nothing is deleted. resolved_by = 'System'. Writes system_alert only.
--- Billing gap alerts are cleared by calling the resolver added in 20261224160100,
+-- Billing gap alerts are cleared by calling the resolver added in 20261224164300,
 -- which re-tests each profile with billing_expected_periods() at apply time.
 
 -- deleted: 66 alerts
