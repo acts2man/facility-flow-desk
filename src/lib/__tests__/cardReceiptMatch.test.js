@@ -88,7 +88,7 @@ describe("call sites pass the batch id", () => {
 
 describe("email", () => {
   it("says what to do and shows only the last 4", () => {
-    const src = fs.readFileSync(path.resolve("src/lib/cardReceiptMatch.js"), "utf8");
+    const src = fs.readFileSync(path.resolve("supabase/functions/_shared/cardReceiptRules.ts"), "utf8");
     expect(src).toContain("This charge needs to be expense coded");
     expect(src).toContain("attach the receipt");
     expect(src).toContain("Card: ending ${cardLast4}");
@@ -118,6 +118,7 @@ describe("backfill cutoff", () => {
     const src = fs.readFileSync(path.resolve("src/components/admin/BackfillCardReceiptsButton.jsx"), "utf8");
     expect(src).toMatch(/if \(!imported \|\| imported < BACKFILL_IMPORTED_ON_OR_AFTER\) return false;/);
     expect(BACKFILL_IMPORTED_ON_OR_AFTER).toBe("2026-12-22");
+    expect(src).toMatch(/if \(!dated \|\| dated < RECEIPTS_REQUIRED_FROM\) return false;/);
     const out = findCandidates([
       { id: "old", direction: "debit", card_last_four: "1111", created_at: "2026-12-04T20:00:00Z" },
       { id: "new", direction: "debit", card_last_four: "1111", created_at: "2026-12-22T23:31:00Z" },

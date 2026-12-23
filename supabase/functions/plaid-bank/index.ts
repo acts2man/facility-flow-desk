@@ -9,6 +9,8 @@
 //
 // WHAT IT WRITES: plaid_item / plaid_item_account (service role), the access token in Vault (plaid_store_access_token),
 // bank_account.plaid_connected, and bank rows ONLY through plaid_ingest_transactions() (duplicate matching lives there).
+// After a real ingest it opens card receipt requests (receipt_pending) and emails card holders (_shared/cardReceipts.ts,
+// off until app_config 'plaid_card_receipts_from' is set).
 // Sandbox logins never write a bank row: their preview is a dry run and they cannot be switched to importing.
 // Nothing here logs a transaction, an account number or a token.
 
@@ -18,6 +20,7 @@ import {
   PLAID_HOSTS, type PlaidEnv, type PlaidTxn, addSummaries, isIsoDate, nextDay, plaidEnv, plainPlaidError,
   statusForPlaidError, suggestMapping, toIngestRows, validateMapping,
 } from "../_shared/plaidBank.ts";
+import { openPlaidCardReceipts } from "../_shared/cardReceipts.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -132,7 +135,15 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
     p_rows: rows, p_removed: pulled.removed, p_modified: changed, p_sync_from: map.syncFrom, p_dry_run: opts.dryRun,
   });
   if (ing.error) return { ok: false, code: "INGEST_FAILED" as string | null };
-  const summary = { ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus };
+  // Card charges get a receipt request + email to the card holder, the same way a CSV import does. Off until
+  // app_config 'plaid_card_receipts_from' holds a date; never on a dry run; never throws (cardReceipts.ts).
+  const receipts = opts.dryRun ? null : await openPlaidCardReceipts(
+    svc, [...rows, ...changed].map((r) => String((r as { plaid_transaction_id?: string }).plaid_transaction_id ?? "")),
+  ).catch(() => null);
+  const summary = {
+    ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus,
+    ...(receipts ? { card_receipts: receipts } : {}),
+  };
   if (!opts.dryRun && !opts.keepCursor) {
     // Cursor moves only after the rows are in. A failure above leaves it where it was, and re-reading is safe.
     const saved = await svc.rpc("plaid_save_sync_state", {
@@ -313,6 +324,7 @@ Deno.serve(async (req) => {
   // Add more accounts to a login that is already importing (after "Add accounts" in Plaid update mode). Only NEW
   // accounts are sent; the ones already importing keep their rows and dates. Order, so a failure never strands a new
   // account without its history:
+  //   0. the new accounts' Plaid transaction ids are read (own_ids, see migration 20261225043000);
   //   1. every SQL check runs first (plaid_add_accounts dry run) and every account already on the login must still be
   //      shared (an account unticked at the bank is refused, never silently dropped);
   //   2. the NEW accounts alone are read once from the start (saved position untouched; rows are keyed by Plaid id,
@@ -334,9 +346,20 @@ Deno.serve(async (req) => {
     for (const [pa, bank] of newPairs) {
       if (current.accountToBank[pa] || currentBanks.has(bank)) return json({ ok: false, message: "One of those accounts is already on this login." });
     }
+    // The Plaid ids of every transaction on the new accounts, read before anything is checked or written. The save
+    // check leaves rows with these ids out of "the feed already wrote this account" (they come from this add, or from
+    // an earlier try of it whose save failed), so the history read below can never block its own save.
+    const token = await accessToken(svc, item.id);
+    if (!token) return refuse("NO_TOKEN");
+    const peek = await pullAll(svc, item.environment, token, null);
+    if (!peek.ok) return refuse(peek.code);
+    const ownIds: Record<string, string[]> = {};
+    for (const t of [...peek.added, ...peek.modified]) {
+      if (m.accountToBank[t.account_id]) (ownIds[t.account_id] ??= []).push(t.transaction_id);
+    }
     const rows = newPairs.map(([pa, bank]) => {
       const a = m.plaidAccounts.find((x) => x.account_id === pa);
-      return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank] };
+      return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank], own_ids: ownIds[pa] ?? [] };
     });
     const check = await svc.rpc("plaid_add_accounts", { p_item: item.id, p_rows: rows, p_dry_run: true });
     const chk = (check.data ?? {}) as { ok?: boolean; error?: string };

@@ -138,7 +138,7 @@ including the 83 tables no migration creates).
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
 | Office Files | `/office-files` (sidebar Documents) | Office-wide documents that belong to no home and no one person (imported Trello office boards). Table `office_file`, private bucket `office-files`, read/insert/update only for primary or backup role `accounting_manager`, `office_manager`, `executive_director`, `app_manager` (`public.can_use_office_files()` / `canUseOfficeFiles()`, migration `20261222144500`); no delete grant; list is read-only, files open through a signed link made at click time. |
-| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
+| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. **Upload folder / Upload files** (same seats, browser upload to the private bucket, 3 at a time, progress bar): each file keeps its folder path in `dropbox_folder` / `dropbox_path`; the storage key is deterministic (`src/lib/dropboxImportPaths.js`), so re-picking the same folder skips files already stored (resume after a dropped connection); the bucket limit is 50 MB per file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
 | Executive | `/admin-personnel`, `/lawsuits`, `/permits-projects` | Executive-only sections, each with its own SQL gate |
 | Security / System | `/security-policies`, `/access-reviews`, `/user-management`, `/AdminUsers`, `/system-health`, `/ai-developer`, `/audit-log`, `/admin/impersonation-audit` | Users, roles, audit, AI developer |
 | Overseer portal | `/care-home?facility_id=...` with tabs (today, walkthrough, MAR check, scorecard, staff, reports) | Administrator Overseers (`home_overseer`) see only their own homes; see `docs/overseer-portal/` |
@@ -627,12 +627,21 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. Unique index
   `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
-  (needs a finance seat); Plaid rows and SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
+  (needs a finance seat) for CSV / manual imports. **Plaid rows:** `plaid-bank` runs the same loop server-side after
+  every real sync (`supabase/functions/_shared/cardReceipts.ts`), only for posted debits dated on/after the date in
+  `app_config 'plaid_card_receipts_from'` (no row or no date = off). The skip list, last-4 rule and email text live in
+  one shared file, `supabase/functions/_shared/cardReceiptRules.ts`, imported by both sides. SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
   CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction. **Recurring bills get
   no request (owner rule 2026-12-23):** a charge the bank marks "RECURRING PAYMENT" (autopay, subscriptions,
   memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
   `isRecurringBill()`) stays in Expense Coding with no email; only store and online purchases go to the card holder.
   The import result screen counts them. Add a pattern there to exempt another kind of bill.
+  **Missing Receipts start on 2026-12-22 (owner rule 2026-12-23):** every "Missing Receipts" count and list (Finance
+  dashboard, Finance Alerts, Alert Center, Daily Operations, the sidebar badge, the phone Accounting home and phone
+  Expense Coding) uses `isMissingReceipt()` in `src/lib/receiptRequired.js`: coded, no receipt, charged on/after
+  `RECEIPTS_REQUIRED_FROM` and not a recurring bill. Older charges are not chased; nothing about them was changed.
+  Receipt requests still open from before that date were closed as `cancelled` (migration `20261225081700`), which the
+  submit function refuses.
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
@@ -660,7 +669,9 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   page shows a dry-run preview of the new accounts first. On confirm: every check runs first, an account already
   importing that was unticked at the bank is refused, the NEW accounts alone are read once from the start (saved
   position untouched, so the accounts already importing are never re-read), then they are saved and the normal sync
-  runs.
+  runs. Since migration `20261225043000` the function first reads the new accounts' Plaid transaction ids and sends
+  them as `own_ids`; the "feed already wrote this account" check leaves those rows out, so the history read (or an
+  earlier try whose save failed) never blocks the save. Rows from any other read still block.
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens
@@ -850,7 +861,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
   (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
   zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
-  Balance.
+  Balance. The Admin Settings > Maintenance "Backfill card receipts" button follows the same rule: it offers only charges dated on/after that day.
 
 Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
 
