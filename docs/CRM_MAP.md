@@ -1197,8 +1197,11 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   so the typed pay never becomes the resident charge. A write-in's rate is the pay on a new ride and kept on edit; an
   unchanged re-save leaves money and payer columns out (paid-ride lock); a ride whose payer was set to Modivcare /
   pays company directly / home covers keeps its payer and amounts. Rules: `rideFormError` / `buildRidePayload` /
-  `payChargeFromRecord` in `src/lib/transportRides.js`, fields in `TransportRideDriverFields.jsx`. Known gap: the PNI
-  charge is made on save, not after the ride is marked completed (`transport_ride_pni_sync` has no completion check).
+  `payChargeFromRecord` in `src/lib/transportRides.js`, fields in `TransportRideDriverFields.jsx`. Completion gate
+  (owner decision 2026-12-23, migration `20261224123500`): `transport_ride_pni_sync` creates a NEW PNI charge only
+  once the ride's status is `completed` (the overseer's day-after "mark completed", or a ride entered as completed);
+  a charge that already exists keeps its old behaviour. Until then the ride card says "charged after the ride is
+  marked completed". Driver payouts have no such gate (some old rides were paid while still "scheduled").
 - Family / responsible party appointments (2026-12-23): third "Who is driving?" choice. `transport_type` 'family',
   `who_pays` 'family': a reminder only, no driver, pay, charge or Modivcare fields, never on payouts (`excluded`) or the
   PNI back bill, no payer dialog. The overseer's day-before / day-after tasks are made as for any appointment. CHECK
