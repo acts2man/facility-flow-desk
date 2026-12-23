@@ -52,6 +52,7 @@ import { resolveContactForProfile } from "@/lib/billingContactSave";
 import { todayLA } from "@/lib/dateLA";
 import { CustomRateChip } from "@/components/residents/CustomRateBanner";
 import { BadgeDollarSign } from "lucide-react";
+import { BILLING_PROFILE_STATUSES, PROFILE_HISTORY_SOURCES, profileDeleteBlock } from "@/lib/billingProfileStatus";
 import StorageLink from "@/components/ui/StorageLink";
 import {
   RATE_EXCEPTION_AUTHORIZERS,
@@ -599,6 +600,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // Set by the save when the directory step failed; read once by onSuccess so the message appears AFTER the profile saved.
   const directoryNoticeRef = useRef(null);
   const [open, setOpen] = useState(false);
+  const [deleteChecking, setDeleteChecking] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(empty);
   const [showInactive, setShowInactive] = useState(false);
@@ -855,7 +857,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       // A future end_date means the profile is still active now — do NOT override the operator's choice.
       // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       const endDateIsPast = payload.end_date && payload.end_date < new Date().toISOString().slice(0, 10);
-      if (payload.status === 'inactive' || payload.status === 'paused' || endDateIsPast) {
+      if (payload.status === 'inactive' || payload.status === 'paused' || payload.status === 'ended' || endDateIsPast) {
         payload.recurring_enabled = false;
       }
 
@@ -1875,8 +1877,9 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                 <Select value={form.status} onValueChange={v => setForm({ ...form, status: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="inactive">Inactive</SelectItem>
+                    {BILLING_PROFILE_STATUSES.map(st => (
+                      <SelectItem key={st.value} value={st.value}>{st.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -2365,8 +2368,30 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             {editing && (
               <Button 
                 variant="destructive" 
-                onClick={() => {
-                  if (window.confirm(`Delete "${form.payer_name}" billing profile?`)) {
+                disabled={deleteChecking}
+                onClick={async () => {
+                  // Delete guard: a profile with invoices, holds or autopay is
+                  // history. The database refuses that delete anyway (FK
+                  // restrict); check first so the person is told what to do.
+                  setDeleteChecking(true);
+                  const counts = {};
+                  try {
+                    await Promise.all(PROFILE_HISTORY_SOURCES.map(async ({ table }) => {
+                      const { count, error } = await supabase
+                        .from(table)
+                        .select("id", { count: "exact", head: true })
+                        .eq("billing_profile_id", editing.id);
+                      counts[table] = error ? null : (count ?? null);
+                    }));
+                  } finally {
+                    setDeleteChecking(false);
+                  }
+                  const block = profileDeleteBlock(counts);
+                  if (block.blocked) {
+                    toast({ title: "Can't delete this profile", description: block.reason, variant: "destructive" });
+                    return;
+                  }
+                  if (window.confirm(`Delete "${form.payer_name}" billing profile? It has no invoices or other history. This cannot be undone.`)) {
                     base44.entities.BillingProfile.delete(editing.id).then(() => {
                       qc.invalidateQueries({ queryKey: ["billing-profiles", residentId] });
                       setOpen(false);

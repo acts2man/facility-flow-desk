@@ -242,6 +242,15 @@ SNF holds (one row per hold, history appended).
 is several rows sharing `reference_number`), `payment_allocation`, `collection_case` / `collection_effort` /
 `promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe), `check_deposit` / `check_deposit_payment` /
 `check_deposit_event` (mobile deposit + audit queue for posted checks, §6.4).
+- **Turning a billing profile off (2026-12-23).** `billing_profile.status` is `active`, `inactive`, `paused` or `ended`
+  (`billing_profile_status_check`); the billing engine bills only `active`, so the other three stop billing alike and
+  differ only in meaning (paused = expected back, ended = over, e.g. the payer dropped the resident). The edit dialog's
+  Status list offers all four (`src/lib/billingProfileStatus.js`), and saving any of the three non-active statuses turns
+  `recurring_enabled` off. A non-active profile sits under "Show N inactive profiles" on the resident's Billing tab; the
+  Billing Profiles page filters by each status. **Delete is for mistakes only:** the dialog first counts invoices, hold
+  records and autopay rows on the profile and refuses (telling the person to set Ended / Inactive with an end date) if
+  any exist or the count cannot be read; the database refuses the same delete anyway (`accounting_invoice` FK RESTRICT,
+  the other three NO ACTION). There is no one-click "End profile" button yet.
 
 **Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
 `check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
