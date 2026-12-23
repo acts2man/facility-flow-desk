@@ -7,12 +7,12 @@ import { Users, Clock, Search, ExternalLink, Trash2, ChevronUp, ChevronDown, Che
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
+import { BILLING_PROFILE_STATUSES, BILLING_PROFILE_STATUS_COLORS } from "@/lib/billingProfileStatus";
 
 const PROFILE_TYPE_COLORS = {
   recuperative: "bg-purple-50 text-purple-700 border-purple-200",
@@ -21,10 +21,7 @@ const PROFILE_TYPE_COLORS = {
   supplemental: "bg-amber-50 text-amber-700 border-amber-200",
 };
 
-const STATUS_COLORS = {
-  "active":   "bg-emerald-50 text-emerald-700 border-emerald-200",
-  "inactive": "bg-gray-100 text-gray-600 border-gray-200",
-};
+const STATUS_COLORS = BILLING_PROFILE_STATUS_COLORS;
 
 const TYPE_LABEL = (billingType) => (billingType || "").replace(/_/g, " ");
 
@@ -177,8 +174,9 @@ export default function BillingProfiles() {
           <SelectTrigger className="w-36 h-8 text-xs"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
-            <SelectItem value="active">Active</SelectItem>
-            <SelectItem value="inactive">Inactive</SelectItem>
+            {BILLING_PROFILE_STATUSES.map(st => (
+              <SelectItem key={st.value} value={st.value}>{st.label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
