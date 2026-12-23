@@ -1,0 +1,9 @@
+Local PG16 proof, 2026-12-23, migration 20261224160700_bank_coding_2026_batch_a.sql
+Fixture: the 326 live bank lines (read by SELECT), their homes, the six categories,
+code_transaction and is_company_level_coding copied from live.
+Run 1 (after review, 311 lines): 311 coded, 0 skipped; 881 allocations $2,080,658.87; re-run codes 0.
+       10 company-level (no home) allocations, all at the company-level company.
+Run 2 (re-apply): 0 coded, 326 skipped, allocations unchanged.
+Tamper run (amount +$1 on one line, a payment attached to one line, one company's facility moved
+       to another company): 32 skipped (1 + 1 + 30), 294 coded, no allocation left on any uncoded line.
+Lints: migration guards, secure-by-default, definer grants all pass. No names in the file.
