@@ -10,9 +10,9 @@ $$ begin perform set_config('request.jwt.claim.sub', uid, false); end $$;
 select pg_temp.ok(not has_function_privilege('anon','public.plaid_credentials_status()','execute'), 'anon cannot read key status');
 select pg_temp.ok(not has_function_privilege('anon','public.plaid_set_credentials(text,text,text)','execute'), 'anon cannot save keys');
 select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_get_credentials(text)','execute'), 'signed-in login cannot read keys');
-select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_ingest_transactions(jsonb,jsonb,jsonb,boolean)','execute'), 'signed-in login cannot write Plaid rows');
+select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_ingest_transactions(jsonb,jsonb,jsonb,jsonb,boolean)','execute'), 'signed-in login cannot write Plaid rows');
 select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_save_sync_state(uuid,text,text,text,jsonb)','execute'), 'signed-in login cannot change sync state');
-select pg_temp.ok(has_function_privilege('service_role','public.plaid_ingest_transactions(jsonb,jsonb,jsonb,boolean)','execute'), 'service role can write Plaid rows');
+select pg_temp.ok(has_function_privilege('service_role','public.plaid_ingest_transactions(jsonb,jsonb,jsonb,jsonb,boolean)','execute'), 'service role can write Plaid rows');
 select pg_temp.ok(not has_table_privilege('authenticated','public.plaid_item','select'), 'signed-in login cannot read plaid_item');
 
 -- ── keys: only an admin saves; nobody reads a value back ──
@@ -47,7 +47,7 @@ from (select public.plaid_ingest_transactions($j$[
   {"plaid_transaction_id":"p5","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-15","amount":10,"description":"BEFORE START"},
   {"plaid_transaction_id":"p6","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":11,"description":"PENDING","pending":true},
   {"plaid_transaction_id":"p7","bank_account_id":"22222222-2222-2222-2222-222222222222","date":"2026-12-23","amount":12,"description":"NOT MAPPED"}
-]$j$::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, true) r) x;
+]$j$::jsonb, '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, true) r) x;
 select pg_temp.ok((select count(*) from public.bank_transaction where source = 'plaid') = 0, 'dry run wrote nothing');
 
 -- real run
@@ -57,7 +57,7 @@ select public.plaid_ingest_transactions($j$[
   {"plaid_transaction_id":"p3","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":25,"description":"SAFEWAY #123 CARD 1234"},
   {"plaid_transaction_id":"p4","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":-90.5,"description":"ZELLE FROM X"},
   {"plaid_transaction_id":"p4","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":-90.5,"description":"ZELLE FROM X"}
-]$j$::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+]$j$::jsonb, '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
 select pg_temp.ok((select count(*) from public.bank_transaction where transaction_date = '2026-12-22' and amount = 25) = 3,
   'two identical manual charges claimed, third same-day charge added (3 rows, not 5)');
 select pg_temp.ok((select count(*) from public.bank_transaction where category_id is not null and source = 'plaid' and notes = 'coded by Desiree' and status = 'coded') = 1,
@@ -74,22 +74,43 @@ from (select public.plaid_ingest_transactions($j$[
   {"plaid_transaction_id":"p2","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":25,"description":"SAFEWAY #123"},
   {"plaid_transaction_id":"p3","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":25,"description":"SAFEWAY #123"},
   {"plaid_transaction_id":"p4","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":-90.5,"description":"ZELLE FROM X"}
-]$j$::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false) r) x;
+]$j$::jsonb, '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false) r) x;
 -- removed: flagged once, never deleted
-select public.plaid_ingest_transactions('[]'::jsonb, '["p4"]'::jsonb, '{}'::jsonb, false);
-select public.plaid_ingest_transactions('[]'::jsonb, '["p4"]'::jsonb, '{}'::jsonb, false);
+select public.plaid_ingest_transactions('[]'::jsonb, '["p4"]'::jsonb, '[]'::jsonb, '{}'::jsonb, false);
+select public.plaid_ingest_transactions('[]'::jsonb, '["p4"]'::jsonb, '[]'::jsonb, '{}'::jsonb, false);
 select pg_temp.ok((select count(*) from public.bank_transaction where plaid_transaction_id = 'p4' and notes like '%bank removed%'
    and notes not like '%bank removed%bank removed%') = 1, 'removed transaction kept with one note');
+-- re-sent under a new id: the old row moves, no second row
+select public.plaid_ingest_transactions('[{"plaid_transaction_id":"p4b","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-23","amount":-90.5,"description":"ZELLE FROM X"}]'::jsonb,
+  '[]'::jsonb, '[]'::jsonb, '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+select pg_temp.ok((select count(*) from public.bank_transaction where transaction_date = '2026-12-23' and amount = 90.5) = 1
+  and exists (select 1 from public.bank_transaction where plaid_transaction_id = 'p4b' and notes like '%re-sent%'),
+  'removed then re-sent under a new id moves the old row (no second row)');
+-- modified: a changed amount gets one note, coding untouched
+select public.plaid_ingest_transactions('[]'::jsonb, '[]'::jsonb,
+  '[{"plaid_transaction_id":"p1","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":26,"description":"SAFEWAY"}]'::jsonb,
+  '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+select public.plaid_ingest_transactions('[]'::jsonb, '[]'::jsonb,
+  '[{"plaid_transaction_id":"p1","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-22","amount":26,"description":"SAFEWAY"}]'::jsonb,
+  '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+select pg_temp.ok((select amount = 25 and (length(notes) - length(replace(notes, 'bank changed', ''))) / length('bank changed') = 1
+  from public.bank_transaction where plaid_transaction_id = 'p1'), 'bank-changed row keeps its amount and gets one note');
+-- modified: a pending row that posts under the same id is added
+select public.plaid_ingest_transactions('[{"plaid_transaction_id":"p9","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-24","amount":7,"description":"POSTED LATER"}]'::jsonb,
+  '[]'::jsonb, '[{"plaid_transaction_id":"p9","bank_account_id":"11111111-1111-1111-1111-111111111111","date":"2026-12-24","amount":7,"description":"POSTED LATER"}]'::jsonb,
+  '{"11111111-1111-1111-1111-111111111111":"2026-12-22"}'::jsonb, false);
+select pg_temp.ok((select count(*) from public.bank_transaction where plaid_transaction_id = 'p9') = 1, 'pending row posted under the same id is added once');
 reset role;
 
 -- ── manual import over the feed is refused, earlier days still import ──
 insert into public.plaid_item (id, plaid_item_id, institution_name, environment) values ('33333333-3333-3333-3333-333333333333','item-x','Wells Fargo','production');
 insert into public.plaid_item_account (plaid_item_uuid, plaid_account_id, bank_account_id, mask, sync_from)
-  values ('33333333-3333-3333-3333-333333333333','acc-x','11111111-1111-1111-1111-111111111111','2233','2026-12-22');
+  values ('33333333-3333-3333-3333-333333333333','acc-x','11111111-1111-1111-1111-111111111111','2233','2026-12-22'),
+         ('33333333-3333-3333-3333-333333333333','acc-x2','22222222-2222-2222-2222-222222222222','3809','2026-12-22');
 set role authenticated;
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000f1');
 do $$ begin insert into public.bank_transaction (bank_account_id, transaction_date, amount, direction, description)
-  values ('11111111-1111-1111-1111-111111111111','2026-12-23',6,'debit','MAPPED NOT STARTED');
+  values ('22222222-2222-2222-2222-222222222222','2026-12-23',6,'debit','MAPPED NOT STARTED');
   perform pg_temp.ok(true,'csv row still imports while the login is mapped but not started');
   exception when others then perform pg_temp.ok(false,'mapped-not-started refused: ' || sqlerrm); end $$;
 reset role;
@@ -105,13 +126,35 @@ do $$ begin insert into public.bank_transaction (bank_account_id, transaction_da
   perform pg_temp.ok(true,'csv row before the feed start still imports');
   exception when others then perform pg_temp.ok(false,'csv row before the feed start refused: ' || sqlerrm); end $$;
 do $$ begin insert into public.bank_transaction (bank_account_id, transaction_date, amount, direction, description)
-  values ('22222222-2222-2222-2222-222222222222','2026-12-23',5,'debit','OTHER ACCOUNT');
+  values ('44444444-4444-4444-4444-444444444444','2026-12-23',5,'debit','OTHER ACCOUNT');
   perform pg_temp.ok(true,'csv row on an account not on the feed still imports');
   exception when others then perform pg_temp.ok(false,'other account refused'); end $$;
-do $$ begin update public.bank_transaction set source = 'csv' where plaid_transaction_id = 'p4';
-  perform pg_temp.ok(false,'browser changed source'); exception when insufficient_privilege then perform pg_temp.ok(true,'browser still cannot change Plaid columns'); end $$;
+do $$ begin update public.bank_transaction set source = 'csv' where plaid_transaction_id = 'p4b';
+  perform pg_temp.ok(false,'browser changed source'); exception when insufficient_privilege or check_violation then perform pg_temp.ok(true,'browser still cannot change Plaid columns'); end $$;
 reset role;
 
+-- after a disconnect the block still holds (feed rows exist), and a new mapping cannot start on a covered day
+delete from public.plaid_item where id = '33333333-3333-3333-3333-333333333333';
+set role authenticated;
+select pg_temp.as_user('00000000-0000-0000-0000-0000000000f1');
+do $$ begin insert into public.bank_transaction (bank_account_id, transaction_date, amount, direction, description)
+  values ('11111111-1111-1111-1111-111111111111','2026-12-23',5,'debit','AFTER DISCONNECT');
+  perform pg_temp.ok(false,'csv over old feed days accepted after disconnect');
+  exception when check_violation then perform pg_temp.ok(true,'csv over old feed days still refused after disconnect'); end $$;
+do $$ begin update public.bank_transaction set transaction_date = '2026-12-23' where description = 'EARLY CSV';
+  perform pg_temp.ok(false,'moving a csv row into feed days accepted');
+  exception when check_violation then perform pg_temp.ok(true,'moving a csv row into feed days refused'); end $$;
+reset role;
+insert into public.plaid_item (id, plaid_item_id, institution_name, environment) values ('33333333-3333-3333-3333-333333333333','item-y','Wells Fargo','production');
+set role service_role;
+select pg_temp.ok(not (public.plaid_save_mapping('33333333-3333-3333-3333-333333333333',
+  '[{"plaid_account_id":"acc-y","bank_account_id":"11111111-1111-1111-1111-111111111111","sync_from":"2026-12-23"}]'::jsonb)->>'ok')::boolean,
+  'reconnected login cannot start on a day the old feed already covered');
+select pg_temp.ok((public.plaid_save_mapping('33333333-3333-3333-3333-333333333333',
+  '[{"plaid_account_id":"acc-y","bank_account_id":"11111111-1111-1111-1111-111111111111","mask":"2233","sync_from":"2026-12-25"}]'::jsonb)->>'ok')::boolean, 'mapping after the covered days saves');
+select pg_temp.ok((select count(*) from public.plaid_item_account) = 1, 'saving again replaces the mapping (one row)');
+reset role;
+update public.plaid_item set sync_enabled = true;
 -- sync state
 set role service_role;
 select public.plaid_save_sync_state('33333333-3333-3333-3333-333333333333','cur-1','active',null,'{"inserted":1}'::jsonb);

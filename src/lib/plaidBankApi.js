@@ -82,6 +82,9 @@ export function summaryLines(s, dryRun) {
   if (s.pending_skipped) lines.push(`${s.pending_skipped} are still pending at the bank (they come in once they post).`);
   if (s.other_accounts_skipped) lines.push(`${s.other_accounts_skipped} belong to accounts you chose not to import.`);
   if (s.removed_flagged) lines.push(`${s.removed_flagged} were removed by the bank and got a note (nothing deleted).`);
+  if (s.changed_flagged) lines.push(`${s.changed_flagged} already in the CRM were changed by the bank and got a note (amounts not changed here).`);
+  if (s.resent_moved) lines.push(`${s.resent_moved} were re-sent by the bank under a new id and matched to the row already here.`);
+  if (s.warning) lines.push(s.warning);
   if (s.unreadable) lines.push(`${s.unreadable} could not be read and were skipped.`);
   if (s.update_status === "NOT_READY") lines.push("The bank is still preparing its history. Run the preview again in a few minutes.");
   return lines;

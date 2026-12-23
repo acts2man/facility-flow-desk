@@ -45,7 +45,8 @@ insert into public.user_profile values
   ('00000000-0000-0000-0000-0000000000c1','staff',true);
 insert into public.bank_account (id, llc_id, bank_name, last_four) values
   ('11111111-1111-1111-1111-111111111111','LLC-0001','Wells Fargo','2233'),
-  ('22222222-2222-2222-2222-222222222222','LLC-0013','Chase','3809');
+  ('22222222-2222-2222-2222-222222222222','LLC-0013','Chase','3809'),
+  ('44444444-4444-4444-4444-444444444444','LLC-0008','Chase','3557');
 -- manual rows: two identical same-day charges, one deposit, one older row
 insert into public.bank_transaction (bank_account_id, llc_id, transaction_date, amount, direction, description, status, category_id, notes, import_seq) values
   ('11111111-1111-1111-1111-111111111111','LLC-0001','2026-12-22',25.00,'debit','PURCHASE AUTHORIZED ON 12/21 SAFEWAY CARD 1234','coded', gen_random_uuid(),'coded by Desiree',0),

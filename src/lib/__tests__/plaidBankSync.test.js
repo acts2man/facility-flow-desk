@@ -15,11 +15,11 @@ const API = read("src/lib/plaidBankApi.js");
 
 describe("Plaid feed: database", () => {
   it("the bank-row writer, key reader and state writer are service role only", () => {
-    for (const sig of ["plaid_get_credentials(text)", "plaid_ingest_transactions(jsonb, jsonb, jsonb, boolean)", "plaid_save_sync_state(uuid, text, text, text, jsonb)"]) {
+    for (const sig of ["plaid_get_credentials(text)", "plaid_ingest_transactions(jsonb, jsonb, jsonb, jsonb, boolean)", "plaid_save_mapping(uuid, jsonb)", "plaid_save_sync_state(uuid, text, text, text, jsonb)"]) {
       expect(MIG).toContain(`revoke all on function public.${sig}`);
       expect(MIG).toMatch(new RegExp(`revoke all on function public\\.${sig.replace(/[()]/g, "\\$&")}\\s+from public, anon, authenticated`));
     }
-    expect(MIG).toMatch(/grant execute on function public\.plaid_ingest_transactions\(jsonb, jsonb, jsonb, boolean\) to service_role;/);
+    expect(MIG).toMatch(/grant execute on function public\.plaid_ingest_transactions\(jsonb, jsonb, jsonb, jsonb, boolean\) to service_role;/);
   });
   it("saving keys needs an administrator; status never returns a value", () => {
     expect(MIG).toMatch(/plaid_set_credentials[\s\S]*?if not public\.is_exec\(\) then/);

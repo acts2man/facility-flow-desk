@@ -24,7 +24,7 @@ run -q -f "$M/20261120161205_plaid_live_feed_prep.sql" >/dev/null
 run -q -f "$M/20261120163628_bank_transaction_plaid_columns_guard.sql" >/dev/null
 run -q -f "$M/20261224141700_plaid_bank_sync.sql" >/dev/null
 run -q -f "$M/20261224141700_plaid_bank_sync.sql" >/dev/null   # re-runs cleanly
-OUT="$(run -q -f "$T/01_checks.sql" 2>&1)"
+OUT="$(run -q -f "$T/01_checks.sql" 2>&1)" || { echo "$OUT" | grep -vE "NOTICE: +(PASS|column)" | tail -5; echo "plaid bank sync proof: the checks stopped on an error"; exit 1; }
 echo "$OUT" | grep -oE "(PASS|FAIL) .*"
 P=$(echo "$OUT" | grep -c "PASS " || true); F=$(echo "$OUT" | grep -c "FAIL " || true)
 echo "plaid bank sync proof: $P pass, $F fail"

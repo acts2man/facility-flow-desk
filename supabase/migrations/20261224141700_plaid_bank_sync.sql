@@ -140,9 +140,12 @@ $fn$;
 -- p_rows: [{ plaid_transaction_id, bank_account_id, date, amount (Plaid sign: positive = money out), pending,
 --            description, merchant_name, check_number }]
 -- p_removed: [plaid_transaction_id, ...]
+-- p_modified: rows in the p_rows shape that the bank CHANGED after sending them. A changed row already in the CRM gets a
+--   note (its coding is never touched); the caller also passes posted modified rows in p_rows so one not yet in the CRM
+--   (a pending row that posted under the same id) is added the normal way.
 -- p_sync_from: { "<bank_account_id>": "YYYY-MM-DD", ... } (the mapping's sync_from; a missing account = skipped)
 create or replace function public.plaid_ingest_transactions(
-  p_rows jsonb, p_removed jsonb, p_sync_from jsonb, p_dry_run boolean default true)
+  p_rows jsonb, p_removed jsonb, p_modified jsonb, p_sync_from jsonb, p_dry_run boolean default true)
 returns jsonb
 language plpgsql
 security definer
@@ -163,16 +166,53 @@ declare
   v_batch    text := 'plaid-' || to_char((now() at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD');
   v_today    text := to_char((now() at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD');
   n_inserted int := 0; n_claimed int := 0; n_already int := 0; n_before int := 0; n_pending int := 0;
-  n_unmapped int := 0; n_bad int := 0; n_removed int := 0;
+  n_unmapped int := 0; n_bad int := 0; n_removed int := 0; n_changed int := 0; n_resent int := 0;
+  v_note     text;
+  v_old      record;
   v_claimed  jsonb := '[]'::jsonb;
   v_new      jsonb := '[]'::jsonb;
   v_claimed_ids uuid[] := '{}';
   v_seen     text[] := '{}';
 begin
   if jsonb_typeof(coalesce(p_rows, '[]'::jsonb)) <> 'array' or jsonb_typeof(coalesce(p_removed, '[]'::jsonb)) <> 'array'
+     or jsonb_typeof(coalesce(p_modified, '[]'::jsonb)) <> 'array'
      or jsonb_typeof(coalesce(p_sync_from, '{}'::jsonb)) <> 'object' then
-    raise exception 'p_rows and p_removed must be arrays, p_sync_from an object' using errcode = '22023';
+    raise exception 'p_rows, p_removed and p_modified must be arrays, p_sync_from an object' using errcode = '22023';
   end if;
+
+  -- The bank removed a posted transaction: never delete, leave a note once. Done first, so a transaction removed and
+  -- re-sent under a new id in the same batch is recognised below.
+  for v_pid in select jsonb_array_elements_text(coalesce(p_removed, '[]'::jsonb)) loop
+    if exists (select 1 from bank_transaction where plaid_transaction_id = v_pid
+                and coalesce(notes, '') not like '%[Plaid: bank removed this transaction%') then
+      n_removed := n_removed + 1;
+      if not p_dry_run then
+        update bank_transaction
+           set notes = btrim(coalesce(notes, '') || ' [Plaid: bank removed this transaction on ' || v_today
+                             || '. Check it before coding.]')
+         where plaid_transaction_id = v_pid;
+      end if;
+    end if;
+  end loop;
+
+  -- The bank changed a transaction already in the CRM: leave a note once per change, never overwrite it.
+  for v_row in select * from jsonb_array_elements(coalesce(p_modified, '[]'::jsonb)) loop
+    v_pid := nullif(btrim(v_row->>'plaid_transaction_id'), '');
+    v_date := nullif(v_row->>'date', '')::date;
+    v_amt  := nullif(v_row->>'amount', '')::numeric;
+    if v_pid is null or v_date is null or v_amt is null or coalesce((v_row->>'pending')::boolean, false) then continue; end if;
+    v_dir := case when v_amt > 0 then 'debit' else 'credit' end;
+    select id, transaction_date, amount, direction, notes into v_old from bank_transaction where plaid_transaction_id = v_pid;
+    if not found then continue; end if;
+    if v_old.transaction_date = v_date and abs(v_old.amount - abs(v_amt)) < 0.005 and v_old.direction = v_dir then continue; end if;
+    v_note := '[Plaid: bank changed this transaction to ' || to_char(v_date, 'YYYY-MM-DD') || ' ' || v_dir || ' '
+              || to_char(abs(v_amt), 'FM999999990.00') || '. Check it.]';
+    if position(v_note in coalesce(v_old.notes, '')) > 0 then continue; end if;
+    n_changed := n_changed + 1;
+    if not p_dry_run then
+      update bank_transaction set notes = btrim(coalesce(notes, '') || ' ' || v_note) where id = v_old.id;
+    end if;
+  end loop;
 
   for v_row in select * from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) loop
     v_pid  := nullif(btrim(v_row->>'plaid_transaction_id'), '');
@@ -195,6 +235,29 @@ begin
 
     v_dir := case when v_amt > 0 then 'debit' else 'credit' end;
     v_amt := abs(v_amt);
+
+    -- Re-sent: the bank removed a feed row and sent it again under a new id. Move the old row to the new id.
+    select bt.id into v_claim
+      from bank_transaction bt
+     where bt.bank_account_id = v_acct and bt.transaction_date = v_date and abs(bt.amount - v_amt) < 0.005
+       and bt.direction = v_dir and bt.source = 'plaid'
+       and coalesce(bt.notes, '') like '%[Plaid: bank removed this transaction%'
+       and coalesce(bt.notes, '') not like '%[Plaid: bank re-sent this transaction%'
+       and not (bt.id = any (v_claimed_ids))
+     order by bt.created_at, bt.id
+     limit 1
+     for update;
+    if v_claim is not null then
+      v_claimed_ids := v_claimed_ids || v_claim;
+      n_resent := n_resent + 1;
+      if not p_dry_run then
+        update bank_transaction
+           set plaid_transaction_id = v_pid,
+               notes = btrim(coalesce(notes, '') || ' [Plaid: bank re-sent this transaction on ' || v_today || '.]')
+         where id = v_claim;
+      end if;
+      continue;
+    end if;
 
     -- Claim one unclaimed manual row with the same account, date, amount and direction.
     select bt.id into v_claim
@@ -245,26 +308,62 @@ begin
     end if;
   end loop;
 
-  -- The bank removed a posted transaction: never delete, leave a note once.
-  for v_pid in select jsonb_array_elements_text(coalesce(p_removed, '[]'::jsonb)) loop
-    if exists (select 1 from bank_transaction where plaid_transaction_id = v_pid
-                and coalesce(notes, '') not like '%[Plaid: bank removed this transaction%') then
-      n_removed := n_removed + 1;
-      if not p_dry_run then
-        update bank_transaction
-           set notes = btrim(coalesce(notes, '') || ' [Plaid: bank removed this transaction on ' || v_today
-                             || '. Check it before coding.]')
-         where plaid_transaction_id = v_pid;
-      end if;
-    end if;
-  end loop;
-
   return jsonb_build_object(
     'dry_run', p_dry_run, 'import_batch_id', v_batch,
     'inserted', n_inserted, 'matched_existing', n_claimed, 'already_in_crm', n_already,
     'before_start_date', n_before, 'pending_skipped', n_pending, 'not_mapped', n_unmapped,
-    'unreadable', n_bad, 'removed_flagged', n_removed,
+    'unreadable', n_bad, 'removed_flagged', n_removed, 'changed_flagged', n_changed, 'resent_moved', n_resent,
     'sample_new', v_new, 'sample_matched', v_claimed);
+end
+$fn$;
+
+-- ── 3b. saving which CRM account each bank account feeds (atomic) ─────────────────────────────────────────────
+-- p_rows: [{ plaid_account_id, bank_account_id, mask, plaid_name, sync_from }]. Replaces the login's mapping in one
+-- transaction. Refused while the login is importing, and refused for a start date on or before the last day the feed
+-- already wrote for that account (a reconnected login gets new Plaid ids, so those days would come in twice).
+create or replace function public.plaid_save_mapping(p_item uuid, p_rows jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $fn$
+declare
+  v_row  jsonb;
+  v_last date;
+  v_acct uuid;
+  v_from date;
+  n      int := 0;
+begin
+  if not exists (select 1 from plaid_item where id = p_item and environment = 'production' and not sync_enabled) then
+    return jsonb_build_object('ok', false, 'error', 'This login is not a production login waiting to start.');
+  end if;
+  if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) = 0 then
+    return jsonb_build_object('ok', false, 'error', 'Pick at least one account to import.');
+  end if;
+  for v_row in select * from jsonb_array_elements(p_rows) loop
+    v_acct := (v_row->>'bank_account_id')::uuid;
+    v_from := (v_row->>'sync_from')::date;
+    if not exists (select 1 from bank_account where id = v_acct and active) then
+      return jsonb_build_object('ok', false, 'error', 'An account choice is not an active CRM bank account.');
+    end if;
+    select max(transaction_date) into v_last from bank_transaction where bank_account_id = v_acct and source = 'plaid';
+    if v_last is not null and v_from <= v_last then
+      return jsonb_build_object('ok', false, 'error',
+        'The feed already brought in this account through ' || to_char(v_last, 'Mon DD, YYYY')
+        || '. Pick a start date after that.');
+    end if;
+    if exists (select 1 from plaid_item_account a where a.bank_account_id = v_acct and a.plaid_item_uuid <> p_item) then
+      return jsonb_build_object('ok', false, 'error', 'One of those CRM accounts is already fed by another bank login.');
+    end if;
+  end loop;
+  delete from plaid_item_account where plaid_item_uuid = p_item;
+  for v_row in select * from jsonb_array_elements(p_rows) loop
+    insert into plaid_item_account (plaid_item_uuid, plaid_account_id, bank_account_id, mask, plaid_name, sync_from)
+    values (p_item, v_row->>'plaid_account_id', (v_row->>'bank_account_id')::uuid, nullif(v_row->>'mask', ''),
+            nullif(v_row->>'plaid_name', ''), (v_row->>'sync_from')::date);
+    n := n + 1;
+  end loop;
+  return jsonb_build_object('ok', true, 'saved', n);
 end
 $fn$;
 
@@ -324,7 +423,7 @@ $fn$;
 -- ── 5b. no manual import over the live feed ─────────────────────────────────────────────────────────────────────
 -- Plaid's wording of a transaction differs from the bank's download file, so a manual (csv) row for a day the feed
 -- already covers would be a second copy that no description check can catch. Once an account is on a PRODUCTION
--- login that is importing (sync_enabled), a manual row dated on or after its sync_from is refused with a plain message. Earlier days still import.
+-- login that is importing (sync_enabled), or once feed rows exist on the account (also after a disconnect), a manual row dated on or after its sync_from is refused with a plain message. Earlier days still import.
 create or replace function public.bank_transaction_block_csv_over_plaid()
 returns trigger
 language plpgsql
@@ -333,6 +432,7 @@ set search_path = public, pg_temp
 as $fn$
 declare
   v_from date;
+  v_first date;
 begin
   if new.source is distinct from 'csv' or new.bank_account_id is null then
     return new;
@@ -340,6 +440,10 @@ begin
   select a.sync_from into v_from
     from plaid_item_account a join plaid_item i on i.id = a.plaid_item_uuid
    where a.bank_account_id = new.bank_account_id and i.environment = 'production' and i.sync_enabled;
+  -- Also after a login is disconnected: once feed rows exist on this account, its first feed day is the line.
+  select min(t.transaction_date) into v_first
+    from bank_transaction t where t.bank_account_id = new.bank_account_id and t.source = 'plaid';
+  v_from := least(v_from, v_first);
   if v_from is not null and new.transaction_date >= v_from then
     raise exception 'This bank account gets its transactions from the live bank feed starting %. Import only rows dated before %.',
       to_char(v_from, 'Mon DD, YYYY'), to_char(v_from, 'Mon DD, YYYY')
@@ -350,7 +454,7 @@ end
 $fn$;
 
 create or replace trigger trg_bank_transaction_block_csv_over_plaid
-  before insert on public.bank_transaction
+  before insert or update of transaction_date, bank_account_id, source on public.bank_transaction
   for each row execute function public.bank_transaction_block_csv_over_plaid();
 revoke all on function public.bank_transaction_block_csv_over_plaid() from public, anon, authenticated;
 
@@ -359,15 +463,17 @@ revoke all on function public.plaid_set_credentials(text, text, text)          f
 revoke all on function public.plaid_credentials_status()                        from public, anon;
 revoke all on function public.plaid_connection_overview()                       from public, anon;
 revoke all on function public.plaid_get_credentials(text)                       from public, anon, authenticated;
-revoke all on function public.plaid_ingest_transactions(jsonb, jsonb, jsonb, boolean) from public, anon, authenticated;
+revoke all on function public.plaid_ingest_transactions(jsonb, jsonb, jsonb, jsonb, boolean) from public, anon, authenticated;
 revoke all on function public.plaid_save_sync_state(uuid, text, text, text, jsonb)    from public, anon, authenticated;
+revoke all on function public.plaid_save_mapping(uuid, jsonb)                         from public, anon, authenticated;
 
 grant execute on function public.plaid_set_credentials(text, text, text)   to authenticated, service_role;
 grant execute on function public.plaid_credentials_status()                 to authenticated, service_role;
 grant execute on function public.plaid_connection_overview()                to authenticated, service_role;
 grant execute on function public.plaid_get_credentials(text)                to service_role;
-grant execute on function public.plaid_ingest_transactions(jsonb, jsonb, jsonb, boolean) to service_role;
+grant execute on function public.plaid_ingest_transactions(jsonb, jsonb, jsonb, jsonb, boolean) to service_role;
 grant execute on function public.plaid_save_sync_state(uuid, text, text, text, jsonb)    to service_role;
+grant execute on function public.plaid_save_mapping(uuid, jsonb)                         to service_role;
 
 -- ── 6. daily sync ───────────────────────────────────────────────────────────────────────────────────────────────
 -- The token is read from Vault at run time and never written here. The Authorization header only gets the request

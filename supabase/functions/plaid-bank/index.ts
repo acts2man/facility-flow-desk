@@ -71,6 +71,7 @@ async function pullAll(svc: SupabaseClient, env: PlaidEnv, token: string, cursor
   for (let attempt = 0; attempt < 3; attempt++) {
     let cur = cursor;
     const added: PlaidTxn[] = [];
+    const modified: PlaidTxn[] = [];
     const removed: string[] = [];
     let status: string | null = null;
     let restart = false;
@@ -82,12 +83,13 @@ async function pullAll(svc: SupabaseClient, env: PlaidEnv, token: string, cursor
         if (r.code === "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION") { restart = true; break; }
         return { ok: false as const, code: r.code };
       }
-      const d = r.data as { added?: PlaidTxn[]; removed?: { transaction_id: string }[]; next_cursor?: string; has_more?: boolean; transactions_update_status?: string };
+      const d = r.data as { added?: PlaidTxn[]; modified?: PlaidTxn[]; removed?: { transaction_id: string }[]; next_cursor?: string; has_more?: boolean; transactions_update_status?: string };
       added.push(...(d.added ?? []));
+      modified.push(...(d.modified ?? []));
       for (const x of d.removed ?? []) removed.push(x.transaction_id);
       status = d.transactions_update_status ?? status;
       cur = d.next_cursor ?? cur;
-      if (!d.has_more) return { ok: true as const, added, removed, nextCursor: cur, updateStatus: status };
+      if (!d.has_more) return { ok: true as const, added, modified, removed, nextCursor: cur, updateStatus: status };
     }
     if (!restart) return { ok: false as const, code: "TOO_MANY_PAGES" };
   }
@@ -120,18 +122,23 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
     }
     return { ok: false, code: pulled.code };
   }
-  const { rows, unmapped } = toIngestRows(pulled.added, map.accountToBank);
+  // A modified row that is posted and not yet in the CRM (a pending row that posted under the same id) is added the
+  // normal way; one already in the CRM only gets a note (p_modified).
+  const { rows, unmapped } = toIngestRows([...pulled.added, ...pulled.modified], map.accountToBank);
+  const changed = toIngestRows(pulled.modified, map.accountToBank).rows;
   const ing = await svc.rpc("plaid_ingest_transactions", {
-    p_rows: rows, p_removed: pulled.removed, p_sync_from: map.syncFrom, p_dry_run: opts.dryRun,
+    p_rows: rows, p_removed: pulled.removed, p_modified: changed, p_sync_from: map.syncFrom, p_dry_run: opts.dryRun,
   });
   if (ing.error) return { ok: false, code: "INGEST_FAILED" as string | null };
   const summary = { ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus };
   if (!opts.dryRun) {
     // Cursor moves only after the rows are in. A failure above leaves it where it was, and re-reading is safe.
-    await svc.rpc("plaid_save_sync_state", {
+    const saved = await svc.rpc("plaid_save_sync_state", {
       p_item: item.id, p_cursor: pulled.nextCursor, p_status: "active", p_error_code: null,
       p_summary: { ...summary, sample_new: undefined, sample_matched: undefined, at: new Date().toISOString() },
     });
+    // The rows are in. If the cursor did not save, the next run re-reads the same rows and skips them (same Plaid ids).
+    if (saved.error) return { ok: true, summary: { ...summary, warning: "Imported, but the sync position did not save. The next run re-checks the same days." } };
   }
   return { ok: true, summary };
 }
@@ -141,7 +148,8 @@ async function activeCrmAccounts(svc: SupabaseClient) {
   const list = (data ?? []) as { id: string; llc_id: string; bank_name: string | null; last_four: string | null; account_name: string | null; active: boolean }[];
   const out = [];
   for (const a of list) {
-    const { data: last } = await svc.from("bank_transaction").select("transaction_date").eq("bank_account_id", a.id).eq("source", "csv")
+    // Last row from ANY source: after a disconnect the feed's own rows count too (a new login gets new Plaid ids).
+    const { data: last } = await svc.from("bank_transaction").select("transaction_date").eq("bank_account_id", a.id)
       .order("transaction_date", { ascending: false }).limit(1).maybeSingle();
     const lastCsv = (last as { transaction_date?: string } | null)?.transaction_date ?? null;
     out.push({ ...a, last_manual_date: lastCsv, suggested_sync_from: lastCsv ? nextDay(lastCsv) : null });
@@ -284,17 +292,18 @@ Deno.serve(async (req) => {
 
   if (action === "save_mapping") {
     if (item.environment !== "production") return json({ ok: false, message: "A sandbox test is never saved to real accounts." });
-    if (item.sync_enabled) return json({ ok: false, message: "This login is already importing. Disconnect it to change which accounts it feeds." });
+    if (item.sync_enabled) return json({ ok: false, message: "This login is already importing, so its accounts are fixed. Ask Claude to change them." });
     const m = await checkedMapping();
     if (!m.ok) return json({ ok: false, message: m.message });
-    await svc.from("plaid_item_account").delete().eq("plaid_item_uuid", item.id);
     const rows = Object.entries(m.accountToBank).map(([pa, bank]) => {
       const a = m.plaidAccounts.find((x) => x.account_id === pa);
-      return { plaid_item_uuid: item.id, plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank] };
+      return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank] };
     });
-    const { error } = await svc.from("plaid_item_account").insert(rows);
-    if (error) return json({ ok: false, message: "One of those CRM accounts is already fed by another bank login." });
-    return json({ ok: true, saved: rows.length });
+    // One SQL transaction: replaces the mapping, refuses a start date the feed already covered.
+    const saved = await svc.rpc("plaid_save_mapping", { p_item: item.id, p_rows: rows });
+    const out = (saved.data ?? {}) as { ok?: boolean; error?: string; saved?: number };
+    if (saved.error || !out.ok) return json({ ok: false, message: out.error || "The account choices could not be saved." });
+    return json({ ok: true, saved: out.saved });
   }
 
   if (action === "preview") {
