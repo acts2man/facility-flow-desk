@@ -97,7 +97,7 @@ describe("email", () => {
 
 describe("migration", () => {
   it("adds a unique index so one charge gets one receipt request", () => {
-    const sql = fs.readFileSync(path.resolve("supabase/migrations/20261224113700_receipt_pending_one_per_transaction.sql"), "utf8");
+    const sql = fs.readFileSync(path.resolve("supabase/migrations/20261224160300_receipt_pending_one_per_transaction.sql"), "utf8");
     expect(sql).toMatch(/create unique index if not exists receipt_pending_one_per_bank_transaction\s+on public\.receipt_pending \(bank_transaction_id\)\s+where bank_transaction_id is not null/);
     expect(sql).not.toMatch(/\b(drop|delete|truncate)\b/i);
   });

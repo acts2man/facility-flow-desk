@@ -1,274 +1,422 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { base44 } from "@/api/base44Client";
-import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+// Bank Connections: live bank feeds through Plaid.
+//
+// The bank sign-in itself happens inside Plaid's own window (Plaid Link); the CRM never sees a bank password or code.
+// Who can do what is decided by the database and the plaid-bank edge function, not by this page:
+//   * an administrator (plaid_credentials_status().can_manage) saves the Plaid keys, connects, previews, starts,
+//     syncs and disconnects;
+//   * finance seats see the list read-only.
+// A new login imports nothing until a person has looked at the preview and pressed Start importing.
+import React, { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { AlertCircle, Plug, X, RefreshCw, Loader2, CheckCircle2, Building2 } from "lucide-react";
-import { format } from "date-fns";
+import { AlertCircle, KeyRound, Loader2, Plug, RefreshCw, FlaskConical, Unplug, CheckCircle2 } from "lucide-react";
+import { format, parseISO, subDays } from "date-fns";
+import { todayLA } from "@/lib/dateLA";
+import {
+  getPlaidOverview, getPlaidStatus, openPlaidLink, plaidBank, savePlaidKeys, summaryLines,
+} from "@/lib/plaidBankApi";
+
+const SKIP = "__skip__";
+
+function when(ts) {
+  if (!ts) return "never";
+  try { return format(new Date(ts), "MMM d, yyyy h:mm a"); } catch { return String(ts); }
+}
+
+function KeysDialog({ open, onClose, onSaved }) {
+  const [env, setEnv] = useState("sandbox");
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const save = async () => {
+    setSaving(true); setError(null);
+    try {
+      await savePlaidKeys(env, clientId.trim(), secret.trim());
+      setClientId(""); setSecret("");
+      onSaved();
+    } catch (e) {
+      setError(e?.message || "Could not save the keys.");
+    } finally { setSaving(false); }
+  };
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Save Plaid keys</DialogTitle></DialogHeader>
+        <div className="space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            Copy these from the Plaid dashboard (Developers, Keys). They are stored encrypted in the database and are never
+            shown again. Leave a box blank to keep what is already saved.
+          </p>
+          <div>
+            <Label>Environment</Label>
+            <Select value={env} onValueChange={setEnv}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="sandbox">Sandbox (test bank, fake data)</SelectItem>
+                <SelectItem value="production">Production (real banks)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>client_id (same for both environments)</Label>
+            <Input value={clientId} onChange={(e) => setClientId(e.target.value)} autoComplete="off" spellCheck={false} />
+          </div>
+          <div>
+            <Label>{env === "sandbox" ? "Sandbox secret" : "Production secret"}</Label>
+            <Input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="new-password" spellCheck={false} />
+          </div>
+          {error && <p className="text-red-600">{error}</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} disabled={saving || (!clientId.trim() && !secret.trim())}>
+            {saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Choose which CRM account each bank account feeds, and from which date. */
+function MappingDialog({ state, onClose, onSubmit }) {
+  const sandbox = state?.environment === "sandbox";
+  const [choice, setChoice] = useState(() => {
+    const out = {};
+    for (const a of state?.accounts || []) out[a.account_id] = state?.current?.accountToBank?.[a.account_id] || state?.suggested?.[a.account_id] || SKIP;
+    return out;
+  });
+  const [dates, setDates] = useState({});
+  const [busy, setBusy] = useState(false);
+  const crmById = Object.fromEntries((state?.crm_accounts || []).map((c) => [c.id, c]));
+  const defaultDate = (crmId) => {
+    if (sandbox) return format(subDays(parseISO(todayLA()), 90), "yyyy-MM-dd");
+    return state?.current?.syncFrom?.[crmId] || crmById[crmId]?.suggested_sync_from || todayLA();
+  };
+  const chosen = Object.entries(choice).filter(([, v]) => v !== SKIP);
+  const used = chosen.map(([, v]) => v);
+  const dup = used.length !== new Set(used).size;
+  const submit = async () => {
+    const mapping = {};
+    const syncFrom = {};
+    for (const [pa, crm] of Object.entries(choice)) {
+      mapping[pa] = crm === SKIP ? null : crm;
+      if (crm !== SKIP) syncFrom[crm] = dates[crm] || defaultDate(crm);
+    }
+    setBusy(true);
+    try { await onSubmit(mapping, syncFrom); } finally { setBusy(false); }
+  };
+  if (!state) return null;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader><DialogTitle>{sandbox ? "Sandbox test: pick a CRM account to compare against" : "Which CRM account does each bank account feed?"}</DialogTitle></DialogHeader>
+        <div className="space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            {sandbox
+              ? "Nothing is saved in a test. The preview only counts what would happen."
+              : "Accounts are matched by their last four digits. Pick \u201cDo not import\u201d for any account that should not come into the CRM (for example a personal account). Transactions dated before the start date are left to the manual imports."}
+          </p>
+          {(state.accounts || []).map((a) => {
+            const crm = choice[a.account_id];
+            return (
+              <div key={a.account_id} className="grid grid-cols-1 md:grid-cols-3 gap-2 items-center border rounded p-2">
+                <div>
+                  <div className="font-medium">{a.name || "Account"} <span className="text-muted-foreground">{"\u2022\u2022"}{a.mask || "????"}</span></div>
+                  <div className="text-xs text-muted-foreground">{[a.type, a.subtype].filter(Boolean).join(" / ")}</div>
+                </div>
+                <Select value={crm} onValueChange={(v) => setChoice((c) => ({ ...c, [a.account_id]: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={SKIP}>Do not import</SelectItem>
+                    {(state.crm_accounts || []).map((c) => (
+                      <SelectItem key={c.id} value={c.id}>{c.llc_id} {c.bank_name} {c.last_four}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {crm !== SKIP ? (
+                  <div>
+                    <Label className="text-xs">Start date</Label>
+                    <Input type="date" value={dates[crm] || defaultDate(crm)} onChange={(e) => setDates((d) => ({ ...d, [crm]: e.target.value }))} />
+                    {!sandbox && crmById[crm]?.last_manual_date && (
+                      <div className="text-xs text-muted-foreground">Last manual import row: {crmById[crm].last_manual_date}</div>
+                    )}
+                  </div>
+                ) : <div />}
+              </div>
+            );
+          })}
+          {dup && <p className="text-red-600">Two bank accounts point at the same CRM account.</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit} disabled={busy || dup || chosen.length === 0}>
+            {busy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}{sandbox ? "Run the test preview" : "Save and preview"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SummaryDialog({ result, onClose, onStart }) {
+  const [busy, setBusy] = useState(false);
+  if (!result) return null;
+  const s = result.summary || {};
+  const samples = [...(s.sample_new || []).map((r) => ({ ...r, kind: "New" })), ...(s.sample_matched || []).map((r) => ({ ...r, kind: "Matched" }))];
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader><DialogTitle>{result.title}</DialogTitle></DialogHeader>
+        <ul className="list-disc pl-5 text-sm space-y-1">
+          {summaryLines(s, result.dryRun).map((l) => <li key={l}>{l}</li>)}
+        </ul>
+        {samples.length > 0 && (
+          <div className="max-h-64 overflow-auto border rounded text-xs">
+            <table className="w-full">
+              <thead><tr className="text-left bg-muted"><th className="p-1">What</th><th className="p-1">Date</th><th className="p-1">Amount</th><th className="p-1">Description</th></tr></thead>
+              <tbody>
+                {samples.map((r, i) => (
+                  <tr key={i} className="border-t">
+                    <td className="p-1">{r.kind}</td><td className="p-1">{r.date}</td>
+                    <td className="p-1">{r.direction === "credit" ? "+" : "-"}${Number(r.amount).toFixed(2)}</td>
+                    <td className="p-1">{r.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+          {onStart && (
+            <Button onClick={async () => { setBusy(true); try { await onStart(); } finally { setBusy(false); } }} disabled={busy}>
+              {busy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}Start importing
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export default function BankConnections() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [selectedLlcId, setSelectedLlcId] = useState("");
-  const [syncing, setSyncing] = useState(null);
-  const [plaidOpen, setPlaidOpen] = useState(false);
-  const [linkToken, setLinkToken] = useState(null);
-  const [connectingAccountId, setConnectingAccountId] = useState(null);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [mapping, setMapping] = useState(null); // { item_id, environment, accounts, crm_accounts, suggested, current }
+  const [result, setResult] = useState(null); // { title, summary, dryRun, startItem }
+  const [busy, setBusy] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null);
 
-  const { data: llcs = [] } = useQuery({
-    queryKey: ["llcs"],
-    queryFn: () => base44.entities.LLC.list("name"),
-  });
+  const statusQ = useQuery({ queryKey: ["plaid-status"], queryFn: getPlaidStatus, retry: false });
+  const overviewQ = useQuery({ queryKey: ["plaid-overview"], queryFn: getPlaidOverview, retry: false });
+  const status = statusQ.data;
+  const canManage = !!status?.can_manage;
+  const items = overviewQ.data || [];
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["plaid-status"] }); qc.invalidateQueries({ queryKey: ["plaid-overview"] }); };
 
-  // Resolve the LLC entity id corresponding to the (now canonical) selectedLlcId so
-  // we can defensively query legacy records that still store the entity id while
-  // the wipe+reimport completes. Mirrors the pattern from PR #37 (reconciliation
-  // page) and PR #40 (validateAndCodeTransaction).
-  const selectedLlcEntityId = useMemo(
-    () => llcs.find(l => (l.llc_id || l.id) === selectedLlcId)?.id || null,
-    [llcs, selectedLlcId]
-  );
+  const fail = (r) => toast({ title: "Not done", description: r?.message || "Something went wrong.", variant: "destructive" });
 
-  const { data: bankAccounts = [] } = useQuery({
-    queryKey: ["bank-accounts", selectedLlcId],
-    queryFn: async () => {
-      if (!selectedLlcId) return [];
-      // Try the canonical custom code first. Fall back to entity id for legacy records.
-      const byCode = await base44.entities.BankAccount.filter({ llc_id: selectedLlcId });
-      if (byCode.length > 0 || !selectedLlcEntityId || selectedLlcEntityId === selectedLlcId) return byCode;
-      return await base44.entities.BankAccount.filter({ llc_id: selectedLlcEntityId });
-    },
-    enabled: !!selectedLlcId,
-  });
-
-  const { data: connections = [], refetch: refetchConnections } = useQuery({
-    queryKey: ["plaid-connections", selectedLlcId],
-    queryFn: async () => {
-      if (!selectedLlcId) return [];
-      const byCode = await base44.entities.PlaidConnection.filter({ llc_id: selectedLlcId, active: true });
-      if (byCode.length > 0 || !selectedLlcEntityId || selectedLlcEntityId === selectedLlcId) return byCode;
-      return await base44.entities.PlaidConnection.filter({ llc_id: selectedLlcEntityId, active: true });
-    },
-    enabled: !!selectedLlcId,
-  });
-
-  // Load Plaid Link script
-  useEffect(() => {
-    const script = document.createElement("script");
-    script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
-    script.async = true;
-    document.head.appendChild(script);
-    return () => document.head.removeChild(script);
-  }, []);
-
-  const getLinkTokenMutation = useMutation({
-    mutationFn: async (bankAccountId) => {
-      setConnectingAccountId(bankAccountId);
-      const res = await base44.functions.invoke("getPlaidLinkToken", { llc_id: selectedLlcId });
-      return res.data.link_token;
-    },
-    onSuccess: (token) => {
-      setLinkToken(token);
-      openPlaidLink(token, connectingAccountId);
-    },
-    onError: (err) => {
-      setConnectingAccountId(null);
-      toast({ title: "Error getting link token", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const exchangeMutation = useMutation({
-    mutationFn: ({ publicToken, bankAccountId }) =>
-      base44.functions.invoke("exchangePlaidToken", {
-        public_token: publicToken,
-        bank_account_id: bankAccountId,
-        llc_id: selectedLlcId,
-      }),
-    onSuccess: () => {
-      refetchConnections();
-      qc.invalidateQueries({ queryKey: ["plaid-connections", selectedLlcId] });
-      toast({ title: "Bank connected successfully!" });
-      setConnectingAccountId(null);
-    },
-    onError: (err) => {
-      toast({ title: "Connection failed", description: err.message, variant: "destructive" });
-      setConnectingAccountId(null);
-    },
-  });
-
-  const openPlaidLink = useCallback((token, bankAccountId) => {
-    if (!window.Plaid) {
-      toast({ title: "Plaid not loaded", description: "Please refresh and try again.", variant: "destructive" });
-      return;
-    }
-    const handler = window.Plaid.create({
-      token,
-      onSuccess: (publicToken) => {
-        exchangeMutation.mutate({ publicToken, bankAccountId });
-        handler.destroy();
-      },
-      onExit: (err) => {
-        if (err) toast({ title: "Plaid exited with error", description: err.display_message || err.error_message, variant: "destructive" });
-        setConnectingAccountId(null);
-        handler.destroy();
-      },
-    });
-    handler.open();
-  }, [exchangeMutation, toast]);
-
-  const syncMutation = useMutation({
-    mutationFn: (bankAccountId) => base44.functions.invoke("syncPlaidTransactions", { bank_account_id: bankAccountId }),
-    onSuccess: (res, bankAccountId) => {
-      setSyncing(null);
-      refetchConnections();
-      const { imported = 0, skipped = 0 } = res.data || {};
-      toast({ title: "Sync complete", description: `${imported} new transactions imported, ${skipped} skipped.` });
-    },
-    onError: (err) => {
-      setSyncing(null);
-      toast({ title: "Sync failed", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const disconnectMutation = useMutation({
-    mutationFn: (connectionId) =>
-      base44.entities.PlaidConnection.update(connectionId, { active: false, sync_status: "disconnected" }),
-    onSuccess: () => {
-      refetchConnections();
-      toast({ title: "Disconnected" });
-    },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
-  });
-
-  const getConnectionForAccount = (accountId) =>
-    connections.find(c => c.bank_account_id === accountId);
-
-  const getStatusBadge = (conn) => {
-    if (!conn) return <Badge variant="outline" className="text-xs bg-gray-100 text-gray-600">Not Connected</Badge>;
-    if (conn.sync_status === "active") return <Badge className="text-xs bg-emerald-100 text-emerald-800 border-0"><CheckCircle2 className="w-3 h-3 mr-1" />Connected</Badge>;
-    if (conn.sync_status === "error") return <Badge className="text-xs bg-red-100 text-red-800 border-0">Sync Error</Badge>;
-    return <Badge variant="outline" className="text-xs">Disconnected</Badge>;
+  const connect = async (environment) => {
+    setBusy(environment);
+    try {
+      const t = await plaidBank("link_token", { environment });
+      if (!t.ok) return fail(t);
+      const linked = await openPlaidLink(t.link_token);
+      if (!linked) return;
+      const ex = await plaidBank("exchange", { environment, public_token: linked.public_token, institution: linked.institution });
+      if (!ex.ok) return fail(ex);
+      refresh();
+      setMapping({ ...ex, environment });
+    } catch (e) {
+      fail({ message: e?.message });
+    } finally { setBusy(null); }
   };
 
-  const selectedLlc = llcs.find(l => l.id === selectedLlcId);
+  const submitMapping = async (map, syncFrom) => {
+    const st = mapping;
+    if (st.environment === "sandbox") {
+      const p = await plaidBank("preview", { item_id: st.item_id, mapping: map, sync_from: syncFrom });
+      if (!p.ok) return fail(p);
+      setMapping(null);
+      setResult({ title: "Sandbox test preview (nothing was saved)", summary: p.summary, dryRun: true, sandboxItem: st.item_id });
+      return;
+    }
+    const s = await plaidBank("save_mapping", { item_id: st.item_id, mapping: map, sync_from: syncFrom });
+    if (!s.ok) return fail(s);
+    const p = await plaidBank("preview", { item_id: st.item_id });
+    setMapping(null);
+    refresh();
+    if (!p.ok) return fail(p);
+    setResult({ title: "Preview of the first import (nothing written yet)", summary: p.summary, dryRun: true, startItem: st.item_id });
+  };
+
+  const startImport = async (itemId) => {
+    const r = await plaidBank("start_import", { item_id: itemId });
+    refresh();
+    if (!r.ok) { setResult(null); return fail(r); }
+    setResult({ title: "Import started", summary: r.summary, dryRun: false });
+    toast({ title: "Importing", description: "This login now syncs once a day." });
+  };
+
+  const run = async (label, fn) => {
+    setBusy(label);
+    try { await fn(); } catch (e) { fail({ message: e?.message }); } finally { setBusy(null); refresh(); }
+  };
+
+  const preview = (item) => run(`preview-${item.id}`, async () => {
+    const p = await plaidBank("preview", { item_id: item.id });
+    if (!p.ok) return fail(p);
+    setResult({ title: `Preview: ${item.institution_name} (nothing written)`, summary: p.summary, dryRun: true, startItem: item.sync_enabled ? null : item.id });
+  });
+  const syncNow = (item) => run(`sync-${item.id}`, async () => {
+    const r = await plaidBank("sync", { item_id: item.id });
+    if (!r.ok) return fail(r);
+    setResult({ title: `Synced ${item.institution_name}`, summary: r.summary, dryRun: false });
+  });
+  const changeAccounts = (item) => run(`acc-${item.id}`, async () => {
+    const r = await plaidBank("accounts", { item_id: item.id });
+    if (!r.ok) return fail(r);
+    setMapping({ ...r, item_id: item.id, environment: item.environment });
+  });
+  const reconnect = (item) => run(`re-${item.id}`, async () => {
+    const t = await plaidBank("link_token", { item_id: item.id });
+    if (!t.ok) return fail(t);
+    const linked = await openPlaidLink(t.link_token);
+    if (!linked) return;
+    if (item.sync_enabled) {
+      const r = await plaidBank("sync", { item_id: item.id });
+      if (!r.ok) return fail(r);
+    }
+    toast({ title: "Reconnected", description: item.institution_name });
+  });
+  const remove = (item) => run(`rm-${item.id}`, async () => {
+    const r = await plaidBank("remove", { item_id: item.id });
+    setConfirmRemove(null);
+    if (!r.ok) return fail(r);
+    toast({ title: "Disconnected", description: "Transactions already imported stay in the CRM." });
+  });
+
+  const endSandbox = async (itemId) => {
+    await plaidBank("remove", { item_id: itemId });
+    refresh();
+  };
+
+  if (statusQ.isError) {
+    return (
+      <div className="p-4 md:p-6">
+        <PageHeader title="Bank Connections" subtitle="Live bank feeds" />
+        <Card><CardContent className="p-6 flex gap-2 items-center"><AlertCircle className="h-5 w-5 text-amber-600" />Bank Connections is not available for your role.</CardContent></Card>
+      </div>
+    );
+  }
 
   return (
-    <div>
-      <PageHeader
-        title="Bank Connections"
-        description="Connect bank accounts via Plaid to auto-import transactions"
-      />
+    <div className="p-4 md:p-6 space-y-4">
+      <PageHeader title="Bank Connections" subtitle="Live bank feeds through Plaid. Transactions arrive once a day and go to Expense Coding like a manual import." />
 
-      {/* LLC Selector */}
-      <Card className="mb-6">
-        <CardContent className="pt-5 pb-4">
-          <label className="text-sm font-medium mb-2 block">Select LLC</label>
-          <Select value={selectedLlcId} onValueChange={setSelectedLlcId}>
-            <SelectTrigger className="max-w-xs">
-              <SelectValue placeholder="Choose an LLC..." />
-            </SelectTrigger>
-            <SelectContent>
-              {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3); fallback to entity id only when no canonical exists. */}
-              {sortLlcsByLabel(llcs).map(llc => (
-                <SelectItem key={llc.id} value={llc.llc_id || llc.id}>{llcShortName(llc)}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      <Card>
+        <CardHeader className="pb-2"><CardTitle className="text-base flex items-center gap-2"><KeyRound className="h-4 w-4" />Plaid keys</CardTitle></CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2 text-sm">
+          <Badge variant={status?.client_id ? "default" : "outline"}>client_id {status?.client_id ? "saved" : "missing"}</Badge>
+          <Badge variant={status?.sandbox ? "default" : "outline"}>Sandbox secret {status?.sandbox ? "saved" : "missing"}</Badge>
+          <Badge variant={status?.production ? "default" : "outline"}>Production secret {status?.production ? "saved" : "missing"}</Badge>
+          {canManage && <Button size="sm" variant="outline" onClick={() => setKeysOpen(true)}>Save keys</Button>}
         </CardContent>
       </Card>
 
-      {selectedLlcId && (
-        <>
-          {bankAccounts.length === 0 ? (
-            <div className="text-center py-12 bg-muted/20 border rounded-lg">
-              <Building2 className="w-8 h-8 text-muted-foreground mx-auto mb-2 opacity-40" />
-              <p className="text-sm font-medium text-muted-foreground">No bank accounts for this LLC</p>
-              <p className="text-xs text-muted-foreground mt-1">Add accounts in <strong>Finance → Bank Accounts</strong> first, then connect them here.</p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {bankAccounts.map(account => {
-                const conn = getConnectionForAccount(account.id);
-                const isConnecting = connectingAccountId === account.id && (getLinkTokenMutation.isPending || exchangeMutation.isPending);
-                const isSyncing = syncing === account.id;
-
-                return (
-                  <Card key={account.id}>
-                    <CardHeader className="pb-3 flex flex-row items-start justify-between">
-                      <div>
-                        <CardTitle className="text-base">{account.account_name}</CardTitle>
-                        <p className="text-sm text-muted-foreground mt-0.5">
-                          {account.bank_name}{account.account_last4 ? ` ···${account.account_last4}` : ""} · {account.account_type}
-                        </p>
-                      </div>
-                      {getStatusBadge(conn)}
-                    </CardHeader>
-                    <CardContent className="pt-0">
-                      {conn?.last_sync_at && (
-                        <p className="text-xs text-muted-foreground mb-3">
-                          Last synced: {format(new Date(conn.last_sync_at), "MMM d, yyyy h:mm a")}
-                        </p>
-                      )}
-                      {conn?.sync_status === "error" && (
-                        <div className="flex items-center gap-2 p-2 bg-red-50 rounded-md mb-3 text-sm text-red-700">
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                          Sync error — try reconnecting this account.
-                        </div>
-                      )}
-
-                      <div className="flex gap-2">
-                        {conn ? (
-                          <>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => { setSyncing(account.id); syncMutation.mutate(account.id); }}
-                              disabled={isSyncing || syncMutation.isPending}
-                            >
-                              {isSyncing ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Syncing...</> : <><RefreshCw className="w-3.5 h-3.5 mr-1.5" />Sync Now</>}
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="text-red-600 hover:text-red-700 hover:border-red-300"
-                              onClick={() => disconnectMutation.mutate(conn.id)}
-                              disabled={disconnectMutation.isPending}
-                            >
-                              <X className="w-3.5 h-3.5 mr-1.5" />Disconnect
-                            </Button>
-                          </>
-                        ) : (
-                          <Button
-                            size="sm"
-                            onClick={() => getLinkTokenMutation.mutate(account.id)}
-                            disabled={isConnecting}
-                          >
-                            {isConnecting
-                              ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Connecting...</>
-                              : <><Plug className="w-3.5 h-3.5 mr-1.5" />Connect to Bank</>}
-                          </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </>
+      {canManage && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">Connect</CardTitle></CardHeader>
+          <CardContent className="flex flex-wrap gap-2 text-sm">
+            <Button variant="outline" disabled={!status?.client_id || !status?.sandbox || !!busy} onClick={() => connect("sandbox")}>
+              {busy === "sandbox" ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <FlaskConical className="h-4 w-4 mr-1" />}Run a Sandbox test
+            </Button>
+            <Button disabled={!status?.client_id || !status?.production || !!busy} onClick={() => connect("production")}>
+              {busy === "production" ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Plug className="h-4 w-4 mr-1" />}Connect a bank login
+            </Button>
+            <p className="w-full text-muted-foreground">
+              The bank sign-in opens in Plaid's own window. The account holder types the bank username, password and any
+              code there; the CRM never sees them. One sign-in can cover several accounts at the same bank.
+            </p>
+          </CardContent>
+        </Card>
       )}
 
-      {!selectedLlcId && (
-        <div className="text-center py-16 text-muted-foreground text-sm">
-          Select an LLC above to manage its bank connections.
-        </div>
-      )}
+      <Card>
+        <CardHeader className="pb-2"><CardTitle className="text-base">Connected bank logins</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {overviewQ.isLoading && <Loader2 className="h-5 w-5 animate-spin" />}
+          {!overviewQ.isLoading && items.length === 0 && <p className="text-sm text-muted-foreground">No bank is connected yet.</p>}
+          {items.map((item) => (
+            <div key={item.id} className="border rounded p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{item.institution_name}</span>
+                {item.environment === "sandbox" && <Badge variant="outline">Sandbox test</Badge>}
+                {item.status === "login_required" && <Badge variant="destructive">Needs sign-in again</Badge>}
+                {item.status === "error" && <Badge variant="destructive">Error {item.error_code}</Badge>}
+                {item.status === "active" && item.sync_enabled && <Badge><CheckCircle2 className="h-3 w-3 mr-1" />Importing daily</Badge>}
+                {item.environment === "production" && !item.sync_enabled && <Badge variant="outline">Not importing yet</Badge>}
+                <span className="text-xs text-muted-foreground">Last sync: {when(item.last_synced_at)}</span>
+              </div>
+              <div className="text-sm">
+                {(item.accounts || []).length === 0
+                  ? <span className="text-muted-foreground">No account chosen yet.</span>
+                  : (item.accounts || []).map((a) => (
+                    <div key={a.bank_account_id}>{a.llc_id} {a.bank_name} {a.last_four}: from {a.sync_from}, {a.plaid_rows} row(s) from the feed</div>
+                  ))}
+              </div>
+              {canManage && (
+                <div className="flex flex-wrap gap-2">
+                  {item.environment === "production" && !item.sync_enabled && (
+                    <>
+                      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => changeAccounts(item)}>Choose accounts</Button>
+                      {(item.accounts || []).length > 0 && <Button size="sm" disabled={!!busy} onClick={() => preview(item)}>Preview first import</Button>}
+                    </>
+                  )}
+                  {item.environment === "production" && item.sync_enabled && (
+                    <Button size="sm" variant="outline" disabled={!!busy} onClick={() => syncNow(item)}>
+                      {busy === `sync-${item.id}` ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}Sync now
+                    </Button>
+                  )}
+                  {item.environment === "production" && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => reconnect(item)}>Reconnect</Button>}
+                  <Button size="sm" variant="ghost" className="text-red-600" disabled={!!busy} onClick={() => setConfirmRemove(item)}>
+                    <Unplug className="h-4 w-4 mr-1" />{item.environment === "sandbox" ? "End test" : "Disconnect"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <KeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} onSaved={() => { setKeysOpen(false); refresh(); toast({ title: "Keys saved" }); }} />
+      {mapping && <MappingDialog key={mapping.item_id} state={mapping} onClose={() => { if (mapping.environment === "sandbox") endSandbox(mapping.item_id); setMapping(null); }} onSubmit={submitMapping} />}
+      <SummaryDialog
+        result={result}
+        onClose={() => { if (result?.sandboxItem) endSandbox(result.sandboxItem); setResult(null); }}
+        onStart={result?.startItem ? () => startImport(result.startItem) : null}
+      />
+      <Dialog open={!!confirmRemove} onOpenChange={(o) => !o && setConfirmRemove(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{confirmRemove?.environment === "sandbox" ? "End this test?" : `Disconnect ${confirmRemove?.institution_name}?`}</DialogTitle></DialogHeader>
+          <p className="text-sm">The bank feed stops and Plaid forgets this login. Transactions already imported stay in the CRM. Connecting again later needs a new bank sign-in.</p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmRemove(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => remove(confirmRemove)} disabled={!!busy}>Disconnect</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

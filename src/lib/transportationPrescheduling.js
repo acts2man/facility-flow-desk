@@ -41,3 +41,14 @@ export function apptDaysNotice(appt) {
   if (typeof appt.days_notice === "number") return appt.days_notice;
   return daysNotice(appt.scheduled_on, appt.appointment_date);
 }
+
+// Owner rule 2026-12-23: the form no longer asks for pre-scheduling, so a row
+// created from that date on has no answer (prescheduled_6_days is just the
+// column default). Only rows that recorded an answer are rated.
+export const PRESCHEDULING_RETIRED_ON = "2026-12-24";
+export function preschedulingRecorded(appt) {
+  if (!appt) return false;
+  if (appt.prescheduled_6_days || appt.scheduled_on) return true;
+  const created = String(appt.created_at || appt.created_date || "").slice(0, 10);
+  return !created || created < PRESCHEDULING_RETIRED_ON;
+}
