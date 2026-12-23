@@ -777,3 +777,8 @@ begin
 end $$;
 revoke all on function public.calendar_out_on(date, uuid[]) from public, anon;
 grant execute on function public.calendar_out_on(date, uuid[]) to authenticated;
+
+-- Re-created helpers: keep PUBLIC and anon off them (grants to other roles are unchanged by create or replace).
+revoke all on function public.calendar__is_seat(uuid) from public, anon;
+revoke all on function public.calendar__relation(uuid) from public, anon;
+revoke all on function public.calendar_people() from public, anon;
