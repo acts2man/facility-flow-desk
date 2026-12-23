@@ -136,6 +136,13 @@ begin
   perform t.ok('an overseer can block herself too', (v->>'ok')::boolean, v::text);
   v := t.as_user(P1, format('select public.calendar_block_save(%L, %L, %L, %L, null)', bid, d + 1, d + 2, 'personal'));
   perform t.ok('owner can change it', (v->>'ok')::boolean and (select reason from public.calendar_block where id = bid) = 'personal', v::text);
+  v := t.as_user(P2, format('select public.calendar_out_on(%L, %L::uuid[])', d + 1, array[P1, E1]));
+  perform t.ok('out-on names the blocked colleague and nobody else', jsonb_array_length(v->'out') = 1 and v->'out'->0->>'user_id' = P1::text, v::text);
+  perform t.ok('out-on never carries the reason', position('personal' in v::text) = 0 and position('flu' in v::text) = 0, v::text);
+  v := t.as_user(P2, format('select public.calendar_out_on(%L, %L::uuid[])', d + 9, array[P1]));
+  perform t.ok('out-on is empty on a free day', jsonb_array_length(v->'out') = 0, v::text);
+  v := t.as_user(C1, format('select public.calendar_out_on(%L, %L::uuid[])', d + 1, array[P1]));
+  perform t.ok('caregiver cannot ask out-on', v->>'sqlstate' = '42501', v::text);
   v := t.as_user(P1, format('select public.calendar_block_cancel(%L)', bid));
   v := t.as_user(P1, format(rd, d, d + 7, array[P1]));
   perform t.ok('cancelled block is gone from the calendar', not exists (select 1 from jsonb_array_elements(v->'items') x where x->>'id' = 'block:' || bid));

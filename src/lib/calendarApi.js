@@ -45,6 +45,7 @@ export const calendarEntryFollowup = (id, due, text) => call("calendar_entry_fol
 export const calendarEntryLinkNote = (id, noteId) => call("calendar_entry_link_note", { p_id: id, p_note_id: noteId });
 export const calendarBlockSave = ({ id, from, to, reason, note }) =>
   call("calendar_block_save", { p_id: id || null, p_from: from, p_to: to, p_reason: reason, p_note: note || null });
+export const calendarOutOn = (date, userIds) => call("calendar_out_on", { p_date: date, p_user_ids: userIds });
 export const calendarBlockCancel = (id) => call("calendar_block_cancel", { p_id: id });
 export const calendarShareList = () => call("calendar_share_list");
 export const calendarShareSet = (viewerId, on) => call("calendar_share_set", { p_viewer: viewerId, p_on: !!on });

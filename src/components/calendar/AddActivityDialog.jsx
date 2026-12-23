@@ -20,7 +20,7 @@ import {
   ENTRY_KINDS, validateEntry, entrySaveArgs, suggestedTitle, homeText, minutesOf, findConflicts, conflictHeading, itemTimeLabel,
   LOCATION_TYPES, defaultLocationType, locationText,
 } from "@/lib/overseerCalendar";
-import { calendarHomeResidents, calendarEntrySave, calendarRead, calendarPlaces, calendarInvitable } from "@/lib/calendarApi";
+import { calendarHomeResidents, calendarEntrySave, calendarRead, calendarPlaces, calendarInvitable, calendarOutOn } from "@/lib/calendarApi";
 
 const selectCls = "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
 
@@ -100,6 +100,14 @@ export default function AddActivityDialog({
     staleTime: 5 * 60_000,
     retry: false,
   });
+  // Colleagues asked to join who are blocked out (or on approved time off) that day: a note, never a block.
+  const outQ = useQuery({
+    queryKey: ["calendar-out-on", form.date, [...invites].sort().join(",")],
+    queryFn: () => calendarOutOn(form.date, invites),
+    enabled: open && invites.length > 0 && !!form.date,
+    staleTime: 30_000,
+  });
+  const outIds = useMemo(() => new Set((outQ.data?.out || []).map((p) => p.user_id)), [outQ.data]);
   const invitable = useMemo(() => {
     const list = invitableQ.data?.people || [];
     // Leadership's "For" people are put straight on a calendar; they are not asked as well.
@@ -336,10 +344,15 @@ export default function AddActivityDialog({
                       <label key={p.user_id} className="flex items-center gap-2 text-sm">
                         <Checkbox checked={invites.includes(p.user_id)}
                           onCheckedChange={(v) => setInvites((w) => (v ? [...new Set([...w, p.user_id])] : w.filter((x) => x !== p.user_id)))} />
-                        <span className="truncate">{p.name}{declinedInvites.some((d) => d.user_id === p.user_id) && !invites.includes(p.user_id) ? " (declined)" : ""}</span>
+                        <span className="truncate">{p.name}{declinedInvites.some((d) => d.user_id === p.user_id) && !invites.includes(p.user_id) ? " (declined)" : ""}{outIds.has(p.user_id) ? " (out that day)" : ""}</span>
                       </label>
                     ))}
                   </div>
+                )}
+                {outIds.size > 0 && (
+                  <p className="text-xs text-amber-700 mt-1.5" data-testid="cal-out-note">
+                    {[...outIds].map((id) => nameOf(id) || invitable.find((p) => p.user_id === id)?.name).filter(Boolean).join(", ")} {outIds.size === 1 ? "is" : "are"} out that day. You can still ask.
+                  </p>
                 )}
               </div>
             )}

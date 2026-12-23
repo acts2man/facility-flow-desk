@@ -605,3 +605,4 @@ drop function if exists public.calendar_block_save(uuid, date, date, text, text)
 drop function if exists public.calendar_block_cancel(uuid);
 drop function if exists public.calendar__is_exec(uuid);
 drop function if exists public.calendar__group_of(text);
+drop function if exists public.calendar_out_on(date, uuid[]);

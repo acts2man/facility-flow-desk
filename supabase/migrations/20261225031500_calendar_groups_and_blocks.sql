@@ -752,3 +752,28 @@ begin
 end $$;
 revoke all on function public.calendar_share_set(uuid, boolean) from public, anon;
 grant execute on function public.calendar_share_set(uuid, boolean) to authenticated;
+
+-- Who is out on a day? Used when someone asks colleagues to join an activity: the page says "Maria is out that day". Returns ids and
+-- names only, never the reason (vacation / sick) or a note. Only people the caller may ask to join (calendar__invitable) are answered.
+create or replace function public.calendar_out_on(p_date date, p_user_ids uuid[]) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is null or not public.calendar__is_seat(auth.uid()) then
+    raise exception 'You do not have access to this.' using errcode = '42501';
+  end if;
+  if p_date is null or p_user_ids is null then return jsonb_build_object('ok', true, 'out', '[]'::jsonb); end if;
+  if coalesce(array_length(p_user_ids, 1), 0) > 50 then
+    return jsonb_build_object('ok', false, 'code', 'too_many', 'error', 'Too many people.');
+  end if;
+  return jsonb_build_object('ok', true, 'out', coalesce((
+    select jsonb_agg(jsonb_build_object('user_id', up.id, 'name', public.calendar__person_name(up.id)) order by public.calendar__person_name(up.id))
+      from public.user_profile up
+     where up.id = any(p_user_ids) and public.calendar__invitable(up.id)
+       and (exists (select 1 from public.calendar_block b
+                     where b.user_id = up.id and b.cancelled_at is null and b.starts_on <= p_date and b.ends_on >= p_date)
+         or exists (select 1 from public.time_off t join public.staff s on s.id = t.staff_id
+                     where lower(coalesce(s.contact_email, '')) = lower(coalesce(up.email, ''))
+                       and t.status = 'approved' and t.starts_on <= p_date and t.ends_on >= p_date))), '[]'::jsonb));
+end $$;
+revoke all on function public.calendar_out_on(date, uuid[]) from public, anon;
+grant execute on function public.calendar_out_on(date, uuid[]) to authenticated;
