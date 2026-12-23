@@ -1230,8 +1230,10 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   Who sees it: `canVerifyInsuranceAddress()` in `permissions.js` = primary role OR a backup role in `additional_roles` of
   `resident_services_coordinator`, `accounting_manager`, `home_admin`, `executive_director`, `app_manager` (so a Team Lead
   holding Resident Services as an additional role, e.g. Julie Vunimatana, has it). The RPC has no role list of its own
-  (active login; overseers only for their homes). An executive / app manager save is recorded as "Leadership" in
-  `address_verified_by`, never by name. No migration.
+  Migration `20261225140000_insurance_mailing_address_gate.sql` puts the same role list inside the RPC (primary or additional
+  role, or platform admin) and sets the "confirmed by" name in the database from the signed-in login (`p_saved_by` is ignored
+  for a signed-in caller); executive_director / app_manager / platform admin are recorded as "Leadership", never by name.
+  Overseers are not on the list. Proof: `runuser -u postgres -- bash scripts/verify-insurance-address-gate-sql.sh`.
 - **Insurance coverage lapse (MasterCare / Anthem).** A lapse is a `coverage_lapse_event` row, written by "Mark Coverage
   Lapsed" on the Insurance tab or by a Lapsed save on `/weekly-insurance-check`. **Saving a lapse never pauses billing**
   (owner decision 2026-10-28; migration `20261216051500_coverage_lapse_notice_tasks.sql`). The 30-day clock runs from
