@@ -39,7 +39,7 @@ import {
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
   canViewOverseerCalendar,
 } from "@/lib/permissions";
-import { CALENDAR_PATH, CALENDAR_OVERSEER_ROLE } from "@/lib/overseerCalendar";
+import { CALENDAR_PATH, CALENDAR_OVERSEER_ROLE, isCalendarStaffSeat, isCalendarExec } from "@/lib/overseerCalendar";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
@@ -579,7 +579,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   });
   // Administrator Overseer (owner 2026-12-22): she has no Facilities section (her homes are under My Homes), so her calendar is
   // its own top-level item, "Calendar", right after Tasks. Every other seat keeps it under Facilities, below Care Homes.
-  if (functionalRole === CALENDAR_OVERSEER_ROLE && grouped.Facilities) {
+  // Placement and office seats (owner 2026-12-24) are the same: no Facilities section for them, so "Calendar" sits after Tasks.
+  // An executive sees every calendar, so her item is plain "Calendar" (still under Facilities, below Care Homes).
+  if ((functionalRole === CALENDAR_OVERSEER_ROLE || isCalendarStaffSeat(functionalRole)) && grouped.Facilities) {
     const cal = grouped.Facilities.find(i => i.path === CALENDAR_PATH);
     if (cal) {
       grouped.Facilities = grouped.Facilities.filter(i => i !== cal);
@@ -587,6 +589,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
       const after = top.findIndex(i => i.path === "/tasks");
       top.splice(after === -1 ? top.length : after + 1, 0, { ...cal, label: "Calendar" });
     }
+  }
+  if (isCalendarExec(functionalRole) && grouped.Facilities) {
+    grouped.Facilities = grouped.Facilities.map(i => (i.path === CALENDAR_PATH ? { ...i, label: "Calendar" } : i));
   }
   const groups = GROUP_ORDER
     .filter(g => grouped[g]?.length > 0)

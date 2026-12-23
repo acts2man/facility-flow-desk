@@ -1,4 +1,4 @@
-// Is the overseer calendar open for the signed-in person? Leadership: always (by role). An Administrator Overseer: only while
+// Is the calendar open for the signed-in person? Leadership, placement and office seats: always (by role). An Administrator Overseer: only while
 // overseer_rule page_open.calendar is "true", or "test" for the test login (calendarOpenFor). Everyone else: never.
 // The overseer's rules are read through useOverseerRules (one shared request); nobody else makes that request.
 import { useAuth } from "@/lib/AuthContext";

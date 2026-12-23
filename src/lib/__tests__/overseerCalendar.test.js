@@ -6,25 +6,27 @@ import {
   addDays, weekStart, rangeFor, stepAnchor, titleFor, workWeek, daysOf, itemsByDate, itemSlot, layoutTimed, gridHours,
   pacificInstant, pacificTime, formatTime, itemTag, TAGS, connectedRecords, validateEntry, entrySaveArgs, formFromEntry,
   suggestedTitle, visitNoteText, visitNoteType, homeText, canCheckIn, ENTRY_KINDS, LOCATION_TYPES, defaultLocationType,
-  locationText, mapsUrl, responseLabel, invitedIds, taskPlanNote, itemStyle,
+  locationText, mapsUrl, responseLabel, invitedIds, taskPlanNote, itemStyle, calendarGroupOf, EXEC_VIEWS, BLOCK_REASONS, blockOutProblem,
 } from "@/lib/overseerCalendar";
 import { canAccess, NOTE_TYPE_MATRIX } from "@/lib/permissions";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 
 const MIGRATION = fs.readFileSync("supabase/migrations/20261223093700_overseer_calendar.sql", "utf8");
 // Round 2 (Kristine's feedback, 2026-12-23): kinds, places, invites, task plans.
+// Groups and block-outs (owner decision 2026-12-24): placement, office, executive views, "Block out".
+const GROUPS = fs.readFileSync("supabase/migrations/20261225031500_calendar_groups_and_blocks.sql", "utf8");
 const ROUND2 = fs.readFileSync("supabase/migrations/20261224180700_calendar_locations_invites_task_plans.sql", "utf8");
 
 describe("who may open the calendar", () => {
-  it("is the overseer plus the four leadership roles, the same list the database's seat check uses", () => {
-    const seat = MIGRATION.match(/calendar__is_seat[\s\S]*?in \(([^)]*)\)/)[1];
+  it("is the overseer, placement, office and the four leadership roles, the same list the database's seat check uses", () => {
+    const seat = GROUPS.match(/function public\.calendar__is_seat[\s\S]*?in \(([^)]*)\)/)[1];
     const sqlRoles = [...seat.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
     expect(sqlRoles).toEqual([...CALENDAR_ROLES].sort());
     expect(CALENDAR_LEADERSHIP_ROLES).toEqual(["executive_director", "app_manager", "home_director", "compliance_manager"]);
   });
   it("canAccess opens /my-calendar for exactly those roles", () => {
     for (const r of CALENDAR_ROLES) expect(canAccess(r, "user", CALENDAR_PATH, [], [])).toBe(true);
-    for (const r of ["caregiver", "placement_agent", "accounting_manager", "resident_services_coordinator", "office_manager", "it_department"]) {
+    for (const r of ["caregiver", "it_department", "home_admin", "care_home_staff"]) {
       expect(canViewOverseerCalendar(r)).toBe(false);
       expect(canAccess(r, "user", CALENDAR_PATH, [], [])).toBe(false);
     }
@@ -263,7 +265,7 @@ describe("sidebar placement per seat (owner 2026-12-22)", () => {
     const { buildNavGroups } = await import("@/lib/navConfig");
     for (const role of ["executive_director", "app_manager"]) {
       const fac = buildNavGroups(role, "user", [], []).find((x) => x.label === "Facilities").items.map((i) => i.label);
-      expect(fac.slice(0, 2)).toEqual(["Care Homes", "Overseer Calendar"]);
+      expect(fac.slice(0, 2)).toEqual(["Care Homes", "Calendar"]);
     }
   });
 });
@@ -324,5 +326,45 @@ describe("round 2: places, Doctor's appointment, Other reason, requests, moving 
     expect(taskPlanNote("2026-12-23", "2026-12-23")).toBe("");
     expect(ROUND2).not.toMatch(/update public\.task set due_date[^;]*calendar_task_plan/);
     expect(ROUND2).toMatch(/calendar_task_plan_set[\s\S]*not_yours/);
+  });
+});
+
+describe("groups, executive views and block-outs (2026-12-24)", () => {
+  it("groups each seat the way the database does", () => {
+    const sql = GROUPS.match(/function public\.calendar__group_of[\s\S]*?\$\$;/)[0];
+    for (const r of CALENDAR_ROLES) expect(sql).toContain(`'${r}'`);
+    expect(calendarGroupOf("home_overseer")).toBe("overseer");
+    expect(calendarGroupOf("placement_agent")).toBe("placement");
+    for (const r of ["office_manager", "accounting_manager", "resident_services_coordinator"]) expect(calendarGroupOf(r)).toBe("office");
+    for (const r of ["executive_director", "app_manager"]) expect(calendarGroupOf(r)).toBe("executive");
+    expect(calendarGroupOf("home_director")).toBe("leadership");
+    expect(calendarGroupOf("caregiver")).toBe(null);
+  });
+  it("placement and office open the calendar by role, with no page switch; executives see every group", () => {
+    for (const r of ["placement_agent", "office_manager", "accounting_manager", "resident_services_coordinator"]) {
+      expect(calendarOpenFor({ role: r, rules: {} })).toBe(true);
+      expect(canAccess(r, "user", CALENDAR_PATH, [], [])).toBe(true);
+    }
+    expect(EXEC_VIEWS.map((v) => v.id)).toEqual(["all", "overseer", "placement", "office"]);
+  });
+  it("placement and office get Calendar as a top-level item after Tasks", async () => {
+    const { buildNavGroups } = await import("@/lib/navConfig");
+    for (const r of ["placement_agent", "office_manager"]) {
+      const top = buildNavGroups(r, "user", [], []).find((x) => x.label === null).items.map((i) => i.label);
+      expect(top).toContain("Calendar");
+      expect(top.indexOf("Calendar")).toBe(top.indexOf("Tasks") + 1);
+    }
+  });
+  it("offers exactly the block-out reasons the database allows, and refuses bad forms", () => {
+    const sql = GROUPS.match(/reason[^;]*?in \(([^)]*)\)/)[1];
+    expect([...sql.matchAll(/'([a-z]+)'/g)].map((m) => m[1]).sort()).toEqual(BLOCK_REASONS.map((r) => r.id).sort());
+    expect(blockOutProblem({ from: "2026-12-28", to: "2026-12-30", reason: "vacation" })).toBe(null);
+    expect(blockOutProblem({ from: "2026-12-30", to: "2026-12-28", reason: "sick" })).toMatch(/before/);
+    expect(blockOutProblem({ from: "2026-01-01", to: "2027-06-01", reason: "sick" })).toMatch(/year/);
+    expect(blockOutProblem({ from: "2026-12-28", to: "2026-12-28", reason: "x" })).toMatch(/reason/);
+  });
+  it("a block-out is written only through the two functions and has no client grant", () => {
+    expect(GROUPS).toMatch(/alter table public\.calendar_block enable row level security/i);
+    expect(GROUPS).toMatch(/revoke all on public\.calendar_block from public, anon, authenticated/i);
   });
 });

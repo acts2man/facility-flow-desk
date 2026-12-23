@@ -5,7 +5,7 @@
 // Day / Week / Month with Today and back / forward, like Google's calendar.
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Plus, Share2, Users } from "lucide-react";
+import { CalendarDays, CalendarOff, ChevronLeft, ChevronRight, Loader2, Plus, Share2, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/AuthContext";
@@ -17,6 +17,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   VIEWS, rangeFor, stepAnchor, titleFor, itemsByDate, daysOf, weekdayShort, dayOfMonth, workWeek, formatDateShort,
   pacificTime, minutesOf, formFromEntry, visitNoteText, visitNoteType, personColor, initials, formatTime,
+  isCalendarExec, EXEC_VIEWS, GROUP_LABELS,
 } from "@/lib/overseerCalendar";
 import { calendarPeople, calendarRead, addVisitNote, calendarEntryRespond } from "@/lib/calendarApi";
 import CalendarTimeGrid from "@/components/calendar/CalendarTimeGrid";
@@ -25,12 +26,14 @@ import CalendarAgenda from "@/components/calendar/CalendarAgenda";
 import CalendarItemDialog from "@/components/calendar/CalendarItemDialog";
 import AddActivityDialog from "@/components/calendar/AddActivityDialog";
 import ResidentNotePrompt from "@/components/calendar/ResidentNotePrompt";
+import BlockOutDialog from "@/components/calendar/BlockOutDialog";
 import ShareCalendarDialog from "@/components/calendar/ShareCalendarDialog";
 import PhoneNotificationsCard from "@/components/calendar/PhoneNotificationsCard";
 import { dateFromSearch } from "@/lib/calendarPush";
 
 const VIEW_LABEL = { day: "Day", week: "Week", month: "Month" };
 const TEAM = "__team__";
+const GROUP_PREFIX = "group:"; // an executive picks a whole group: group:overseer, group:placement, group:office
 const MAX_PEOPLE = 20;
 
 function emptyForm(date, start = "09:00") {
@@ -59,23 +62,30 @@ export default function OverseerCalendar() {
   const [addState, setAddState] = useState(null); // { initial, entryId, defaultPeople }
   const [notePrompt, setNotePrompt] = useState(null); // { entryId, residentId, residentName, text }
   const [shareOpen, setShareOpen] = useState(false);
+  const [blockState, setBlockState] = useState(null); // { initial } while the block-out dialog is open
 
   const peopleQ = useQuery({ queryKey: ["calendar-people"], queryFn: calendarPeople, enabled: calendarOpen, staleTime: 60_000 });
   const me = peopleQ.data?.me;
   const isLeadership = !!peopleQ.data?.is_leadership;
   const people = useMemo(() => peopleQ.data?.people || [], [peopleQ.data]);
-  const overseers = useMemo(() => people.filter((p) => p.role === "home_overseer"), [people]);
+  const isExec = isCalendarExec(actualFunctionalRole);
+  // Leadership (not executives) keeps seeing overseers only; an executive sees every group and picks the view.
+  const overseers = useMemo(
+    () => people.filter((p) => (isExec ? ["overseer", "placement", "office"].includes(p.group) : p.role === "home_overseer")),
+    [people, isExec],
+  );
+  const groupOf = focus.startsWith(GROUP_PREFIX) ? focus.slice(GROUP_PREFIX.length) : null;
+  const scopePeople = useMemo(() => (groupOf ? overseers.filter((p) => p.group === groupOf) : overseers), [overseers, groupOf]);
   const shared = useMemo(() => people.filter((p) => p.relation === "shared"), [people]);
-  const iAmOverseer = people.some((p) => p.user_id === me && p.role === "home_overseer");
 
   const ids = useMemo(() => {
     if (!me) return [];
     if (isLeadership) {
-      if (focus === TEAM) return overseers.slice(0, MAX_PEOPLE).map((p) => p.user_id);
+      if (focus === TEAM || groupOf) return scopePeople.slice(0, MAX_PEOPLE).map((p) => p.user_id);
       return [focus];
     }
     return [me, ...shownShared.filter((id) => shared.some((p) => p.user_id === id))].slice(0, MAX_PEOPLE);
-  }, [me, isLeadership, focus, overseers, shownShared, shared]);
+  }, [me, isLeadership, focus, groupOf, scopePeople, shownShared, shared]);
 
   const { from, to } = rangeFor(view, anchor);
   const readQ = useQuery({
@@ -131,7 +141,7 @@ export default function OverseerCalendar() {
   const startAdd = (date = anchor, minutes = null, forUser = null) => {
     if (!canWrite) return;
     const start = minutes != null ? `${String(Math.floor(minutes / 60)).padStart(2, "0")}:00` : "09:00";
-    const defaultPeople = isLeadership ? (forUser ? [forUser] : focus !== TEAM ? [focus] : [me]) : [];
+    const defaultPeople = isLeadership ? (forUser ? [forUser] : focus !== TEAM && !groupOf ? [focus] : [me]) : [];
     setAddState({ initial: emptyForm(date < today ? today : date, start), entryId: null, defaultPeople });
   };
   const startEdit = (item) => {
@@ -214,7 +224,7 @@ export default function OverseerCalendar() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold mr-2 flex items-center gap-2">
-          <CalendarDays className="w-5 h-5" />{isLeadership && !iAmOverseer ? "Overseer Calendar" : "My Calendar"}
+          <CalendarDays className="w-5 h-5" />{isExec ? "Calendar" : isLeadership ? "Overseer Calendar" : "My Calendar"}
         </h1>
         <Button variant="outline" size="sm" onClick={() => setAnchor(today)}>Today</Button>
         <div className="flex">
@@ -233,7 +243,10 @@ export default function OverseerCalendar() {
             ))}
           </div>
           {canWrite && <Button size="sm" onClick={() => startAdd(anchor)}><Plus className="w-4 h-4 mr-1" />Add</Button>}
-          {canWrite && iAmOverseer && (
+          {canWrite && (
+            <Button size="sm" variant="outline" onClick={() => setBlockState({ initial: null })}><CalendarOff className="w-4 h-4 mr-1" />Block out</Button>
+          )}
+          {canWrite && !isLeadership && (
             <Button size="sm" variant="outline" onClick={() => setShareOpen(true)}><Share2 className="w-4 h-4 mr-1" />Share</Button>
           )}
         </div>
@@ -286,11 +299,17 @@ export default function OverseerCalendar() {
               Mine
             </button>
           )}
-          {overseers.map((p, i) => (
+          {isExec && EXEC_VIEWS.filter((v) => v.id !== "all").map((v) => (
+            <button key={v.id} type="button" onClick={() => setFocus(GROUP_PREFIX + v.id)}
+              className={cn("px-2.5 py-1 rounded-full text-sm border", groupOf === v.id ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted")}>
+              {v.label}
+            </button>
+          ))}
+          {scopePeople.map((p, i) => (
             <button key={p.user_id} type="button" onClick={() => setFocus(p.user_id)}
               className={cn("px-2.5 py-1 rounded-full text-sm border inline-flex items-center gap-1.5",
                 focus === p.user_id ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted")}>
-              <span className={cn("w-2 h-2 rounded-full", personColor(i))} />{p.name}
+              <span className={cn("w-2 h-2 rounded-full", personColor(i))} />{p.name}{isExec && !groupOf && p.group ? <span className="text-xs opacity-70">{GROUP_LABELS[p.group] ? ` · ${GROUP_LABELS[p.group]}` : ""}</span> : null}
             </button>
           ))}
         </div>
@@ -346,6 +365,7 @@ export default function OverseerCalendar() {
         item={openItem} open={!!openItem} onOpenChange={(v) => { if (!v) setOpenItem(null); }}
         me={me} today={today} personName={multi && openItem ? nameOf(openItem.user_id) : null}
         onChanged={refresh} onEdit={canWrite ? startEdit : undefined}
+        onEditBlock={canWrite ? (it) => { setOpenItem(null); setBlockState({ initial: it }); } : undefined}
         onAddNote={canWrite && noteType ? (item) => {
           setOpenItem(null);
           askNote({ entryId: item.entry_id, residentId: item.resident_id, residentName: item.resident_name,
@@ -372,6 +392,10 @@ export default function OverseerCalendar() {
           toast({ title: `Note added to ${notePrompt.residentName || "the resident"}'s account` });
         }}
       />
+      {blockState && (
+        <BlockOutDialog open={!!blockState} onOpenChange={(v) => { if (!v) setBlockState(null); }} today={today}
+          initial={blockState.initial} onSaved={() => { refresh(); toast({ title: "Blocked out" }); }} />
+      )}
       <ShareCalendarDialog open={shareOpen} onOpenChange={setShareOpen} />
     </div>
   );

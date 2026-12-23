@@ -43,6 +43,9 @@ export const calendarTaskPlanSet = (taskId, date) => call("calendar_task_plan_se
 export const calendarEntryCancel = (id, reason) => call("calendar_entry_cancel", { p_id: id, p_reason: reason || null });
 export const calendarEntryFollowup = (id, due, text) => call("calendar_entry_followup", { p_id: id, p_due: due, p_text: text });
 export const calendarEntryLinkNote = (id, noteId) => call("calendar_entry_link_note", { p_id: id, p_note_id: noteId });
+export const calendarBlockSave = ({ id, from, to, reason, note }) =>
+  call("calendar_block_save", { p_id: id || null, p_from: from, p_to: to, p_reason: reason, p_note: note || null });
+export const calendarBlockCancel = (id) => call("calendar_block_cancel", { p_id: id });
 export const calendarShareList = () => call("calendar_share_list");
 export const calendarShareSet = (viewerId, on) => call("calendar_share_set", { p_viewer: viewerId, p_on: !!on });
 
