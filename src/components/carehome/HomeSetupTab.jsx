@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
+import HomeDietList from "@/components/carehome/HomeDietList";
 
 const ROOM_LABEL = { private: "Private", shared_male: "Shared (men)", shared_female: "Shared (women)" };
 
@@ -89,6 +90,7 @@ export default function HomeSetupTab({ facilityId }) {
             </label>
           ))}
         </div>
+        <HomeDietList facilityId={facilityId} />
         <label className="text-sm flex flex-col gap-1">Other notes about this home (anything unique we should know)
           <textarea className="border rounded px-2 py-1 text-sm bg-background min-h-[70px]" maxLength={2000} value={form.other_notes} onChange={(e) => setForm({ ...form, other_notes: e.target.value })} />
         </label>
