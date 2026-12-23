@@ -247,3 +247,20 @@ describe("double-booking warning (owner 2026-12-22)", () => {
     expect(sql).toMatch(/set value = '"true"'::jsonb/);
   });
 });
+
+describe("sidebar placement per seat (owner 2026-12-22)", () => {
+  it("an overseer gets Calendar as its own top-level item after Tasks, with no Facilities section", async () => {
+    const { buildNavGroups } = await import("@/lib/navConfig");
+    const g = buildNavGroups("home_overseer", "user", [], []);
+    const top = g.find((x) => x.label === null).items.map((i) => i.label);
+    expect(top.slice(top.indexOf("Tasks"), top.indexOf("Tasks") + 2)).toEqual(["Tasks", "Calendar"]);
+    expect(g.some((x) => x.label === "Facilities")).toBe(false);
+  });
+  it("Leadership keeps it under Facilities, below Care Homes", async () => {
+    const { buildNavGroups } = await import("@/lib/navConfig");
+    for (const role of ["executive_director", "app_manager"]) {
+      const fac = buildNavGroups(role, "user", [], []).find((x) => x.label === "Facilities").items.map((i) => i.label);
+      expect(fac.slice(0, 2)).toEqual(["Care Homes", "Overseer Calendar"]);
+    }
+  });
+});
