@@ -116,7 +116,7 @@ describe("Plaid feed: add accounts to an importing login", () => {
     expect(iPeek).toBeGreaterThan(0);
     expect(iPeek < iCheck).toBe(true);
     expect(block).toMatch(/own_ids: ownIds\[pa\] \?\? \[\]/);
-    const MIG = fs.readFileSync(path.join(root, "supabase/migrations/20261225043000_plaid_add_accounts_own_rows.sql"), "utf8");
+    const MIG = fs.readFileSync(path.join(root, "supabase/migrations/20261225081500_plaid_add_accounts_own_rows.sql"), "utf8");
     expect(MIG).toMatch(/not coalesce\(jsonb_typeof\(v_row->'own_ids'\) = 'array' and \(v_row->'own_ids'\) \? t\.plaid_transaction_id, false\)/);
   });
 });

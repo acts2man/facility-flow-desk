@@ -1,4 +1,4 @@
--- Behaviour checks for 20261225043000_plaid_add_accounts_own_rows.sql (runs after 02_add_accounts.sql).
+-- Behaviour checks for 20261225081500_plaid_add_accounts_own_rows.sql (runs after 02_add_accounts.sql).
 -- The live case of 2026-12-23: Add accounts read a new account's history (rows written) and then the save refused,
 -- so the rows exist with no link. A retry must save, must not add the rows twice, and a real old feed must still block.
 create or replace function pg_temp.ok(c boolean, label text) returns void language plpgsql as

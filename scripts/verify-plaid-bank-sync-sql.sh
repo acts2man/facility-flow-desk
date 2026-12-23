@@ -28,8 +28,8 @@ OUT="$(run -q -f "$T/01_checks.sql" 2>&1)" || { echo "$OUT" | grep -vE "NOTICE: 
 run -q -f "$M/20261224201500_plaid_add_accounts.sql" >/dev/null
 run -q -f "$M/20261224201500_plaid_add_accounts.sql" >/dev/null   # re-runs cleanly
 OUT2="$(run -q -f "$T/02_add_accounts.sql" 2>&1)" || { echo "$OUT2" | tail -5; echo "plaid add-accounts proof stopped on an error"; exit 1; }
-run -q -f "$M/20261225043000_plaid_add_accounts_own_rows.sql" >/dev/null
-run -q -f "$M/20261225043000_plaid_add_accounts_own_rows.sql" >/dev/null   # re-runs cleanly
+run -q -f "$M/20261225081500_plaid_add_accounts_own_rows.sql" >/dev/null
+run -q -f "$M/20261225081500_plaid_add_accounts_own_rows.sql" >/dev/null   # re-runs cleanly
 OUT3="$(run -q -f "$T/03_add_accounts_own_rows.sql" 2>&1)" || { echo "$OUT3" | tail -5; echo "plaid add-accounts own-rows proof stopped on an error"; exit 1; }
 OUT="$OUT
 $OUT2

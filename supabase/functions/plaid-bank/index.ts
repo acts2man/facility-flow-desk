@@ -313,7 +313,7 @@ Deno.serve(async (req) => {
   // Add more accounts to a login that is already importing (after "Add accounts" in Plaid update mode). Only NEW
   // accounts are sent; the ones already importing keep their rows and dates. Order, so a failure never strands a new
   // account without its history:
-  //   0. the new accounts' Plaid transaction ids are read (own_ids, see migration 20261225043000);
+  //   0. the new accounts' Plaid transaction ids are read (own_ids, see migration 20261225081500);
   //   1. every SQL check runs first (plaid_add_accounts dry run) and every account already on the login must still be
   //      shared (an account unticked at the bank is refused, never silently dropped);
   //   2. the NEW accounts alone are read once from the start (saved position untouched; rows are keyed by Plaid id,
