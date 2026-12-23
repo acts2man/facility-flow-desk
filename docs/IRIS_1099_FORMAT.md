@@ -43,12 +43,14 @@ To let a later session read the official documents, allow `www.irs.gov` in the s
   Sources: https://www.irs.gov/businesses/small-businesses-self-employed/am-i-required-to-file-a-form-1099-or-other-information-return ,
   Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), https://www.irs.gov/pub/irs-prior/i1099mec--2026.pdf .
 - A search summary of Pub 15 (2027) indicated $2,100 for 2027; not read directly. `public.form_1099_threshold()`
-  returns $2,000 for every year from 2026, so **it must be updated before 2027 payments are filed.**
+  returns $2,000 for every year from 2026, so **it must be updated before 2027 payments are filed.** Until then the
+  1099 Filing page treats 2027 on as having no floor: it blocks those years on screen, `form_1099_filing_rows` returns
+  no threshold, and `form_1099_iris_export` refuses them (`threshold_not_set`).
 - Each paying company files its own forms, so the 1099 Filing page applies the floor to what each company paid.
 
 ## What the CRM file contains
 
 One file per company, per form type, at most 100 records each, header row on every file, CRLF line ends, columns in
 the order of `IRIS_COLUMNS`. Account number is left blank. Box 4 (federal income tax withheld) is always 0.00: the CRM
-records no backup withholding. Recipients with no TIN, an unreadable stored TIN, or an incomplete address are left
-out and listed on screen.
+records no backup withholding. Recipients with no TIN, an unreadable stored TIN, no TIN type, or an incomplete or malformed address (ZIP not 5
+digits or ZIP+4, state not two letters) are left out and listed on screen.

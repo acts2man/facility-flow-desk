@@ -14,9 +14,19 @@
 // official template. IRIS_TEMPLATE_VERIFIED stays false until someone
 // compares it with a freshly downloaded template; see docs/IRIS_1099_FORMAT.md.
 
-/** Reporting floor per payee, per payer. Mirror of public.form_1099_threshold(year). */
+/** First tax year with no reporting floor set here: the IRS adjusts it for inflation from 2027 on. */
+export const FIRST_YEAR_WITHOUT_FLOOR = 2027;
+
+/**
+ * Reporting floor per payee, per payer, for the filing screen.
+ * Mirror of form_1099_filing_rows().threshold: public.form_1099_threshold(year)
+ * through 2026, and null (no known floor) from 2027 on. The page refuses a
+ * year with no floor, and so does form_1099_iris_export ('threshold_not_set').
+ */
 export function form1099FilingThreshold(year) {
-  return Number(year) >= 2026 ? 2000 : 600;
+  const y = Number(year);
+  if (!Number.isFinite(y) || y >= FIRST_YEAR_WITHOUT_FLOOR) return null;
+  return y >= 2026 ? 2000 : 600;
 }
 
 export const IRIS_TEMPLATE_VERIFIED = false;
@@ -81,6 +91,17 @@ export function recipientAddressComplete(row) {
     && !blank(row?.address_state) && !blank(row?.address_zip);
 }
 
+/** Same patterns as form_1099_iris_export: 5-digit or ZIP+4 ZIP, 2-letter state. */
+export const ZIP_PATTERN = /^\d{5}(-?\d{4})?$/;
+export const STATE_PATTERN = /^[A-Za-z]{2}$/;
+
+/** Complete AND well formed: what the IRIS file and Copy B need. */
+export function recipientAddressValid(row) {
+  return recipientAddressComplete(row)
+    && ZIP_PATTERN.test(String(row.address_zip).trim())
+    && STATE_PATTERN.test(String(row.address_state).trim());
+}
+
 /**
  * What a recipient row still needs before it can be filed.
  * @returns {{ ready: boolean, missing: string[] }}
@@ -90,7 +111,9 @@ export function recipientReadiness(row) {
   if (!row?.vendor_id) missing.push("vendor record");
   if (row?.tin_unreadable) missing.push("TIN (re-enter)");
   else if (!row?.has_tin) missing.push("TIN");
+  else if (blank(row?.tax_id_type)) missing.push("TIN type");
   if (!recipientAddressComplete(row)) missing.push("address");
+  else if (!recipientAddressValid(row)) missing.push("address (ZIP or state format)");
   if (!row?.has_w9) missing.push("W-9");
   return { ready: missing.length === 0, missing };
 }
@@ -112,6 +135,31 @@ export function payerReadiness(company) {
   if (!parseUsAddress(company?.payer_address)) missing.push("address");
   if (blank(company?.payer_phone)) warnings.push("phone (printed on Copy B)");
   return { ready: missing.length === 0, missing, warnings };
+}
+
+/**
+ * Why a Copy B cannot be printed yet, or null when it can. A copy for a
+ * company or recipient that is not ready would print "not on file" for the
+ * TIN or a blank payer EIN, so the page disables the button and shows this.
+ * Pass recipient = null for the whole company ("Print all").
+ */
+export function copyBBlocker(company, recipient = null) {
+  if (company && company.payer && !company.payer.ready) {
+    return `Company missing: ${company.payer.missing.join(" / ")}`;
+  }
+  if (recipient && recipient.readiness && !recipient.readiness.ready) {
+    return `Recipient missing: ${recipient.readiness.missing.join(" / ")}`;
+  }
+  return null;
+}
+
+/** Why the IRIS data file cannot be built for this company, or null. */
+export function irisExportBlocker(company) {
+  if (!company) return "No company";
+  if (!company.payer_known) return "These payments carry no company on file, so no 1099 can be filed under it";
+  if (company.payer && !company.payer.ready) return `Company missing: ${company.payer.missing.join(" / ")}`;
+  if (!company.recipients || company.recipients.length === 0) return "Nobody reached the floor for this company";
+  return null;
 }
 
 /** Recipient display name: the vendor's legal name, else the report's payee name. */
@@ -220,6 +268,8 @@ export function buildIrisRows({ company, year, formType, tins }) {
     const name = recipientName(r);
     if (!r.vendor_id) { excluded.push({ name, reason: "no vendor record" }); continue; }
     if (!recipientAddressComplete(r)) { excluded.push({ name, reason: "address missing" }); continue; }
+    if (!recipientAddressValid(r)) { excluded.push({ name, reason: "ZIP or state not in a valid format" }); continue; }
+    if (blank(r.tax_id_type)) { excluded.push({ name, reason: "TIN type missing" }); continue; }
     const t = tinFor.get(`${r.vendor_id}|${r.form_type}`);
     if (tins && !t) { excluded.push({ name, reason: r.tin_unreadable ? "TIN must be re-entered" : "TIN missing" }); continue; }
     rows.push([

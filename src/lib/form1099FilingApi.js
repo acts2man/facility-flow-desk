@@ -32,4 +32,6 @@ export const PIN_ERROR_TEXT = {
   LOCKED: "Too many wrong tries. The PIN is locked for 15 minutes.",
   key_unavailable: "The tax ID key could not be read. Nothing was exported.",
   company_and_year_required: "Pick a company and a year.",
+  company_unknown: "These payments carry no company on file, so no 1099 can be filed under it. Nothing was exported.",
+  threshold_not_set: "No 1099 reporting floor is set for this year yet. Nothing was exported.",
 };

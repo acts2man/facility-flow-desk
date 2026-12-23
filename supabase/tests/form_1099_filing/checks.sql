@@ -10,7 +10,7 @@ select pg_temp.ok((select prosecdef and proconfig @> array['search_path=public, 
 select pg_temp.ok((select prosecdef and proconfig @> array['search_path=public, pg_temp'] from pg_proc where proname='form_1099_filing_rows'), 'filing rows is definer, search_path public, pg_temp');
 
 -- filing rows: per-company split, per-company threshold, 'none' left out
-select pg_temp.ok((select count(*) from form_1099_filing_rows(2026)) = 5, 'five (company, recipient, form) rows; none-form excluded');
+select pg_temp.ok((select count(*) from form_1099_filing_rows(2026)) = 8, 'eight (company, recipient, form) rows; none-form excluded');
 select pg_temp.ok((select meets_threshold from form_1099_filing_rows(2026) where llc_id='LLC-B'), 'LLC-B 2000.00 meets the 2026 floor');
 select pg_temp.ok((select not meets_threshold from form_1099_filing_rows(2026) where form_type='misc_rent'), '1999.99 rent is below the floor');
 select pg_temp.ok((select tin_unreadable and not has_tin from form_1099_filing_rows(2026) where recipient_name='Legacy Tin'), 'retired-format TIN flagged unreadable');
@@ -26,8 +26,19 @@ exception when insufficient_privilege then raise notice 'PASS: non-finance gets 
 select pg_temp.ok((form_1099_iris_export('123456',2026,'LLC-A')->>'error') = 'not_authorized', 'export: non-finance refused');
 update proof_ctx set finance=true, ssn=false;
 select pg_temp.ok((form_1099_iris_export('123456',2026,'LLC-A')->>'error') = 'not_authorized', 'export: finance without SSN gate refused');
+update proof_ctx set ssn=true, payout=false;
+-- an accounting_manager / RSC seat: finance access AND the SSN gate, but not a payroll seat
+select pg_temp.ok((form_1099_iris_export('123456',2026,'LLC-A')->>'error') = 'not_authorized', 'export: finance + SSN without payout seat refused');
 select pg_temp.ok((select count(*) from pin_calls) = 0, 'refused callers never reach the PIN check');
-update proof_ctx set ssn=true;
+update proof_ctx set payout=true;
+
+-- unknown company (no llc row, e.g. UNASSIGNED) and 2027+ refused before the PIN
+select pg_temp.ok((form_1099_iris_export('123456',2026,'UNASSIGNED')->>'error') = 'company_unknown', 'export: UNASSIGNED company refused');
+select pg_temp.ok((form_1099_iris_export('123456',2026,'LLC-NOPE')->>'error') = 'company_unknown', 'export: company with no llc row refused');
+select pg_temp.ok((form_1099_iris_export('123456',2027,'LLC-A')->>'error') = 'threshold_not_set', 'export: 2027 refused (no floor set)');
+select pg_temp.ok((select count(*) from pin_calls) = 0, 'unknown company / 2027 never reach the PIN check');
+select pg_temp.ok((select count(*) from ssn_access_log) = 0, 'unknown company / 2027 write no log row');
+select pg_temp.ok((select bool_and(threshold is null and meets_threshold is null) from form_1099_filing_rows(2027)), 'filing rows 2027: no floor, nobody meets it');
 
 -- wrong PIN: no numbers, a pin_failed log row
 select pg_temp.ok((form_1099_iris_export('000000',2026,'LLC-A')->>'error') = 'INVALID_PIN', 'wrong PIN refused');
@@ -49,3 +60,11 @@ do $$ declare j jsonb := form_1099_iris_export('123456',2026,'LLC-B'); begin
   perform pg_temp.ok(jsonb_array_length(j->'rows') = 1 and j->>'llc_id' = 'LLC-B', 'LLC-B returns only its own recipient');
 end $$;
 select pg_temp.ok((form_1099_iris_export('123456',2026,'')->>'error') = 'company_and_year_required', 'blank company refused');
+
+-- format checks: malformed ZIP / state and a missing TIN type are skipped, no number returned
+do $$ declare j jsonb := form_1099_iris_export('123456',2026,'LLC-C'); begin
+  perform pg_temp.ok(jsonb_array_length(j->'rows') = 0, 'LLC-C: no TIN returned');
+  perform pg_temp.ok(j->'skipped' @> '[{"reason":"address_invalid"}]'::jsonb, 'LLC-C: malformed ZIP / state skipped');
+  perform pg_temp.ok(j->'skipped' @> '[{"reason":"tin_type_missing"}]'::jsonb, 'LLC-C: missing TIN type skipped');
+  perform pg_temp.ok(not (j::text ~ '555555555|666666666'), 'LLC-C: skipped TINs never returned');
+end $$;

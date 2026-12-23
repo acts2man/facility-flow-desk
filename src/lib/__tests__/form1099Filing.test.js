@@ -4,7 +4,8 @@ import { join } from "node:path";
 import {
   form1099FilingThreshold, maskTin, formatEin, normalizeEin, parseUsAddress, recipientReadiness, statusLabel,
   payerReadiness, groupByCompany, IRIS_COLUMNS, IRIS_TEMPLATE_VERIFIED, IRIS_MAX_RECORDS_PER_FILE, buildIrisRows,
-  irisCsvFiles, irisFileName, buildCopyBContent, cleanName, cleanAddress,
+  irisCsvFiles, irisFileName, buildCopyBContent, cleanName, cleanAddress, copyBBlocker, irisExportBlocker,
+  recipientAddressValid, FIRST_YEAR_WITHOUT_FLOOR,
 } from "@/lib/form1099Filing";
 import { renderCopyBPdf, renderCompanyCopyBPdf } from "@/lib/form1099CopyBPdf";
 import { canAccess } from "@/lib/permissions";
@@ -31,6 +32,21 @@ describe("threshold", () => {
     expect(form1099FilingThreshold(2025)).toBe(600);
     expect(form1099FilingThreshold(2026)).toBe(2000);
     expect(form1099FilingThreshold("2026")).toBe(2000);
+  });
+  it("no floor is known from 2027 on (inflation-adjusted): null, never a silent $2,000", () => {
+    expect(FIRST_YEAR_WITHOUT_FLOOR).toBe(2027);
+    expect(form1099FilingThreshold(2027)).toBeNull();
+    expect(form1099FilingThreshold("2030")).toBeNull();
+    expect(form1099FilingThreshold("abc")).toBeNull();
+  });
+  it("the SQL side agrees: filing rows return no floor and the export refuses from 2027", () => {
+    expect(MIGRATION).toMatch(/case when p_tax_year >= 2027 then null\s+else public\.form_1099_threshold\(p_tax_year\) end\s+as threshold/);
+    expect(MIGRATION).toMatch(/if p_tax_year >= 2027 then\s+return jsonb_build_object\('error', 'threshold_not_set'\)/);
+  });
+  it("the page blocks a year with no floor", () => {
+    const src = read("src/pages/Form1099Filing.jsx");
+    expect(src).toMatch(/threshold == null \? \(/);
+    expect(src).toMatch(/No 1099 reporting floor is set for \{year\} yet/);
   });
   it("mirrors public.form_1099_threshold()", () => {
     const file = readdirSync(join(ROOT, "supabase/migrations")).find((f) => f.startsWith("20261002194233"));
@@ -83,6 +99,24 @@ describe("recipient readiness", () => {
   });
   it("no vendor record", () => {
     expect(recipientReadiness(recip({ vendor_id: null })).missing[0]).toBe("vendor record");
+  });
+  it("a TIN without a TIN type is not ready", () => {
+    expect(recipientReadiness(recip({ tax_id_type: null })).missing).toEqual(["TIN type"]);
+    expect(recipientReadiness(recip({ tax_id_type: "  " })).missing).toEqual(["TIN type"]);
+  });
+  it("ZIP must be 5 digits or ZIP+4, state two letters", () => {
+    for (const zip of ["95001", "95001-1234", "950011234"]) expect(recipientAddressValid(recip({ address_zip: zip }))).toBe(true);
+    for (const zip of ["9500", "95001-12", "ABCDE", "95001 1234"]) {
+      expect(recipientReadiness(recip({ address_zip: zip })).missing).toEqual(["address (ZIP or state format)"]);
+    }
+    expect(recipientReadiness(recip({ address_state: "Calif" })).missing).toEqual(["address (ZIP or state format)"]);
+    expect(recipientReadiness(recip({ address_state: "ca" })).ready).toBe(true);
+  });
+  it("the SQL export checks the same ZIP / state patterns and the TIN type", () => {
+    const exp = MIGRATION.split(/create or replace function public\.form_1099_iris_export/i)[1];
+    expect(exp).toContain("r.address_zip !~ '^[0-9]{5}(-?[0-9]{4})?$'");
+    expect(exp).toContain("r.address_state !~ '^[A-Za-z]{2}$'");
+    expect(exp).toMatch(/'tin_type_missing'/);
   });
 });
 
@@ -173,6 +207,48 @@ describe("IRIS data file", () => {
   });
 });
 
+describe("print and export blockers", () => {
+  const good = groupByCompany([recip({ vendor_id: "v1" }), recip({ vendor_id: "v2", has_w9: false })])[0];
+  it("a ready company and recipient can print", () => {
+    expect(copyBBlocker(good)).toBeNull();
+    expect(copyBBlocker(good, good.recipients.find((r) => r.vendor_id === "v1"))).toBeNull();
+  });
+  it("a recipient who is not ready cannot print, and says why", () => {
+    expect(copyBBlocker(good, good.recipients.find((r) => r.vendor_id === "v2"))).toBe("Recipient missing: W-9");
+  });
+  it("a company that is not ready blocks every copy", () => {
+    const bad = groupByCompany([recip({ payer_ein: "" })])[0];
+    expect(copyBBlocker(bad)).toBe("Company missing: EIN");
+    expect(copyBBlocker(bad, bad.recipients[0])).toBe("Company missing: EIN");
+  });
+  it("an unknown company (e.g. UNASSIGNED) cannot export", () => {
+    const unk = groupByCompany([recip({ llc_id: "UNASSIGNED", payer_name: null, payer_ein: null, payer_address: null, payer_known: false })])[0];
+    expect(irisExportBlocker(unk)).toMatch(/no company on file/);
+    expect(irisExportBlocker(good)).toBeNull();
+    expect(irisExportBlocker(groupByCompany([recip({ payer_address: "" })])[0])).toBe("Company missing: address");
+  });
+  it("the SQL export refuses an unknown company before the PIN", () => {
+    const exp = MIGRATION.split(/create or replace function public\.form_1099_iris_export/i)[1];
+    const unknownAt = exp.indexOf("'company_unknown'");
+    expect(unknownAt).toBeGreaterThan(0);
+    expect(unknownAt).toBeLessThan(exp.indexOf("_check_sensitive_doc_pin("));
+    expect(exp).toMatch(/if not exists \(select 1 from public\.llc l where l\.llc_id = p_llc_id\)/);
+  });
+  it("the page wires both blockers and prints only ready recipients", () => {
+    const src = read("src/pages/Form1099Filing.jsx");
+    expect(src).toMatch(/disabled=\{!!irisBlock\}/);
+    expect(src).toMatch(/disabled=\{!!companyCopyBBlock\}/);
+    expect(src).toMatch(/const block = copyBBlocker\(company, r\)/);
+    expect(src).toMatch(/renderCompanyCopyBPdf\(\{ company, recipients: ready, year \}\)/);
+  });
+  it("downloads are spaced out and the object URL is revoked later", () => {
+    const src = read("src/pages/Form1099Filing.jsx");
+    expect(src).toMatch(/setTimeout\(\(\) => URL\.revokeObjectURL\(url\), \d+\)/);
+    expect(src).not.toMatch(/a\.click\(\);\s*URL\.revokeObjectURL/);
+    expect(src).toMatch(/await sleep\(\d+\)/);
+  });
+});
+
 describe("Copy B content", () => {
   const company = groupByCompany([recip()])[0];
   const c = buildCopyBContent({ company, recipient: company.recipients[0], year: 2026 });
@@ -234,9 +310,9 @@ describe("migration safety properties", () => {
     expect(rows).toMatch(/has_finance_access\(\)/);
     expect(rows).not.toMatch(/pgp_sym_decrypt/);
   });
-  it("the export needs finance + SSN gate + PIN and logs every number", () => {
+  it("the export needs finance + SSN gate + payout seat + PIN and logs every number", () => {
     const exp = MIGRATION.split(/create or replace function public\.form_1099_iris_export/i)[1];
-    expect(exp).toMatch(/has_finance_access\(\)/);
+    expect(exp).toMatch(/has_finance_access\(\) and public\._can_access_ssn\(\) and public\.can_run_payout\(\)/);
     expect(exp).toMatch(/_can_access_ssn\(\)/);
     expect(exp).toMatch(/_check_sensitive_doc_pin\(/);
     expect(exp).toMatch(/insert into public\.ssn_access_log/i);

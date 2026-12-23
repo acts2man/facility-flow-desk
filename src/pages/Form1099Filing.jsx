@@ -14,7 +14,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   groupByCompany, companyLabel, recipientName, maskTin, statusLabel, form1099FilingThreshold,
   FORM_LABEL, buildIrisRows, irisCsvFiles, irisFileName, IRIS_TEMPLATE_VERIFIED, IRIS_MAX_RECORDS_PER_FILE,
-  formatEin,
+  formatEin, copyBBlocker, irisExportBlocker,
 } from "@/lib/form1099Filing";
 import { renderCopyBPdf, renderCompanyCopyBPdf, copyBFileName } from "@/lib/form1099CopyBPdf";
 import { fetchForm1099FilingRows, fetchIrisExportTins, PIN_ERROR_TEXT } from "@/lib/form1099FilingApi";
@@ -27,9 +27,11 @@ import { fetchForm1099FilingRows, fetchIrisExportTins, PIN_ERROR_TEXT } from "@/
 // per company. Full TINs only through form_1099_iris_export(), behind the
 // 6-digit PIN, one company at a time, logged per number in the database.
 //
-// Doubly gated like /form-1099-report: PAYROLL_PATHS keeps the route out of
-// reach and PayrollAccessGuard blocks the render; both functions re-check
-// has_finance_access() in Postgres (the export also _can_access_ssn()).
+// Screen gate: PAYROLL_PATHS keeps the route out of reach and
+// PayrollAccessGuard blocks the render (the payroll seats). In Postgres the
+// filing rows re-check has_finance_access() (the 1099 Report's gate); the
+// full-TIN export re-checks has_finance_access() AND _can_access_ssn() AND
+// can_run_payout(), so the export is no wider than this page.
 export default function Form1099Filing() {
   return (
     <PayrollAccessGuard>
@@ -40,13 +42,28 @@ export default function Form1099Filing() {
 
 const fmt = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Revoking the object URL right after click() can cancel the download in some
+// browsers, and several clicks in one tick can be blocked as a pop-up burst.
+// A lost TIN file costs a second PIN entry and a second set of log rows, so
+// revoke later and space the files out.
 function downloadText(text, name) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function downloadAll(files) {
+  for (let i = 0; i < files.length; i += 1) {
+    if (i > 0) await sleep(700);
+    downloadText(files[i].text, files[i].name);
+  }
 }
 
 function YesNo({ ok, yes = "Yes", no = "No" }) {
@@ -72,7 +89,11 @@ function Form1099FilingContent() {
   const companies = useMemo(() => groupByCompany(rows), [rows]);
   const [tab, setTab] = useState("");
   const activeTab = companies.some((c) => c.llc_id === tab) ? tab : companies[0]?.llc_id || "";
-  const threshold = rows[0]?.threshold != null ? Number(rows[0].threshold) : form1099FilingThreshold(year);
+  // From 2027 on no floor is set yet (inflation-adjusted): the page blocks the
+  // year instead of silently using $2,000, and so does the export in SQL.
+  const knownFloor = form1099FilingThreshold(year);
+  const threshold = knownFloor == null ? null
+    : (rows[0]?.threshold != null ? Number(rows[0].threshold) : knownFloor);
 
   return (
     <div className="space-y-6">
@@ -82,7 +103,7 @@ function Form1099FilingContent() {
         </h1>
         <p className="text-sm text-gray-500 mt-1">
           Each paying company files its own 1099s. A recipient gets a form from a company when that company paid them
-          {" "}{fmt(threshold)} or more in {year}. Amounts are computed live from the 1099 ledger; nothing is stored.
+          {" "}{threshold == null ? "the year's floor" : fmt(threshold)} or more in {year}. Amounts are computed live from the 1099 ledger; nothing is stored.
         </p>
       </div>
 
@@ -110,7 +131,14 @@ function Form1099FilingContent() {
         </Card>
       )}
 
-      {isLoading ? (
+      {threshold == null ? (
+        <Card className="border-rose-200 bg-rose-50">
+          <CardContent className="p-4 text-sm text-rose-700 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4" /> No 1099 reporting floor is set for {year} yet. The IRS adjusts it for
+            inflation from 2027 on; the CRM must be updated with the published amount before {year} forms can be prepared.
+          </CardContent>
+        </Card>
+      ) : isLoading ? (
         <p className="text-sm text-gray-400">Loading…</p>
       ) : companies.length === 0 && !error ? (
         <p className="text-sm text-gray-400">No 1099 payments recorded for {year}.</p>
@@ -137,10 +165,14 @@ function Form1099FilingContent() {
 function CompanyPanel({ company, year }) {
   const [exportOpen, setExportOpen] = useState(false);
   const ready = company.recipients.filter((r) => r.readiness.ready);
+  const companyCopyBBlock = copyBBlocker(company)
+    || (ready.length === 0 ? "No recipient is ready yet" : null);
+  const irisBlock = irisExportBlocker(company);
 
+  // Only ready recipients: a copy for one who is not would print "not on file".
   const printAll = () => {
-    if (company.recipients.length === 0) return;
-    renderCompanyCopyBPdf({ company, recipients: company.recipients, year })
+    if (companyCopyBBlock) return;
+    renderCompanyCopyBPdf({ company, recipients: ready, year })
       .save(copyBFileName({ company, recipient: null, year }));
   };
 
@@ -164,17 +196,33 @@ function CompanyPanel({ company, year }) {
       </Card>
 
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" className="gap-2" onClick={printAll} disabled={company.recipients.length === 0}>
-          <Printer className="w-4 h-4" /> Print all for this company
-        </Button>
-        <Button className="gap-2" onClick={() => setExportOpen(true)} disabled={company.recipients.length === 0}>
-          <Download className="w-4 h-4" /> IRIS data file
-        </Button>
+        <span title={companyCopyBBlock || ""}>
+          <Button variant="outline" className="gap-2" onClick={printAll} disabled={!!companyCopyBBlock}>
+            <Printer className="w-4 h-4" /> Print all ready for this company
+          </Button>
+        </span>
+        <span title={irisBlock || ""}>
+          <Button className="gap-2" onClick={() => setExportOpen(true)} disabled={!!irisBlock}>
+            <Download className="w-4 h-4" /> IRIS data file
+          </Button>
+        </span>
         <span className="text-xs text-gray-500 self-center">
           {company.recipients.length} recipient{company.recipients.length === 1 ? "" : "s"} at or above the floor · {ready.length} ready ·
           {" "}{fmt(company.total)} · {company.belowFloor} below the floor (no form)
         </span>
       </div>
+      {(companyCopyBBlock || irisBlock) && (
+        <p className="text-xs text-amber-800">
+          {irisBlock ? `IRIS data file unavailable: ${irisBlock}. ` : ""}
+          {companyCopyBBlock ? `Copy B printing unavailable: ${companyCopyBBlock}.` : ""}
+        </p>
+      )}
+      {!companyCopyBBlock && ready.length < company.recipients.length && (
+        <p className="text-xs text-amber-800">
+          Print all includes only the {ready.length} ready recipient{ready.length === 1 ? "" : "s"}; a recipient who is not
+          ready cannot be printed until the missing items are fixed.
+        </p>
+      )}
 
       <Card>
         <CardContent className="p-0 overflow-x-auto">
@@ -210,10 +258,17 @@ function CompanyPanel({ company, year }) {
                       : <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-200">{statusLabel(r.readiness)}</Badge>}
                   </TableCell>
                   <TableCell>
-                    <Button size="sm" variant="ghost" className="gap-1 text-xs"
-                      onClick={() => renderCopyBPdf({ company, recipient: r, year }).save(copyBFileName({ company, recipient: r, year }))}>
-                      <FileText className="w-3 h-3" /> Copy B
-                    </Button>
+                    {(() => {
+                      const block = copyBBlocker(company, r);
+                      return (
+                        <span title={block ? `Cannot print: ${block}` : ""}>
+                          <Button size="sm" variant="ghost" className="gap-1 text-xs" disabled={!!block}
+                            onClick={() => renderCopyBPdf({ company, recipient: r, year }).save(copyBFileName({ company, recipient: r, year }))}>
+                            <FileText className="w-3 h-3" /> Copy B
+                          </Button>
+                        </span>
+                      );
+                    })()}
                   </TableCell>
                 </TableRow>
               ))}
@@ -233,7 +288,7 @@ function IrisExportDialog({ open, onOpenChange, company, year }) {
   const [message, setMessage] = useState("");
   const [excluded, setExcluded] = useState([]);
 
-  const build = (tins) => {
+  const build = async (tins) => {
     const out = [];
     let left = [];
     for (const formType of ["nec", "misc_rent"]) {
@@ -244,8 +299,8 @@ function IrisExportDialog({ open, onOpenChange, company, year }) {
         text, name: irisFileName({ company, year, formType, part: i + 1, parts: files.length, withTins: !!tins }),
       }));
     }
-    out.forEach((f) => downloadText(f.text, f.name));
     setExcluded(left);
+    await downloadAll(out);
     return out.length;
   };
 
@@ -258,7 +313,7 @@ function IrisExportDialog({ open, onOpenChange, company, year }) {
         setMessage(PIN_ERROR_TEXT[res.error] || "The export was refused.");
         return;
       }
-      const n = build(res.rows || []);
+      const n = await build(res.rows || []);
       setMessage(`${n} file${n === 1 ? "" : "s"} downloaded. Every full tax ID in them was logged.`);
     } catch (e) {
       setMessage(`Export failed: ${e.message}`);
@@ -268,9 +323,14 @@ function IrisExportDialog({ open, onOpenChange, company, year }) {
     }
   };
 
-  const exportWithoutTins = () => {
-    const n = build(null);
-    setMessage(`${n} file${n === 1 ? "" : "s"} downloaded WITHOUT tax IDs. These cannot be uploaded to IRIS.`);
+  const exportWithoutTins = async () => {
+    setBusy(true);
+    try {
+      const n = await build(null);
+      setMessage(`${n} file${n === 1 ? "" : "s"} downloaded WITHOUT tax IDs. These cannot be uploaded to IRIS.`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (

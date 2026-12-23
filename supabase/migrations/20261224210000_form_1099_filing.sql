@@ -12,17 +12,26 @@
 --    It returns the recipient's TIN LAST 4 ONLY, never the full number.
 --    Gate: has_finance_access(), the same predicate get_form_1099_report()
 --    uses, so nobody reads more here than the 1099 Report already shows them.
+--    From tax year 2027 on no reporting floor is set yet (the IRS adjusts it
+--    for inflation): threshold and meets_threshold come back NULL, so no row
+--    counts as a filing recipient and the export refuses that year.
 --
 -- 2. form_1099_iris_export(pin, year, company)
 --    The full recipient TINs for ONE company and ONE year, for the IRIS upload
 --    file. Gate: has_finance_access() AND _can_access_ssn() (the SSN reveal
---    gate) AND the one 6-digit PIN (_check_sensitive_doc_pin, the same check
+--    gate) AND can_run_payout() (the payroll seats, the SQL twin of the
+--    screen's PayrollAccessGuard / canViewPayRates, so the database gate is no
+--    wider than the page) AND the one 6-digit PIN (_check_sensitive_doc_pin, the same check
 --    reveal_ssn uses: 5 wrong tries lock it for 15 minutes). Every export
 --    writes one ssn_access_log row per recipient whose number is returned
 --    (action 'iris_1099_export'), and a wrong PIN writes 'pin_failed', the
---    same log reveal_ssn writes. Only recipients that meet the floor and
---    have a readable TIN and a complete address are returned; the rest come
---    back in "skipped" with the reason, never with a number.
+--    same log reveal_ssn writes. Before the PIN is checked it also refuses a
+--    company with no llc row (for example 'UNASSIGNED': those forms can never
+--    be filed under it) and a year with no known floor (2027 on). Only
+--    recipients that meet the floor and have a readable TIN, a TIN type and a
+--    complete, well-formed address (5-digit or ZIP+4 ZIP, 2-letter state) are
+--    returned; the rest come back in "skipped" with the reason, never with a
+--    number.
 --
 -- Both are SECURITY DEFINER with search_path = public, pg_temp; PUBLIC and
 -- anon are revoked, only authenticated may execute. No table, view, policy,
@@ -90,8 +99,10 @@ begin
     s.payee_name                                          as recipient_name,
     nullif(btrim(v.legal_name), '')                       as recipient_legal_name,
     s.amount,
-    public.form_1099_threshold(p_tax_year)                as threshold,
-    (s.amount >= public.form_1099_threshold(p_tax_year))  as meets_threshold,
+    case when p_tax_year >= 2027 then null
+         else public.form_1099_threshold(p_tax_year) end  as threshold,
+    case when p_tax_year >= 2027 then null
+         else s.amount >= public.form_1099_threshold(p_tax_year) end as meets_threshold,
     (v.w9_on_file is true or coalesce(btrim(v.w9_url), '') <> '') as has_w9,
     v.tax_id_type,
     v.tax_id_last4,
@@ -138,11 +149,20 @@ declare
   v_skipped jsonb := '[]'::jsonb;
   r         record;
 begin
-  if not (public.has_finance_access() and public._can_access_ssn()) then
+  if not (public.has_finance_access() and public._can_access_ssn() and public.can_run_payout()) then
     return jsonb_build_object('error', 'not_authorized');
   end if;
   if p_llc_id is null or btrim(p_llc_id) = '' or p_tax_year is null then
     return jsonb_build_object('error', 'company_and_year_required');
+  end if;
+  -- No floor is set from 2027 on (inflation-adjusted, not published here yet).
+  if p_tax_year >= 2027 then
+    return jsonb_build_object('error', 'threshold_not_set');
+  end if;
+  -- A company with no llc row (e.g. 'UNASSIGNED') cannot file: refuse before
+  -- the PIN, so no number is decrypted or logged for it.
+  if not exists (select 1 from public.llc l where l.llc_id = p_llc_id) then
+    return jsonb_build_object('error', 'company_unknown');
   end if;
 
   select email into v_email from public.user_profile where id = v_uid;
@@ -176,8 +196,16 @@ begin
                                                    'reason', case when r.tin_unreadable then 'tin_reenter' else 'tin_missing' end);
       continue;
     end if;
+    if coalesce(btrim(r.tax_id_type), '') = '' then
+      v_skipped := v_skipped || jsonb_build_object('vendor_id', r.vendor_id, 'form_type', r.form_type, 'reason', 'tin_type_missing');
+      continue;
+    end if;
     if r.address_street is null or r.address_city is null or r.address_state is null or r.address_zip is null then
       v_skipped := v_skipped || jsonb_build_object('vendor_id', r.vendor_id, 'form_type', r.form_type, 'reason', 'address_missing');
+      continue;
+    end if;
+    if r.address_zip !~ '^[0-9]{5}(-?[0-9]{4})?$' or r.address_state !~ '^[A-Za-z]{2}$' then
+      v_skipped := v_skipped || jsonb_build_object('vendor_id', r.vendor_id, 'form_type', r.form_type, 'reason', 'address_invalid');
       continue;
     end if;
 
@@ -206,7 +234,7 @@ end;
 $$;
 
 comment on function public.form_1099_iris_export(text, int, text) is
-  'IRIS upload file: full recipient TINs for ONE company and year. has_finance_access() AND _can_access_ssn() AND the 6-digit PIN; one ssn_access_log row (iris_1099_export) per number returned.';
+  'IRIS upload file: full recipient TINs for ONE company and year. has_finance_access() AND _can_access_ssn() AND can_run_payout() AND the 6-digit PIN; refuses an unknown company and a year from 2027 on before the PIN; one ssn_access_log row (iris_1099_export) per number returned.';
 
 revoke all on function public.form_1099_iris_export(text, int, text) from public, anon;
 grant execute on function public.form_1099_iris_export(text, int, text) to authenticated;
