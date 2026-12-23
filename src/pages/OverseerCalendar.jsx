@@ -16,9 +16,9 @@ import { NOTE_TYPE_MATRIX } from "@/lib/permissions";
 import { todayLA } from "@/lib/dateLA";
 import {
   VIEWS, rangeFor, stepAnchor, titleFor, itemsByDate, daysOf, weekdayShort, dayOfMonth, workWeek, formatDateShort,
-  pacificTime, minutesOf, formFromEntry, visitNoteText, visitNoteType, personColor, initials,
+  pacificTime, minutesOf, formFromEntry, visitNoteText, visitNoteType, personColor, initials, formatTime,
 } from "@/lib/overseerCalendar";
-import { calendarPeople, calendarRead, addVisitNote } from "@/lib/calendarApi";
+import { calendarPeople, calendarRead, addVisitNote, calendarEntryRespond } from "@/lib/calendarApi";
 import CalendarTimeGrid from "@/components/calendar/CalendarTimeGrid";
 import CalendarMonthGrid from "@/components/calendar/CalendarMonthGrid";
 import CalendarAgenda from "@/components/calendar/CalendarAgenda";
@@ -37,6 +37,7 @@ function emptyForm(date, start = "09:00") {
   return {
     kind: "resident_visit", title: "Resident visit", facilityId: "", residentId: "",
     date, start, end: `${String(endH).padStart(2, "0")}:${String(m || 0).padStart(2, "0")}`, notes: "",
+    otherReason: "", locationType: "", locationName: "", locationAddress: "", locationFacilityId: "",
   };
 }
 
@@ -49,7 +50,7 @@ export default function OverseerCalendar() {
 
   const [view, setView] = useState(isMobile ? "day" : "week");
   const [anchor, setAnchor] = useState(todayLA());
-  const [focus, setFocus] = useState(TEAM); // Leadership: TEAM or one overseer's user id
+  const [focus, setFocus] = useState(TEAM); // Leadership: TEAM, one overseer's user id, or her own id ("Mine")
   const [shownShared, setShownShared] = useState([]); // an overseer: shared calendars she turned on
   const [openItem, setOpenItem] = useState(null);
   const [addState, setAddState] = useState(null); // { initial, entryId, defaultPeople }
@@ -94,7 +95,21 @@ export default function OverseerCalendar() {
   const multi = ids.length > 1;
   const personIndexOf = multi ? (uid) => personIndex.get(uid) ?? 0 : undefined;
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ["calendar-read"] });
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["calendar-read"] }); qc.invalidateQueries({ queryKey: ["calendar-people"] }); };
+  const requests = peopleQ.data?.requests || [];
+  const [answering, setAnswering] = useState(null);
+  const answer = async (entryId, accept) => {
+    setAnswering(entryId + (accept ? ":y" : ":n"));
+    try {
+      await calendarEntryRespond(entryId, accept);
+      toast({ title: accept ? "Accepted. It is on your calendar." : "Declined" });
+      refresh();
+    } catch (e) {
+      toast({ title: "That did not work", description: e.message, variant: "destructive" });
+    } finally {
+      setAnswering(null);
+    }
+  };
 
   if (switchLoading) {
     return <div className="p-8 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
@@ -113,12 +128,17 @@ export default function OverseerCalendar() {
   const startAdd = (date = anchor, minutes = null, forUser = null) => {
     if (!canWrite) return;
     const start = minutes != null ? `${String(Math.floor(minutes / 60)).padStart(2, "0")}:00` : "09:00";
-    const defaultPeople = isLeadership ? (forUser ? [forUser] : focus !== TEAM ? [focus] : []) : [];
+    const defaultPeople = isLeadership ? (forUser ? [forUser] : focus !== TEAM ? [focus] : [me]) : [];
     setAddState({ initial: emptyForm(date < today ? today : date, start), entryId: null, defaultPeople });
   };
   const startEdit = (item) => {
     setOpenItem(null);
-    setAddState({ initial: { ...formFromEntry(item), home: item.home }, entryId: item.entry_id, defaultPeople: [] });
+    const asked = (item.people || []).filter((p) => p.invited);
+    setAddState({
+      initial: { ...formFromEntry(item), home: item.home }, entryId: item.entry_id, defaultPeople: [],
+      initialInvites: asked.filter((p) => p.response === "invited" || p.response === "accepted").map((p) => p.user_id),
+      declinedInvites: asked.filter((p) => p.response === "declined"),
+    });
   };
   const noteType = visitNoteType(NOTE_TYPE_MATRIX[actualFunctionalRole]);
   const askNote = ({ entryId, residentId, residentName, whoIds, date, start }) => {
@@ -131,7 +151,11 @@ export default function OverseerCalendar() {
     const wasNew = !addState?.entryId;
     setAddState(null);
     refresh();
-    toast({ title: wasNew ? "Added to the calendar" : "Saved" });
+    const asked = Number(result?.invited) || 0;
+    toast({
+      title: wasNew ? "Added to the calendar" : "Saved",
+      description: asked ? `${asked} ${asked === 1 ? "person was" : "people were"} asked to join.` : undefined,
+    });
     if (wasNew && form.kind === "resident_visit" && result?.resident_id) {
       askNote({
         entryId: result.entry_id, residentId: result.resident_id, residentName: result.resident_name || residentName,
@@ -218,6 +242,31 @@ export default function OverseerCalendar() {
         </p>
       )}
 
+      {/* Requests to join someone's activity, waiting for her answer */}
+      {requests.length > 0 && !isReadOnly && (
+        <div className="rounded-lg border border-sky-300 bg-sky-50 p-3 space-y-2" data-testid="calendar-requests">
+          <div className="text-sm font-semibold">{requests.length === 1 ? "1 request to join" : `${requests.length} requests to join`}</div>
+          <ul className="space-y-1.5">
+            {requests.map((r) => (
+              <li key={r.entry_id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{r.title}</span>
+                  <span className="text-muted-foreground"> · {formatDateShort(r.date)} {r.starts_at ? formatTime(pacificTime(r.starts_at)) : ""}</span>
+                  {(r.location_name || r.location_address) && <span className="text-muted-foreground"> · {r.location_name || r.location_address}</span>}
+                  {r.from_name && <span className="text-muted-foreground"> · from {r.from_name}</span>}
+                </span>
+                <Button size="sm" disabled={!!answering} onClick={() => answer(r.entry_id, true)}>
+                  {answering === `${r.entry_id}:y` && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}Accept
+                </Button>
+                <Button size="sm" variant="outline" disabled={!!answering} onClick={() => answer(r.entry_id, false)}>
+                  {answering === `${r.entry_id}:n` && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}Decline
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Whose calendar */}
       {isLeadership && overseers.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -226,6 +275,12 @@ export default function OverseerCalendar() {
             className={cn("px-2.5 py-1 rounded-full text-sm border", focus === TEAM ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted")}>
             Everyone
           </button>
+          {me && (
+            <button type="button" onClick={() => setFocus(me)}
+              className={cn("px-2.5 py-1 rounded-full text-sm border", focus === me ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted")}>
+              Mine
+            </button>
+          )}
           {overseers.map((p, i) => (
             <button key={p.user_id} type="button" onClick={() => setFocus(p.user_id)}
               className={cn("px-2.5 py-1 rounded-full text-sm border inline-flex items-center gap-1.5",
@@ -296,7 +351,8 @@ export default function OverseerCalendar() {
       {addState && (
         <AddActivityDialog open={!!addState} onOpenChange={(v) => { if (!v) setAddState(null); }}
           initial={addState.initial} entryId={addState.entryId} people={people} me={me}
-          isLeadership={isLeadership} defaultPeople={addState.defaultPeople} onSaved={onSaved} />
+          isLeadership={isLeadership} defaultPeople={addState.defaultPeople} initialInvites={addState.initialInvites || []}
+          declinedInvites={addState.declinedInvites || []} onSaved={onSaved} />
       )}
       <ResidentNotePrompt
         open={!!notePrompt} residentName={notePrompt?.residentName} text={notePrompt?.text}

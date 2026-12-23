@@ -21,7 +21,25 @@ async function call(name, args) {
 export const calendarPeople = () => call("calendar_people");
 export const calendarRead = (from, to, userIds) => call("calendar_read", { p_from: from, p_to: to, p_user_ids: userIds });
 export const calendarHomeResidents = (facilityId) => call("calendar_home_residents", { p_facility_id: facilityId });
-export const calendarEntrySave = (args) => call("calendar_entry_save", args);
+const ROUND2_SAVE_ARGS = ["p_location_type", "p_location_name", "p_location_address", "p_location_facility_id", "p_other_reason", "p_invites"];
+/**
+ * Save an activity. Until migration 20261224180700 is live the database only knows the first ten arguments; then the save is
+ * tried again without the new ones (place, reason, invites are not kept) rather than failing.
+ */
+export async function calendarEntrySave(args) {
+  try {
+    return await call("calendar_entry_save", args);
+  } catch (e) {
+    if (e.code !== "PGRST202") throw e;
+    const old = { ...args };
+    for (const k of ROUND2_SAVE_ARGS) delete old[k];
+    return call("calendar_entry_save", old);
+  }
+}
+export const calendarEntryRespond = (id, accept) => call("calendar_entry_respond", { p_id: id, p_accept: !!accept });
+export const calendarInvitable = () => call("calendar_invitable");
+export const calendarPlaces = (type, residentId) => call("calendar_places", { p_type: type, p_resident_id: residentId || null });
+export const calendarTaskPlanSet = (taskId, date) => call("calendar_task_plan_set", { p_task_id: taskId, p_date: date || null });
 export const calendarEntryCancel = (id, reason) => call("calendar_entry_cancel", { p_id: id, p_reason: reason || null });
 export const calendarEntryFollowup = (id, due, text) => call("calendar_entry_followup", { p_id: id, p_due: due, p_text: text });
 export const calendarEntryLinkNote = (id, noteId) => call("calendar_entry_link_note", { p_id: id, p_note_id: noteId });

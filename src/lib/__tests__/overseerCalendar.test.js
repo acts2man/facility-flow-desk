@@ -5,12 +5,15 @@ import {
   CALENDAR_PATH, CALENDAR_LEADERSHIP_ROLES, CALENDAR_ROLES, canViewOverseerCalendar, calendarSwitch, calendarOpenFor,
   addDays, weekStart, rangeFor, stepAnchor, titleFor, workWeek, daysOf, itemsByDate, itemSlot, layoutTimed, gridHours,
   pacificInstant, pacificTime, formatTime, itemTag, TAGS, connectedRecords, validateEntry, entrySaveArgs, formFromEntry,
-  suggestedTitle, visitNoteText, visitNoteType, homeText, canCheckIn, ENTRY_KINDS,
+  suggestedTitle, visitNoteText, visitNoteType, homeText, canCheckIn, ENTRY_KINDS, LOCATION_TYPES, defaultLocationType,
+  locationText, mapsUrl, responseLabel, invitedIds, taskPlanNote, itemStyle,
 } from "@/lib/overseerCalendar";
 import { canAccess, NOTE_TYPE_MATRIX } from "@/lib/permissions";
 import { OVERSEER_ROUTE_ALLOW_LIST } from "@/lib/overseerAccess";
 
 const MIGRATION = fs.readFileSync("supabase/migrations/20261223093700_overseer_calendar.sql", "utf8");
+// Round 2 (Kristine's feedback, 2026-12-23): kinds, places, invites, task plans.
+const ROUND2 = fs.readFileSync("supabase/migrations/20261224180700_calendar_locations_invites_task_plans.sql", "utf8");
 
 describe("who may open the calendar", () => {
   it("is the overseer plus the four leadership roles, the same list the database's seat check uses", () => {
@@ -158,7 +161,7 @@ describe("the Add activity form", () => {
     expect(validateEntry({ ...ok, facilityId: "" })).toMatch(/home/);
     expect(validateEntry({ ...ok, kind: "nope" })).toMatch(/kind/);
     expect(validateEntry({ ...ok, title: " " })).toMatch(/title/);
-    const kinds = [...MIGRATION.match(/kind in \(([^)]*)\)/)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
+    const kinds = [...ROUND2.match(/calendar_entry_kind_check\s+check \(kind in \(([^)]*)\)/)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
     expect(ENTRY_KINDS.map((k) => k.id).sort()).toEqual(kinds);
   });
   it("sends Pacific instants and round-trips through Change", () => {
@@ -262,5 +265,64 @@ describe("sidebar placement per seat (owner 2026-12-22)", () => {
       const fac = buildNavGroups(role, "user", [], []).find((x) => x.label === "Facilities").items.map((i) => i.label);
       expect(fac.slice(0, 2)).toEqual(["Care Homes", "Overseer Calendar"]);
     }
+  });
+});
+
+describe("round 2: places, Doctor's appointment, Other reason, requests, moving a task", () => {
+  it("offers exactly the place types the database allows", () => {
+    const sql = ROUND2.match(/location_type in \(([^)]*)\)/)[1];
+    const types = [...sql.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
+    expect(LOCATION_TYPES.map((t) => t.id).sort()).toEqual(types);
+  });
+  it("checks the reason and the place like the database does", () => {
+    const ok = { kind: "meeting", title: "Talk", date: "2026-12-28", start: "09:00", end: "10:00" };
+    expect(validateEntry({ ...ok, kind: "other" })).toMatch(/what it is for/);
+    expect(validateEntry({ ...ok, kind: "other", otherReason: "Deliveries" })).toBeNull();
+    expect(validateEntry({ ...ok, locationType: "hospital" })).toMatch(/name or an address/);
+    expect(validateEntry({ ...ok, locationType: "hospital", locationAddress: "9 Hill Rd" })).toBeNull();
+    expect(validateEntry({ ...ok, locationType: "care_home", locationFacilityId: "f" })).toBeNull();
+    expect(validateEntry({ ...ok, locationType: "moon", locationName: "x" })).toMatch(/where/);
+  });
+  it("sends the place, the reason and the invites, and reads them back for Change", () => {
+    const f = { kind: "other", title: "Deliveries", date: "2026-12-28", start: "09:00", end: "10:00", otherReason: " Dinner ",
+      locationType: "care_home", locationFacilityId: "f16", locationName: "ignored", locationAddress: "ignored" };
+    const a = entrySaveArgs(f, { invites: ["m"] });
+    expect(a).toMatchObject({ p_location_type: "care_home", p_location_facility_id: "f16", p_location_name: null, p_location_address: null,
+      p_other_reason: "Dinner", p_invites: ["m"] });
+    expect(entrySaveArgs({ ...f, kind: "meeting" }).p_other_reason).toBeNull();
+    expect(entrySaveArgs(f).p_invites).toBeNull();
+    const back = formFromEntry({ kind: "other", title: "x", date: "2026-12-28", other_reason: "Dinner",
+      location: { type: "hospital", name: "Mercy", address: "9 Hill Rd", facility_id: null } });
+    expect(back).toMatchObject({ otherReason: "Dinner", locationType: "hospital", locationName: "Mercy", locationAddress: "9 Hill Rd", locationFacilityId: "" });
+    // every new argument is a named parameter of the new save
+    for (const k of ["p_location_type", "p_location_name", "p_location_address", "p_location_facility_id", "p_other_reason", "p_invites"]) {
+      expect(ROUND2).toContain(`${k} `);
+      expect(Object.keys(a)).toContain(k);
+    }
+  });
+  it("suggests the usual place and title for a doctor's appointment", () => {
+    expect(defaultLocationType("doctor_appointment")).toBe("doctor_office");
+    expect(defaultLocationType("resident_visit", "f")).toBe("care_home");
+    expect(defaultLocationType("meeting", "f")).toBe("");
+    expect(suggestedTitle("doctor_appointment", "Sally Smith")).toBe("Sally Smith: doctor's appointment");
+    expect(locationText({ name: "Mercy", address: "9 Hill Rd" })).toBe("Mercy, 9 Hill Rd");
+    expect(mapsUrl({ name: "Mercy", address: "9 Hill Rd" })).toBe("https://www.google.com/maps/search/?api=1&query=9%20Hill%20Rd");
+    expect(mapsUrl({})).toBeNull();
+  });
+  it("shows a request as a request until it is answered", () => {
+    const req = { source: "entry", kind: "meeting", my_response: "invited" };
+    expect(itemTag(req)).toBe(TAGS.REQUEST);
+    expect(itemStyle(req).block).toContain("border-dashed");
+    expect(itemTag({ ...req, my_response: "accepted" })).toBe(TAGS.MANUAL);
+    expect(responseLabel({ invited: true, response: "invited" })).toBe("Waiting for an answer");
+    expect(responseLabel({ invited: true, response: "declined" })).toBe("Declined");
+    expect(responseLabel({ invited: false, response: "accepted" })).toBe("");
+    expect(invitedIds({ people: [{ user_id: "a", invited: true }, { user_id: "b", invited: false }] })).toEqual(["a"]);
+  });
+  it("moving a task never moves its due date, and says so when it lands after it", () => {
+    expect(taskPlanNote("2026-12-23", "2026-12-24")).toMatch(/after the due date/);
+    expect(taskPlanNote("2026-12-23", "2026-12-23")).toBe("");
+    expect(ROUND2).not.toMatch(/update public\.task set due_date[^;]*calendar_task_plan/);
+    expect(ROUND2).toMatch(/calendar_task_plan_set[\s\S]*not_yours/);
   });
 });
