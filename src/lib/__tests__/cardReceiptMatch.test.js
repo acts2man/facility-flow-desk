@@ -102,3 +102,28 @@ describe("migration", () => {
     expect(sql).not.toMatch(/\b(drop|delete|truncate)\b/i);
   });
 });
+
+describe("batch id given but not found", () => {
+  it("does not fall back to an older same-day charge", async () => {
+    rows = [{ id: "old", bank_account_id: "acct", transaction_date: "2026-12-21", amount: 5, direction: "debit" }];
+    const r = await mod.findInsertedBankTransaction({ import_batch_id: "missing", bank_account_id: "acct", transaction_date: "2026-12-21", amount: -5 });
+    expect(r).toBeNull();
+  });
+});
+
+describe("backfill cutoff", () => {
+  it("only offers charges imported on or after the cutoff", async () => {
+    const { BACKFILL_IMPORTED_ON_OR_AFTER, importedPacificDate } = mod;
+    const findCandidates = (ts) => ts.filter((t) => t.direction === "debit" && (importedPacificDate(t) || "") >= BACKFILL_IMPORTED_ON_OR_AFTER);
+    const src = fs.readFileSync(path.resolve("src/components/admin/BackfillCardReceiptsButton.jsx"), "utf8");
+    expect(src).toMatch(/if \(!imported \|\| imported < BACKFILL_IMPORTED_ON_OR_AFTER\) return false;/);
+    expect(BACKFILL_IMPORTED_ON_OR_AFTER).toBe("2026-12-22");
+    const out = findCandidates([
+      { id: "old", direction: "debit", card_last_four: "1111", created_at: "2026-12-04T20:00:00Z" },
+      { id: "new", direction: "debit", card_last_four: "1111", created_at: "2026-12-22T23:31:00Z" },
+      { id: "late-utc", direction: "debit", card_last_four: "1111", created_at: "2026-12-22T05:00:00Z" }, // Dec 21 PT
+      { id: "credit", direction: "credit", card_last_four: "1111", created_at: "2026-12-22T23:31:00Z" },
+    ]);
+    expect(out.map((t) => t.id)).toEqual(["new"]);
+  });
+});
