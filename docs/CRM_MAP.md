@@ -651,8 +651,10 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   accounts", which opens Plaid Link in update mode on the SAME login with the bank's account picker shown again
   (`update.account_selection_enabled`; no second connection). Only accounts not yet on the login are offered;
   `plaid_add_accounts()` inserts them (same checks as `plaid_save_mapping()`, never touches the existing rows). The
-  page shows a dry-run preview first; on confirm the normal sync runs, then the NEW accounts alone are read once from
-  the start (saved position untouched), so the accounts already importing are never re-read.
+  page shows a dry-run preview of the new accounts first. On confirm: every check runs first, an account already
+  importing that was unticked at the bank is refused, the NEW accounts alone are read once from the start (saved
+  position untouched, so the accounts already importing are never re-read), then they are saved and the normal sync
+  runs.
 - **Check deposits (2026-12-15, migration `20261215163300`, `/check-deposits`, Billing menu).** Replaces the Teams
   "Payment posting" chat. Every new `accounting_payment` row with method `check` (trigger
   `trg_accounting_payment_check_deposit`; skips soft-deleted, reversed, cascaded, bank-matched and imported rows) opens

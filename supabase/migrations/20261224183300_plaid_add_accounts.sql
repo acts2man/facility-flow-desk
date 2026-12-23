@@ -8,8 +8,9 @@
 -- plaid_add_accounts() only ADDS: every account already on the login keeps its row and start date untouched. The same
 -- checks as plaid_save_mapping() apply to each new row (active CRM account, not fed by another login, start date after
 -- anything the feed already wrote), plus: the Plaid account and the CRM account must not already be on this login.
--- Called only by the plaid-bank edge function (service_role); no client grant.
-create or replace function public.plaid_add_accounts(p_item uuid, p_rows jsonb)
+-- p_dry_run: run every check, insert nothing (the edge function checks first, then reads the new accounts' history,
+-- then saves). Called only by the plaid-bank edge function (service_role); no client grant.
+create or replace function public.plaid_add_accounts(p_item uuid, p_rows jsonb, p_dry_run boolean default false)
 returns jsonb
 language plpgsql
 security definer
@@ -56,6 +57,9 @@ begin
      or (select count(distinct v->>'plaid_account_id') from jsonb_array_elements(p_rows) v) <> jsonb_array_length(p_rows) then
     return jsonb_build_object('ok', false, 'error', 'Two bank accounts point at the same CRM account.');
   end if;
+  if p_dry_run then
+    return jsonb_build_object('ok', true, 'added', 0, 'dry_run', true);
+  end if;
   for v_row in select * from jsonb_array_elements(p_rows) loop
     insert into plaid_item_account (plaid_item_uuid, plaid_account_id, bank_account_id, mask, plaid_name, sync_from)
     values (p_item, v_row->>'plaid_account_id', (v_row->>'bank_account_id')::uuid, nullif(v_row->>'mask', ''),
@@ -67,5 +71,5 @@ begin
 end
 $fn$;
 
-revoke all on function public.plaid_add_accounts(uuid, jsonb) from public, anon, authenticated;
-grant execute on function public.plaid_add_accounts(uuid, jsonb) to service_role;
+revoke all on function public.plaid_add_accounts(uuid, jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.plaid_add_accounts(uuid, jsonb, boolean) to service_role;

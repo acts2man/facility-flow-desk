@@ -3,8 +3,8 @@
 create or replace function pg_temp.ok(c boolean, label text) returns void language plpgsql as
 $$ begin raise notice '%', case when coalesce(c,false) then 'PASS ' else 'FAIL ' end || label; end $$;
 
-select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_add_accounts(uuid,jsonb)','execute'), 'signed-in login cannot add accounts directly');
-select pg_temp.ok(not has_function_privilege('anon','public.plaid_add_accounts(uuid,jsonb)','execute'), 'anon cannot add accounts');
+select pg_temp.ok(not has_function_privilege('authenticated','public.plaid_add_accounts(uuid,jsonb,boolean)','execute'), 'signed-in login cannot add accounts directly');
+select pg_temp.ok(not has_function_privilege('anon','public.plaid_add_accounts(uuid,jsonb,boolean)','execute'), 'anon cannot add accounts');
 
 create temp table before_rows as select plaid_account_id, bank_account_id, sync_from from public.plaid_item_account;
 set role service_role;
@@ -19,6 +19,9 @@ select pg_temp.ok(not (public.plaid_add_accounts('33333333-3333-3333-3333-333333
     {"plaid_account_id":"acc-b","bank_account_id":"44444444-4444-4444-4444-444444444444","sync_from":"2026-12-22"}]'::jsonb)->>'ok')::boolean,
   'two bank accounts into one CRM account are refused');
 select pg_temp.ok(not (public.plaid_add_accounts('33333333-3333-3333-3333-333333333333', '[]'::jsonb)->>'ok')::boolean, 'an empty list is refused');
+select pg_temp.ok((public.plaid_add_accounts('33333333-3333-3333-3333-333333333333',
+  '[{"plaid_account_id":"acc-new","bank_account_id":"44444444-4444-4444-4444-444444444444","sync_from":"2026-12-22"}]'::jsonb, true)->>'ok')::boolean
+  and (select count(*) from public.plaid_item_account) = 1, 'a dry run checks and inserts nothing');
 select pg_temp.ok((public.plaid_add_accounts('33333333-3333-3333-3333-333333333333',
   '[{"plaid_account_id":"acc-new","bank_account_id":"44444444-4444-4444-4444-444444444444","mask":"3557","sync_from":"2026-12-22"}]'::jsonb)->>'added')::int = 1,
   'a new account is added');

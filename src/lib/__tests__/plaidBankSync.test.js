@@ -88,8 +88,8 @@ describe("Plaid feed: add accounts to an importing login", () => {
     expect(ADD).toMatch(/environment = 'production' and sync_enabled/);
     expect(ADD).toMatch(/already on this login/);
     expect(ADD).toMatch(/already fed by another bank login/);
-    expect(ADD).toMatch(/revoke all on function public\.plaid_add_accounts\(uuid, jsonb\) from public, anon, authenticated;/);
-    expect(ADD).toMatch(/grant execute on function public\.plaid_add_accounts\(uuid, jsonb\) to service_role;/);
+    expect(ADD).toMatch(/revoke all on function public\.plaid_add_accounts\(uuid, jsonb, boolean\) from public, anon, authenticated;/);
+    expect(ADD).toMatch(/grant execute on function public\.plaid_add_accounts\(uuid, jsonb, boolean\) to service_role;/);
   });
   it("the link token turns the account picker on only for Add accounts, on the same login", () => {
     expect(FN).toMatch(/if \(body\.add_accounts === true\) req\.update = \{ account_selection_enabled: true \};/);
@@ -99,6 +99,11 @@ describe("Plaid feed: add accounts to an importing login", () => {
     expect(block).toMatch(/keepCursor: true, mapping: onlyNew/);
     expect(block).toMatch(/const onlyNew = \{ accountToBank: m\.accountToBank/);
     expect(block).toMatch(/body\.dry_run !== false/);
+    // checks first, then the history read, then the save, then the normal sync
+    const iCheck = block.indexOf("p_dry_run: true"), iFresh = block.indexOf("keepCursor: true"), iSave = block.indexOf("p_dry_run: false"), iNormal = block.indexOf("const normal");
+    expect(iCheck).toBeGreaterThan(0);
+    expect(iCheck < iFresh && iFresh < iSave && iSave < iNormal).toBe(true);
+    expect(block).toMatch(/was unticked at the bank/);
   });
   it("the page offers only accounts not already on the login and previews first", () => {
     expect(PAGE).toMatch(/filter\(\(a\) => !onLogin\[a\.account_id\]\)/);

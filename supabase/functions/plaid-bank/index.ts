@@ -311,44 +311,51 @@ Deno.serve(async (req) => {
   }
 
   // Add more accounts to a login that is already importing (after "Add accounts" in Plaid update mode). Only NEW
-  // accounts are sent; the ones already importing keep their rows and dates. dry_run: preview of the whole login with
-  // the new accounts included, nothing written. Real run: saves the new rows (plaid_add_accounts), runs the normal
-  // sync from the saved position, then reads the login once from the start for the NEW accounts only (position not
-  // touched), so their days come in whatever Plaid's cursor did. The accounts already importing are never re-read
-  // from the start, so a row someone removed from the CRM cannot come back.
+  // accounts are sent; the ones already importing keep their rows and dates. Order, so a failure never strands a new
+  // account without its history:
+  //   1. every SQL check runs first (plaid_add_accounts dry run) and every account already on the login must still be
+  //      shared (an account unticked at the bank is refused, never silently dropped);
+  //   2. the NEW accounts alone are read once from the start (saved position untouched; rows are keyed by Plaid id,
+  //      so a retry never doubles them). The accounts already importing are never re-read from the start;
+  //   3. the new accounts are saved, then the normal sync runs from the saved position.
+  // dry_run (default): steps 1 and 2 without writing anything.
   if (action === "add_accounts") {
     if (item.environment !== "production" || !item.sync_enabled) return json({ ok: false, message: "Use Choose accounts for a login that is not importing yet." });
     const m = await checkedMapping();
     if (!m.ok) return json({ ok: false, message: m.message });
     const current = await storedMapping(svc, item.id);
+    const shared = new Set(m.plaidAccounts.map((a) => a.account_id));
+    if (Object.keys(current.accountToBank).some((pa) => !shared.has(pa))) {
+      return json({ ok: false, message: "An account that is already importing was unticked at the bank. Nothing was changed. Press Add accounts again and keep every account that is importing ticked." });
+    }
     const newPairs = Object.entries(m.accountToBank);
     if (newPairs.length === 0) return json({ ok: false, message: "Pick at least one new account to import." });
     const currentBanks = new Set(Object.values(current.accountToBank));
     for (const [pa, bank] of newPairs) {
       if (current.accountToBank[pa] || currentBanks.has(bank)) return json({ ok: false, message: "One of those accounts is already on this login." });
     }
-    const merged = {
-      accountToBank: { ...current.accountToBank, ...m.accountToBank },
-      syncFrom: { ...current.syncFrom, ...m.syncFrom },
-    };
-    if (body.dry_run !== false) {
-      const r = await syncItem(svc, item, { dryRun: true, mapping: merged });
-      if (!r.ok) return refuse(r.code);
-      return json({ ok: true, dry_run: true, summary: r.summary });
-    }
     const rows = newPairs.map(([pa, bank]) => {
       const a = m.plaidAccounts.find((x) => x.account_id === pa);
       return { plaid_account_id: pa, bank_account_id: bank, mask: a?.mask ?? null, plaid_name: a?.name ?? null, sync_from: m.syncFrom[bank] };
     });
-    const saved = await svc.rpc("plaid_add_accounts", { p_item: item.id, p_rows: rows });
-    const out = (saved.data ?? {}) as { ok?: boolean; error?: string; added?: number };
-    if (saved.error || !out.ok) return json({ ok: false, message: out.error || "The new accounts could not be saved." });
-    const normal = await syncItem(svc, item, { dryRun: false });
-    if (!normal.ok) return refuse(normal.code, { added: out.added });
+    const check = await svc.rpc("plaid_add_accounts", { p_item: item.id, p_rows: rows, p_dry_run: true });
+    const chk = (check.data ?? {}) as { ok?: boolean; error?: string };
+    if (check.error || !chk.ok) return json({ ok: false, message: chk.error || "The new accounts could not be checked." });
+    const dryRun = body.dry_run !== false;
     const onlyNew = { accountToBank: m.accountToBank, syncFrom: m.syncFrom };
-    const fresh = await syncItem(svc, item, { dryRun: false, keepCursor: true, mapping: onlyNew });
-    if (!fresh.ok) return refuse(fresh.code, { added: out.added });
-    return json({ ok: true, added: out.added, summary: addSummaries(normal.summary as Record<string, unknown>, fresh.summary as Record<string, unknown>) });
+    const fresh = await syncItem(svc, item, { dryRun, keepCursor: true, mapping: onlyNew });
+    if (!fresh.ok) return refuse(fresh.code);
+    if (dryRun) return json({ ok: true, dry_run: true, summary: fresh.summary });
+    const saved = await svc.rpc("plaid_add_accounts", { p_item: item.id, p_rows: rows, p_dry_run: false });
+    const out = (saved.data ?? {}) as { ok?: boolean; error?: string; added?: number };
+    if (saved.error || !out.ok) return json({ ok: false, message: (out.error || "The new accounts could not be saved.") + " Their transactions read so far stay in the CRM; ask Claude to finish the link." });
+    const normal = await syncItem(svc, item, { dryRun: false });
+    const freshSum = fresh.summary as Record<string, unknown>;
+    if (!normal.ok) {
+      return json({ ok: true, added: out.added, summary: { ...freshSum, warning: `The accounts were added and their history read, but the regular sync failed (${plainPlaidError(normal.code)}). The daily run will try again.` } });
+    }
+    const normalSum = normal.summary as Record<string, unknown>;
+    return json({ ok: true, added: out.added, summary: { ...addSummaries(normalSum, freshSum), warning: normalSum.warning } });
   }
 
   if (action === "preview") {

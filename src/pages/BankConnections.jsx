@@ -249,7 +249,7 @@ export default function BankConnections() {
       const p = await plaidBank("add_accounts", { item_id: st.item_id, mapping: map, sync_from: syncFrom, dry_run: true });
       if (!p.ok) return fail(p);
       setMapping(null);
-      setResult({ title: "Preview with the new accounts (nothing written yet)", summary: p.summary, dryRun: true, addPayload: { item_id: st.item_id, mapping: map, sync_from: syncFrom } });
+      setResult({ title: "Preview of the new accounts (nothing written yet)", summary: p.summary, dryRun: true, addPayload: { item_id: st.item_id, mapping: map, sync_from: syncFrom } });
       return;
     }
     if (st.environment === "sandbox") {
@@ -325,6 +325,10 @@ export default function BankConnections() {
     const r = await plaidBank("accounts", { item_id: item.id });
     if (!r.ok) return fail(r);
     const onLogin = r.current?.accountToBank || {};
+    const sharedIds = new Set((r.accounts || []).map((a) => a.account_id));
+    if (Object.keys(onLogin).some((pa) => !sharedIds.has(pa))) {
+      return fail({ message: "An account that is already importing was unticked at the bank. Nothing was changed. Press Add accounts again and keep every account that is importing ticked." });
+    }
     const fresh = (r.accounts || []).filter((a) => !onLogin[a.account_id]);
     if (fresh.length === 0) return toast({ title: "No new accounts", description: "The bank did not share any account that is not already here." });
     const taken = new Set(Object.values(onLogin));
