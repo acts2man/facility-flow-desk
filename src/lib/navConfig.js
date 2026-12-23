@@ -28,7 +28,7 @@ import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
-  canViewLawsuits, LAWSUITS_PATH,
+  canViewLawsuits, LAWSUITS_PATH, canUseDropboxImport, DROPBOX_IMPORT_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewAdminCertificates, ADMIN_CERT_PATH,
@@ -182,6 +182,8 @@ export const ALL_NAV_ITEMS = [
   // Permits & Projects — canViewPermitsProjects (today the same seats as
   // Lawsuits), the client twin of the database's is_exec_projects_access().
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
+  // Dropbox import — canUseDropboxImport (executive_director / app_manager), twin of public.can_use_dropbox_import().
+  { group: "Executive", label: "Dropbox Import", path: DROPBOX_IMPORT_PATH, icon: FolderOpen },
 
   { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
@@ -473,6 +475,7 @@ export function navHardGate(path, functionalRole, platformRole, additionalRoles 
   // Lawsuits / Permits & Projects / Licensing / Administrator Certificates: decided by the primary functional role alone.
   if (path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
   if (path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+  if (path === DROPBOX_IMPORT_PATH) return canUseDropboxImport(functionalRole);
   if (path === LICENSING_PATH) return canViewLicensing(functionalRole);
   if (path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
   // Weekly Birthday Report: REMOVE-only (seats it allows follow the normal group rules; Team Lead stays default-deny).
