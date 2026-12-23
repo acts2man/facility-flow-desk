@@ -118,7 +118,7 @@ function MappingDialog({ state, onClose, onSubmit }) {
   if (!state) return null;
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{sandbox ? "Sandbox test: pick a CRM account to compare against" : "Which CRM account does each bank account feed?"}</DialogTitle></DialogHeader>
         <div className="space-y-3 text-sm">
           <p className="text-muted-foreground">
@@ -175,7 +175,7 @@ function SummaryDialog({ result, onClose, onStart }) {
   const samples = [...(s.sample_new || []).map((r) => ({ ...r, kind: "New" })), ...(s.sample_matched || []).map((r) => ({ ...r, kind: "Matched" }))];
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{result.title}</DialogTitle></DialogHeader>
         <ul className="list-disc pl-5 text-sm space-y-1">
           {summaryLines(s, result.dryRun).map((l) => <li key={l}>{l}</li>)}
