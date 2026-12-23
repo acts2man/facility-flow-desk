@@ -51,3 +51,25 @@ describe("privateCompanyName", () => {
     expect(PRIVATE_COMPANIES.map(c => c.label)).toEqual(["Compass", "Gina Walker", "Gabriela Enriquez", "Other"]);
   });
 });
+
+import { businessDaysBetween, needsModivcareNoticeWarning, isFamilyAppointment, transportType as tType } from "../transportationType";
+describe("Modivcare 6-business-day soft warning", () => {
+  it("counts Mon-Fri only", () => {
+    // 2026-12-23 is a Wednesday.
+    expect(businessDaysBetween("2026-12-23", "2026-12-24")).toBe(1);
+    expect(businessDaysBetween("2026-12-23", "2026-12-28")).toBe(3); // Thu, Fri, Mon
+    expect(businessDaysBetween("2026-12-23", "2026-12-31")).toBe(6);
+    expect(businessDaysBetween("2026-12-23", "2026-12-23")).toBe(0);
+    expect(businessDaysBetween("", "2026-12-23")).toBeNull();
+  });
+  it("warns under 6 business days, not at 6", () => {
+    expect(needsModivcareNoticeWarning("2026-12-30", "2026-12-23")).toBe(true);
+    expect(needsModivcareNoticeWarning("2026-12-31", "2026-12-23")).toBe(false);
+    expect(needsModivcareNoticeWarning("", "2026-12-23")).toBe(false);
+  });
+  it("family is its own type", () => {
+    expect(tType({ transport_type: "family" })).toBe("family");
+    expect(isFamilyAppointment({ transport_type: "family" })).toBe(true);
+    expect(isFamilyAppointment({})).toBe(false);
+  });
+});

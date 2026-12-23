@@ -1182,6 +1182,26 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   e.g. $50) or in-house / family (pay $0: `payout_status` `excluded`, never on the payouts screen; the resident is
   still charged). A paid ride's `driver_pay_amount` is locked like its price. Rules: `driverPayAmountFor` /
   `ridePayAmount` in `src/lib/transportRides.js` / `transportPayouts.js`; migration `20261215181500`.
+- Two questions on every driver ride (2026-12-23, replaces the "Who drove?" choice): "Are we paying this driver?"
+  (yes + amount -> `driver_pay_amount`, Transportation Payouts and the driver's 1099 payout history; no -> 0,
+  `excluded`) and "Are we charging the resident?" (yes + amount -> `who_pays` resident_rp / backbill and the PNI back
+  bill through `ride_total`, `override_total` holding the typed charge when it differs from the calculated rate;
+  no -> `who_pays` llc, no PNI charge). Listed drivers (Jim $65) and write-ins (a caregiver $50) work the same way,
+  so the typed pay never becomes the resident charge. A write-in's rate is the pay on a new ride and kept on edit; an
+  unchanged re-save leaves money and payer columns out (paid-ride lock); a ride whose payer was set to Modivcare /
+  pays company directly / home covers keeps its payer and amounts. Rules: `rideFormError` / `buildRidePayload` /
+  `payChargeFromRecord` in `src/lib/transportRides.js`, fields in `TransportRideDriverFields.jsx`. Known gap: the PNI
+  charge is made on save, not after the ride is marked completed (`transport_ride_pni_sync` has no completion check).
+- Family / responsible party appointments (2026-12-23): third "Who is driving?" choice. `transport_type` 'family',
+  `who_pays` 'family': a reminder only, no driver, pay, charge or Modivcare fields, never on payouts (`excluded`) or the
+  PNI back bill, no payer dialog. The overseer's day-before / day-after tasks are made as for any appointment. CHECK
+  `resident_transportation_family_no_money_check` (migration `20261224110700`) refuses a family row with a driver,
+  pay, payout or PNI link.
+- Modivcare notice (2026-12-23): the 6-day date floor, the "Pre-scheduled 6+ days in advance" switch and the "Date
+  booked with broker" box are gone. A Modivcare date fewer than 6 business days (Mon-Fri) out shows a soft warning
+  ("Don't forget: Modivcare requires a minimum of 6 business days notice for appointments.") and still saves.
+  `prescheduled_6_days` / `scheduled_on` are no longer written; saved values stay. Rule:
+  `needsModivcareNoticeWarning` in `src/lib/transportationType.js`.
 - Card payouts (2026-12-15): Record Payout offers "Credit / debit card" for a driver paid by a company card (Square,
   Stripe and the like). Only the card's last 4 digits are kept (reference `Card ending NNNN`); no bank account and NO
   `check_register` row, because no money leaves a CRM bank account. The `contractor_payment` row is method `other`,
