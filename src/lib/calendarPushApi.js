@@ -145,10 +145,12 @@ export async function releasePhonePushBeforeSignOut() {
   await Promise.race([work, new Promise((r) => setTimeout(r, 2000))]);
 }
 
-/** Send a test notification to every phone the person has turned on. */
+/**
+ * Send a test notification to every phone the person has turned on. The server sends it { delay } seconds later, so the
+ * person can leave the CRM first: an iPhone does not show a notification from the CRM while the CRM is open.
+ */
 export async function sendTestNotification() {
   const res = await invoke("test");
   if (!res.devices) throw fail("No phone is turned on yet.", "no_devices");
-  if (!res.delivered) throw fail("The phone makers' service did not take the test. Turn notifications off and on again on that phone.", "not_delivered");
   return res;
 }

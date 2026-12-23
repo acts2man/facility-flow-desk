@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellOff, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { devicesLabel, pushSupport, readEnv, SUPPORT_MESSAGE } from "@/lib/calendarPush";
+import { devicesLabel, pushSupport, readEnv, SUPPORT_MESSAGE, testSentMessage } from "@/lib/calendarPush";
 import { currentSubscription, pushStatus, sendTestNotification, turnOffNotifications, turnOnNotifications } from "@/lib/calendarPushApi";
 
 const HIDE_KEY = "calendar-push-card-hidden";
@@ -44,7 +44,10 @@ export default function PhoneNotificationsCard({ disabled = false }) {
     setBusy(kind);
     try {
       const out = await fn();
-      if (okText) toast({ title: okText(out) });
+      if (okText) {
+        const m = okText(out);
+        toast(typeof m === "string" ? { title: m } : m);
+      }
       await qc.invalidateQueries({ queryKey: ["calendar-push-status"] });
       setHereOn(!!(await currentSubscription().catch(() => null)));
     } catch (e) {
@@ -84,7 +87,7 @@ export default function PhoneNotificationsCard({ disabled = false }) {
         )}
         {devices > 0 && (
           <Button size="sm" variant="outline" disabled={disabled || !!busy}
-            onClick={() => run("test", sendTestNotification, (r) => (r.delivered === 1 ? "Test sent. It should show on your phone in a few seconds." : `Test sent to ${r.delivered} phones.`))}>
+            onClick={() => run("test", sendTestNotification, testSentMessage)}>
             {busy === "test" && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}Send a test
           </Button>
         )}
