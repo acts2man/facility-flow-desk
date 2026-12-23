@@ -627,7 +627,10 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. Unique index
   `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
-  (needs a finance seat); Plaid rows and SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
+  (needs a finance seat) for CSV / manual imports. **Plaid rows:** `plaid-bank` runs the same loop server-side after
+  every real sync (`supabase/functions/_shared/cardReceipts.ts`), only for posted debits dated on/after the date in
+  `app_config 'plaid_card_receipts_from'` (no row or no date = off). The skip list, last-4 rule and email text live in
+  one shared file, `supabase/functions/_shared/cardReceiptRules.ts`, imported by both sides. SQL loads do NOT trigger it. From July to Dec 22 2026 it never fired for a
   CSV debit: the lookup used the signed amount while the table stores abs(amount) + direction. **Recurring bills get
   no request (owner rule 2026-12-23):** a charge the bank marks "RECURRING PAYMENT" (autopay, subscriptions,
   memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
