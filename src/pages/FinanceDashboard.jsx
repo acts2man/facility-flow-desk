@@ -1,4 +1,5 @@
 import { listAll, filterAll, filterAllColumns, monthDateRange } from "@/lib/paginatedFetch";
+import { isMissingReceipt, MISSING_RECEIPT_COLUMNS, RECEIPT_DATE_FILTER } from "@/lib/receiptRequired";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -62,7 +63,7 @@ export default function FinanceDashboard() {
   // stores an empty string — 0 on 2026-10-31).
   const { data: missingReceiptTransactions = [] } = useQuery({
     queryKey: ["bank-transactions", "missing-receipt-amounts"],
-    queryFn: () => filterAllColumns("BankTransaction", "id,amount", { receipt_url: null }),
+    queryFn: async () => (await filterAllColumns("BankTransaction", MISSING_RECEIPT_COLUMNS, { status: "coded", receipt_url: null, ...RECEIPT_DATE_FILTER })).filter(isMissingReceipt),
   });
 
   const { data: allocations = [], isPending: allocPending } = useQuery({
