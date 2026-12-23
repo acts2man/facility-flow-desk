@@ -461,15 +461,30 @@ function makeEntities(supabase) {
   });
 }
 
-Deno.serve(async (req) => {
+// CORS headers for EVERY response, not only the preflight. Before 2026-12-23
+// only the OPTIONS answer carried them, so the browser ran the function (the
+// invoices were created) but refused to read the POST answer, and
+// supabase.functions.invoke threw "Failed to send a request to the Edge
+// Function". The Activation wizard then showed "Catch-up billing did not run"
+// on every activation even when the catch-up invoice had been created.
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+function withCors(res) {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+Deno.serve(async (req) => withCors(await handleRequest(req)));
+
+async function handleRequest(req) {
   // CORS preflight (browser invokes via supabase.functions.invoke)
   if (req.method === 'OPTIONS') {
-    return new Response('ok', {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-      },
-    });
+    return new Response('ok', { headers: CORS_HEADERS });
   }
   try {
     // ── PORT: build the base44.asServiceRole-shaped shim over a service-role client ──
@@ -1143,4 +1158,4 @@ Deno.serve(async (req) => {
     console.error('[triggerCatchUpOnProfileCreate] ERROR:', error.message);
     return Response.json({ error: error.message }, { status: 500 });
   }
-});
+}

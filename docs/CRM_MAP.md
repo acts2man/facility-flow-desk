@@ -395,7 +395,9 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    Scorecard and discharge paperwork are optional slots, and a medications list goes under Other. A Charity / Subsidy secondary is saved with `billing_type 'supplemental'` (the alias's own
    `calendar_based` is refused by `billing_profile_billing_type_check`; #1075). If the catch-up call fails, activation
    still stands, and the wizard shows a red "Catch-up billing did not run" notice (primary, or a billable secondary) so
-   the first invoice is checked by hand (`src/lib/catchUpFailureNotice.js`); before that it went only to the console.
+   the first invoice is checked by hand (`src/lib/catchUpFailureNotice.js`); before that it went only to the console. The function is declared in `supabase/config.toml` (deployed on merge) and sends CORS headers on every answer
+   (2026-12-23): before that only its preflight did, so the browser could not read the answer and the notice showed on
+   every activation even though the catch-up invoice had been created.
    **Activated before move-in:** the catch-up at activation refuses a future start date. Daily cron
    `admission-catchup-retry-daily` (12:40 UTC) runs `run_pending_admission_catchups()`, which calls the same
    `generate_admission_catchup_for_profile` once the move-in date arrives (calendar-based, automatic payers, profile
