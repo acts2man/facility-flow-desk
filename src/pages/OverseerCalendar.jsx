@@ -26,6 +26,8 @@ import CalendarItemDialog from "@/components/calendar/CalendarItemDialog";
 import AddActivityDialog from "@/components/calendar/AddActivityDialog";
 import ResidentNotePrompt from "@/components/calendar/ResidentNotePrompt";
 import ShareCalendarDialog from "@/components/calendar/ShareCalendarDialog";
+import PhoneNotificationsCard from "@/components/calendar/PhoneNotificationsCard";
+import { dateFromSearch } from "@/lib/calendarPush";
 
 const VIEW_LABEL = { day: "Day", week: "Week", month: "Month" };
 const TEAM = "__team__";
@@ -49,7 +51,8 @@ export default function OverseerCalendar() {
   const qc = useQueryClient();
 
   const [view, setView] = useState(isMobile ? "day" : "week");
-  const [anchor, setAnchor] = useState(todayLA());
+  // a notification opens /my-calendar?date=YYYY-MM-DD on that day
+  const [anchor, setAnchor] = useState(() => (typeof window !== "undefined" && dateFromSearch(window.location.search)) || todayLA());
   const [focus, setFocus] = useState(TEAM); // Leadership: TEAM, one overseer's user id, or her own id ("Mine")
   const [shownShared, setShownShared] = useState([]); // an overseer: shared calendars she turned on
   const [openItem, setOpenItem] = useState(null);
@@ -241,6 +244,8 @@ export default function OverseerCalendar() {
           While you view as someone else, this page still shows what your own login can see, and nothing can be added or changed.
         </p>
       )}
+
+      {!isReadOnly && calendarOpen && <PhoneNotificationsCard />}
 
       {/* Requests to join someone's activity, waiting for her answer */}
       {requests.length > 0 && !isReadOnly && (
