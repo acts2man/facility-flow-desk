@@ -19,7 +19,7 @@ with their companies, and public.code_transaction with the same logic as live. I
 --------+-------+-------
 (0 rows)
 
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 541 coded, 0 skipped
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 541 coded, 0 skipped
 --- after run 1
  coded | pending 
 -------+---------
@@ -46,8 +46,8 @@ psql:20261224203000_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2:
 (10 rows)
 
 === A. second run (same database)
-      1 psql:20261224203000_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 0 coded, 541 skipped
-    541 psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+      1 psql:20261224214500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 0 coded, 541 skipped
+    541 psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
 --- after run 2
  coded | pending 
 -------+---------
@@ -61,12 +61,12 @@ psql:20261224203000_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2:
 === B. fresh fixture with 5 changes: one payment voided, one payment amount changed,
     one payment moved to another company, one line already holding an allocation,
     one bank amount changed
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
-psql:20261224203000_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 536 coded, 5 skipped
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (no longer an uncoded debit as planned)
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: WARNING:  coding batch B2: skipped <id> (payment changed since the plan)
+psql:20261224214500_bank_coding_2026_batch_b2.sql:633: NOTICE:  coding batch B2: 536 coded, 5 skipped
  coded | pending 
 -------+---------
    536 |       5
