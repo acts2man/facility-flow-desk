@@ -18,6 +18,9 @@
 --     left out. Every other source, the threshold and the W-9 flags are
 --     unchanged; the body is otherwise the live body byte for byte
 --     (md5 1a425fc8b7427076783fe8382163f231 before this change).
+-- Limits: a rent refund (a credit coded 510) is not netted (none in 2026), and
+-- a landlord check entered as a contractor check but not matched to its bank
+-- line would count twice (none on live; match such checks to the bank line).
 -- Nothing in billing, payments or payouts is written.
 
 create table if not exists public.form_1099_bank_line_payee (
@@ -204,9 +207,13 @@ BEGIN
     WHERE NOT EXISTS (SELECT 1 FROM public.form_1099_bank_line_payee s
                       WHERE s.bank_transaction_id = bl.id)
     UNION ALL
+    -- Counted only while the listed amounts still add up to the line's 510
+    -- part, so a line later recoded away from rent is never overstated.
     SELECT s.vendor_id, NULL::uuid, bl.llc_id, s.amount, 'misc_rent'::text, false, false
     FROM public.form_1099_bank_line_payee s
     JOIN bank_rent_lines bl ON bl.id = s.bank_transaction_id
+    WHERE (SELECT SUM(s2.amount) FROM public.form_1099_bank_line_payee s2
+           WHERE s2.bank_transaction_id = bl.id) = bl.rent_amount
   ),
   rows_all AS (
     SELECT * FROM ledger
