@@ -628,6 +628,23 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+- **MasterCare deposits (added 2026-12-24, migration `20261225211700`).** Deposit Matching > **MasterCare** tab lists
+  every unmatched MasterCare (Bill.com) deposit from the last 90 days with the plan `mc_deposit_plan()` worked out:
+  **Tie to posted payment** (a payment with the memo's Bill.com id as its reference, or one hand-posted payment of the
+  same amount for the memo's resident dated 7 days before to 15 days after, whose reference is not another Bill.com
+  id and that no other open deposit could also be; `reconcile_deposit_to_payments__impl`, nothing
+  new posted), **Post payment** (one `accounting_payment` to the resident's open MasterCare invoice whose balance equals
+  the deposit, SAME company as the bank account only; memo invoice number, then memo month, then oldest picks among
+  equal balances; invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
+  `mc_deposit_posted`), or **Needs a person** (no/initial-only name, 2+ residents, same Bill.com id on two bank lines,
+  pending at the bank, money in another company = intercompany transfer, no exact-balance invoice). Resident = first
+  initial + normalized surname prefix among residents with any MasterCare invoice; a prefix-only match is never
+  high confidence. Reversed / returned payments are never tied. Each button calls
+  `mc_deposit_apply(id, plan_key)` dry run first, then real; it re-plans under a row lock and refuses a changed plan.
+  Gate `money_rpc_caller_ok('money')`. Auto posting `mc_deposit_autopost_run()` takes only HIGH-confidence plans on
+  bank-feed rows (`source = 'plaid'`), attributed "System (automatic)"; it ships OFF twice (app_config
+  `mc_deposit_autopost` must be `on`; cron `mc-deposit-autopost-daily` 14:47 UTC registered inactive). Proof:
+  `scripts/verify-mc-deposit-posting-sql.sh`.
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
