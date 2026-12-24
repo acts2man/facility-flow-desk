@@ -655,7 +655,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   "CARD ####"), matches an active card holder (prefer the row's LLC), opens one `receipt_pending` request with a random
   token, and emails each active email contact through `crm-send-messages` (from the accounting address, signed with the
   card's company): amount, merchant, date, card ending last 4, and a link to `/submit-receipt/:token` (needs a CRM
-  login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. Unique index
+  login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. The page uploads the photo to `billing-documents` at `receipts/<request id>/<file>`; an Administrator Overseer may add a file only there and only while the request is pending, submitted or rejected (`overseer_can_add_object`, migration `20261225223100`; before it every overseer card holder got "new row violates row-level security policy"). Unique index
   `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
   (needs a finance seat) for CSV / manual imports. **Plaid rows:** `plaid-bank` runs the same loop server-side after
