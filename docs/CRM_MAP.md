@@ -971,6 +971,19 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   billing run) never resolved its own rows. `resolve_cleared_billing_gap_alerts(p_dry_run default true)` (cron
   `resolve-cleared-billing-gap-alerts`, 13:40 UTC, after the billing run) resolves an open one once
   `billing_expected_periods()` shows no due, unbilled period for that profile. It writes `system_alert` only.
+- **Billing date check alerts clear themselves (since 2026-12-24, migration `20261226193300`).** `reconcile_billing_dates()`
+  (11:30 UTC, observe mode) now closes, as `System`, any open `billing_date_reconcile_observe` / `_verify` alert it did not
+  raise again in that run (profile back in sync, stopped, or a newer date superseded it); skipped if any profile errored.
+  For Kaiser and Sutter (rolling 30-day periods) the expected next date is the day after the last billed period, not a
+  calendar-month walk (that walk raised false month-end alerts). Both payers stay alert-only; no date is ever written for them.
+  CalAIM and ASC also carry `billing_period_days = 30` but are left on the old walk.
+- **Settled invoice alerts clear themselves.** `resolve_settled_invoice_alerts(p_dry_run default true)` (cron
+  `resolve-settled-invoice-alerts`, 13:45 UTC) closes `invoice_no_email` once the invoice is paid, void, soft-deleted or
+  delivered, and `invoice_past_due_notice_failed` once it is paid, void or has no balance. Writes `system_alert` only.
+  The same migration gave each billing alert that needs a person a task (one-off, not a job): `billing_manual_delivery`
+  (accounting) for no-email invoices and failed past-due notices, `revised_sba_upload` (RSC) after a transfer, and the
+  existing `auth_renewal` task moved off an inactive login. Task `source_entity_id` = the alert id; the alert keeps no
+  `task_id` (`idx_system_alert_task_once` reserves that for the task's own "task assigned" alert).
 - `sync_payer_auth_tasks()` now assigns its tasks to `weekly_insurance_rsc_assignee()` (the active RSC) instead of a
   hard-coded inactive login, and uses the Pacific date.
 - `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
