@@ -146,6 +146,29 @@ export function resolveRange(range, payPeriods, today) {
 
 // ── pay-period matching ─────────────────────────────────────────────────────
 /** The pay_period a payment belongs to, and why it was matched that way. */
+/**
+ * Pay periods the "Single pay period" picker offers, newest first: every
+ * period that has started by `today` (Pacific date string). Future periods
+ * have no payouts yet, so they are left out of the list. The model itself
+ * still gets every pay_period row (the scheduled-payout row needs them).
+ */
+export function pickablePayPeriods(payPeriods, today) {
+  return [...(payPeriods || [])]
+    .filter((p) => p.period_start && p.period_start <= today)
+    .sort((a, b) => (a.period_start < b.period_start ? 1 : -1));
+}
+
+/**
+ * The period the picker starts on: the newest one whose pay date has come
+ * (today or earlier), so it is the latest period that can have been paid.
+ * Falls back to the newest started period, then null.
+ */
+export function defaultPayPeriodId(payPeriods, today) {
+  const list = pickablePayPeriods(payPeriods, today);
+  const paid = list.find((p) => p.pay_date && p.pay_date <= today);
+  return (paid || list[0] || null)?.id ?? null;
+}
+
 export function matchPayPeriod(payment, payPeriods) {
   const within = (d) => payPeriods.find((p) => p.period_start <= d && d <= p.period_end);
   if (payment.period_start) {

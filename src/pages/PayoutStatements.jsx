@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { zipSync } from "fflate";
 import { supabase } from "@/lib/supabaseClient";
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { FileText, Download, Printer, AlertTriangle, Archive, CalendarX, Search } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import { todayLA } from "@/lib/dateLA";
-import { buildPayoutStatements, servicesDescription } from "@/lib/payoutStatementModel";
+import { buildPayoutStatements, servicesDescription, pickablePayPeriods, defaultPayPeriodId } from "@/lib/payoutStatementModel";
 import { renderPayoutStatementPdf, statementFileName, fmtDate } from "@/lib/payoutStatementPdf";
 
 // ── 1099 Payout Statements ───────────────────────────────────────────────────
@@ -163,6 +163,14 @@ function PayoutStatementsContent() {
   const llcQ = useQuery({ queryKey: ["payout-statements-llcs"], queryFn: getLlcsWithTemplates, staleTime: 5 * 60 * 1000 });
   const ppQ = useQuery({ queryKey: ["payout-statements-pay-periods"], queryFn: getPayPeriods, staleTime: 5 * 60 * 1000 });
 
+  // Start the pay period picker on the latest period that has been paid,
+  // instead of leaving it blank (the list used to open on a far-future period).
+  useEffect(() => {
+    if (payPeriodId || !ppQ.data) return;
+    const id = defaultPayPeriodId(ppQ.data, today);
+    if (id) setPayPeriodId(id);
+  }, [ppQ.data, payPeriodId, today]);
+
   const range = useMemo(() => {
     if (mode === "period") return { mode, payPeriodId };
     if (mode === "range") return { mode, from, to };
@@ -225,7 +233,7 @@ function PayoutStatementsContent() {
 
   const yearOptions = [];
   for (let y = currentYear; y >= 2024; y -= 1) yearOptions.push(String(y));
-  const periodsDesc = [...(ppQ.data || [])].sort((a, b) => (a.period_start < b.period_start ? 1 : -1));
+  const periodsDesc = pickablePayPeriods(ppQ.data, today);
   const loadError = payeesQ.error || llcQ.error || ppQ.error || dataQ.error;
 
   return (
