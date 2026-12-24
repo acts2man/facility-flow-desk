@@ -12,7 +12,9 @@ describe("home menu", () => {
     expect(cycleDayFor("2026-12-27", "2026-12-28")).toBe(14);
   });
   it("groups slots and normalizes", () => {
-    expect(slotsByDay([{ day_no: 2, meal_type: "lunch", label: "x" }])[2].lunch.label).toBe("x");
+    expect(slotsByDay([{ day_no: 2, meal_type: "lunch", label: "x" }])[2].lunch[0].label).toBe("x");
+    const two = slotsByDay([{ day_no: 1, meal_type: "snack", slot_no: 2, label: "b" }, { day_no: 1, meal_type: "snack", slot_no: 1, label: "a" }]);
+    expect(two[1].snack.map((s) => s.label)).toEqual(["a", "b"]);
     expect(normalizeMenu(null)).toBeNull();
     expect(normalizeMenu({ can_edit: true }).slots).toEqual([]);
   });

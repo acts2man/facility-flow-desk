@@ -19,11 +19,13 @@ export function cycleDayFor(dateStr, anchorStr) {
   return (((diff % CYCLE_LENGTH) + CYCLE_LENGTH) % CYCLE_LENGTH) + 1;
 }
 
-// slots from menu_cycle_get -> { [day_no]: { breakfast: slot, ... } }
+// slots from menu_cycle_get -> { [day_no]: { breakfast: [slot, ...], snack: [slot, slot], ... } }
+// A meal can hold several entries (slot_no), e.g. two snacks in one day.
 export function slotsByDay(slots) {
   const out = {};
-  for (const s of Array.isArray(slots) ? slots : []) {
-    (out[s.day_no] ||= {})[s.meal_type] = s;
+  const list = (Array.isArray(slots) ? slots : []).slice().sort((a, b) => (a.slot_no || 1) - (b.slot_no || 1));
+  for (const s of list) {
+    ((out[s.day_no] ||= {})[s.meal_type] ||= []).push(s);
   }
   return out;
 }

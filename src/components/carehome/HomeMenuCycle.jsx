@@ -33,14 +33,15 @@ export default function HomeMenuCycle() {
           <tr key={day} className="border-t align-top">
             <td className="p-1 font-medium">{day}</td>
             {MEAL_TYPES.map((m) => {
-              const slot = byDay[day]?.[m.value];
-              const recipe = slot?.recipe_id ? recipeById[slot.recipe_id] : null;
               return (
                 <td key={m.value} className="p-1">
-                  {recipe ? (
-                    <button type="button" className="text-left underline decoration-dotted"
-                      onClick={() => setOpen(recipe)}>{slot.label}</button>
-                  ) : (slot?.label || "")}
+                  {(byDay[day]?.[m.value] || []).map((slot) => {
+                    const recipe = slot.recipe_id ? recipeById[slot.recipe_id] : null;
+                    return recipe ? (
+                      <div key={slot.slot_no}><button type="button" className="text-left underline decoration-dotted"
+                        onClick={() => setOpen(recipe)}>{slot.label}</button></div>
+                    ) : <div key={slot.slot_no}>{slot.label}</div>;
+                  })}
                 </td>
               );
             })}

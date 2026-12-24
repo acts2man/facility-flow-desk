@@ -1,5 +1,6 @@
 -- Home menus, step 2: the recipe library and the 14-day cycle menu (same for every home).
 --
+-- A meal can have up to 4 entries per day (slot_no), so a day can have more than one snack.
 -- Who can read: any active login that holds a functional role (cooks are caregivers, overseers and leaders read it).
 -- Who can write: primary role executive_director or app_manager only (one master menu, approved once).
 -- Both tables are RLS-on with no policy and no client grant; every read and write goes through the functions below.
@@ -27,11 +28,13 @@ create table if not exists public.menu_recipe (
 create table if not exists public.menu_cycle_slot (
   day_no int not null,
   meal_type text not null,
+  slot_no int not null default 1,
   label text not null,
   recipe_id uuid references public.menu_recipe (id) on delete restrict,
   updated_at timestamptz not null default now(),
   updated_by uuid,
-  primary key (day_no, meal_type),
+  primary key (day_no, meal_type, slot_no),
+  constraint menu_cycle_slot_slot_check check (slot_no between 1 and 4),
   constraint menu_cycle_slot_day_check check (day_no between 1 and 14),
   constraint menu_cycle_slot_meal_check check (meal_type in ('breakfast', 'lunch', 'dinner', 'snack')),
   constraint menu_cycle_slot_label_check check (length(btrim(label)) between 1 and 200)
@@ -90,9 +93,9 @@ begin
   return jsonb_build_object(
     'can_edit', public.can_edit_home_menu(),
     'slots', coalesce((
-      select jsonb_agg(jsonb_build_object('day_no', s.day_no, 'meal_type', s.meal_type,
+      select jsonb_agg(jsonb_build_object('day_no', s.day_no, 'meal_type', s.meal_type, 'slot_no', s.slot_no,
                                           'label', s.label, 'recipe_id', s.recipe_id)
-                       order by s.day_no, s.meal_type)
+                       order by s.day_no, s.meal_type, s.slot_no)
       from public.menu_cycle_slot s), '[]'::jsonb),
     'recipes', coalesce((
       select jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name, 'meal_type', r.meal_type,
@@ -143,7 +146,7 @@ end;
 $$;
 
 create or replace function public.menu_slot_save(
-  p_day_no int, p_meal_type text, p_label text, p_recipe_id uuid default null)
+  p_day_no int, p_meal_type text, p_label text, p_recipe_id uuid default null, p_slot_no int default 1)
 returns jsonb
 language plpgsql
 security definer
@@ -153,12 +156,12 @@ begin
   if not public.can_edit_home_menu() then
     raise exception 'Only an executive can edit the home menu.' using errcode = '42501';
   end if;
-  insert into public.menu_cycle_slot (day_no, meal_type, label, recipe_id, updated_by)
-  values (p_day_no, p_meal_type, btrim(p_label), p_recipe_id, public.effective_actor_uuid(auth.uid()))
-  on conflict (day_no, meal_type) do update
+  insert into public.menu_cycle_slot (day_no, meal_type, slot_no, label, recipe_id, updated_by)
+  values (p_day_no, p_meal_type, coalesce(p_slot_no, 1), btrim(p_label), p_recipe_id, public.effective_actor_uuid(auth.uid()))
+  on conflict (day_no, meal_type, slot_no) do update
     set label = excluded.label, recipe_id = excluded.recipe_id, updated_at = now(),
         updated_by = excluded.updated_by;
-  return jsonb_build_object('ok', true, 'day_no', p_day_no, 'meal_type', p_meal_type);
+  return jsonb_build_object('ok', true, 'day_no', p_day_no, 'meal_type', p_meal_type, 'slot_no', coalesce(p_slot_no, 1));
 end;
 $$;
 
@@ -166,11 +169,11 @@ revoke all on function public.can_view_home_menu() from public, anon;
 revoke all on function public.can_edit_home_menu() from public, anon;
 revoke all on function public.menu_cycle_get() from public, anon;
 revoke all on function public.menu_recipe_save(uuid, text, text, text[], text, jsonb, jsonb, text[], boolean) from public, anon;
-revoke all on function public.menu_slot_save(int, text, text, uuid) from public, anon;
+revoke all on function public.menu_slot_save(int, text, text, uuid, int) from public, anon;
 grant execute on function public.can_view_home_menu() to authenticated, service_role;
 grant execute on function public.can_edit_home_menu() to authenticated, service_role;
 grant execute on function public.menu_cycle_get() to authenticated, service_role;
 grant execute on function public.menu_recipe_save(uuid, text, text, text[], text, jsonb, jsonb, text[], boolean) to authenticated, service_role;
-grant execute on function public.menu_slot_save(int, text, text, uuid) to authenticated, service_role;
+grant execute on function public.menu_slot_save(int, text, text, uuid, int) to authenticated, service_role;
 
 notify pgrst, 'reload schema';
