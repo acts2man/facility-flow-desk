@@ -1,0 +1,17 @@
+           t            | r 
+------------------------+---
+ open pending           | t
+ rejected               | t
+ approved (closed)      | f
+ unknown id             | f
+ other folder           | f
+ nested path            | f
+ other bucket unchanged | f
+ walkthrough unchanged  | t
+(8 rows)
+
+              t               | r 
+------------------------------+---
+ after rollback, open pending | f
+(1 row)
+
