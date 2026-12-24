@@ -255,3 +255,38 @@ begin
   end loop;
 end
 $tasks$;
+
+-- ── 5. one check for the accountant: an ILS month that was never billed ───────────────
+-- Resident 3e0ad673 (ILS profile e1ad4dc3): June 2026 is billed nowhere (QuickBooks stops
+-- at May, the CRM starts in July). This task asks the accountant to REPORT what ILS approved;
+-- it creates no invoice. Billing June or leaving it unbilled is Leadership's decision.
+do $one$
+declare
+  v_res  constant uuid := '3e0ad673-2c38-4389-980f-62436fbaf37d';
+  v_who  uuid; v_fb boolean;
+  v_due  date := (now() at time zone 'America/Los_Angeles')::date + 3;
+  v_name text;
+begin
+  v_due := v_due + case extract(isodow from v_due)::int when 6 then 2 when 7 then 1 else 0 end;
+  if not exists (select 1 from public.billing_profile where id = 'e1ad4dc3-d457-4a72-bad6-eddc90ab8203' and resident_id = v_res)
+     or exists (select 1 from public.task where task_type = 'billing_unbilled_month_check' and resident_id = v_res) then
+    return;
+  end if;
+  select a.user_id, a.is_fallback into v_who, v_fb from public.coverage_lapse_accounting_assignee() a limit 1;
+  select btrim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) into v_name from public.resident where id = v_res;
+  perform public.weekly_insurance_raise_task(
+    'billing_unbilled_month_check', v_res, public.weekly_insurance_resident_home(v_res), v_name,
+    'Check ILS approval for June 2026: ' || v_name,
+    'June 2026 (ILS, $4,020) was never invoiced: QuickBooks stops at the May invoice and the CRM starts in July. '
+      || 'The authorization on file starts 2026-08-01. Please check with ILS:' || E'\n'
+      || '1. Did ILS approve June 2026, and for what dates and amount?' || E'\n'
+      || '2. Two $4,020 payments are posted on 2026-10-15 with almost the same check number '
+      || '(01-00000000045828 on LLC0001-INV-2026-0167 and 01-0000000004582 on LLC0001-INV-2026-0051). '
+      || 'They may be one check entered twice. Check whether one of them was really for June.' || E'\n'
+      || 'Do NOT create an invoice or move a payment. Report what you find in a note on the resident; '
+      || 'Leadership decides whether June is billed.',
+    'A note on the resident says what ILS approved for June 2026 and whether the two Oct 15 payments are one check or two.',
+    v_due, v_who, 'billing_profile', 'e1ad4dc3-d457-4a72-bad6-eddc90ab8203'::uuid,
+    'Raised from the billing alerts review', coalesce(v_fb, false));
+end
+$one$;
