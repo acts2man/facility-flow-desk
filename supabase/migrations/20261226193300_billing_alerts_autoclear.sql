@@ -7,7 +7,7 @@
 -- 1. reconcile_billing_dates() (the daily "billing date check", cron 11:30 UTC, observe mode)
 --    a. Kaiser / Sutter bill in rolling 30-day periods, but the check walked calendar
 --       months for them, so it raised false "may be incorrect" alerts with month-end
---       dates (Richard Ortega: stored 2027-01-14 is right, alert said 2027-02-28). For
+--       dates (R.O.: stored 2027-01-14 is right, alert said 2027-02-28). For
 --       those two payers the expected date is now the day after the last billed period.
 --       Both payers are alert-only in this function, so no date is ever written for them.
 --    b. Its observe / verify alerts never closed. They now close on the next run once the
