@@ -118,7 +118,7 @@ function Form1099ReportContent() {
       filename: `form-1099-report-${year}`,
       headers: [
         "Form", "Payee", "Payee Type", "1099 Type (vendor)", "Type Defaulted",
-        "Ledger Total", "Register Total", "Total", "Payments", "Register Rows Suppressed", "Suppressed Total",
+        "Ledger Total", "Register + Bank Total", "Total", "Payments", "Register Rows Suppressed", "Suppressed Total",
         "Threshold", "Meets Threshold",
         "W-9 On File", "W-9 Received", "Tax ID Type", "Tax ID Last 4", "By LLC",
       ],
@@ -257,7 +257,7 @@ function FormGroupTable({ group, rows, isLoading, year }) {
               <TableHead>Payee</TableHead>
               <TableHead>Payee type</TableHead>
               <TableHead className="text-right">Ledger</TableHead>
-              <TableHead className="text-right">Register</TableHead>
+              <TableHead className="text-right" title="Contractor checks in the check register, plus rent coded to 510 Rent / Lease in Expense Coding (1099-MISC rent)">Register / bank</TableHead>
               <TableHead className="text-right">Total {year}</TableHead>
               <TableHead>By LLC (issuer)</TableHead>
               <TableHead>Threshold</TableHead>
