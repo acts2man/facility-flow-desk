@@ -1,7 +1,7 @@
 import React from "react";
 import { CommandItem } from "@/components/ui/command";
 import {
-  Users, UserPlus, FileText, Building2, Bed, UserCog, AlertTriangle, CreditCard, FolderOpen, LayoutDashboard, ChevronRight,
+  Users, UserPlus, FileText, Building2, Bed, UserCog, AlertTriangle, CreditCard, FolderOpen, Receipt, Phone, Landmark, LayoutDashboard, ChevronRight,
 } from "lucide-react";
 
 const GROUP_ICON = {
@@ -14,6 +14,11 @@ const GROUP_ICON = {
   incidents: AlertTriangle,
   billing_profiles: CreditCard,
   documents: FolderOpen,
+  invoices: Receipt,
+  payments: Landmark,
+  checks: Landmark,
+  responsible_parties: Phone,
+  billing_contacts: Phone,
   recent: ChevronRight,
   quick: ChevronRight,
 };
