@@ -157,3 +157,101 @@ update public.billing_profile
 -- Run both once now so the stale alerts close today.
 select public.resolve_settled_invoice_alerts(false);
 select public.reconcile_billing_dates();
+
+-- ── 4. every alert that still needs a person gets an open task with an active owner ──
+-- Runs after the clean-up above, so only alerts that are still open get a task. One task
+-- per alert (task.source_entity_id = the alert id; an alert cannot carry task_id here
+-- because idx_system_alert_task_once keeps that for the task's own "task assigned" alert).
+-- Accounting work goes to coverage_lapse_accounting_assignee(), resident-services work to
+-- weekly_insurance_rsc_assignee() (both pick by role, never by name).
+do $tasks$
+declare
+  r       record;
+  v_due   date := (now() at time zone 'America/Los_Angeles')::date + 3;
+  v_acct  uuid; v_acct_fb boolean;
+  v_rsc   uuid; v_rsc_fb  boolean;
+  v_who   uuid; v_fb boolean;
+  v_type  text; v_title text; v_desc text; v_accept text;
+  v_name  text; v_inv text;
+  v_task  uuid;
+begin
+  -- weekend due date moves to Monday
+  v_due := v_due + case extract(isodow from v_due)::int when 6 then 2 when 7 then 1 else 0 end;
+  select a.user_id, a.is_fallback into v_acct, v_acct_fb from public.coverage_lapse_accounting_assignee() a limit 1;
+  select a.user_id, a.is_fallback into v_rsc, v_rsc_fb from public.weekly_insurance_rsc_assignee() a limit 1;
+
+  for r in
+    select a.* from public.system_alert a
+     where a.resolved_at is null and a.alert_domain = 'billing'
+       and a.alert_type in ('invoice_no_email', 'invoice_past_due_notice_failed', 'revised_sba_needed', 'ils_auth_expiry')
+     order by a.created_at
+  loop
+    select nullif(btrim(regexp_replace(coalesce(re.first_name, '') || ' ' || coalesce(re.last_name, ''), '\s+', ' ', 'g')), '')
+      into v_name from public.resident re where re.id = r.resident_id;
+    v_name := coalesce(v_name, 'resident');
+    v_inv := null;
+    if r.alert_type in ('invoice_no_email', 'invoice_past_due_notice_failed') then
+      select i.number into v_inv from public.accounting_invoice i
+       where i.id::text = regexp_replace(r.context_key, '^invoice_(no_email|past_due_notice_failed)_', '');
+    end if;
+    v_task := null;
+
+    if r.alert_type = 'ils_auth_expiry' then
+      -- An open renewal task already exists for this resident: give it an active owner.
+      select t.id into v_task from public.task t
+       where t.resident_id = r.resident_id and t.task_type = 'auth_renewal'
+         and t.status not in ('approved', 'cancelled')
+       order by t.created_at desc limit 1;
+      if v_task is not null then
+        if not exists (select 1 from public.task t join public.user_profile u on u.id = t.assigned_to
+                        where t.id = v_task and u.is_active) and v_rsc is not null then
+          update public.task
+             set assigned_to = v_rsc,
+                 reviewer_id = case when reviewer_id is null or reviewer_id = assigned_to then v_rsc else reviewer_id end,
+                 last_activity_at = now()
+           where id = v_task;
+          insert into public.task_event (task_id, event, actor_id, detail)
+          values (v_task, 'reassigned', null, 'System: the previous owner''s login is inactive; moved to the active resident services coordinator');
+        end if;
+        continue;
+      end if;
+    end if;
+
+    if exists (select 1 from public.task t where t.source_entity_type = 'system_alert' and t.source_entity_id = r.id) then
+      continue;
+    end if;
+
+    if r.alert_type = 'invoice_no_email' then
+      v_type := 'billing_manual_delivery'; v_who := v_acct; v_fb := v_acct_fb;
+      v_title := 'Deliver invoice by hand: ' || v_name || coalesce(' (' || v_inv || ')', '');
+      v_desc := 'This invoice could not be emailed because no billing email is on file. Mail or hand it to the payer, '
+             || 'or add a billing email on the resident''s billing profile and send it from the invoice. Then mark it delivered.';
+      v_accept := 'The invoice is marked delivered (or paid), and a billing email is on file if the payer has one.';
+    elsif r.alert_type = 'invoice_past_due_notice_failed' then
+      v_type := 'billing_manual_delivery'; v_who := v_acct; v_fb := v_acct_fb;
+      v_title := 'Send past-due notice by hand: ' || v_name || coalesce(' (' || v_inv || ')', '');
+      v_desc := 'The automatic past-due notice for this invoice could not be emailed (no usable email on file). '
+             || 'Contact the payer about the balance by mail or phone, log it as a Billing-Collections note, '
+             || 'and add a billing email on the profile if the payer has one.';
+      v_accept := 'The payer was contacted and a Billing-Collections note says how and when.';
+    elsif r.alert_type = 'revised_sba_needed' then
+      v_type := 'revised_sba_upload'; v_who := v_rsc; v_fb := v_rsc_fb;
+      v_title := 'Upload revised SBA after transfer: ' || v_name;
+      v_desc := 'This resident transferred homes. Get the revised SBA for the new home, upload it under Compliance, '
+             || 'and send the rate to the accountant if it changed.';
+      v_accept := 'The revised SBA is uploaded and the accountant has the rate.';
+    else
+      v_type := 'auth_renewal'; v_who := v_rsc; v_fb := v_rsc_fb;
+      v_title := 'Renew expired authorization: ' || v_name;
+      v_desc := 'The payer authorization (LOA) on file has expired. Get the renewed authorization, upload it, '
+             || 'and update the dates on the billing profile so billing can continue.';
+      v_accept := 'The renewed authorization is uploaded and the billing profile dates are updated.';
+    end if;
+
+    perform public.weekly_insurance_raise_task(
+      v_type, r.resident_id, public.weekly_insurance_resident_home(r.resident_id), v_name,
+      v_title, v_desc, v_accept, v_due, v_who, 'system_alert', r.id,
+      'Raised from a Billing Alert (billing alerts review)', coalesce(v_fb, false));
+  end loop;
+end
+$tasks$;
