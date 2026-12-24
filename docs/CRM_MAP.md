@@ -1271,6 +1271,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
   deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
   `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.
+- **Medi-Medi policy option (Insurance tab, 2026-12-24).** Policy Name dropdown offers "Medi-Medi (Medicare + SSI)" with an on-screen hint: Medicare plus Medi-Cal that came automatically through SSI, no separate county renewal. The label deliberately omits "Medi-Cal": `sync_insurance_renewal_due_alerts()` matches `policy_name ilike '%medi-cal%'` and the mailing-address section uses `includes("Medi-Cal")`, so a Medi-Medi policy raises no renewal alert and shows no mailing-address verify. It gets the Medicare/Social Security address reminder. `coverage_lapse` rules only look at the exact Anthem policy name, so nothing changes there. No migration.
 - **Medi-Cal mailing address (Insurance tab).** "Verify Mailing Address" (card button, and now also inside the policy's Edit
   window) saves through `save_insurance_mailing_address` only (one save path: address, confirmed date and alert clearing).
   Who sees it: `canVerifyInsuranceAddress()` in `permissions.js` = primary role OR a backup role in `additional_roles` of
