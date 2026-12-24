@@ -1,0 +1,66 @@
+import { describe, it, expect, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan } from "@/lib/mcDepositPosting";
+
+const MIG = fs.readFileSync(
+  path.resolve(__dirname, "../../../supabase/migrations/20261225211700_mastercare_deposit_posting.sql"), "utf8");
+
+describe("MasterCare deposit plans", () => {
+  const plans = [
+    { action: "post_new", amount: 100.1, plan_key: "a", bank_transaction_id: "1" },
+    { action: "link_existing", amount: 50, plan_key: "b", bank_transaction_id: "2" },
+    { action: "hold", amount: 20, reason: "x" },
+    { action: "done", amount: 9 },
+  ];
+  it("groups and drops done rows", () => {
+    const g = groupMcPlans(plans);
+    expect(g.post_new).toHaveLength(1);
+    expect(g.link_existing).toHaveLength(1);
+    expect(g.hold).toHaveLength(1);
+    expect(sumMcPlans(plans.slice(0, 2))).toBe(150.1);
+  });
+  it("only post / link with a key can be applied", () => {
+    expect(mcPlanCanApply(plans[0])).toBe(true);
+    expect(mcPlanCanApply(plans[2])).toBe(false);
+    expect(mcPlanCanApply({ action: "post_new" })).toBe(false);
+  });
+  it("memo name", () => {
+    expect(mcMemoName({ memo: { initial: "A", surname: "Moore" } })).toBe("A Moore");
+    expect(mcMemoName({})).toBe("(no name in memo)");
+  });
+  it("runs a dry run before the real call and stops when it is refused", async () => {
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ data: { ok: false, error: "changed" } });
+    const r = await applyMcPlan({ rpc }, plans[0]);
+    expect(r).toEqual({ ok: false, error: "changed" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][1].p_dry_run).toBe(true);
+  });
+  it("posts after a clean dry run", async () => {
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ data: { ok: true, dry_run: true } })
+      .mockResolvedValueOnce({ data: { ok: true, payment_id: "p" } });
+    const r = await applyMcPlan({ rpc }, plans[0]);
+    expect(r.ok).toBe(true);
+    expect(rpc.mock.calls[1][1].p_dry_run).toBe(false);
+  });
+});
+
+describe("migration safety properties", () => {
+  it("auto posting ships off and only takes high-confidence bank-feed rows", () => {
+    expect(MIG).toMatch(/'mc_deposit_autopost'\), 'off'\) <> 'on'/);
+    expect(MIG).toMatch(/b\.source = 'plaid'/);
+    expect(MIG).toMatch(/v_plan->>'confidence' <> 'high'/);
+    expect(MIG).toMatch(/perform cron\.alter_job\(v_jobid, active := false\)/);
+  });
+  it("posts only into the same company and refuses a changed plan", () => {
+    expect(MIG).toMatch(/and i\.llc_id = d\.llc_id/);
+    expect(MIG).toMatch(/This deposit changed since it was shown/);
+  });
+  it("the plan, inner apply and auto run are closed to signed-in users", () => {
+    expect(MIG).toMatch(/revoke all on function public\.mc_deposit_plan\(uuid\) from public, anon, authenticated/);
+    expect(MIG).toMatch(/revoke all on function public\.mc_deposit_apply__impl\(uuid, text, boolean, boolean\) from public, anon, authenticated/);
+    expect(MIG).toMatch(/revoke all on function public\.mc_deposit_autopost_run\(boolean\) from public, anon, authenticated/);
+  });
+});
