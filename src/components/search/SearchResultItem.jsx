@@ -19,6 +19,7 @@ const GROUP_ICON = {
   checks: Landmark,
   responsible_parties: Phone,
   billing_contacts: Phone,
+  lead_contacts: Phone,
   recent: ChevronRight,
   quick: ChevronRight,
 };

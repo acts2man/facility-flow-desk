@@ -128,4 +128,44 @@ export async function lookupBillingContacts(q) {
   );
 }
 
+/** Open leads' family / referral contacts, kept on the lead's pre-assessment (its resident_id column holds the lead id). */
+export async function lookupLeadContacts(q) {
+  const t = safeText(q);
+  const filters = [
+    `rp_name.ilike.%${t}%`,
+    `rp_email.ilike.%${t}%`,
+    `referral_contact_name.ilike.%${t}%`,
+    `referral_contact_email.ilike.%${t}%`,
+  ];
+  if (isPhoneQuery(q)) {
+    filters.push(
+      `rp_phone_primary.ilike.${phonePattern(q)}`,
+      `rp_phone_secondary.ilike.${phonePattern(q)}`,
+      `referral_contact_phone.ilike.${phonePattern(q)}`,
+    );
+  }
+  const data = await rows(
+    supabase
+      .from("pre_assessment")
+      .select("id,resident_id,rp_name,rp_relationship,rp_phone_primary,rp_phone_secondary,rp_email,referral_contact_name,referral_contact_phone,referral_contact_email")
+      .or(filters.join(","))
+      .limit(LOOKUP_LIMIT * 3),
+  );
+  const phone = isPhoneQuery(q);
+  const low = t.toLowerCase();
+  const hits = data.filter(
+    (a) =>
+      !phone ||
+      [a.rp_name, a.rp_email, a.referral_contact_name, a.referral_contact_email].some((v) => String(v || "").toLowerCase().includes(low)) ||
+      [a.rp_phone_primary, a.rp_phone_secondary, a.referral_contact_phone].some((v) => phoneMatches(v, q)),
+  );
+  const ids = [...new Set(hits.map((a) => a.resident_id).filter(Boolean))];
+  if (!ids.length) return [];
+  const leads = await rows(supabase.from("lead").select("id,first_name,last_name,converted_resident_id").in("id", ids));
+  const byId = Object.fromEntries(leads.map((l) => [l.id, l]));
+  return hits
+    .map((a) => ({ ...a, lead: byId[a.resident_id] || null }))
+    .filter((a) => a.lead && !a.lead.converted_resident_id);
+}
+
 export { lookupWanted };

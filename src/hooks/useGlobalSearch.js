@@ -16,6 +16,7 @@ import {
   lookupResidentParties,
   lookupResidentContacts,
   lookupBillingContacts,
+  lookupLeadContacts,
 } from "@/lib/globalSearchLookupApi";
 
 const MAX_PER_CATEGORY = 5;
@@ -219,6 +220,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
   const checkLookupQ = useQuery(lookupOpts("checks", lookupChecks, wantChecks));
   const partyLookupQ = useQuery(lookupOpts("parties", lookupResidentParties, wantResidents));
   const contactLookupQ = useQuery(lookupOpts("contacts", lookupResidentContacts, wantResidents));
+  const leadContactLookupQ = useQuery(lookupOpts("lead-contacts", lookupLeadContacts, wantLeads));
   const billingContactLookupQ = useQuery(lookupOpts("billing-contacts", lookupBillingContacts, wantBillingContacts));
 
   const isLoading =
@@ -237,6 +239,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
         checkLookupQ.isLoading ||
         partyLookupQ.isLoading ||
         contactLookupQ.isLoading ||
+        leadContactLookupQ.isLoading ||
         billingContactLookupQ.isLoading));
 
   const facilityMap = useMemo(() => {
@@ -730,6 +733,23 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
         out.push({ key: "responsible_parties", label: "Responsible Parties & Contacts", results: parties.slice(0, MAX_PER_CATEGORY + 3) });
       }
     }
+    if (wantLeads) {
+      const leadHits = [];
+      for (const a of leadContactLookupQ.data || []) {
+        const leadName = `${a.lead.first_name || ""} ${a.lead.last_name || ""}`.trim() || "lead";
+        const who = [a.rp_name, a.referral_contact_name].filter(Boolean);
+        const phones = [a.rp_phone_primary, a.rp_phone_secondary, a.referral_contact_phone].filter(Boolean);
+        leadHits.push({
+          id: `lead-contact-${a.id}`,
+          label: who[0] || phones[0] || "(contact)",
+          sublabel: `Contact for lead ${leadName}${phones[0] ? ` · ${phones[0]}` : ""}`,
+          path: `/leads/${a.lead.id}`,
+        });
+      }
+      if (leadHits.length) {
+        out.push({ key: "lead_contacts", label: "Lead Contacts", results: leadHits.slice(0, MAX_PER_CATEGORY) });
+      }
+    }
     if (wantBillingContacts) {
       const hits = (billingContactLookupQ.data || []).slice(0, MAX_PER_CATEGORY);
       if (hits.length) {
@@ -794,6 +814,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     partyLookupQ.data,
     contactLookupQ.data,
     billingContactLookupQ.data,
+    leadContactLookupQ.data,
     residentsQ.data,
     facilitiesQ.data,
     roomsQ.data,
