@@ -11,10 +11,10 @@ export const LOOKUP_LIMIT = 8;
 /** Digits only. */
 export const digitsOf = (s) => String(s || "").replace(/\D/g, "");
 
-/** True when the typed text looks like (part of) a phone number: only digits and ( ) - + . spaces, 4+ digits. */
+/** True when the typed text looks like (part of) a phone number: only digits and ( ) - + . spaces, 3+ digits. */
 export function isPhoneQuery(q) {
   const t = String(q || "").trim();
-  return /^[\d\s().+-]+$/.test(t) && digitsOf(t).length >= 4;
+  return /^[\d\s().+-]+$/.test(t) && digitsOf(t).length >= 3;
 }
 
 /** ilike pattern that finds the digits in order whatever the punctuation: "916555" -> %9%1%6%5%5%5%. */
@@ -25,7 +25,7 @@ export function phonePattern(q) {
 /** The stored phone really contains the typed digits in a row (drops the wildcard pattern's false hits). */
 export function phoneMatches(stored, q) {
   const want = digitsOf(q);
-  return want.length >= 4 && digitsOf(stored).includes(want);
+  return want.length >= 3 && digitsOf(stored).includes(want);
 }
 
 /** Text safe to put inside a PostgREST .or() filter and an ilike pattern (no commas, parens, % _ * or quotes). */

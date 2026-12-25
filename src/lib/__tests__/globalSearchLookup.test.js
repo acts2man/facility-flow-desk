@@ -7,7 +7,8 @@ describe("global search lookup rules", () => {
   it("recognizes phone-looking text and ignores punctuation", () => {
     expect(isPhoneQuery("916-555-1234")).toBe(true);
     expect(isPhoneQuery("(916) 555")).toBe(true);
-    expect(isPhoneQuery("555")).toBe(false);
+    expect(isPhoneQuery("916")).toBe(true);
+    expect(isPhoneQuery("55")).toBe(false);
     expect(isPhoneQuery("INV-12345")).toBe(false);
     expect(digitsOf("(916) 555-1234")).toBe("9165551234");
   });
