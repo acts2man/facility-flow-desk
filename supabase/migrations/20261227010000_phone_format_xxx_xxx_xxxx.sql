@@ -6,9 +6,12 @@
 --   2. Rewrites the existing values once. Every changed value is first saved in public.phone_format_backup
 --      (table, column, row id, old, new), so it can be undone with the rollback file.
 --   3. A BEFORE INSERT/UPDATE trigger on each table normalizes the phone columns on every save from then on.
--- billing_profile.billing_contact_phone is included: its triggers (private-pay guard, recup type, no-unbilled-skip,
--- audit, updated_at) are paused for the one-time rewrite, so only that one text column moves; no invoice, date,
--- rate or sending column is touched. Not touched: bed_lease_facility (retired).
+-- Every table's own triggers stay ON during the rewrite (no guard, audit or updated_at trigger is paused). Read from
+-- live 2026-12-25: the only trigger that could change another column is the billing_profile private-pay guard, and
+-- only for a private-pay profile of a bed-lease resident; no such profile holds a phone, and the local proof shows
+-- only the phone column moves. If a guard ever rejects one table's rewrite, that table is skipped (notice) and the
+-- rest still run. Left out on purpose: resident_transportation (paid-ride guards) and mc_lt_track (statement trigger),
+-- plus bed_lease_facility (retired).
 -- Nothing reads these columns by exact format: texting (resident.sms_phone) is empty on live, tel: links strip
 -- punctuation, the search bar compares digits only.
 
@@ -76,9 +79,8 @@ declare
     ['facility_lease','landlord_phone'],['facility_licensing_visit','lpa_phone'],
     ['facility_licensing_visit','supervisor_phone'],['facility_maintenance','technician_phone'],
     ['facility_service_contract','contact_phone'],['facility_utility_account','contact_phone'],
-    ['maintenance_vendor','contact_phone'],['mc_lt_track','navigator_phone'],
-    ['outside_placement_partner','contact_phone'],['outside_placement_partner','phone'],
-    ['partner_facility','contact_phone'],['resident_transportation','destination_phone'],
+    ['maintenance_vendor','contact_phone'],    ['outside_placement_partner','contact_phone'],['outside_placement_partner','phone'],
+    ['partner_facility','contact_phone'],
     ['in_person_assessment','case_manager_phone'],['in_person_assessment','cell_phone_number'],
     ['in_person_assessment','dialysis_clinic_phone'],['in_person_assessment','dialysis_transport_phone'],
     ['in_person_assessment','home_health_hospice_phone'],['in_person_assessment','incontinent_supplies_phone'],
@@ -111,21 +113,23 @@ begin
     end loop;
     continue when coalesce(array_length(cols, 1), 0) = 0;
 
-    -- Save the old value of every number that will change, then rewrite it. The table's own row triggers are
-    -- paused for this one-time clean-up so it does not fire audit, placement or alert logic for a punctuation change.
-    execute format('alter table public.%I disable trigger user', t);
-    for i in 1 .. array_length(cols, 1) loop
-      execute format(
-        'insert into public.phone_format_backup (table_name, column_name, row_id, old_value, new_value) '
-        'select %L, %L, id::text, %I, public.normalize_us_phone(%I) from public.%I '
-        'where %I is not null and public.normalize_us_phone(%I) is distinct from %I',
-        t, cols[i], cols[i], cols[i], t, cols[i], cols[i], cols[i]);
-      execute format(
-        'update public.%I set %I = public.normalize_us_phone(%I) '
-        'where %I is not null and public.normalize_us_phone(%I) is distinct from %I',
-        t, cols[i], cols[i], cols[i], cols[i], cols[i]);
-    end loop;
-    execute format('alter table public.%I enable trigger user', t);
+    -- Save the old value of every number that will change, then rewrite it, all triggers on. One table's
+    -- failure undoes only that table (its backup rows too) and the rest continue.
+    begin
+      for i in 1 .. array_length(cols, 1) loop
+        execute format(
+          'insert into public.phone_format_backup (table_name, column_name, row_id, old_value, new_value) '
+          'select %L, %L, id::text, %I, public.normalize_us_phone(%I) from public.%I '
+          'where %I is not null and public.normalize_us_phone(%I) is distinct from %I',
+          t, cols[i], cols[i], cols[i], t, cols[i], cols[i], cols[i]);
+        execute format(
+          'update public.%I set %I = public.normalize_us_phone(%I) '
+          'where %I is not null and public.normalize_us_phone(%I) is distinct from %I',
+          t, cols[i], cols[i], cols[i], cols[i], cols[i]);
+      end loop;
+    exception when others then
+      raise notice 'phone format: % skipped (%)', t, sqlerrm;
+    end;
 
     execute format('drop trigger if exists trg_normalize_phone on public.%I', t);
     execute format(

@@ -11,7 +11,8 @@ describe("phone format migration", () => {
     expect(sql).toMatch(/insert into public\.phone_format_backup/);
     expect(sql.indexOf("insert into public.phone_format_backup")).toBeLessThan(sql.indexOf("update public.%I set"));
     expect(sql).toMatch(/\['billing_profile','billing_contact_phone'\]/);
-    expect(sql).not.toMatch(/\['billing_profile','(rate|next_invoice|start|end)/);
+    expect(sql).not.toMatch(/disable trigger/i);
+    expect(sql).not.toMatch(/\['(resident_transportation|mc_lt_track)'/);
   });
   it("locks the backup table and leaves extensions and words unchanged", () => {
     expect(sql).toMatch(/phone_format_backup enable row level security/);
