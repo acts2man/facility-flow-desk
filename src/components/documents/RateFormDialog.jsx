@@ -103,16 +103,28 @@ function RateBlock({ title, block, variant, showTotal, onChange }) {
  * props: open, onOpenChange, variant ('private_pay' | 'program_funded'), defaults (see emptyRateForm),
  *        onSubmit(rateForm), onSkip() (generate the rate form blank), busy.
  */
-export default function RateFormDialog({ open, onOpenChange, variant, defaults, onSubmit, onSkip, busy }) {
+export default function RateFormDialog({ open, onOpenChange, variant, defaults, onSubmit, onSkip, busy, rateOnFile }) {
   const [state, setState] = useState(() => emptyRateForm(defaults));
   const [showErrors, setShowErrors] = useState(false);
+  const [useOnFile, setUseOnFile] = useState(false);
   // A fresh form each time it opens, from the current defaults.
   useEffect(() => {
     if (open) {
       setState(emptyRateForm(defaults));
       setShowErrors(false);
+      setUseOnFile(false);
     }
   }, [open]);
+
+  // Optional: fill the NEW rate from the billing profile; every amount stays editable. Unticking clears it again.
+  function toggleOnFile() {
+    const next = !useOnFile;
+    setUseOnFile(next);
+    setState((s) => ({
+      ...s,
+      new: next && rateOnFile?.available ? { ...rateOnFile.block } : { resident_amount: "", resident_per: "month", program_amount: "", program_per: "month", funding_source: "", total: "" },
+    }));
+  }
 
   const errors = useMemo(() => rateFormErrors(state, variant), [state, variant]);
   const set = (k) => (v) => setState((s) => ({ ...s, [k]: v }));
@@ -207,6 +219,13 @@ export default function RateFormDialog({ open, onOpenChange, variant, defaults, 
             </CheckRow>
             {state.include_previous && (
               <RateBlock title="Previous rate" block={state.previous} variant={variant} showTotal={!isProgram} onChange={set("previous")} />
+            )}
+            {rateOnFile && (
+              <div>
+                <CheckRow checked={useOnFile} onChange={toggleOnFile}>Use the rate on file (from the billing profile)</CheckRow>
+                {useOnFile && <p className="text-[11px] text-muted-foreground ml-6">{rateOnFile.note}</p>}
+                {!rateOnFile.available && !useOnFile && <p className="text-[11px] text-muted-foreground ml-6">{rateOnFile.note}</p>}
+              </div>
             )}
             <RateBlock title="New / corrected rate (required)" block={state.new} variant={variant} showTotal onChange={set("new")} />
           </Section>
