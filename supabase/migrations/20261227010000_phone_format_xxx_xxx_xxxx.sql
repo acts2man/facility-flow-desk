@@ -6,7 +6,9 @@
 --   2. Rewrites the existing values once. Every changed value is first saved in public.phone_format_backup
 --      (table, column, row id, old, new), so it can be undone with the rollback file.
 --   3. A BEFORE INSERT/UPDATE trigger on each table normalizes the phone columns on every save from then on.
--- What it does not touch: billing_profile (a billing table, left alone on purpose), bed_lease_facility (retired).
+-- billing_profile.billing_contact_phone is included: its triggers (private-pay guard, recup type, no-unbilled-skip,
+-- audit, updated_at) are paused for the one-time rewrite, so only that one text column moves; no invoice, date,
+-- rate or sending column is touched. Not touched: bed_lease_facility (retired).
 -- Nothing reads these columns by exact format: texting (resident.sms_phone) is empty on live, tel: links strip
 -- punctuation, the search bar compares digits only.
 
@@ -64,7 +66,7 @@ declare
   spec text[][] := array[
     ['resident','responsible_party_phone'],['resident','sms_phone'],['resident','current_pcp_phone'],
     ['resident','dentist_phone'],['resident','pharmacy_other_phone'],['resident','pharmacy_other_fax'],
-    ['resident_contact','phone'],['billing_contact','phone'],['staff','contact_phone'],
+    ['resident_contact','phone'],['billing_profile','billing_contact_phone'],['billing_contact','phone'],['staff','contact_phone'],
     ['facility','phone'],['llc','phone'],['vendor','contact_phone'],['communication_contact','phone'],
     ['cardholder_contact','phone'],['pharmacy','phone'],['pharmacy','fax'],
     ['pre_assessment','rp_phone_primary'],['pre_assessment','rp_phone_secondary'],

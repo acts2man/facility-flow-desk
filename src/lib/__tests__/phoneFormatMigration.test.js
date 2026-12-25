@@ -7,10 +7,11 @@ const file = fs.readdirSync(dir).find((f) => f.includes("phone_format_xxx_xxx_xx
 const sql = fs.readFileSync(path.join(dir, file), "utf8");
 
 describe("phone format migration", () => {
-  it("backs up every value before changing it and leaves billing_profile alone", () => {
+  it("backs up every value before changing it and only moves the billing contact phone on billing_profile", () => {
     expect(sql).toMatch(/insert into public\.phone_format_backup/);
     expect(sql.indexOf("insert into public.phone_format_backup")).toBeLessThan(sql.indexOf("update public.%I set"));
-    expect(sql).not.toMatch(/\['billing_profile'/);
+    expect(sql).toMatch(/\['billing_profile','billing_contact_phone'\]/);
+    expect(sql).not.toMatch(/\['billing_profile','(rate|next_invoice|start|end)/);
   });
   it("locks the backup table and leaves extensions and words unchanged", () => {
     expect(sql).toMatch(/phone_format_backup enable row level security/);
