@@ -337,6 +337,9 @@ async function send(alert) {
   // recipient gets it twice while the other gets it once.
   const res = await base44.functions.invoke("crmSendMessage", {
     type: "email",
+    // The server grants the sandbox skip for this named purpose (internal sender, active CRM logins only) and
+    // ignores the flag below; the flag stays only for a not-yet-redeployed older function. See crmSendBypass.ts.
+    purpose: "attendance_alert",
     bypass_sandbox: true, // internal staff mail must reach the real people
     to_email: TEAM_LEAD_EMAILS.join(", "),
     from_email: FROM_EMAIL,

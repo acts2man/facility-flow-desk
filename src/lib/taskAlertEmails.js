@@ -456,12 +456,17 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     const text = built.lines.join("\n\n");
     const body_html = linesToHtml(built.lines);
 
-    // Single recipient only — no cc, no bcc. `bypass_sandbox` is the per-message
-    // opt-out described in the header: internal staff notification must reach the
-    // real person, so it skips SANDBOX_MODE / SANDBOX_REDIRECT_EMAIL for THIS
-    // message only. No other sender is affected.
+    // Single recipient only — no cc, no bcc. Internal staff notification must reach
+    // the real person, so it skips SANDBOX_MODE / SANDBOX_REDIRECT_EMAIL for THIS
+    // message only. The SERVER decides that: crm-send-messages grants the skip for
+    // `purpose: "task_alert"` from this sender to an active CRM login, and ignores
+    // the request flag (supabase/functions/_shared/crmSendBypass.ts).
+    // `bypass_sandbox: true` is still sent ONLY so a not-yet-redeployed (older)
+    // function keeps working; the new function never reads it for a browser login.
+    // Remove it once the new function is live.
     await base44.functions.invoke("crmSendMessage", {
       type: "email",
+      purpose: "task_alert",
       bypass_sandbox: true,
       to_email: to,
       from_email: TASK_FROM_EMAIL,

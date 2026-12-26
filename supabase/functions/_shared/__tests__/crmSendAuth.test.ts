@@ -115,11 +115,14 @@ describe("helpers", () => {
 
 describe("the function file", () => {
   const src = readFileSync(new URL("../../crm-send-messages/index.ts", import.meta.url), "utf8");
-  it("is log-only unless the secret says enforce (default and unset both log)", () => {
-    expect(src).toContain('(Deno.env.get("CRM_SEND_AUTH_MODE") ?? "log").toLowerCase() === "enforce"');
+  it("enforces unless the secret says exactly log (default and unset both ENFORCE)", () => {
+    expect(src).toContain('resolveCrmSendAuthMode(Deno.env.get("CRM_SEND_AUTH_MODE"))');
+    expect(src).toContain('const AUTH_ENFORCE = AUTH_MODE === "enforce";');
+    expect(src).not.toContain('?? "log"');
   });
-  it("leaves the sandbox logic exactly as it was live (bypass_sandbox untouched)", () => {
-    expect(src).toContain("const BYPASS = p.bypass_sandbox === true;");
+  it("decides the sandbox bypass on the server (the request flag is never read directly)", () => {
+    expect(src).toContain("const BYPASS = bypassDecision.bypass === true;");
+    expect(src).not.toContain("p.bypass_sandbox === true");
     expect(src).toContain("const SANDBOX = SANDBOX_ENV && !BYPASS;");
     expect(src).toContain('const SANDBOX_ENV = (Deno.env.get("SANDBOX_MODE") ?? "true").toLowerCase() === "true";');
   });
