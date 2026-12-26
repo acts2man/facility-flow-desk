@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { cronTokenMatches } from "../_shared/cronToken.ts";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
 import { canOpenTimesheetsPage, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
 
@@ -67,7 +68,7 @@ Deno.serve(async (req) => {
   // (same as task-reminder-sweep). The pg_cron job reads its copy from Vault.
   const CRON_TOKEN = Deno.env.get("CRON_TOKEN") ?? "";
   if (action === "drain" && !CRON_TOKEN) return json({ ok: false, error: "server_misconfigured_no_cron_token" }, 500);
-  const isCron = CRON_TOKEN !== "" && body?.cron_token === CRON_TOKEN;
+  const isCron = cronTokenMatches(body?.cron_token, CRON_TOKEN);
   if (action === "drain" && !isCron) return json({ ok: false, error: "unauthorized" }, 401);
 
   // preview / queue (and anything else that is not drain): a signed-in user who
