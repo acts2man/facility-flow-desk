@@ -61,10 +61,10 @@ begin
     where id = v_resident_id;
   else
     insert into resident (
-      first_name, last_name, date_of_birth, gender, status, move_in_date,
+      source_lead_id, first_name, last_name, date_of_birth, gender, status, move_in_date,
       resident_match_key, assigned_facility_id, llc_id, assigned_room_id, assigned_bed_id
     ) values (
-      ld.first_name, ld.last_name, ld.date_of_birth, ld.gender, 'active', v_move_in,
+      p_lead_id, ld.first_name, ld.last_name, ld.date_of_birth, ld.gender, 'active', v_move_in,
       v_match_key, v_fac, v_llc, v_room, p_bed_id
     ) returning id into v_resident_id;
   end if;
