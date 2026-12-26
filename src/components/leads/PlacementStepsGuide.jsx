@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Check, Circle, ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { isDone } from "@/lib/stageMoveRules";
+import { isDone, isPreAssessmentDone } from "@/lib/stageMoveRules";
 import { placementSteps } from "@/lib/placementSteps";
 
 // Shows the steps from assessment to Placed, which one is next, and who approves.
@@ -11,7 +11,7 @@ export default function PlacementStepsGuide({ lead }) {
   const { data: pre = [] } = useQuery({ queryKey: ["lead-pre-assessments", lead.id], queryFn: () => base44.entities.PreAssessment.filter({ resident_id: lead.id }) });
   const { data: full = [] } = useQuery({ queryKey: ["lead-full-assessments", lead.id], queryFn: () => base44.entities.InPersonAssessment.filter({ resident_id: lead.id }) });
   const { steps, next } = placementSteps({
-    preDone: isDone(pre), fullDone: isDone(full), approvalStatus: lead.approval_status, status: lead.status,
+    preDone: isPreAssessmentDone(lead, pre), fullDone: isDone(full), approvalStatus: lead.approval_status, status: lead.status,
   });
   return (
     <Card className="mb-4">
