@@ -318,7 +318,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216064500`) and in
    `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
-   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment, Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
+   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment (`isPreAssessmentDone`: the lead's PreScreen stamp `lead.pre_assessment_completed_at`, or an older complete `pre_assessment` row; until 2026-12-26 only the table was read, and the PreScreen never writes it, so every lead was blocked past Full Assessment), Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
    the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
@@ -354,7 +354,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    mode and live switch (`MC_REFERRAL_LIVE_SEND`) as the referral. The MasterCare Score is a check-off with a Pacific
    date and time (`mc_lt_record_mc_score`, columns `mc_score_completed_at/_by/_recorded_at`), not an upload. A MasterCare
    Long-Term lead no longer shows the generic Wrap Packet checklist on the lead page.
-3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
+3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. The form starts from the lead card (2026-12-26): home = `target_facility_id`, room / bed = the tentative hold when that bed is still free, move-in = `expected_move_in_date`; every choice stays editable. The new resident also gets the lead's `medi_cal_cin`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
    **Carry-over:** the moment either route first sets `lead.converted_resident_id`, trigger

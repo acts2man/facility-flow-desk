@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { stageMoveBlock, isDone } from "../stageMoveRules";
+import { stageMoveBlock, isDone, isPreAssessmentDone } from "../stageMoveRules";
 
 const base = { preDone: true, fullDone: true, approved: true };
 
@@ -29,5 +29,22 @@ describe("isDone", () => {
     expect(isDone([{ status: "draft" }])).toBe(false);
     expect(isDone([{ status: "complete" }])).toBe(true);
     expect(isDone([{ status: "complete", is_soft_deleted: true }])).toBe(false);
+  });
+});
+
+describe("isPreAssessmentDone", () => {
+  it("counts a finished PreScreen on the lead with no pre_assessment row", () => {
+    expect(isPreAssessmentDone({ pre_assessment_completed_at: "2026-12-18T10:00:00Z" }, [])).toBe(true);
+  });
+  it("still counts an older completed pre_assessment row", () => {
+    expect(isPreAssessmentDone({}, [{ status: "complete" }])).toBe(true);
+  });
+  it("is false when neither exists", () => {
+    expect(isPreAssessmentDone({ pre_assessment_completed_at: null }, [])).toBe(false);
+    expect(isPreAssessmentDone(null, [])).toBe(false);
+  });
+  it("lets a lead with a finished PreScreen and Full Assessment reach Decision", () => {
+    const preDone = isPreAssessmentDone({ pre_assessment_completed_at: "2026-12-18T10:00:00Z" }, []);
+    expect(stageMoveBlock({ fromStage: "full_assessment", toStage: "decision", preDone, fullDone: true, approved: false })).toBeNull();
   });
 });
