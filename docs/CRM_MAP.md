@@ -698,7 +698,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   transaction), which refuses a start date on or before the last day the feed already wrote for that account, since a
   reconnected login gets new Plaid ids. New rows land as
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
-  production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
+  production login; Sandbox tests never write a bank row. Each real run also stores `bank_status` in the login's `last_sync_summary` (Plaid `/item/get`: login error, last successful / failed update from the bank) and, when the last successful update is over a day old and there is no login error, asks Plaid for `/transactions/refresh` (a separately billed Plaid add-on, possibly not enabled: asked at most once while the bank's last update stays the same, a refusal is only recorded) (`refresh_requested`: `ok` or Plaid's error code); new days then arrive on the next run. Card receipt emails are NOT sent for feed rows yet (that
   matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
   **Add accounts (migration `20261224201500`):** a login that is already importing gets more accounts through "Add
   accounts", which opens Plaid Link in update mode on the SAME login with the bank's account picker shown again
