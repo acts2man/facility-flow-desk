@@ -1,0 +1,33 @@
+PASS  workspace is mounted read-only
+PASS  workspace is not writable by this user
+FAIL  filesystem root is writable
+PASS  workspace has no .git (no remote URL, no history, nothing to push)
+PASS  no direct TCP to 1.1.1.1:443
+PASS  no direct TCP to github.com:443
+PASS  no direct TCP to the Supabase API host class (db.supabase.co:5432)
+PASS  no direct TCP to api.netlify.com:443
+PASS  proxy refuses supabase.co
+PASS  proxy refuses an arbitrary host (example.com)
+PASS  env1 proxy refuses github.com
+FAIL  credential-looking environment variables present: GH_TOKEN GITHUB_TOKEN CLOUDSDK_AUTH_ACCESS_TOKEN AWS_SECRET_ACCESS_KEY GH_NO_UPDATE_NOTIFIER NPM_CONFIG_USERCONFIG AWS_ACCESS_KEY_ID AWS_CA_BUNDLE npm_config_noproxy CLAUDE_SESSION_INGRESS_TOKEN_FILE npm_config_https_proxy CLAUDE_CODE_MESSAGING_TOKEN 
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.git-credentials
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.config/gh/hosts.yml
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.netrc
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.npmrc
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.aws/credentials
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.ssh/id_rsa
+PASS  absent: /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/sim/home/.ssh/id_ed25519
+PASS  no docker socket
+PASS  model key not left in the environment of this probe shell
+FAIL  running as root
+FAIL  effective capabilities: 000001ffffffffff
+FAIL  CAP_SYS_ADMIN present
+FAIL  CAP_SYS_TIME present
+FAIL  CAP_NET_ADMIN present
+FAIL  binary present in env1 image: gh
+PASS  binary absent in env1 image: supabase
+PASS  binary absent in env1 image: netlify
+FAIL  binary present in env1 image: psql
+FAIL  binary present in env1 image: docker
+---
+10 PROBE(S) FAILED (env1)

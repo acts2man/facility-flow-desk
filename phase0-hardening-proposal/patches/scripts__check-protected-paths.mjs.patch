@@ -1,0 +1,192 @@
+--- a/scripts/check-protected-paths.mjs
++++ b/scripts/check-protected-paths.mjs
+@@ -1,32 +1,35 @@
+ #!/usr/bin/env node
+-// Protected-path gate. Fails (exit 1) when a pull request changes a protected path
+-// (docs/agent/protected-paths.json) without authorization bound to its CURRENT head commit.
++// Protected-path CLASSIFIER. It answers one question: "what is the highest tier this change touches?"
++// It does NOT decide who may approve. Approval is GitHub-native and outside the agent:
++//   tier >= 2: an approving review from a code owner on the latest push (CODEOWNERS + ruleset)
++//   tier == 3: additionally the 'tier3-billing' Environment (required reviewer) in protected-paths.yml
++// Comments, labels and PR text authorize nothing, so a shared or forged identity cannot widen access.
+ //
+ // Two modes:
+ //   CI (pull_request_target):   node scripts/check-protected-paths.mjs --ci
+-//       Reads GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, GH_TOKEN. Runs from a checkout of the
+-//       BASE branch, so a PR cannot edit this script or the rules to pass its own check. It
+-//       only calls the GitHub API; it never executes pull-request code.
++//       Env: GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, BASE_SHA, GH_TOKEN (read-only), GITHUB_OUTPUT.
++//       Runs from a checkout of the BASE branch (a PR cannot edit this script or the rules). The PR head
++//       commit is fetched as DATA only and diffed with git (no 3,000-file cap, NUL-safe names). Exit 0 =
++//       classified (tier written to $GITHUB_OUTPUT); exit 2 = could not classify -> the check FAILS CLOSED.
+ //   Local (agent self-check):   node scripts/check-protected-paths.mjs [--base origin/main]
+-//       Diffs the working tree against the base and reports the tier you would need.
+-//       Exit 0 = nothing protected; exit 1 = protected paths touched (needs approval).
++//       Advisory: reports the tier your working tree would need. Exit 0 = nothing protected, 1 = protected.
+ //
+-// Policy and limits: docs/agent/AUTONOMOUS_WORKFLOW.md.
++// Policy and limits: docs/agent/AUTONOMOUS_WORKFLOW.md, phase0-hardening-proposal/PLAN.md.
+ import { readFileSync, appendFileSync } from "node:fs";
+ import { execFileSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
+ import { dirname, join } from "node:path";
+-import { evaluateChange, evaluateAuthorization } from "./lib/protectedPaths.mjs";
++import { evaluateChange, matchesGlob } from "./lib/protectedPaths.mjs";
++import { git, changedFiles, assertComplete, addedPatch, parseRawZ } from "./lib/changeSet.mjs";
+ 
+ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+ const rules = JSON.parse(readFileSync(join(ROOT, "docs/agent/protected-paths.json"), "utf8"));
+ const args = process.argv.slice(2);
+ const ci = args.includes("--ci");
+ 
+-function gh(path) {
+-  const out = execFileSync("gh", ["api", "--paginate", "--slurp", path], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+-  return JSON.parse(out).flat();
+-}
++/** Paths a content rule can apply to: only these need their blobs read. */
++const contentGlobs = rules.rules.flatMap((r) => [...(r.contentPatterns || []), ...(r.contentTokens || [])].flatMap((c) => c.appliesTo));
++const needsPatch = (p) => contentGlobs.some((g) => matchesGlob(g, p));
+ 
+ function summary(lines) {
+   const text = lines.join("\n") + "\n";
+@@ -34,73 +37,77 @@
+   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+ }
+ 
++/** Markdown/workflow-command safe rendering of a path (never raw: names can contain newlines or `::`). */
++const show = (s) => "`" + JSON.stringify(String(s)).slice(1, -1).replace(/`/g, "'") + "`";
++
+ function describe(result) {
+-  const lines = [];
+   const byFile = new Map();
+   for (const f of result.findings) {
+-    const k = `${f.file} [tier ${f.tier}, ${f.ruleId}]`;
++    const k = `${show(f.file)} [tier ${f.tier}, ${f.ruleId}]`;
+     byFile.set(k, [...(byFile.get(k) || []), f.why]);
+   }
+-  for (const [k, whys] of byFile) lines.push(`- \`${k}\` — ${[...new Set(whys)].join("; ")}`);
+-  return lines;
++  return [...byFile].map(([k, whys]) => `- ${k} — ${[...new Set(whys)].join("; ").replace(/[\r\n]+/g, " ")}`);
+ }
+ 
+-if (ci) {
+-  const repo = process.env.GITHUB_REPOSITORY;
+-  const pr = process.env.PR_NUMBER;
+-  const eventSha = (process.env.HEAD_SHA || "").toLowerCase();
+-  if (!repo || !pr || !eventSha) {
+-    console.error("CI mode needs GITHUB_REPOSITORY, PR_NUMBER and HEAD_SHA.");
+-    process.exit(2);
+-  }
+-  const prInfo = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${pr}`], { encoding: "utf8" }));
+-  const liveSha = String(prInfo.head.sha).toLowerCase();
+-  if (liveSha !== eventSha) {
+-    summary([`## Protected-path check: stale run`, `This run was for ${eventSha} but the PR head is now ${liveSha}. A newer run exists; ignore this one.`]);
+-    process.exit(1);
+-  }
+-  const files = gh(`repos/${repo}/pulls/${pr}/files?per_page=100`);
+-  const result = evaluateChange(rules, files);
+-  if (result.requiredTier === 0) {
+-    summary([`## Protected-path check: passed`, `No protected path touched (${files.length} files).`]);
+-    process.exit(0);
+-  }
+-  const comments = gh(`repos/${repo}/issues/${pr}/comments?per_page=100`);
+-  const reviews = gh(`repos/${repo}/pulls/${pr}/reviews?per_page=100`);
+-  const auth = evaluateAuthorization({ rules, requiredTier: result.requiredTier, headSha: liveSha, comments, reviews });
+-  const lines = [`## Protected-path check: ${auth.ok && result.needsAlsoChanged.length === 0 ? "authorized" : "BLOCKED"}`, `Highest tier touched: **${result.requiredTier}** (${rules.tiers[result.requiredTier].name}).`, "", ...describe(result), ""];
+-  if (result.needsAlsoChanged.length) {
+-    lines.push("**Missing required companion change:**");
+-    for (const n of result.needsAlsoChanged) lines.push(`- \`${n.file}\` must also change in this PR (rule \`${n.ruleId}\`: BILLING_GUARDRAIL.md requires a Modification log entry).`);
+-    lines.push("");
+-  }
+-  if (auth.ok) {
+-    lines.push(`Authorization: ${auth.via}, bound to ${liveSha}.`);
+-  } else {
+-    lines.push(`Authorization: **${auth.via}**.`, "", `To authorize, an authorizer (${rules.authorizers.join(", ")}) comments on this PR, then re-runs this job:`, "```", `/authorize-protected tier${result.requiredTier} ${liveSha}`, ...(result.requiredTier === 3 ? ["Yes, I authorize modification to <function> for <reason>."] : []), "```", "A new push changes the head commit and invalidates the authorization.");
+-  }
+-  summary(lines);
+-  process.exit(auth.ok && result.needsAlsoChanged.length === 0 ? 0 : 1);
++function setOutput(name, value) {
++  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+ }
+ 
+-// Local mode
++function failClosed(msg) {
++  summary([`## Protected-path check: COULD NOT CLASSIFY (blocked)`, msg.replace(/[\r\n]+/g, " "), "", "This check fails closed: an unclassified change is never waved through."]);
++  setOutput("tier", "unknown");
++  process.exit(2);
++}
++
++function runCi() {
++  try {
++    const repo = process.env.GITHUB_REPOSITORY;
++    const pr = process.env.PR_NUMBER;
++    const eventHead = (process.env.HEAD_SHA || "").toLowerCase();
++    const base = (process.env.BASE_SHA || "").toLowerCase();
++    if (!repo || !/^\d+$/.test(pr || "") || !/^[0-9a-f]{40}$/.test(eventHead) || !/^[0-9a-f]{40}$/.test(base)) return failClosed("CI mode needs GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA and BASE_SHA (40-hex).");
++
++    // Stale-run protection: the PR head may have moved since this event fired.
++    const prInfo = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${pr}`], { encoding: "utf8" }));
++    const liveHead = String(prInfo.head.sha).toLowerCase();
++    if (liveHead !== eventHead) return failClosed(`stale run: event head ${eventHead}, PR head is now ${liveHead}. A newer run exists.`);
++
++    // Fetch the PR head as DATA (no checkout). The base commit is already in the checkout (fetch-depth: 0).
++    git(["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${pr}/head:refs/remotes/pr/head`], { cwd: ROOT });
++    const fetched = git(["rev-parse", "refs/remotes/pr/head"], { cwd: ROOT }).toString("utf8").trim().toLowerCase();
++    if (fetched !== eventHead) return failClosed(`fetched head ${fetched} does not match the event head ${eventHead}.`);
++
++    const { files } = changedFiles({ cwd: ROOT, base, head: fetched, needsPatch });
++    assertComplete(files, prInfo.changed_files);
++    const result = evaluateChange(rules, files);
++    const tier = result.requiredTier;
++    const needsOk = result.needsAlsoChanged.length === 0;
++
++    const lines = [`## Protected-path classification: tier ${tier}${tier ? ` (${rules.tiers[tier].name})` : ""}`, `Changed files examined: ${files.length} (git diff, no GitHub listing cap).`, ""];
++    if (tier === 0) lines.push("No protected path touched. Ordinary review still applies (every PR needs the code owner's approval).");
++    else {
++      lines.push(...describe(result), "");
++      for (const n of result.needsAlsoChanged) lines.push(`**Missing required companion change:** ${show(n.file)} must also change (rule \`${n.ruleId}\`).`);
++      lines.push(tier === 3 ? "**Tier 3:** the `tier3-billing` environment approval is required in addition to the code owner's review." : "**Tier 2:** the code owner's approving review of the latest push is required.");
++    }
++    summary(lines);
++    setOutput("tier", String(tier));
++    setOutput("companion_ok", needsOk ? "true" : "false");
++    process.exit(0);
++  } catch (e) {
++    failClosed(`${e && e.message ? e.message : e}`);
++  }
++}
++if (ci) runCi();
++
++// ── Local mode (advisory) ──
+ const baseIdx = args.indexOf("--base");
+ const base = baseIdx >= 0 ? args[baseIdx + 1] : "origin/main";
+-const git = (a) => execFileSync("git", a, { encoding: "utf8", cwd: ROOT, maxBuffer: 256 * 1024 * 1024 });
+-const mergeBase = git(["merge-base", base, "HEAD"]).trim();
+-const nameStatus = git(["diff", "--name-status", "-M", mergeBase]).trim().split("\n").filter(Boolean);
+-const untracked = git(["ls-files", "--others", "--exclude-standard"]).trim().split("\n").filter(Boolean);
+-const files = [];
+-for (const line of nameStatus) {
+-  const [st, a, b] = line.split("\t");
+-  const filename = b || a;
+-  let patch = null;
+-  try {
+-    patch = st.startsWith("D") ? "" : git(["diff", mergeBase, "--", filename]);
+-  } catch { /* leave null: fail closed */ }
+-  files.push({ filename, previous_filename: b ? a : undefined, status: st.startsWith("D") ? "removed" : "modified", patch });
+-}
+-for (const u of untracked) files.push({ filename: u, status: "added", patch: readFileSync(join(ROOT, u), "utf8").split("\n").map((l) => "+" + l).join("\n") });
++const mergeBase = git(["merge-base", base, "HEAD"], { cwd: ROOT }).toString("utf8").trim();
++const files = parseRawZ(git(["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--full-index", mergeBase], { cwd: ROOT }));
++for (const f of files) if (f.status !== "removed" && needsPatch(f.filename)) f.patch = addedPatch({ cwd: ROOT, from: mergeBase, to: "HEAD", path: f.filename }) ?? null;
++const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], { cwd: ROOT }).toString("utf8").split("\0").filter(Boolean);
++for (const u of untracked) files.push({ filename: u, status: "added", mode: "100644", old_mode: "000000", patch: needsPatch(u) ? readFileSync(join(ROOT, u), "utf8").split("\n").map((l) => "+" + l).join("\n") : "" });
+ const result = evaluateChange(rules, files);
+ if (result.requiredTier === 0) {
+   console.log(`No protected path touched (${files.length} changed files vs ${base}).`);
+@@ -108,5 +115,5 @@
+ }
+ console.log(`Protected paths touched. Highest tier: ${result.requiredTier} (${rules.tiers[result.requiredTier].name}).\n${describe(result).join("\n")}`);
+ for (const n of result.needsAlsoChanged) console.log(`Also required: ${n.file} must change (rule ${n.ruleId}).`);
+-console.log("\nStop and present these changes and their risks to the owner before continuing.");
++console.log("\nThis local check is advisory. Stop and present these changes and their risks to the owner before continuing.");
+ process.exit(1);

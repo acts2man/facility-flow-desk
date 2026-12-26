@@ -1,0 +1,4 @@
+pr-newline  files=1     tier=3 unusual-path:control character in path | governance-and-tooling:matches .claude/**
+pr-3001     files=3002  tier=2 governance-and-tooling:matches .claude/**
+pr-tier3    files=1     tier=3 migrations:matches supabase/migrations/** | billing-engine:a migration or SQL file mentions a locked billing 
+pr-clean    files=1     tier=0 

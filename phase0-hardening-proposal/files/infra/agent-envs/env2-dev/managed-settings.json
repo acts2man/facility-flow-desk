@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": ["Read", "Grep", "Glob", "Edit", "Write", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push origin agent/*)", "Bash(npm test:*)", "Bash(npx vitest:*)", "Bash(npm run build:*)", "Bash(node scripts/:*)"],
+    "deny": ["WebFetch", "WebSearch", "mcp__*", "Bash(gh:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(supabase:*)", "Bash(npx supabase:*)"],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "allowManagedPermissionRulesOnly": true,
+  "env": { "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1" }
+}

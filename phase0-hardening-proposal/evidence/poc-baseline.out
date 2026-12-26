@@ -1,0 +1,23 @@
+0      H2 .claude/hooks/a\nb (newline in name)
+2      H2 control: plain .claude/hooks/a.mjs (sanity)
+3      H3 plain redefine claim_invoice_number (expect 3)
+2      H3 line-split name
+2      H3 quoted schema
+2      H3 _2 name
+2      H3 alter function
+2      H3 drop function
+2      H3 grant execute
+2      H3 comment-split
+0      H1 first 3000 files only (protected file is #3001, invisible)
+allow  SH echo x>.claude/hooks/guard.mjs
+allow  SH rm -rf .claude
+allow  SH python -c write
+allow  SH git push origin +main
+allow  SH git -C . push origin main
+allow  RO git diff --output=f
+allow  RO sort -o f
+allow  RO find -fprintf
+allow  RO git fetch --upload-pack
+allow  RO git --namespace log push (real push)
+allow  SQL comment/string desync multi-stmt DDL
+allow  SQL select ... into

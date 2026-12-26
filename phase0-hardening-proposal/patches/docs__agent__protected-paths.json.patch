@@ -1,0 +1,62 @@
+--- a/docs/agent/protected-paths.json
++++ b/docs/agent/protected-paths.json
+@@ -1,16 +1,15 @@
+ {
+   "version": 1,
+-  "description": "Machine-readable protected-path rules. Single source for: the CI check (scripts/check-protected-paths.mjs, run by .github/workflows/protected-paths.yml), the Claude Code PreToolUse guards (.claude/hooks/guard.mjs), and the drift test that keeps .github/CODEOWNERS in step (scripts/__tests__/protectedPaths.test.js). Human-readable policy: docs/agent/AUTONOMOUS_WORKFLOW.md.",
+-  "authorizers": ["acts2man"],
++  "description": "Machine-readable protected-path rules. Single source for: the CI check (scripts/check-protected-paths.mjs, run by .github/workflows/protected-paths.yml; it CLASSIFIES, approval is GitHub-native), the Claude Code PreToolUse guards (.claude/hooks/guard.mjs), and the drift test that keeps .github/CODEOWNERS in step (scripts/__tests__/protectedPaths.test.js). Human-readable policy: docs/agent/AUTONOMOUS_WORKFLOW.md.",
+   "tiers": {
+     "2": {
+       "name": "owner approval",
+-      "ci": "A PR comment by an authorizer: `/authorize-protected tier2 <full head sha>` (or tier3), or an approving review by an authorizer on the current head sha.",
++      "ci": "GitHub-native, by a human identity that is NOT the agent: an approving review from a code owner (CODEOWNERS, ruleset require_code_owner_review + require_last_push_approval), so a new push withdraws it. Comments never authorize anything.",
+       "local": "Set CLAUDE_PROTECTED_AUTH=tier2 in the environment that launches Claude Code. Agents cannot set it for their own hooks."
+     },
+     "3": {
+       "name": "locked (exact-form authorization)",
+-      "ci": "A PR comment by an authorizer: `/authorize-protected tier3 <full head sha>` that ALSO contains the BILLING_GUARDRAIL.md exact form: `I authorize modification to <function> for <reason>`.",
++      "ci": "Everything tier 2 needs, PLUS approval of the 'tier3-billing' GitHub Environment (required reviewer: the owner; the approval is bound to the workflow run for the current head sha). The BILLING_GUARDRAIL.md exact form is recorded by the owner in the approval comment and in the Modification log, which the gate still requires in the same PR.",
+       "local": "Set CLAUDE_PROTECTED_AUTH=tier3 in the environment that launches Claude Code."
+     }
+   },
+@@ -47,11 +46,12 @@
+         "supabase/functions-snapshot/generate_loa_invoice.sql",
+         "src/database/migration-claim-invoice-number.sql"
+       ],
+-      "contentPatterns": [
++      "contentTokens": [
+         {
+-          "label": "a migration (re)defines a locked billing function",
++          "label": "a migration or SQL file mentions a locked billing function (define, alter, drop, grant, comment, copy)",
+           "appliesTo": ["supabase/migrations/**", "**/*.sql"],
+-          "regex": "(create|replace)\\s+(or\\s+replace\\s+)?function\\s+(public\\.)?\"?(generate_invoices_for_profile|generate_admission_catchup_for_profile|compute_admission_catchup|activate_resident|claim_invoice_number|derive_usage_based_segments|advance_next_invoice_date|advance_anchor|apply_hold_adjustment|apply_transfer_hold_adjustment|billing_period_start|compute_billing_period|compute_next_invoice_date_from_start|enforce_mc_recup_billing_type|run_recurring_billing|run_recuperative_autostop|generate_transfer_final_invoice|generate_discharge_final_invoice|generate_loa_invoice)\\b"
++          "flagUnicodeEscapes": true,
++          "names": ["generate_invoices_for_profile", "generate_admission_catchup_for_profile", "compute_admission_catchup", "activate_resident", "claim_invoice_number", "derive_usage_based_segments", "advance_next_invoice_date", "advance_anchor", "apply_hold_adjustment", "apply_transfer_hold_adjustment", "billing_period_start", "compute_billing_period", "compute_next_invoice_date_from_start", "enforce_mc_recup_billing_type", "run_recurring_billing", "run_recuperative_autostop", "generate_transfer_final_invoice", "generate_discharge_final_invoice", "generate_loa_invoice"]
+         }
+       ]
+     },
+@@ -70,11 +70,12 @@
+         "supabase/functions-snapshot/reconcile_deposit_to_payments.sql",
+         "supabase/functions-snapshot/match_deposit_to_payments.sql"
+       ],
+-      "contentPatterns": [
++      "contentTokens": [
+         {
+-          "label": "a migration (re)defines a payment / payout / 1099 function",
++          "label": "a migration or SQL file mentions a locked payment / payout / 1099 function (define, alter, drop, grant, comment, copy)",
+           "appliesTo": ["supabase/migrations/**", "**/*.sql"],
+-          "regex": "(create|replace)\\s+(or\\s+replace\\s+)?function\\s+(public\\.)?\"?(record_contractor_payment|record_transport_payout|record_payment|record_bed_lease_payout|void_contractor_payment|payout_rate_at_home|payout_rate_type_at_home|generate_disbursement_batch|create_extra_days_payout|form_1099_report_rows|get_form_1099_report|get_vendor_1099_ytd|can_run_payout|edit_payment_amount|get_outstanding_payouts|get_period_payout_preview)\\b"
++          "flagUnicodeEscapes": true,
++          "names": ["record_contractor_payment", "record_transport_payout", "record_payment", "record_bed_lease_payout", "void_contractor_payment", "payout_rate_at_home", "payout_rate_type_at_home", "generate_disbursement_batch", "create_extra_days_payout", "form_1099_report_rows", "get_form_1099_report", "get_vendor_1099_ytd", "can_run_payout", "edit_payment_amount", "get_outstanding_payouts", "get_period_payout_preview"]
+         }
+       ]
+     },
+@@ -153,6 +154,7 @@
+       "docs": ["docs/agent/AUTONOMOUS_WORKFLOW.md"],
+       "patterns": [
+         ".github/**",
++        "infra/**",
+         ".claude/**",
+         "docs/agent/protected-paths.json",
+         "scripts/check-protected-paths.mjs",
