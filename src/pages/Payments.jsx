@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Loader2, AlertTriangle, Search, Ban, Pencil } from "lucide-react";
+import { Loader2, AlertTriangle, Search, Ban, Pencil, PlusCircle } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,8 @@ import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import UnreconciledTab from "@/components/payments/UnreconciledTab";
 import VoidContractorPaymentDialog from "@/components/payments/VoidContractorPaymentDialog";
 import EditContractorPaymentDialog from "@/components/payments/EditContractorPaymentDialog";
-import { canOfferEdit, invalidateAfterPaymentEdit } from "@/lib/paymentEdit";
+import CorrectContractorPaymentDialog from "@/components/payments/CorrectContractorPaymentDialog";
+import { canOfferEdit, canOfferCorrect, invalidateAfterPaymentEdit } from "@/lib/paymentEdit";
 import {
   getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid, getStaffOverrides, getStaffDepositHolders,
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
@@ -458,6 +459,7 @@ function HistoryTab() {
   const [to, setTo] = useState("");
   const [voiding, setVoiding] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [correcting, setCorrecting] = useState(null);
 
   const q = useQuery({ queryKey: payoutKeys.history(), queryFn: () => getPaymentHistory() });
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
@@ -608,6 +610,11 @@ function HistoryTab() {
                             <Pencil className="mr-1 h-3.5 w-3.5" /> Edit
                           </Button>
                         )}
+                        {canOfferCorrect(r) && (
+                          <Button size="sm" variant="ghost" onClick={() => setCorrecting(r)}>
+                            <PlusCircle className="mr-1 h-3.5 w-3.5" /> Correct amount
+                          </Button>
+                        )}
                         <Button size="sm" variant="ghost" onClick={() => setVoiding(r)}>
                           <Ban className="mr-1 h-3.5 w-3.5" /> Void
                         </Button>
@@ -633,6 +640,15 @@ function HistoryTab() {
           payment={editing}
           onClose={() => setEditing(null)}
           // Method / number / date changed: refresh the payout lists and the Check Register.
+          onDone={() => invalidateAfterPaymentEdit(qc)}
+        />
+      )}
+
+      {correcting && (
+        <CorrectContractorPaymentDialog
+          payment={correcting}
+          onClose={() => setCorrecting(null)}
+          // Amount, days, check and notes all changed: refresh the payout lists and the Check Register.
           onDone={() => invalidateAfterPaymentEdit(qc)}
         />
       )}
