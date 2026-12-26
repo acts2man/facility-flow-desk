@@ -9,6 +9,9 @@ import { format } from "date-fns";
 import { HOLD_REASON_LABELS, HOLD_DATE_FIELD_LABELS, isHoldFieldCorrection, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import StorageLink from "@/components/ui/StorageLink";
+import { buildHoldNotesEdit, isHoldNotesEdit } from "@/lib/holdNotesEdit";
+import { useAuth } from "@/lib/AuthContext";
+import { Textarea } from "@/components/ui/textarea";
 import HoldEventDialog from "./HoldEventDialog.jsx";
 
 function HoldStatusBadge({ event }) {
@@ -41,6 +44,31 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
   const [selectedHold, setSelectedHold] = useState(null);
   const [uploadingFor, setUploadingFor] = useState(null);
   const fileInputRef = useRef(null);
+  const { user } = useAuth();
+  const [notesEditId, setNotesEditId] = useState(null);
+  const [notesDraft, setNotesDraft] = useState("");
+  const [savingNotes, setSavingNotes] = useState(false);
+
+  // Notes-only save: re-reads the hold first so a concurrent change to history is not lost, then writes
+  // notes + hold_reason_history only.
+  async function saveNotes(holdId) {
+    setSavingNotes(true);
+    try {
+      const fresh = (await base44.entities.ResidentHoldEvent.filter({ id: holdId }))?.[0];
+      if (!fresh) throw new Error("This hold no longer exists.");
+      const patch = buildHoldNotesEdit({ event: fresh, newNotes: notesDraft, changedBy: user?.email });
+      if (patch) {
+        await base44.entities.ResidentHoldEvent.update(holdId, patch);
+        qc.invalidateQueries({ queryKey: ["hold-events", residentId] });
+        toast({ title: "Hold notes saved" });
+      }
+      setNotesEditId(null);
+    } catch (err) {
+      toast({ title: "Could not save notes", description: err.message, variant: "destructive" });
+    } finally {
+      setSavingNotes(false);
+    }
+  }
 
   async function handleDischargeUpload(holdId, file) {
     if (!file) return;
@@ -127,6 +155,11 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                     {event.status === "returned" ? "Edit Dates" : "Update"}
                   </Button>
                 )}
+                {!readOnly && (event.status === "active" || event.status === "returned") && (
+                  <Button size="sm" variant="outline" onClick={() => { setNotesEditId(event.id); setNotesDraft(event.notes || ""); }}>
+                    Add/Edit Notes
+                  </Button>
+                )}
                 {!readOnly && <Button
                   size="sm"
                   variant="ghost"
@@ -147,7 +180,18 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                 <span className="text-xs text-muted-foreground">History:</span>
                 <div className="space-y-1.5">
                   {event.hold_reason_history.map((h, i) => (
-                    isHoldFieldCorrection(h) ? (
+                    isHoldNotesEdit(h) ? (
+                      <div key={i} className="flex items-start gap-2">
+                        <Badge variant="outline" className="text-xs shrink-0 border-sky-400 text-sky-700">Notes edited</Badge>
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs whitespace-pre-wrap">{h.new_notes || "(notes cleared)"}</p>
+                          <p className="text-xs text-muted-foreground">
+                            by {h.changed_by || "unknown"}
+                            {h.changed_at ? ` · ${fmt(h.changed_at)}` : ""}
+                          </p>
+                        </div>
+                      </div>
+                    ) : isHoldFieldCorrection(h) ? (
                       <div key={i} className="flex items-start gap-2">
                         <Badge variant="outline" className="text-xs shrink-0 border-amber-400 text-amber-700">
                           Date corrected
@@ -246,6 +290,16 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
               <div className="text-xs">
                 <span className="font-medium text-muted-foreground">Return notes: </span>
                 <span className="whitespace-pre-wrap">{event.return_notes}</span>
+              </div>
+            )}
+
+            {!readOnly && notesEditId === event.id && (
+              <div className="space-y-2">
+                <Textarea value={notesDraft} onChange={e => setNotesDraft(e.target.value)} placeholder="Notes..." className="min-h-[80px]" />
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={savingNotes} onClick={() => saveNotes(event.id)}>{savingNotes ? "Saving..." : "Save Notes"}</Button>
+                  <Button size="sm" variant="ghost" disabled={savingNotes} onClick={() => setNotesEditId(null)}>Cancel</Button>
+                </div>
               </div>
             )}
 
