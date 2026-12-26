@@ -1307,7 +1307,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   lapse is discharged or moves home, the final bill covers only days still owed: unbilled days up to the day before
   billing was paused (Pacific; `billing_profile_lapse_last_owed_day(profile)`, NULL when the profile is not lapse-paused).
   Nothing owed means no final bill, and the skip says "billing paused for insurance lapse; nothing owed". On a transfer a
-  paused profile is billed from the day after its last invoice, one invoice per month at the old home; every other
+  paused profile is billed from the day after its last invoice (never before the month of the pause) at the old home; every other
   profile is billed exactly as before. Proof: `runuser -u postgres -- bash scripts/verify-lapse-paused-final-invoice-sql.sh`.
   Not built: deciding whether lapse months are billed after a backdated reinstatement.
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into

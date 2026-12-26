@@ -14,10 +14,12 @@ Rate $6,000/month on every case. "Paused" = coverage_lapse_event.paused_billing 
   8  lapse paused but billing switched back on                              -> unchanged
   9  non-MasterCare payer with billing off and a paused lapse               -> unchanged
   10 paused 12/12 11:30 PM Pacific, transfer 12/20                           -> bills 12/01-12/11 (Pacific date, not UTC)
-  11 signed-in caller without billing read access (cannot write invoices)    -> unchanged
+  11 signed-in caller without billing write access (cannot write invoices)    -> unchanged
   12 paused 12/01, last billed 11/30, discharge 12/20                       -> no final bill
 Live data 2026-12-26 (plain SELECT): 0 active MasterCare profiles are paused; the helper returns NULL for every live
-profile, so nothing on live changes until a lapse is paused. The one past paused lapse belongs to a resident already
+profile, so nothing on live changes until a lapse is paused.
+Review fixes (2026-12-26): on a transfer a paused profile is billed back no further than the month of the pause;
+credit memos and soft-deleted invoices do not count as billed; the helper answers only billing writers. The one past paused lapse belongs to a resident already
 discharged whose lapse-period invoices were voided by hand; this change touches no existing invoice.
 
 == BEFORE (live functions) ==

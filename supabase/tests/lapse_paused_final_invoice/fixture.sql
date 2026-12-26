@@ -26,7 +26,7 @@ create function transfer_invoice_delivery_mode() returns text language sql as $$
 create function invoice_overlap_alert_raise(a uuid,b uuid,c uuid,d text,e date,f date,g numeric,h text,i text) returns uuid language sql as $$ select gen_random_uuid() $$;
 create function apply_transfer_hold_adjustment(ps date, pe date, holds jsonb, t text, daily numeric) returns jsonb language sql as $$
   select jsonb_build_object('amount', round(daily*((pe-ps)+1),2), 'billable_days', (pe-ps)+1, 'adjusted', false) $$;
-create function can_read_billing_data() returns boolean language sql stable as $$ select coalesce(current_setting('test.reader',true),'on')='on' $$;
+create function can_write_billing_data() returns boolean language sql stable as $$ select coalesce(current_setting('test.reader',true),'on')='on' $$;
 CREATE OR REPLACE FUNCTION public.invoice_period_overlaps(p_profile_id uuid, p_payer_alias_id uuid, p_start date, p_end date)
  RETURNS TABLE(invoice_id uuid, invoice_number text, period_start date, period_end date, total numeric, status text, invoice_type text)
  LANGUAGE sql STABLE SET search_path TO 'public', 'pg_temp' AS $function$

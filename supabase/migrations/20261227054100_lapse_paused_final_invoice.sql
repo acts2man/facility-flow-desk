@@ -41,7 +41,7 @@ as $$
      and pa.canonical in ('mastercare_long_term', 'mastercare_recuperative')
      and not coalesce(bp.billing_active, false)
      and not coalesce(bp.recurring_enabled, false)
-     and (auth.uid() is null or public.can_read_billing_data());
+     and (auth.uid() is null or public.can_write_billing_data());
 $$;
 
 revoke all on function public.billing_profile_lapse_last_owed_day(uuid) from public, anon;
@@ -214,8 +214,11 @@ begin
       v_pe0 := v_last_day;
     else
       select max(period_end) into v_last_billed from accounting_invoice
-       where billing_profile_id = prof.id and status <> 'void' and period_end is not null;
-      v_ps0 := greatest(coalesce(v_last_billed + 1, v_assign_start), v_assign_start, coalesce(prof.start_date, date '1900-01-01'));
+       where billing_profile_id = prof.id and status <> 'void' and period_end is not null
+         and invoice_type is distinct from 'credit_memo' and not coalesce(is_soft_deleted, false);
+      -- never reach back before the month billing was paused (older gaps are not this invoice's job)
+      v_ps0 := greatest(coalesce(v_last_billed + 1, v_assign_start), v_assign_start, coalesce(prof.start_date, date '1900-01-01'),
+                        date_trunc('month', v_lapse_cut)::date);
       v_pe0 := least(v_last_day, v_lapse_cut);
       if v_ps0 > v_pe0 then
         v_skip := v_skip || jsonb_build_object('payer_name',al.alias,'reason',
