@@ -95,6 +95,8 @@ export function normalizeApplyResult(raw) {
     vendorFilled: n(r.vendor_filled),
     fullyCoded: n(r.fully_coded),
     needsFacility: n(r.needs_facility),
+    // Pending rows of a manual-only bank account (e.g. Chase 1053 Bed Lease): skipped, never coded.
+    manualOnlySkipped: n(r.manual_only_skipped),
     ranAt: r.ran_at || null,
   };
 }
@@ -128,12 +130,18 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function describeApplyResult(counts) {
   const c = counts || {};
   if (!c.examined) return "no transactions matched a vendor rule";
-  return [
+  const parts = [
     `${plural(c.vendorFilled || 0, "vendor")} matched`,
     `${c.fullyCoded || 0} fully coded`,
     `${c.needsFacility || 0} need a home`,
-  ].join(", ");
+  ];
+  // A skipped manual-only row is NOT "need a home": say what actually happened.
+  if (c.manualOnlySkipped > 0) parts.push(`${c.manualOnlySkipped} skipped: ${MANUAL_ONLY_SKIP_REASON}`);
+  return parts.join(", ");
 }
+
+/** Plain wording for rows left alone because their bank account is manual-only. */
+export const MANUAL_ONLY_SKIP_REASON = "Bed Lease account is manual only";
 
 // ── Rule origin (auto vs hand coding) ─────────────────────────────────────
 
