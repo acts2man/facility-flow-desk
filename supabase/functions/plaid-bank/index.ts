@@ -111,7 +111,9 @@ async function storedMapping(svc: SupabaseClient, itemId: string) {
 }
 
 /** When Plaid last updated this login from the bank, any login error, and a refresh request when it is stale. */
-async function bankHealth(svc: SupabaseClient, env: PlaidEnv, token: string) {
+// /transactions/refresh is a separately billed Plaid add-on (may not be enabled): ask at most once per stale period.
+// If the previous run already asked (or was refused) and the bank's last update has not moved, do not ask again.
+async function bankHealth(svc: SupabaseClient, itemId: string, env: PlaidEnv, token: string) {
   const g = await plaidCall(svc, env, "/item/get", { access_token: token });
   if (!g.ok) return { read_error: g.code ?? "NO_ANSWER" };
   const d = g.data as { item?: { error?: { error_code?: string } | null }; status?: { transactions?: { last_successful_update?: string | null; last_failed_update?: string | null } | null } };
@@ -123,7 +125,11 @@ async function bankHealth(svc: SupabaseClient, env: PlaidEnv, token: string) {
     last_failed_update: tx?.last_failed_update ?? null,
   };
   const staleMs = 24 * 60 * 60 * 1000;
-  if (!d.item?.error && (!lastOk || Date.now() - new Date(lastOk).getTime() > staleMs)) {
+  const { data: prevRow } = await svc.from("plaid_item").select("last_sync_summary").eq("id", itemId).maybeSingle();
+  const prev = ((prevRow as { last_sync_summary?: { bank_status?: Record<string, unknown> } } | null)?.last_sync_summary?.bank_status) ?? null;
+  const askedForThisPeriod = !!prev?.refresh_requested && (prev.last_successful_update ?? null) === lastOk;
+  if (askedForThisPeriod) out.refresh_requested = prev!.refresh_requested;
+  if (!askedForThisPeriod && !d.item?.error && (!lastOk || Date.now() - new Date(lastOk).getTime() > staleMs)) {
     const r = await plaidCall(svc, env, "/transactions/refresh", { access_token: token });
     out.refresh_requested = r.ok ? "ok" : (r.code ?? "NO_ANSWER");
   }
@@ -162,7 +168,7 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
   ).catch(() => null);
   // Real runs only: when Plaid last heard from the bank (read-only /item/get), and, if that is over a day old,
   // a best-effort /transactions/refresh so new days are fetched for the next run. Never fails the sync.
-  const bankStatus = opts.dryRun || opts.keepCursor ? null : await bankHealth(svc, item.environment, token).catch(() => null);
+  const bankStatus = opts.dryRun || opts.keepCursor ? null : await bankHealth(svc, item.id, item.environment, token).catch(() => null);
   const summary = {
     ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus,
     ...(receipts ? { card_receipts: receipts } : {}),
