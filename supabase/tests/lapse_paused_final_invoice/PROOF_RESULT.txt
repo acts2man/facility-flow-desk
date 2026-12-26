@@ -1,0 +1,59 @@
+Lapse-paused final invoice: local proof, 2026-12-26 (PostgreSQL 16, throwaway cluster)
+Command: runuser -u postgres -- bash scripts/verify-lapse-paused-final-invoice-sql.sh
+Function bodies in live/ were read from production 2026-12-26 and match its md5(prosrc):
+  discharge_resident 60b9c559877f0a9db98e0d49a244982d, generate_transfer_final_invoice 2ea143a49d99139dd67d91f0d69488e2,
+  generate_discharge_final_invoice 9e3078fcf3ebbabf9a708ed969b670bb.
+Rate $6,000/month on every case. "Paused" = coverage_lapse_event.paused_billing with billing_paused_at (Pacific time).
+  1  MasterCare, not paused, last billed 11/30, discharge 12/10             -> unchanged
+  2  paused 12/05, last billed 11/30, discharge 12/20                       -> bills 12/01-12/04 only (was 12/01-12/20)
+  3  paused 11/20, last billed 11/30, discharge 12/20                       -> no final bill (was 12/01-12/20)
+  4  paused 11/10, last billed 10/31, discharge 12/15                       -> bills 11/01-11/09 only (was all Nov + 12/01-12/15)
+  5  same as 4 but transfer 12/05                                           -> bills 11/01-11/09 (was 12/01-12/04, Nov never billed)
+  6  MasterCare, not paused, transfer 12/05                                 -> unchanged
+  7  paused 11/20, last billed 11/30, transfer 12/05                        -> no final bill (was 12/01-12/04)
+  8  lapse paused but billing switched back on                              -> unchanged
+  9  non-MasterCare payer with billing off and a paused lapse               -> unchanged
+  10 paused 12/12 11:30 PM Pacific, transfer 12/20                           -> bills 12/01-12/11 (Pacific date, not UTC)
+  11 signed-in caller without billing read access (cannot write invoices)    -> unchanged
+  12 paused 12/01, last billed 11/30, discharge 12/20                       -> no final bill
+Live data 2026-12-26 (plain SELECT): 0 active MasterCare profiles are paused; the helper returns NULL for every live
+profile, so nothing on live changes until a lapse is paused. The one past paused lapse belongs to a resident already
+discharged whose lapse-period invoices were voided by hand; this change touches no existing invoice.
+
+== BEFORE (live functions) ==
+ scn |  kind   |                   detail                    
+-----+---------+---------------------------------------------
+ 1   | invoice | 2026-12-01..2026-12-10 $1935.48 #1 Old Home
+ 2   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 3   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 4   | invoice | 2026-11-01..2026-11-30 $6000.00 #1 Old Home
+ 4   | invoice | 2026-12-01..2026-12-15 $2903.23 #1 Old Home
+ 5   | invoice | 2026-12-01..2026-12-04 $774.19 #1 Old Home
+ 6   | invoice | 2026-12-01..2026-12-04 $774.19 #1 Old Home
+ 7   | invoice | 2026-12-01..2026-12-04 $774.19 #1 Old Home
+ 8   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 9   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 10  | invoice | 2026-12-01..2026-12-19 $3677.42 #1 Old Home
+ 11  | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 12  | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+(13 rows)
+
+== AFTER (with migration) ==
+ scn |  kind   |                                         detail                                          
+-----+---------+-----------------------------------------------------------------------------------------
+ 1   | invoice | 2026-12-01..2026-12-10 $1935.48 #1 Old Home
+ 2   | invoice | 2026-12-01..2026-12-04 $774.19 #1 Old Home
+ 3   | skip    | billing paused for insurance lapse; nothing owed (MasterCare billed through 2026-11-30)
+ 4   | invoice | 2026-11-01..2026-11-09 $1800.00 #1 Old Home
+ 5   | invoice | 2026-11-01..2026-11-09 $1800.00 #1 Old Home
+ 6   | invoice | 2026-12-01..2026-12-04 $774.19 #1 Old Home
+ 7   | skip    | billing paused for insurance lapse; nothing owed (MasterCare billed through 2026-11-30)
+ 8   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 9   | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 10  | invoice | 2026-12-01..2026-12-11 $2129.03 #1 Old Home
+ 11  | invoice | 2026-12-01..2026-12-20 $3870.97 #1 Old Home
+ 12  | skip    | billing paused for insurance lapse; nothing owed (MasterCare billed through 2026-11-30)
+(12 rows)
+
+== Unchanged cases (1, 6, 8, 9, 11): full invoice + line rows, before vs after, invoice numbers removed ==
+IDENTICAL
