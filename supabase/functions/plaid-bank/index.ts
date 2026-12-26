@@ -110,6 +110,26 @@ async function storedMapping(svc: SupabaseClient, itemId: string) {
   return { accountToBank, syncFrom };
 }
 
+/** When Plaid last updated this login from the bank, any login error, and a refresh request when it is stale. */
+async function bankHealth(svc: SupabaseClient, env: PlaidEnv, token: string) {
+  const g = await plaidCall(svc, env, "/item/get", { access_token: token });
+  if (!g.ok) return { read_error: g.code ?? "NO_ANSWER" };
+  const d = g.data as { item?: { error?: { error_code?: string } | null }; status?: { transactions?: { last_successful_update?: string | null; last_failed_update?: string | null } | null } };
+  const tx = d.status?.transactions ?? null;
+  const lastOk = tx?.last_successful_update ?? null;
+  const out: Record<string, unknown> = {
+    item_error: d.item?.error?.error_code ?? null,
+    last_successful_update: lastOk,
+    last_failed_update: tx?.last_failed_update ?? null,
+  };
+  const staleMs = 24 * 60 * 60 * 1000;
+  if (!d.item?.error && (!lastOk || Date.now() - new Date(lastOk).getTime() > staleMs)) {
+    const r = await plaidCall(svc, env, "/transactions/refresh", { access_token: token });
+    out.refresh_requested = r.ok ? "ok" : (r.code ?? "NO_ANSWER");
+  }
+  return out;
+}
+
 /** Pull and ingest for one login. dryRun: nothing written and the cursor is not moved. */
 async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: boolean; keepCursor?: boolean; mapping?: { accountToBank: Record<string, string>; syncFrom: Record<string, string> } }) {
   const token = await accessToken(svc, item.id);
@@ -140,9 +160,13 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
   const receipts = opts.dryRun ? null : await openPlaidCardReceipts(
     svc, [...rows, ...changed].map((r) => String((r as { plaid_transaction_id?: string }).plaid_transaction_id ?? "")),
   ).catch(() => null);
+  // Real runs only: when Plaid last heard from the bank (read-only /item/get), and, if that is over a day old,
+  // a best-effort /transactions/refresh so new days are fetched for the next run. Never fails the sync.
+  const bankStatus = opts.dryRun || opts.keepCursor ? null : await bankHealth(svc, item.environment, token).catch(() => null);
   const summary = {
     ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus,
     ...(receipts ? { card_receipts: receipts } : {}),
+    ...(bankStatus ? { bank_status: bankStatus } : {}),
   };
   if (!opts.dryRun && !opts.keepCursor) {
     // Cursor moves only after the rows are in. A failure above leaves it where it was, and re-reading is safe.
