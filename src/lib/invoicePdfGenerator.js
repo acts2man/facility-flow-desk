@@ -27,7 +27,14 @@ function billingEntityMailingAddress(be) {
   return [be.address_street, cityState, be.address_zip].filter(Boolean).join(" ").trim();
 }
 
-export function buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc = null }) {
+/**
+ * `arrears` is the "WHAT IS OWED" block exactly as buildArrearsBlock() in
+ * supabase/functions/_shared/invoiceArrears.ts returns it (the same function the
+ * emailed PDF and the invoice email use). This file only DRAWS it; it never
+ * decides what is past due or what is asked for. null/undefined = no block, and
+ * the PDF lays out exactly as before.
+ */
+export function buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc = null, arrears = null }) {
   const facilityName = facility?.name || "";
   const facilityAddress = facility?.address || "";
   const facilityContact = facility?.administrator_contact || "";
@@ -274,6 +281,86 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   pdf.text("TOTAL DUE:", pageWidth - margin - 70, yPos);
   pdf.text(money(invoice.total), pageWidth - margin, yPos, { align: "right" });
   yPos += 12;
+
+  // ── What is owed (past-due section) ───────────────────────────────────────
+  // Presentation only, mirroring the emailed PDF (render-invoice-pdf): it adds
+  // no line item and leaves the totals above untouched. Drawn only when the
+  // shared arrears loader found older unpaid invoices for this resident/payer.
+  if (arrears) {
+    const right = pageWidth - margin;
+    const bottom = pageHeight - 22;
+    const ensure = (h) => {
+      if (yPos + h > bottom) {
+        pdf.addPage();
+        yPos = margin;
+      }
+    };
+
+    ensure(14 + (arrears.rows?.length || 0) * 5.5 + (arrears.totalRow ? 8 : 0));
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(8);
+    pdf.setTextColor(...GREY);
+    pdf.text(arrears.heading || "WHAT IS OWED", margin, yPos);
+    yPos += 2;
+    pdf.setDrawColor(...LIGHT_GREY);
+    pdf.setLineWidth(0.2);
+    pdf.line(margin, yPos, right, yPos);
+    yPos += 5;
+
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+    pdf.setTextColor(0, 0, 0);
+    for (const r of arrears.rows || []) {
+      pdf.text(String(r.label), margin, yPos);
+      pdf.text(r.amount == null ? "—" : money(r.amount), right, yPos, { align: "right" });
+      yPos += 5.5;
+    }
+    if (arrears.totalRow) {
+      pdf.setDrawColor(...LIGHT_GREY);
+      pdf.line(right - 90, yPos - 3.5, right, yPos - 3.5);
+      yPos += 1;
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(11);
+      pdf.setTextColor(...NAVY);
+      pdf.text(String(arrears.totalRow.label), margin, yPos);
+      pdf.text(arrears.totalRow.amount == null ? "—" : money(arrears.totalRow.amount), right, yPos, { align: "right" });
+      yPos += 7;
+    }
+
+    if (arrears.note) {
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(...GREY);
+      for (const line of pdf.splitTextToSize(String(arrears.note), pageWidth - margin * 2)) {
+        ensure(4.5);
+        pdf.text(line, margin, yPos);
+        yPos += 4;
+      }
+    }
+
+    yPos += 2;
+    ensure(10);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(8);
+    pdf.setTextColor(...GREY);
+    pdf.text("PAST DUE INVOICES", margin, yPos);
+    yPos += 5;
+    for (const pd of arrears.invoices || []) {
+      ensure(5);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(9);
+      pdf.setTextColor(0, 0, 0);
+      pdf.text(String(pd.number), margin, yPos);
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(...GREY);
+      pdf.text(String(pd.period), margin + 50, yPos);
+      pdf.setFontSize(9);
+      pdf.setTextColor(0, 0, 0);
+      pdf.text(money(pd.balance), right, yPos, { align: "right" });
+      yPos += 4.5;
+    }
+    yPos += 6;
+  }
 
   // ── Remit payment to ──────────────────────────────────────────────────────
   // Payee name + mailing address for check payments, mirroring the deployed
