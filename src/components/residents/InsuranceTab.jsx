@@ -25,12 +25,23 @@ import InsuranceWorkflowPanel from "@/components/insurance/InsuranceWorkflowPane
 import { statusLabel, relativeDays, TERMINAL_STATUSES } from "@/components/insurance/insuranceWorkflowConstants";
 import { canAccessSSN, hasPermission, canVerifyInsuranceAddress, insuranceAddressSavedByLabel } from "@/lib/permissions";
 
+// Medi-Medi: Medicare + Medi-Cal that comes through SSI. The label deliberately
+// does NOT contain "Medi-Cal": the renewal-due alert job and the Medi-Cal mailing
+// address section both key on that text, and this coverage has no county renewal.
+export const MEDI_MEDI = "Medi-Medi (Medicare + SSI)";
+export const MEDI_MEDI_HINT =
+  "For a resident who has Medicare and also Medi-Cal that came automatically through SSI. " +
+  "The Medi-Cal is part of the Medicare/SSI record, not a separate policy: no county Medi-Cal renewal " +
+  "packet and no separate renewal date to track. If SSI stops, the county reviews the Medi-Cal. " +
+  "A resident with Medicare and a regular county Medi-Cal case should instead get Medicare and a Medi-Cal policy.";
+
 const POLICY_OPTIONS = [
   "Anthem Blue Cross (Medi-Cal)",
   "Health Net (Medi-Cal)",
   "Molina",
   "United Healthcare",
   "Medicare",
+  MEDI_MEDI,
   "Kaiser",
   "Other",
 ];
@@ -453,6 +464,7 @@ export default function InsuranceTab({ residentId, resident }) {
           // Medicare-only reminder box (Social Security / payee mailing address).
           const isMedicare =
             policy.policy_name === "Medicare" ||
+            policy.policy_name === MEDI_MEDI ||
             (policy.policy_name === "Other" &&
               (policy.policy_name_custom || "").toLowerCase().includes("medicare"));
           return (
@@ -756,10 +768,13 @@ export default function InsuranceTab({ residentId, resident }) {
                 </SelectTrigger>
                 <SelectContent>
                   {POLICY_OPTIONS.map(opt => (
-                    <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                    <SelectItem key={opt} value={opt} title={opt === MEDI_MEDI ? MEDI_MEDI_HINT : undefined}>{opt}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {form.policy_name === MEDI_MEDI && (
+                <p className="mt-2 rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">{MEDI_MEDI_HINT}</p>
+              )}
               {form.policy_name === "Other" && (
                 <Input
                   className="mt-2"

@@ -31,6 +31,7 @@ import {
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
+import { rateOnFile } from "@/lib/rateOnFile";
 import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
 import RateFormDialog from "@/components/documents/RateFormDialog";
 import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
@@ -107,6 +108,31 @@ export default function AdmissionAgreement604Generator({ onBack }) {
     const moveIn = r.move_in_date ? String(r.move_in_date).slice(0, 10) : "";
     return { type: "initial", effective_date: moveIn, original_admission_date: moveIn, responsible_party: r.responsible_party_name || "" };
   }, [residents, selected]);
+
+  // The resident's active billing profiles and payer names, read only while the rate form is open ("Use the rate on file").
+  const { data: onFileData } = useQuery({
+    queryKey: ["rate-on-file", selected?.id],
+    enabled: !!rateDialogForms && !!selected?.id,
+    queryFn: async () => {
+      const { data: profiles, error } = await supabase
+        .from("billing_profile")
+        .select("id, status, is_soft_deleted, payer_alias_id, rate_amount, rate_type")
+        .eq("resident_id", selected.id);
+      if (error) throw error;
+      const ids = [...new Set((profiles || []).map((p) => p.payer_alias_id).filter(Boolean))];
+      let aliases = [];
+      if (ids.length) {
+        const r = await supabase.from("payer_alias").select("id, canonical, alias").in("id", ids);
+        if (r.error) throw r.error;
+        aliases = r.data || [];
+      }
+      return { profiles: profiles || [], aliases };
+    },
+  });
+  const rateOnFileInfo = useMemo(
+    () => (onFileData ? rateOnFile(onFileData.profiles, onFileData.aliases, preview?.variant) : null),
+    [onFileData, preview?.variant],
+  );
 
   const selectedFormKeys = useMemo(() => FORMS.filter((f) => checked[f.key]).map((f) => f.key), [checked]);
 
@@ -381,6 +407,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
         variant={preview?.variant}
         defaults={selectedResidentDefaults}
+        rateOnFile={rateOnFileInfo}
         busy={generating}
         onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: rateForm }); }}
         onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: null }); }}

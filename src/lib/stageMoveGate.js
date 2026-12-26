@@ -1,5 +1,5 @@
 import { base44 } from "@/api/base44Client";
-import { stageMoveBlock, isDone } from "@/lib/stageMoveRules";
+import { stageMoveBlock, isDone, isPreAssessmentDone } from "@/lib/stageMoveRules";
 
 /** Reads the lead's assessments and approval, then applies the rule. Resolves to a message or null. */
 export async function checkStageMove(lead, toStage) {
@@ -12,7 +12,7 @@ export async function checkStageMove(lead, toStage) {
   return stageMoveBlock({
     fromStage: current.status,
     toStage,
-    preDone: isDone(pre),
+    preDone: isPreAssessmentDone(current, pre),
     fullDone: isDone(full),
     approved: current.approval_status === "approved",
   });

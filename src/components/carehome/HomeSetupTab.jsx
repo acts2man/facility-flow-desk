@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
+import HomeShutoffs from "@/components/carehome/HomeShutoffs";
 
 const ROOM_LABEL = { private: "Private", shared_male: "Shared (men)", shared_female: "Shared (women)" };
 
@@ -67,6 +68,7 @@ export default function HomeSetupTab({ facilityId }) {
     </label>
   );
   return (
+    <div className="space-y-4">
     <Card>
       <CardHeader className="pb-2 pt-4 px-4"><CardTitle className="text-sm">Home setup</CardTitle></CardHeader>
       <CardContent className="px-4 pb-4 space-y-4">
@@ -98,5 +100,7 @@ export default function HomeSetupTab({ facilityId }) {
         </div>
       </CardContent>
     </Card>
+    <HomeShutoffs facilityId={facilityId} />
+    </div>
   );
 }

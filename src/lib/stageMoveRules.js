@@ -8,6 +8,15 @@ export function isDone(rows) {
   return (rows || []).some((r) => r && !r.is_soft_deleted && (r.status === "complete" || !!r.completed_at));
 }
 
+/**
+ * The Pre-Assessment counts as done when the lead's Pre-Assessment (PreScreen) was finished, which stamps
+ * lead.pre_assessment_completed_at, OR an older pre_assessment form row is complete. The PreScreen never writes a
+ * pre_assessment row (one row exists on live, from 2026-06), so reading only the table blocked every lead.
+ */
+export function isPreAssessmentDone(lead, rows) {
+  return !!lead?.pre_assessment_completed_at || isDone(rows);
+}
+
 /** Pure rule: what is missing for a move, given what exists. Returns a message or null. */
 export function stageMoveBlock({ fromStage, toStage, preDone, fullDone, approved }) {
   const from = RANK[normalizeStatus(fromStage)];
