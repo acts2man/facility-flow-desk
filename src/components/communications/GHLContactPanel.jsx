@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLink, Plus, Edit2, Check, XCircle, X, Phone, MessageSquare,
@@ -227,9 +228,12 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
 
   const reassignMutation = useMutation({
     mutationFn: async (userId) => {
-      await base44.entities.CommunicationThread.update(thread.id, {
-        assigned_to: userId, inbox_type: "personal",
+      // Goes through the database function: a direct update would hide the row from the person
+      // reassigning it, which row security cannot return (migration 20261227060000).
+      const { error } = await supabase.rpc("communication_thread_reassign", {
+        p_thread_id: thread.id, p_user_id: String(userId),
       });
+      if (error) throw error;
     },
     onSuccess: () => {
       toast({ title: "Thread reassigned" });
