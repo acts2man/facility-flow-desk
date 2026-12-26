@@ -29,9 +29,10 @@ and, indirectly, `audit_log` (via the trigger this feature attached — see
 - the `/accounting-exceptions` page's client-side gate (`src/pages/AccountingExceptions.jsx`) —
   belt-and-suspenders only; the RLS/RPC gates are the real enforcement.
 
-The daily digest email goes to **ninaj1984@gmail.com only**, nobody else,
-subject to the same sandbox-redirect guard every other outbound sender in
-this codebase respects (`app_config.email_sandbox`).
+The daily digest email goes to **one configured recipient only** (function secret
+`ACCOUNTING_EXCEPTIONS_DIGEST_TO`), nobody else. While `app_config.email_sandbox` is armed it goes ONLY to
+`SANDBOX_REDIRECT_EMAIL` instead, and with either address missing the function refuses to scan or send. No request field can
+override that (see `docs/security/SEC_F_ACCOUNTING_DIGEST.md`).
 
 ## 2. Table
 
