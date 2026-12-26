@@ -1297,7 +1297,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
   `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
   untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
-  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  ("Pause billing now" on that task, which first shows a "Pause billing?" confirm saying MasterCare billing stops as of today; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
   off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
   (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
   tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile

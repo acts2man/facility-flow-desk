@@ -5,6 +5,11 @@ import { supabase } from "@/lib/supabaseClient";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { PauseCircle, ExternalLink } from "lucide-react";
+import { lapsePauseWarning } from "@/lib/lapsePauseWarning";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 export const LAPSE_PAUSE_TASK_TYPE = "coverage_lapse_pause_billing";
 export const isLapsePauseTask = (task) => task?.task_type === LAPSE_PAUSE_TASK_TYPE;
@@ -16,6 +21,10 @@ export const isLapsePauseTask = (task) => task?.task_type === LAPSE_PAUSE_TASK_T
  * first that names how many MasterCare profiles it would pause, then the real
  * call. The database checks the role (accounting_manager / executive_director /
  * app_manager) and closes this task itself.
+ *
+ * Before the real call a confirm dialog says billing stops as of today (owner
+ * request 2026-12-26): days from today on are not billed, and a final bill at
+ * discharge or transfer stops the day before (migration 20261227054100).
  */
 export default function LapsePausePanel({ task }) {
   const qc = useQueryClient();
@@ -67,24 +76,27 @@ export default function LapsePausePanel({ task }) {
         </Link>
       )}
       {open && canPause && lapseId && (
-        preview === null ? (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(true)}>
-            <PauseCircle className="w-4 h-4 mr-1.5" />Pause billing now
-          </Button>
-        ) : (
-          <div className="space-y-2">
-            <p className="font-medium">
-              {preview === 0
-                ? "No MasterCare profile is still billing, so nothing would change."
-                : `This turns off MasterCare billing on ${preview} profile(s) for this resident. Other payers are not touched.`}
-            </p>
-            <div className="flex gap-2">
-              <Button size="sm" disabled={busy} onClick={() => run(false)}>{busy ? "Pausing..." : "Confirm pause"}</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPreview(null)}>Cancel</Button>
-            </div>
-          </div>
-        )
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => run(true)}>
+          <PauseCircle className="w-4 h-4 mr-1.5" />Pause billing now
+        </Button>
       )}
+      {preview === 0 && (
+        <p className="font-medium">No MasterCare profile is still billing, so nothing would change.</p>
+      )}
+      <AlertDialog open={typeof preview === "number" && preview > 0} onOpenChange={(o) => { if (!o && !busy) setPreview(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{lapsePauseWarning(preview || 0).title}</AlertDialogTitle>
+            <AlertDialogDescription>{lapsePauseWarning(preview || 0).body}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={busy} onClick={(e) => { e.preventDefault(); run(false); }}>
+              {busy ? "Pausing..." : "Yes, pause billing"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {open && !canPause && <p className="text-xs">Only accounting or an executive can pause billing.</p>}
     </div>
   );
