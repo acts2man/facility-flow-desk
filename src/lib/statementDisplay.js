@@ -228,6 +228,9 @@ export function paymentReferenceLabel(pmt) {
 //   the customer sees why their balance did not go down.
 // - A REINSTATED payment (last marker "[Reinstated …]") is active and visible,
 //   even if is_soft_deleted is still true.
+// - A payment with status 'returned' is a returned check (visible reversal,
+//   not counted as paid), unless its note carries a [VOIDED]/[Reinstated]
+//   marker, which then decides as above.
 //
 // Because internal voids are hidden here, each PHYSICAL check ends up with
 // exactly one visible record — so there is no need to (and we must not) collapse
@@ -235,6 +238,13 @@ export function paymentReferenceLabel(pmt) {
 export function classifyPayment(pmt) {
   const notes = pmt?.notes || "";
   const marker = lastLifecycleMarker(notes);
+  // A payment whose status is 'returned' is a bounced check even when nobody
+  // voided it (the return was recorded by setting the status alone). It shows
+  // as a reversal and is not counted as paid. When the note carries a
+  // lifecycle marker, the marker decides, exactly as before.
+  if (pmt?.status === "returned" && !marker) {
+    return { visible: true, returned: true, checkLabel: checkNumberLabel(pmt) };
+  }
   const voided = marker ? marker.voided : pmt?.is_soft_deleted === true;
   if (voided) {
     const reason = marker ? marker.body : notes;
