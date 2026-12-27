@@ -1594,6 +1594,27 @@ The `lead` table had one policy that let any signed-in login read and write ever
 
 `communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
 
+### Resident records: who may change them (since 2026-12-27)
+
+Owner answer (Q38, 2026-12-26). Migration `20261227063000_resident_records_change_roles.sql`, rollback `supabase/rollbacks/20261227063000_rollback_resident_records_change_roles.sql`, local proof `supabase/tests/resident_records_roles/01_local_pg16_proof.sql` (677 checks, 13 seats + anon), pinned by `residentRecordsChangeRoles.test.js`. Replaces the one policy on the 13 tables of the section below with one policy per command.
+
+- **Read is unchanged** for any active login with a role (caregiver screens, overseers and every office seat still list residents, beds and homes). **Write** counts a backup role like the primary role.
+- Residents, alerts, bed-lease homes, resident-document change/delete: resident services, accounting, executives, Operations Manager, Home Directors, Team Leads. Resident UPDATE also placement agents (the Assignments page re-syncs the resident after a placement).
+- Billing flags and insurance policies: accounting, resident services, executives only.
+- Hold events: the resident seats plus home admin. Assignments and beds: plus placement agents (reservations) and overseers. Rooms, facilities, care homes, facility documents: plus overseers. Resident document INSERT: plus overseers (Compliance tab upload).
+- Overseers stay bounded by the restrictive home policies already on these tables (own homes, allowed document types on insert, no delete); nothing here widens them.
+- The invoker procedures (activate, discharge, transfer, swap, convert, sync) run as the caller, so only these seats can run them. A seat that tries a blocked write gets no rows updated, which the screen shows as an error; the screens already hide most of those buttons.
+
+### Email inbox rows: each login reads what its inbox screen shows (since 2026-12-27)
+
+Owner answer (Q41, 2026-12-26): lock each login to the email its screen shows. Migration `20261227060000_email_inbox_row_access.sql`, rollback `supabase/rollbacks/20261227060000_rollback_email_inbox_row_access.sql`, local proof `supabase/tests/email_row_access/01_local_pg16_proof.sql` (127 checks, 16 seats + anon, backups and the Admin-inbox member included), pinned by `emailInboxRowAccess.test.js`.
+
+- `communication_thread`, `_message`, `_attachment` now have one policy per command. A thread is visible exactly as `filterThreadsByAccess` in `src/lib/threadAccess.js` decides, through the SQL twin `email_recipient_access()`: supervisors see all; internal chat only to participants; personal only to the assignee (id or email); team inboxes by the login's departments and role grants (accounting manager / RSC four inboxes, office manager five, the named Admin-inbox member Admin, Team Lead / Home Director / office manager the workforce inboxes). Everything still requires `can_file_incident_report()` (an active login with a role).
+- A message follows its thread; an attachment follows its message, and a resident-linked attachment stays readable to role-holders (the resident Documents tab lists them).
+- Non-inbox system threads (task, timecard, attendance, unavailability alerts, created by screens for any login) are unchanged: any role-holder. `communication_contact` is unchanged.
+- `created_by` is now stamped on a direct insert, and a creator can read back what she created, so composing and replying keep working. Side effect: a creator keeps database read of a thread after reassigning it away; the inbox screens still filter it out.
+- Reassigning a thread to someone else goes through `communication_thread_reassign()` (the person would otherwise lose sight of the row mid-update); `GHLContactPanel` calls it.
+
 ### Resident records, placements and homes: who can read and write (since 2026-12-22)
 
 Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.
