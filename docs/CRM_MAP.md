@@ -641,8 +641,12 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   same amount for the memo's resident dated 7 days before to 15 days after, whose reference is not another Bill.com
   id and that no other open deposit could also be; `reconcile_deposit_to_payments__impl`, nothing
   new posted), **Post payment** (one `accounting_payment` to the resident's open MasterCare invoice whose balance equals
-  the deposit, SAME company as the bank account only; memo invoice number, then memo month, then oldest picks among
-  equal balances; invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
+  the deposit, SAME company as the bank account only; memo invoice number, then memo month picks among equal
+  balances (when several fit and the memo names neither, it is Needs a person, listing the invoices it could be;
+  migration `20261227153100`; each listed invoice has a button: `mc_deposit_apply_pick(id, invoice)`, dry run first, a
+  person only, never the automatic run, re-planned under the lock so the deposit must still be that hold and the invoice
+  still in its list, audit `mc_deposit_posted_pick`; a wrong-account hold lists no invoices and gets no button;
+  migration `20261227160500`); invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
   `mc_deposit_posted`), or **Needs a person** (no/initial-only name, 2+ residents, same Bill.com id on two bank lines,
   pending at the bank, money in another company = intercompany transfer, no exact-balance invoice). Resident = first
   initial + normalized surname prefix among residents with any MasterCare invoice; a prefix-only match is never
@@ -879,6 +883,21 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Resident Account Statement (resident Billing -> Statements tab, the phone statement page, the PDF and Print): one
+  builder, `buildAccountStatement` in `src/lib/statementDisplay.js`, feeds every view (`StatementLedger.jsx`,
+  `MobileResidentStatement.jsx`, `statementPdfGenerator.js`). Display only, it writes nothing. Each invoice's balance is
+  `total - amount_paid - credits_applied - write_offs_applied`, the same as the invoice's own balance; a `write_off`
+  status invoice owes $0 (whatever was not paid or credited is its written-off part). Credits and write-offs print as
+  their own "Credits & Write-offs" lines per home and as their own rows above Balance Due (2026-12-27; before that the
+  statement ignored them and showed written-off amounts as owed). A credit memo applied to an invoice is not printed as a
+  negative charge, because its credit is already on the target's `credits_applied`; likewise a bad-debt write-off row
+  (`invoice_type 'write_off'`, from `CreditMemoDialog`) is not printed, because its amount is on the target's
+  `write_offs_applied`. Payments still print from the
+  payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
+  A payment row hidden or shown is decided by `classifyPayment`: the last `[VOIDED]` / `[Reinstated]` note marker
+  decides first; with no marker, a row with `status 'returned'` is a bounced check (printed as "Returned unpaid",
+  not counted as paid; 2026-12-27), and otherwise `is_soft_deleted` hides it.
+  "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
 - Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
   a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
   gets a **Returned deposit** button (`ReturnedDepositDialog`). `bank_returned_item_candidates(return_txn)` lists the

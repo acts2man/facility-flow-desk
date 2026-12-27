@@ -44,3 +44,23 @@ export async function applyMcPlan(supabase, plan) {
   if (!real.data?.ok) return { ok: false, error: real.data?.error || "Refused." };
   return { ok: true, result: real.data };
 }
+
+// A held deposit that could pay one of several open invoices (no month in the memo). Only this kind of hold lists
+// candidate_invoices; a wrong-account hold never does, so it never gets a pick button. Migration 20261227160500.
+export function mcPlanPickable(plan) {
+  return !!plan && plan.action === "hold" && Array.isArray(plan.candidate_invoices) && plan.candidate_invoices.length > 1;
+}
+
+// Post a held deposit to the invoice a person picked: dry run first, then the real call. Returns { ok, error?, result? }.
+export async function applyMcPick(supabase, plan, invoiceId) {
+  if (!mcPlanPickable(plan)) return { ok: false, error: plan?.reason || "Nothing to pick." };
+  if (!plan.candidate_invoices.some((c) => c.invoice_id === invoiceId)) return { ok: false, error: "That invoice is not one this deposit could be." };
+  const args = { p_bank_transaction_id: plan.bank_transaction_id, p_invoice_id: invoiceId };
+  const dry = await supabase.rpc("mc_deposit_apply_pick", { ...args, p_dry_run: true });
+  if (dry.error) return { ok: false, error: dry.error.message };
+  if (!dry.data?.ok) return { ok: false, error: dry.data?.error || "Dry run refused." };
+  const real = await supabase.rpc("mc_deposit_apply_pick", { ...args, p_dry_run: false });
+  if (real.error) return { ok: false, error: real.error.message };
+  if (!real.data?.ok) return { ok: false, error: real.data?.error || "Refused." };
+  return { ok: true, result: real.data };
+}
