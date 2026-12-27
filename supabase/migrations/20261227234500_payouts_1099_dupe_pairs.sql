@@ -1,4 +1,4 @@
--- 2026 payouts / 1099: remove 129 double-counted payments. Ids only, no names.
+-- 2026 payouts / 1099: remove 128 double-counted payments. Ids only, no names.
 -- Re-running changes nothing. One DO block, all or nothing; on any problem it
 -- raises a WARNING, keeps nothing, and never fails the deploy.
 --
@@ -19,7 +19,8 @@
 --
 -- Left out on purpose (their own questions): one pair where BOTH rows have a
 -- bank payment behind them (0b91a3a0), three pairs whose check never cleared
--- the bank (8d4fb599, 332ec9b5, 450a75b1), and the check 1866 pair.
+-- the bank (8d4fb599, 332ec9b5, 450a75b1), one pair whose check memo names
+-- a different period (3e376a0d), and the check 1866 pair.
 do $d$
 declare
   c_tag constant text := 'payouts 1099 dupe pairs';
@@ -63,7 +64,6 @@ begin
     ('33ac05a2-2f19-4bd8-8a83-1477217f547d'::uuid, 'd75a4ef4-c305-467c-ba2b-d6aee959cea2'::uuid, 340.00, '5244396a-034c-42e9-b09c-8fa7cb780dc8'::uuid),
     ('3524d13d-919f-4912-9279-cfa902aecc8b'::uuid, 'e81d75d9-2c1a-4150-a0ff-79d84686c570'::uuid, 960.00, '4f7a2623-9014-45c4-b5d0-11dab8ad4d23'::uuid),
     ('383f6f0e-3384-4fbf-a188-1a7de0c91148'::uuid, '2678d92e-8317-44cd-985d-e8d6cbed2c09'::uuid, 510.00, '5244396a-034c-42e9-b09c-8fa7cb780dc8'::uuid),
-    ('3e376a0d-7113-4fc7-a719-c818e51d8fb6'::uuid, '1b36ff08-24cb-4944-bc91-800e55aabcf9'::uuid, 680.00, '9dc95263-0e93-4909-ac53-c881b802c542'::uuid),
     ('3ec72696-1b8e-47e0-a8e7-3b7692d02b54'::uuid, '2fd7238b-6c82-4194-b63c-0d8b93f29248'::uuid, 1900.00, 'f2f884b9-b5cd-47d3-aa70-04e5ab50284f'::uuid),
     ('3fcfb35b-032f-4e00-90b9-6af6ac813226'::uuid, '47e913e2-7808-4aec-b7b8-97201ca0971c'::uuid, 1440.00, 'ba9443d6-b22f-49b7-ad5f-33029cc39e7c'::uuid),
     ('409bdad0-89e8-42ca-bd80-e9b5da30f780'::uuid, '4346a420-24b6-4284-a866-677a2600664f'::uuid, 960.00, '383e4806-a2bf-4a24-8ec8-0742db9f2762'::uuid),
@@ -162,7 +162,7 @@ begin
     ('fbb3ea9c-3fb2-44ba-a046-00621cdead73'::uuid, '382e5d8e-8dd9-424c-b7cf-44144cbf31f1'::uuid, 480.00, '85be44d7-d53c-4e15-a4a8-ebd0b3d7dc61'::uuid);
 
   select count(*), sum(amt) into n, s from _dp;
-  if n <> 129 or s <> 105048.45 then raise exception 'plan list changed (% rows, %)', n, s; end if;
+  if n <> 128 or s <> 104368.45 then raise exception 'plan list changed (% rows, %)', n, s; end if;
 
   -- preconditions: every pair exactly as planned
   select count(*) into n
@@ -181,7 +181,7 @@ begin
      and r.staff_id = d.staff_id and r.llc_id = d.llc_id and r.net_amount = d.net_amount
      and coalesce(r.loan_deduction, 0) = 0 and coalesce(r.adjustments_total, 0) = 0
      and r.payment_type = d.payment_type and abs(r.pay_date - d.pay_date) <= 10;
-  if n <> 129 then raise exception 'pairs are not as planned (% of 129)', n; end if;
+  if n <> 128 then raise exception 'pairs are not as planned (% of 128)', n; end if;
 
   -- nothing points at a pay batch copy
   if exists (select 1 from public.timecard t join _dp p on t.contractor_payment_id = p.did)
@@ -220,12 +220,12 @@ begin
   select count(*), sum(d.net_amount) into n, s
     from _dp p join public.contractor_payment d on d.id = p.did
    where d.status = 'voided';
-  if n <> 129 or s <> 105048.45 then raise exception 'post-check voided failed (%, %)', n, s; end if;
+  if n <> 128 or s <> 104368.45 then raise exception 'post-check voided failed (%, %)', n, s; end if;
   select count(*) into n
     from _dp p join public.contractor_payment r on r.id = p.rid
    where r.status = 'recorded' and r.facility_id = p.fac;
-  if n <> 129 then raise exception 'post-check kept rows failed (%)', n; end if;
-  raise notice 'payouts dupe pairs: 129 pay batch copies voided ($105,048.45), check copies kept';
+  if n <> 128 then raise exception 'post-check kept rows failed (%)', n; end if;
+  raise notice 'payouts dupe pairs: 128 pay batch copies voided ($104,368.45), check copies kept';
 exception when others then
   raise warning 'payouts dupe pairs: stopped (%), nothing was kept', sqlerrm;
 end
