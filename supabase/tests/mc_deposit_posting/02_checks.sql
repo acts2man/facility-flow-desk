@@ -203,6 +203,50 @@ select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0015') @> '{"
 select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0016')->>'reason' like 'Another open deposit of the same amount%', 'one hand-posted payment, two open deposits it could be: hold');
 select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0018')->>'action' = 'post_new', 'a returned payment with the Bill.com id is not tied');
 
+-- Pick button (migration 20261227160500): a held deposit with several possible invoices, posted by a person.
+insert into resident (id, first_name, last_name, llc_id) values ('00000000-0000-0000-0000-000000000013', 'Max', 'Nordwell', 'LLC-A');
+insert into accounting_invoice (id, number, resident_id, payer_alias_id, total, balance, status, period_start, period_end, llc_id) values
+ ('00000000-0000-0000-0000-00000000ad03', 'A-INV-2026-1203', '00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-0000000000a1', 5555.00, 5555.00, 'overdue', '2026-03-01', '2026-03-31', 'LLC-A'),
+ ('00000000-0000-0000-0000-00000000ad10', 'A-INV-2026-1210', '00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-0000000000a1', 5555.00, 5555.00, 'open', '2026-10-01', '2026-10-31', 'LLC-A'),
+ ('00000000-0000-0000-0000-00000000ae10', 'A-INV-2026-1310', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-0000000000a1', 2500.00, 2500.00, 'open', '2026-10-01', '2026-10-31', 'LLC-A');
+insert into bank_transaction (id, llc_id, transaction_date, amount, direction, description, source) values
+ ('00000000-0000-0000-0000-0000000d0020', 'LLC-A', '2026-12-24', 5555.00, 'credit', 'Mastercare Receivable 996PPPPPPPPPPP1 996PPPPPPPPPPP1 Mastercare Bill.com Inv M Nordwell', 'plaid');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0020') @> '{"action":"hold","matching_invoices":2}', 'pick: deposit held with two possible invoices');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->'candidate_invoices' is null
+  and mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'reason' like '%intercompany%', 'pick: the wrong-account hold lists no invoices to pick');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0005', '00000000-0000-0000-0000-00000000d011', false)->>'error' like '%not one it could be%', 'pick: a wrong-account hold cannot be posted');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0005', '00000000-0000-0000-0000-00000000ae10', false)->>'error' like '%not one it could be%', 'pick: not even to a same-company invoice of the right amount');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', '00000000-0000-0000-0000-00000000ae10', false)->>'error' like '%not one it could be%', 'pick: an invoice outside the list is refused');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', null, false)->>'error' = 'Pick an invoice.', 'pick: no invoice, nothing done');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0012', '00000000-0000-0000-0000-000000009a12', false)->>'ok' = 'false', 'pick: a deposit that is already posted cannot be picked');
+select pg_temp.ok(mc_deposit_apply('00000000-0000-0000-0000-0000000d0020', 'pick|00000000-0000-0000-0000-00000000ad10', false)->>'ok' = 'false', 'pick: the normal Post button cannot be used to post a hold');
+select pg_temp.ok(mc_deposit_apply__impl('00000000-0000-0000-0000-0000000d0020', 'x', false, true, '00000000-0000-0000-0000-00000000ad10')->>'error' = 'A pick is never automatic.', 'pick: never automatic');
+drop table if exists snap2;
+create temp table snap2 as
+  select (select count(*) from accounting_payment) p, (select sum(balance) from accounting_invoice) b,
+         (select count(*) from billing_audit_log) l, (select count(*) filter (where status = 'reconciled') from bank_transaction) r;
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', '00000000-0000-0000-0000-00000000ad10') @> '{"ok":true,"dry_run":true}', 'pick: dry run (the default) answers ok');
+select pg_temp.ok((select (select count(*) from accounting_payment) = p and (select sum(balance) from accounting_invoice) = b
+   and (select count(*) from billing_audit_log) = l and (select count(*) filter (where status = 'reconciled') from bank_transaction) = r from snap2),
+  'pick: dry run left every table as it was');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', '00000000-0000-0000-0000-00000000ad10', false) @> '{"ok":true,"action":"post_new"}', 'pick: staff posts it to October');
+select pg_temp.ok((select balance = 0 and status = 'paid' from accounting_invoice where id = '00000000-0000-0000-0000-00000000ad10')
+  and (select balance = 5555 and status = 'overdue' from accounting_invoice where id = '00000000-0000-0000-0000-00000000ad03'), 'pick: October paid, March untouched');
+select pg_temp.ok((select count(*) = 1 and sum(amount) = 5555 from accounting_payment where bank_transaction_id = '00000000-0000-0000-0000-0000000d0020'), 'pick: one payment, tied to the bank line');
+select pg_temp.ok((select status = 'reconciled' from bank_transaction where id = '00000000-0000-0000-0000-0000000d0020'), 'pick: bank line reconciled');
+select pg_temp.ok((select performed_by = 'CRM user' and performed_by_id = '00000000-0000-0000-0000-0000000000f1' and notes like '%picked by staff%' from billing_audit_log where action = 'mc_deposit_posted_pick'), 'pick: audit row names the staff member and says it was picked');
+select pg_temp.ok(mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', '00000000-0000-0000-0000-00000000ad03', false)->>'ok' = 'false'
+  and (select count(*) = 1 from accounting_payment where bank_transaction_id = '00000000-0000-0000-0000-0000000d0020'), 'pick: pressing again posts nothing more');
+select pg_temp.ok(not has_function_privilege('authenticated', 'mc_deposit_apply__impl(uuid,text,boolean,boolean,uuid)', 'execute')
+  and not has_function_privilege('anon', 'mc_deposit_apply_pick(uuid,uuid,boolean)', 'execute')
+  and has_function_privilege('authenticated', 'mc_deposit_apply_pick(uuid,uuid,boolean)', 'execute'), 'pick: grants (signed-in only, inner function closed)');
+reset test.money_ok;
+do $$ begin
+  if mc_deposit_apply_pick('00000000-0000-0000-0000-0000000d0020', '00000000-0000-0000-0000-00000000ad03', true) is not null then
+    raise exception 'FAIL: pick ran without the money check'; end if;
+exception when insufficient_privilege then raise notice 'PASS: pick refused without money access'; end $$;
+set test.money_ok = 'on';
+
 \pset tuples_only off
 \pset format aligned
 \echo '--- every row after the run ---'

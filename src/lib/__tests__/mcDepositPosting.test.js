@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan } from "@/lib/mcDepositPosting";
+import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan, mcPlanPickable, applyMcPick } from "@/lib/mcDepositPosting";
 
 const MIG = fs.readFileSync(
   path.resolve(__dirname, "../../../supabase/migrations/20261225211700_mastercare_deposit_posting.sql"), "utf8");
@@ -62,5 +62,39 @@ describe("migration safety properties", () => {
     expect(MIG).toMatch(/revoke all on function public\.mc_deposit_plan\(uuid\) from public, anon, authenticated/);
     expect(MIG).toMatch(/revoke all on function public\.mc_deposit_apply__impl\(uuid, text, boolean, boolean\) from public, anon, authenticated/);
     expect(MIG).toMatch(/revoke all on function public\.mc_deposit_autopost_run\(boolean\) from public, anon, authenticated/);
+  });
+});
+
+describe("picking the invoice for a held deposit", () => {
+  const PICK = fs.readFileSync(
+    path.resolve(__dirname, "../../../supabase/migrations/20261227160500_mc_deposit_pick_invoice.sql"), "utf8");
+  const held = { action: "hold", bank_transaction_id: "9", amount: 10,
+    candidate_invoices: [{ invoice_id: "i1", invoice_number: "A-1" }, { invoice_id: "i2", invoice_number: "A-2" }] };
+  it("only a hold listing several possible invoices is pickable", () => {
+    expect(mcPlanPickable(held)).toBe(true);
+    expect(mcPlanPickable({ action: "hold", reason: "needs an intercompany transfer" })).toBe(false);
+    expect(mcPlanPickable({ ...held, action: "post_new" })).toBe(false);
+  });
+  it("refuses an invoice that is not in the list without calling the database", async () => {
+    const rpc = vi.fn();
+    expect((await applyMcPick({ rpc }, held, "zz")).ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it("dry run first, then the real call", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: { ok: true } });
+    expect((await applyMcPick({ rpc }, held, "i2")).ok).toBe(true);
+    expect(rpc.mock.calls.map((c) => [c[0], c[1].p_dry_run, c[1].p_invoice_id])).toEqual([
+      ["mc_deposit_apply_pick", true, "i2"], ["mc_deposit_apply_pick", false, "i2"]]);
+  });
+  it("stops when the dry run is refused", async () => {
+    const rpc = vi.fn().mockResolvedValueOnce({ data: { ok: false, error: "changed" } });
+    expect(await applyMcPick({ rpc }, held, "i1")).toEqual({ ok: false, error: "changed" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+  it("the migration keeps picks away from the automatic run and checks money access", () => {
+    expect(PICK).toMatch(/A pick is never automatic/);
+    expect(PICK).toMatch(/money_rpc_caller_ok\('money'\)/);
+    expect(PICK).toMatch(/p_dry_run boolean default true/);
+    expect(PICK).toMatch(/revoke all on function public\.mc_deposit_apply_pick\(uuid, uuid, boolean\) from public, anon/);
   });
 });
