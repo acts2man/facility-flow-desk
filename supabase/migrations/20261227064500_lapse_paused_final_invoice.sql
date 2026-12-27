@@ -61,7 +61,7 @@ declare
   v_invoices jsonb := '[]'::jsonb; v_skipped jsonb := '[]'::jsonb;
   v_profiles_off int := 0; v_assign_closed int := 0; v_beds_freed int := 0;
   v_holds_closed int := 0; v_alerts_resolved int := 0; v_hold_end timestamptz;
-  -- lapse pause (20261227054100): last day MasterCare still owes on a profile paused for an insurance lapse
+  -- lapse pause (20261227064500): last day MasterCare still owes on a profile paused for an insurance lapse
   v_lapse_cut date; v_owed_through date;
 begin
   if p_resident_id is null or p_discharge_date is null then
@@ -170,7 +170,7 @@ declare
   -- overlap guard (new)
   v_mode text := public.transfer_invoice_delivery_mode();
   v_overlaps int := 0; v_alert_id uuid; v_blockers jsonb; v_blockers_txt text; v_msg text; v_msgs text := '';
-  -- lapse pause (20261227054100): a profile paused for an insurance lapse is billed for its unbilled days
+  -- lapse pause (20261227064500): a profile paused for an insurance lapse is billed for its unbilled days
   -- at the old home through the last owed day, one invoice per month; every other profile is unchanged.
   v_lapse_cut date; v_last_billed date; v_ps0 date; v_pe0 date; v_next date;
 begin

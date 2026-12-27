@@ -24,7 +24,7 @@ export const isLapsePauseTask = (task) => task?.task_type === LAPSE_PAUSE_TASK_T
  *
  * Before the real call a confirm dialog says billing stops as of today (owner
  * request 2026-12-26): days from today on are not billed, and a final bill at
- * discharge or transfer stops the day before (migration 20261227054100).
+ * discharge or transfer stops the day before (migration 20261227064500).
  */
 export default function LapsePausePanel({ task }) {
   const qc = useQueryClient();

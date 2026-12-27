@@ -1303,7 +1303,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
   was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
   columns are refused to a direct signed-in write (trigger). **Final bill after a pause (owner decision 2026-12-26,
-  migration `20261227054100_lapse_paused_final_invoice.sql`):** when a resident whose MasterCare profile is paused for a
+  migration `20261227064500_lapse_paused_final_invoice.sql`):** when a resident whose MasterCare profile is paused for a
   lapse is discharged or moves home, the final bill covers only days still owed: unbilled days up to the day before
   billing was paused (Pacific; `billing_profile_lapse_last_owed_day(profile)`, NULL when the profile is not lapse-paused).
   Nothing owed means no final bill, and the skip says "billing paused for insurance lapse; nothing owed". On a transfer a
