@@ -1317,13 +1317,19 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
   `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
   untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
-  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  ("Pause billing now" on that task, which first shows a "Pause billing?" confirm saying MasterCare billing stops as of today; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
   off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
   (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
   tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
   was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
-  columns are refused to a direct signed-in write (trigger). Not built: deciding whether lapse months are billed after a
-  backdated reinstatement, and skipping lapse-paused profiles in discharge/transfer final invoices.
+  columns are refused to a direct signed-in write (trigger). **Final bill after a pause (owner decision 2026-12-26,
+  migration `20261227064500_lapse_paused_final_invoice.sql`):** when a resident whose MasterCare profile is paused for a
+  lapse is discharged or moves home, the final bill covers only days still owed: unbilled days up to the day before
+  billing was paused (Pacific; `billing_profile_lapse_last_owed_day(profile)`, NULL when the profile is not lapse-paused).
+  Nothing owed means no final bill, and the skip says "billing paused for insurance lapse; nothing owed". On a transfer a
+  paused profile is billed from the day after its last invoice (never before the month of the pause) at the old home; every other
+  profile is billed exactly as before. Proof: `runuser -u postgres -- bash scripts/verify-lapse-paused-final-invoice-sql.sh`.
+  Not built: deciding whether lapse months are billed after a backdated reinstatement.
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
   `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
   such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
