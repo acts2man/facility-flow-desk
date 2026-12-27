@@ -890,6 +890,9 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   (`invoice_type 'write_off'`, from `CreditMemoDialog`) is not printed, because its amount is on the target's
   `write_offs_applied`. Payments still print from the
   payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
+  A payment row hidden or shown is decided by `classifyPayment`: the last `[VOIDED]` / `[Reinstated]` note marker
+  decides first; with no marker, a row with `status 'returned'` is a bounced check (printed as "Returned unpaid",
+  not counted as paid; 2026-12-27), and otherwise `is_soft_deleted` hides it.
   "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
 - Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
   a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
