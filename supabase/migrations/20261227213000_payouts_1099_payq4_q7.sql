@@ -334,7 +334,7 @@ begin
     from public.accounting_payment p where p.id = c_pay;
 
   insert into public.transaction_allocation (bank_transaction_id, facility_id, expense_category_id, staff_id, amount, notes)
-  values (c_ret, null, 'dbf245ff-4f74-4175-807a-af513fed20c5', null, 1444.07,
+  values (c_ret, (select facility_id from public.accounting_invoice where id = c_inv), 'dbf245ff-4f74-4175-807a-af513fed20c5', null, 1444.07,
           'Returned deposit item - check 168 from the 9/15 deposit returned unpaid - payouts 1099 batch Q6');
   v := public.code_transaction(c_ret, null, null, null, false);
   if (v->>'success') is distinct from 'true' then
