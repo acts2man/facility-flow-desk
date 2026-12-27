@@ -54,7 +54,7 @@ begin
     end if;
   end if;
 
-  execute format('update public.resident x set %s from (select (jsonb_populate_record(null::public.resident, $2)).*) r where x.id = $1', v_sets)
+  execute format('update public.resident x set %s from jsonb_populate_record(null::public.resident, $2) r where x.id = $1', v_sets)
     using p_resident, p_fields;
   get diagnostics v_n = row_count;
   if v_n <> 1 then raise exception 'resident not found' using errcode = 'P0002'; end if;
