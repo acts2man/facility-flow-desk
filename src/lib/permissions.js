@@ -1473,7 +1473,12 @@ export const BILLING_WRITE_ROLES = [
  * So the controls are hidden for this role. This is a UI control, not a database one: the RPCs are still
  * executable by any signed-in login. Every other role (and no role) is unaffected.
  */
-export const TRANSFER_DISCHARGE_BLOCKED_ROLES = ["placement_agent"];
+// Owner decision 2026-12-27 (resident records, migration 20261227063000): transfer_resident / discharge_resident write
+// assignment, bed, resident and hold rows as the caller, and only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead may change those records. Every other role is blocked so a click cannot half-finish.
+export const TRANSFER_DISCHARGE_BLOCKED_ROLES = [
+  "placement_agent", "caregiver", "home_admin", "care_home_admin", "care_home_staff", "home_overseer", "it_department",
+];
 
 /**
  * Returns false only for a role in TRANSFER_DISCHARGE_BLOCKED_ROLES; true for every other value, including null.
@@ -1848,6 +1853,29 @@ const ACTIVATION_PROBE_PATH = "/activation/__probe__";
  */
 export function canConvertToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   return canAccess(functionalRole, platformRole, ACTIVATION_PROBE_PATH, additionalRoles, tabAccess);
+}
+
+/**
+ * May this login change a lead? Twin of public.can_write_leads() (migration 20261227050000, owner decision 2026-12-26):
+ * primary OR additional role placement_agent / resident_services_coordinator / executive_director / app_manager /
+ * office_manager, the "Placement" tab grant, or a platform admin with no functional role.
+ * Team Leads, Home Directors and accounting READ leads but cannot change them.
+ */
+export const LEAD_WRITE_ROLES = ["placement_agent", "resident_services_coordinator", "executive_director", "app_manager", "office_manager"];
+export function canWriteLeads(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  if ([functionalRole, ...(additionalRoles || [])].some((r) => LEAD_WRITE_ROLES.includes(r))) return true;
+  if ((tabAccess || []).includes("Placement")) return true;
+  return !functionalRole && platformRole === "admin";
+}
+
+/**
+ * Converting a lead updates the lead (converted_resident_id, status "placed") after it creates the resident, so the
+ * seat needs BOTH the activation route and lead write access. Without the second, a Team Lead would create a resident
+ * and then be refused on the lead, leaving a half-converted record.
+ */
+export function canConvertLeadToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canConvertToResident(functionalRole, platformRole, additionalRoles, tabAccess)
+    && canWriteLeads(functionalRole, platformRole, additionalRoles, tabAccess);
 }
 
 /**

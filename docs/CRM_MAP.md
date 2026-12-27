@@ -1580,6 +1580,14 @@ The `lead` table had one policy that let any signed-in login read and write ever
 
 `communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
 
+### Screen-vs-rule fixes after the 2026-12-27 role locks
+
+Method: read each screen's reads and writes in the code and compared them with the new policies. Only the overseer upload fix has a database proof (`supabase/tests/overseer_upload_types/`, local PG16, stub table, 11 checks); the two client fixes are covered by unit tests of the role lists, not by running the screens as each seat. Three screens would have blocked a seat Leadership allowed, and are corrected:
+
+- **Overseer Compliance / Documents upload.** The restrictive INSERT policy `resident_document_overseer_insert_pcs_only` (20261204013000) only allowed `pcs_form`, so the LIC 602 / 603 / 625 uploads (and every other type on her Documents tab) were refused. Migration `20261227090000_overseer_document_upload_types.sql` allows the types on `overseer_visible_doc_types()` (the list her SELECT already uses; mirrored by `OVERSEER_UPLOAD_DOC_TYPES`). SSN, ACH, payee and similar types stay refused; update and delete stay refused for her. Rollback in `supabase/rollbacks/`.
+- **Lead conversion.** It creates the resident, then updates the lead. A Team Lead (reads leads, cannot change them) reached the wizard and would have left a resident with an unconverted lead. `canConvertLeadToResident()` = activation route AND `canWriteLeads()` (twin of `can_write_leads()`), used by the lead page and `ConvertToResidentDialog`.
+- **Transfer / Discharge buttons.** Those RPCs write assignment, bed, resident and hold rows as the caller. `TRANSFER_DISCHARGE_BLOCKED_ROLES` now also hides them for caregiver, home_admin, care_home_admin, care_home_staff, home_overseer and it_department (plus placement_agent), so a click cannot half-finish.
+
 ### Resident records: who may change them (since 2026-12-27)
 
 Owner answer (Q38, 2026-12-26). Migration `20261227063000_resident_records_change_roles.sql`, rollback `supabase/rollbacks/20261227063000_rollback_resident_records_change_roles.sql`, local proof `supabase/tests/resident_records_roles/01_local_pg16_proof.sql` (677 checks, 13 seats + anon), pinned by `residentRecordsChangeRoles.test.js`. Replaces the one policy on the 13 tables of the section below with one policy per command.
