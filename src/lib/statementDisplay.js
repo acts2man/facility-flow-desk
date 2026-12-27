@@ -39,22 +39,60 @@ export function serviceMonthKey(inv) {
   return src ? String(src).slice(0, 7) : "";
 }
 
-// Remaining balance on an invoice = total − amount_paid. Computed here (not read
-// from a stored inv.balance) so the statement's Outstanding-by-Month rollup is
-// always a pure function of total and applied payments. $0.00 (or negative,
-// clamped by callers) once fully paid.
+const toNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// A credit memo that was applied to another invoice. Its credit already sits on
+// the target invoice's credits_applied, so it is NOT printed as a separate
+// negative charge (that would count the same credit twice once credits are
+// shown). An unapplied credit memo still prints, as a credit line.
+export function isAppliedCreditMemo(inv) {
+  return inv?.invoice_type === "credit_memo" && inv?.applied_to_invoice_id != null;
+}
+
+// Credits applied to an invoice (credit memos, legacy QuickBooks credits).
+export function invoiceCreditsApplied(inv) {
+  return round2(Math.max(0, toNum(inv?.credits_applied)));
+}
+
+// Amount written off on an invoice. A partial write-off is recorded in
+// write_offs_applied. An invoice with status 'write_off' is a FULL write-off and
+// owes nothing (recomputeInvoiceBalance forces its balance to 0); some of those
+// carry no write_offs_applied, so whatever was not paid or credited is the
+// written-off part.
+export function invoiceWriteOff(inv) {
+  const recorded = Math.max(0, toNum(inv?.write_offs_applied));
+  if (inv?.status === "write_off") {
+    const rest = toNum(inv?.total) - toNum(inv?.amount_paid) - invoiceCreditsApplied(inv);
+    return round2(Math.max(recorded, rest));
+  }
+  return round2(recorded);
+}
+
+// Remaining balance on an invoice, the same formula as the invoice's own
+// balance (src/lib/invoiceBalance.js / CLAUDE.md §17):
+//   total − amount_paid − credits_applied − write_offs_applied
+// Computed here (not read from a stored inv.balance) so the statement stays a
+// pure function of the invoice's parts. $0.00 (or negative) once settled.
 export function invoiceBalance(inv) {
-  return Number(inv?.total || 0) - Number(inv?.amount_paid || 0);
+  return round2(
+    toNum(inv?.total) - toNum(inv?.amount_paid) - invoiceCreditsApplied(inv) - invoiceWriteOff(inv),
+  );
 }
 
 // Customer-facing status for a charge line:
-//   "Paid"    → balance <= 0
-//   "Partial" → 0 < amount_paid < total (some but not all applied)
-//   "Open"    → amount_paid == 0
+//   "Written off" → settled, and a write-off cleared what was not paid
+//   "Paid"        → balance <= 0
+//   "Partial"     → something applied (payment, credit or write-off), balance left
+//   "Open"        → nothing applied
 export function invoiceStatus(inv) {
-  const paid = Number(inv?.amount_paid || 0);
-  if (invoiceBalance(inv) <= 0) return "Paid";
-  if (paid > 0) return "Partial";
+  const paid = toNum(inv?.amount_paid);
+  const applied = paid + invoiceCreditsApplied(inv) + invoiceWriteOff(inv);
+  if (invoiceBalance(inv) <= 0) return invoiceWriteOff(inv) > 0 ? "Written off" : "Paid";
+  if (applied > 0) return "Partial";
   return "Open";
 }
 
@@ -247,7 +285,7 @@ export function outstandingByMonth(invoices = [], payments = [], payerLabels = {
 // Build one home section's view (charges / payments / outstanding / subtotal).
 function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerLabels) {
   const charges = invoices
-    .filter((inv) => inv?.status !== "void")
+    .filter((inv) => inv?.status !== "void" && inv?.invoice_type !== "credit_memo")
     .map((inv) => ({
       id: inv.id,
       date: inv.date || inv.created_date || null,
@@ -292,14 +330,62 @@ function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerL
   applied.sort(sortRows);
   returned.sort(sortRows);
 
-  const totalCharges = charges.reduce((s, c) => s + c.amount, 0);
-  const totalPaymentsApplied = applied.reduce((s, p) => s + p.amount, 0);
+  // Credits and write-offs: one line per invoice that carries them, plus any
+  // credit memo that was never applied to an invoice. These are what make the
+  // statement's balance equal each invoice's balance due (a written-off part is
+  // not owed). Display only: nothing here changes a stored amount.
+  const adjustments = [];
+  for (const inv of invoices) {
+    if (inv?.status === "void") continue;
+    if (inv?.invoice_type === "credit_memo") {
+      if (isAppliedCreditMemo(inv)) continue; // already on its target's credits_applied
+      const amt = round2(Math.abs(toNum(inv.total)));
+      if (amt > 0) {
+        adjustments.push({
+          id: `${inv.id}:credit`, kind: "credit", label: "Credit",
+          date: inv.date || inv.created_date || null, number: inv.number || "",
+          appliedTo: "Account", appliedMonthKey: serviceMonthKey(inv), amount: amt,
+        });
+      }
+      continue;
+    }
+    const base = {
+      date: inv.date || inv.created_date || null,
+      number: inv.number || "",
+      appliedTo: invoiceServiceMonth(inv),
+      appliedMonthKey: serviceMonthKey(inv),
+    };
+    const credit = invoiceCreditsApplied(inv);
+    if (credit > 0) adjustments.push({ id: `${inv.id}:credit`, kind: "credit", label: "Credit", ...base, amount: credit });
+    const writeOff = invoiceWriteOff(inv);
+    if (writeOff > 0) adjustments.push({ id: `${inv.id}:write_off`, kind: "write_off", label: "Write-off", ...base, amount: writeOff });
+  }
+  adjustments.sort(
+    (a, b) =>
+      a.appliedMonthKey.localeCompare(b.appliedMonthKey) ||
+      String(a.number).localeCompare(String(b.number)) ||
+      a.kind.localeCompare(b.kind),
+  );
+
+  const totalCharges = round2(charges.reduce((s, c) => s + c.amount, 0));
+  const totalPaymentsApplied = round2(applied.reduce((s, p) => s + p.amount, 0));
+  const totalCredits = round2(adjustments.filter((a) => a.kind === "credit").reduce((s, a) => s + a.amount, 0));
+  const totalWriteOffs = round2(adjustments.filter((a) => a.kind === "write_off").reduce((s, a) => s + a.amount, 0));
+  const totalAdjustments = round2(totalCredits + totalWriteOffs);
 
   return {
     charges,
     payments: [...applied, ...returned],
+    adjustments,
     outstanding: outstandingByMonth(invoices, payments, payerLabels),
-    subtotal: { totalCharges, totalPaymentsApplied, balance: totalCharges - totalPaymentsApplied },
+    subtotal: {
+      totalCharges,
+      totalPaymentsApplied,
+      totalCredits,
+      totalWriteOffs,
+      totalAdjustments,
+      balance: round2(totalCharges - totalPaymentsApplied - totalAdjustments),
+    },
   };
 }
 
@@ -316,9 +402,10 @@ function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerL
 //
 //   {
 //     sections: [{ facilityId, displayName, homeName, payableName, homeAddress,
-//                  homeNumber, isUmbrella, accountLabel, charges, payments,
-//                  outstanding, subtotal:{ totalCharges, totalPaymentsApplied, balance } }],
-//     totals: { totalCharges, totalPaymentsApplied, balanceDue },
+//                  homeNumber, isUmbrella, accountLabel, charges, payments, adjustments,
+//                  outstanding, subtotal:{ totalCharges, totalPaymentsApplied, totalCredits,
+//                  totalWriteOffs, totalAdjustments, balance } }],
+//     totals: { totalCharges, totalPaymentsApplied, totalCredits, totalWriteOffs, balanceDue },
 //     letterhead: { name, address } | null,   // present when all homes share an entity
 //     multiHome: boolean,
 //   }
@@ -396,9 +483,11 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
     return an - bn || String(a.displayName).localeCompare(String(b.displayName));
   });
 
-  const totalCharges = sections.reduce((s, sec) => s + sec.subtotal.totalCharges, 0);
-  const totalPaymentsApplied = sections.reduce((s, sec) => s + sec.subtotal.totalPaymentsApplied, 0);
-  const balanceDue = totalCharges - totalPaymentsApplied;
+  const totalCharges = round2(sections.reduce((s, sec) => s + sec.subtotal.totalCharges, 0));
+  const totalPaymentsApplied = round2(sections.reduce((s, sec) => s + sec.subtotal.totalPaymentsApplied, 0));
+  const totalCredits = round2(sections.reduce((s, sec) => s + sec.subtotal.totalCredits, 0));
+  const totalWriteOffs = round2(sections.reduce((s, sec) => s + sec.subtotal.totalWriteOffs, 0));
+  const balanceDue = round2(totalCharges - totalPaymentsApplied - totalCredits - totalWriteOffs);
 
   // Letterhead is the HOME display name (never the LLC): a single home's display
   // name, or — across homes sharing one billing entity — that shared payable
@@ -415,7 +504,7 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
 
   return {
     sections,
-    totals: { totalCharges, totalPaymentsApplied, balanceDue },
+    totals: { totalCharges, totalPaymentsApplied, totalCredits, totalWriteOffs, balanceDue },
     letterhead,
     multiHome: sections.length > 1,
   };

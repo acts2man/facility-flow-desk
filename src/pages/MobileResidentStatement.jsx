@@ -111,10 +111,17 @@ export default function MobileResidentStatement() {
             },
       );
     }
+    for (const a of section.adjustments || []) {
+      rows.push({
+        key: `a-${a.id}`, date: a.date, kind: "adjustment",
+        label: a.label, sub: a.number ? `Invoice ${a.number} · ${a.appliedTo}` : a.appliedTo,
+        amount: a.amount,
+      });
+    }
     rows.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
     return rows;
   };
-  const hasActivity = statement.sections.some((s) => s.charges.length || s.payments.length);
+  const hasActivity = statement.sections.some((s) => s.charges.length || s.payments.length || s.adjustments?.length);
 
   const isLoading = !resident || l1 || l2;
 
@@ -193,6 +200,22 @@ export default function MobileResidentStatement() {
                   {USD2.format(statement.totals.totalPaymentsApplied)}
                 </dd>
               </div>
+              {Number(statement.totals.totalCredits || 0) > 0 && (
+                <div>
+                  <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Credits</dt>
+                  <dd className="text-xs font-semibold text-foreground tabular-nums">
+                    {USD2.format(statement.totals.totalCredits)}
+                  </dd>
+                </div>
+              )}
+              {Number(statement.totals.totalWriteOffs || 0) > 0 && (
+                <div>
+                  <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Write-offs</dt>
+                  <dd className="text-xs font-semibold text-foreground tabular-nums">
+                    {USD2.format(statement.totals.totalWriteOffs)}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             <button

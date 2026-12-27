@@ -879,6 +879,16 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Resident Account Statement (resident Billing -> Statements tab, the phone statement page, the PDF and Print): one
+  builder, `buildAccountStatement` in `src/lib/statementDisplay.js`, feeds every view (`StatementLedger.jsx`,
+  `MobileResidentStatement.jsx`, `statementPdfGenerator.js`). Display only, it writes nothing. Each invoice's balance is
+  `total - amount_paid - credits_applied - write_offs_applied`, the same as the invoice's own balance; a `write_off`
+  status invoice owes $0 (whatever was not paid or credited is its written-off part). Credits and write-offs print as
+  their own "Credits & Write-offs" lines per home and as their own rows above Balance Due (2026-12-27; before that the
+  statement ignored them and showed written-off amounts as owed). A credit memo applied to an invoice is not printed as a
+  negative charge, because its credit is already on the target's `credits_applied`. Payments still print from the
+  payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
+  "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
 - Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
   it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
   so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
