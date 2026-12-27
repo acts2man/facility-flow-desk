@@ -1,0 +1,8 @@
+Rolled-back dry run on live, 2026-12-27 ~17:00 UTC (01_live_dry_run.sql; ends in RAISE EXCEPTION, nothing kept).
+
+posted 30 payments, total $131,672.48, skipped 0 deposits, 25 bank lines -> reconciled / has_matched_payments true.
+Every invoice after: status paid, balance 0.00, amount_paid = its old balance. Overpayment cascade children: 0 on all 30.
+billing_audit_log rows with action mc_deposit_old_catchup: 30.
+Collection cases recomputed: 17 touched, 6 closed (balance 0), 11 still active with the remaining open balance.
+
+By company: LLC-0006 12 payments $57,913.17; LLC-0012 8 payments $47,002.91; LLC-0013 10 payments $26,756.40.
