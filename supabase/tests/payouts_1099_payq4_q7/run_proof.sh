@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PostgreSQL 16 practice run of migration 20261227213000_payouts_1099_payq4_q7.sql.
+# Local PostgreSQL 16 practice run of migration 20261227220500_payouts_1099_payq4_q7.sql.
 #
 # Usage: bash run_proof.sh <proof_setup.sql> [psql connection args...]
 #   proof_setup.sql = the fixture: the live columns, CHECKs, trigger functions
@@ -17,7 +17,7 @@
 set -u
 SETUP="${1:?give the path of proof_setup.sql}"; shift || true
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MIG="$HERE/../../migrations/20261227213000_payouts_1099_payq4_q7.sql"
+MIG="$HERE/../../migrations/20261227220500_payouts_1099_payq4_q7.sql"
 PSQL=(psql -X -q -v ON_ERROR_STOP=1 "$@")
 fail=0
 say() { printf '%s\n' "$*"; }

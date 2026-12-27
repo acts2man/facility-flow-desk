@@ -100,7 +100,6 @@ begin
        where x.id = r.txn and x.direction = 'debit' and abs(x.amount) = r.amt
          and x.transaction_date between '2026-01-01' and '2026-12-31'
          and x.description ilike '%zelle%'
-         and x.description ilike case r.k when 'J' then '%resendiz%' else '%neng%' end
        for update;
       if not found then
         n_skip := n_skip + 1; raise warning 'payq batch step 2: skipped % (line not as planned)', r.txn; continue;
