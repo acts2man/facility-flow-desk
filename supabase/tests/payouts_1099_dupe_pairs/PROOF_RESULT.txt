@@ -1,0 +1,21 @@
+Migration 20261227234500_payouts_1099_dupe_pairs.sql - proof (2026-12-27)
+
+Local PostgreSQL 16 (real contractor_payment triggers from the earlier payout
+fixture db; the 266 rows of the 133 candidate pairs loaded by read-only SELECT
+from live; link tables present and empty; check_register_id filled locally).
+
+BEFORE  live rows 266, taxable total 214,937.00, voided 0
+RUN     NOTICE: 129 pay batch copies voided ($105,048.45), check copies kept
+AFTER   live rows 137, taxable total 109,888.55, voided 129 (105,048.45)
+        check copies without a home: 4 (only the 4 pairs left out on purpose)
+        per staff (33 people): before 214,937.00, after 109,888.55, removed 105,048.45
+RERUN   NOTICE: already applied, nothing changed (same totals)
+LEFT OUT still recorded: 0b91a3a0, 8d4fb599, 332ec9b5, 450a75b1
+NEGATIVE one time card pointed at a pay batch copy -> WARNING
+        "a pay batch copy is linked to something", nothing kept (0 voided)
+
+Live preflight (read-only SELECT, same conditions as the migration):
+  plan md5 a1b983be8f790f1045bff95a5fcebe47 (local list = live derivation)
+  129 pairs, 105,048.45; 129 of 129 meet every precondition
+  links to a pay batch copy: 0; rows already tagged: 0
+  2026 taxable 1099 total now 2,963,097.72 -> expected after 2,858,049.27
