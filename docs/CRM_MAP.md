@@ -898,6 +898,11 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   decides first; with no marker, a row with `status 'returned'` is a bounced check (printed as "Returned unpaid",
   not counted as paid; 2026-12-27), and otherwise `is_soft_deleted` hides it.
   "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
+- Finance Reports -> "Bad Debt Write-Offs" (rules in `src/lib/badDebt.js`, display only): lists every invoice with any
+  written-off part: `write_offs_applied > 0` (a partial write-off on an invoice that still reads "paid"), status /
+  type `write_off`, or a legacy credit memo with `credit_reason 'bad_debt_write_off'`. The Write-Off Amount, the CSV and
+  the total use `write_offs_applied` when it is set, else the invoice total (older full write-offs). Original Amount
+  stays the invoice total. Before 2026-12-27 it listed only status `write_off` and missed partial write-offs.
 - Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
   a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
   gets a **Returned deposit** button (`ReturnedDepositDialog`). `bank_returned_item_candidates(return_txn)` lists the
