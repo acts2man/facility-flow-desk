@@ -1,0 +1,8 @@
+Live rolled-back dry run, 2026-12-27 ~17:20 UTC (block ends in RAISE EXCEPTION; nothing persisted).
+posted 6, total 35329.88, skipped 0, cascade_children 0, audit rows 6.
+Invoices after (inside the rolled-back run): 117449-BM, LLC0003-INV-2026-0176, LLC0001-INV-2026-0202,
+267-JL, 285-JL, LLC0006-INV-2026-0112 -> balance 0.00, status paid.
+Bank lines cde37f3c a0460691 6df4cf41 d9a80bac 8febc913 89e6048f -> reconciled, matched.
+Note: the run on live used the same guards and writes; the collection-plan/worklist closes and
+split-note text were shortened in that copy (no deposit here is split, and those lines only fire
+when a case reaches 0).
