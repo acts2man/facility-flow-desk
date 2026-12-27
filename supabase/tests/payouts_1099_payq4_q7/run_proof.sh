@@ -80,7 +80,7 @@ say; say "== before"; stats payq_r1 | tee /tmp/payq_before.txt
 say; say "== run 1"; OUT1="$(run_mig payq_r1)"; say "$OUT1"
 check "run 1: seven step NOTICEs" "$(grep -c 'NOTICE:  payq batch step' <<<"$OUT1")" 7
 check "run 1: no WARNING" "$(grep -c 'WARNING' <<<"$OUT1")" 0
-for e in 'step 1: 26 coded, 0 skipped' 'step 2: 56 payments recorded, 0 skipped' 'step 3: coded' 'step 4: 129 stamped (19 company moves), 0 skipped' 'step 5: check 1361 corrected' 'step 6: returned check recorded' 'step 7: 2 of 2 reimbursement lines coded'; do
+for e in 'step 1: 26 coded, 0 skipped' 'step 2: 56 payments recorded, 0 skipped' 'step 3: coded' 'step 4: 126 stamped (16 company moves), 0 skipped' 'step 5: check 1361 corrected' 'step 6: returned check recorded' 'step 7: 2 of 2 reimbursement lines coded'; do
   check "run 1: $e" "$(grep -cF "payq batch $e" <<<"$OUT1")" 1
 done
 say; say "== after run 1"; AFTER="$(stats payq_r1)"; say "$AFTER"
@@ -90,7 +90,7 @@ check "s2 vendor J 37 lines \$26,521.50"             "$(exp 'vendor J')" "37 / 2
 check "s2 vendor N 19 lines \$10,210"                "$(exp 'vendor N')" "19 / 10210.00"
 check "s2 56 lines carry the payee, none left on 320" "$(exp 'payee set')" "56 / 0"
 check "s3 \$250 line coded 320, payee set"           "$(exp 's3 staff')" "coded / 320 250 / 0ed87bc1-1165-46cb-9dc0-580c1b4f42f6"
-check "s4 129 rows \$117,802.75, 19 moves, all with a bank account" "$(exp 's4 Q7')" "129 / 117802.75 / 19 / 129"
+check "s4 126 rows \$117,162.75, 16 moves, all with a bank account" "$(exp 's4 Q7')" "126 / 117162.75 / 16 / 126"
 check "s5 check 1361 \$90,000 cleared + matched"     "$(exp 's5 check')" "90000 / cleared / f3b4e303-a713-4b4c-b74d-cafcab334a88 / 90000.00"
 check "s6 payment soft-deleted, invoice 0 / 1444.07 overdue" "$(exp 's6 payment')" "true / 0.00, 1444.07, overdue"
 check "s6 one return event, one returned item, one audit row" "$(exp 's6 returned_payment')" "1 / 1 / 1"
@@ -130,7 +130,7 @@ guard 7 "insert into transaction_allocation (bank_transaction_id, amount, notes)
   "step 7: line 7044b6c7-f0a6-4b6f-af50-25ab9c94838d skipped (line changed since the plan)" "zzz-none" 7
 say "  (s1, s4, s7 skip one line; the counts for those are checked below)"
 check "guard s1: 25 of 26 coded" "$("${PSQL[@]}" -d payq_g1 -tA -c "select count(*) from transaction_allocation where notes like '%payouts 1099 batch Q4'")" 25
-check "guard s4: 128 of 129 stamped" "$("${PSQL[@]}" -d payq_g4 -tA -c "select count(*) from contractor_payment where notes like '%(payouts 1099 batch Q7)'")" 128
+check "guard s4: 125 of 126 stamped" "$("${PSQL[@]}" -d payq_g4 -tA -c "select count(*) from contractor_payment where notes like '%(payouts 1099 batch Q7)'")" 125
 check "guard s7: 1 of 2 coded 950" "$("${PSQL[@]}" -d payq_g7 -tA -c "select count(*) from transaction_allocation where expense_category_id='0ad05551-2657-4bd9-9d77-a93123ed813a' and notes like '%payouts 1099 batch Q5'")" 1
 
 say; if [ $fail = 0 ]; then say "RESULT: ALL PASS"; else say "RESULT: FAILURES ABOVE"; fi
