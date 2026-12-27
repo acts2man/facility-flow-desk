@@ -1,6 +1,6 @@
 -- MasterCare deposits: when several open invoices have exactly the deposit's balance and the memo names neither the
--- invoice number nor the month (bank memos are often cut off before the month), the plan is now "hold" (a person
--- picks) and lists the invoices it could be, instead of picking the oldest. Seen 2026-12-27: Dec 24 October payments
+-- invoice number nor the month (bank memos are often cut off before the month), or more than one shares the memo's
+-- month / number (two years), the plan is now "hold" (a person picks) and lists the invoices it could be, instead of picking the oldest. Seen 2026-12-27: Dec 24 October payments
 -- were suggested for March / April invoices imported from QuickBooks.
 --
 -- Changes a suggestion only: mc_deposit_plan() reads, posts nothing. A hold can never be applied or auto-posted
@@ -199,8 +199,15 @@ begin
    limit 1;
 
   -- Several invoices fit and neither the memo's invoice number nor its month says which one (bank memos are often
-  -- cut off before the month): a person picks. Picking the oldest sent October payments to old open invoices.
-  if v_ninv > 1 and not v_inv.by_no and not v_inv.by_month then
+  -- cut off before the month), or two of them share the memo's month / number (different years): a person picks. Picking the oldest sent October payments to old open invoices.
+  if v_ninv > 1 and ((not v_inv.by_no and not v_inv.by_month) or (
+       select count(*) > 1
+         from accounting_invoice i join payer_alias pa on pa.id = i.payer_alias_id
+        where i.resident_id = v_res_id and pa.canonical like 'mastercare%' and i.status in ('open', 'overdue')
+          and not coalesce(i.is_soft_deleted, false) and i.voided_at is null and abs(i.balance - d.amount) < 0.005
+          and i.llc_id = d.llc_id
+          and coalesce(v_invno is not null and (i.legacy_qb_invoice_number = v_invno or i.number like '%-' || v_invno), false) = v_inv.by_no
+          and coalesce(v_month is not null and extract(month from i.period_start)::int = v_month, false) = v_inv.by_month)) then
     return v_base || jsonb_build_object('action', 'hold',
       'reason', v_ninv || ' open invoices have exactly this balance and the memo does not say which month. Pick the right one.',
       'matching_invoices', v_ninv,
