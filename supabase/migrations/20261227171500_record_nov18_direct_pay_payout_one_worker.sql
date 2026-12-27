@@ -131,6 +131,11 @@ begin
     raise exception 'record_nov18_payout: expected to mark 9 time reports paid, marked %', v_n;
   end if;
 
+  -- Link (not approve) the rejected 11/9 report to this payment, so a later re-approval
+  -- cannot pay that day a second time. Its status stays 'rejected'.
+  update timecard set contractor_payment_id = v_pay_id
+   where id = c_tc_nov9 and status = 'rejected' and contractor_payment_id is null;
+
   raise notice 'record_nov18_payout: payment % check % adjustment % (9 time reports paid)', v_pay_id, v_check_id, v_adj_id;
 end
 $mig$;
