@@ -49,6 +49,8 @@ import {
 import { fetchRideChargePool, fetchRideDeductions, linkRideAdvance } from "@/lib/rideAdvanceMatchApi";
 import RideAdvanceSuggestion from "@/components/finance/RideAdvanceSuggestion";
 import RideAdvanceRecodeQueue from "@/components/finance/RideAdvanceRecodeQueue";
+import ReturnedDepositDialog from "@/components/finance/ReturnedDepositDialog";
+import { looksLikeReturnedItem } from "@/lib/returnedDeposit";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import PniMatchDialog from "@/components/finance/PniMatchDialog";
 import {
@@ -2356,6 +2358,7 @@ export default function ExpenseCoding() {
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
+  const [returnedItem, setReturnedItem] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   // LLC list is needed BEFORE the queue query: the LLC filter is applied in the
@@ -2966,9 +2969,16 @@ export default function ExpenseCoding() {
                       {t.reconciled ? (
                         <Badge className="bg-gray-100 text-gray-700 text-xs flex w-fit">🔒 Reconciled</Badge>
                       ) : (
-                        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setCoding(t)}>
-                          Code
-                        </Button>
+                        <div className="flex gap-1">
+                          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setCoding(t)}>
+                            Code
+                          </Button>
+                          {looksLikeReturnedItem(t) && (
+                            <Button size="sm" variant="outline" className="h-7 text-xs border-amber-300 text-amber-800" onClick={() => setReturnedItem(t)}>
+                              Returned deposit
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </TableCell>
                   </TableRow>
@@ -3118,6 +3128,10 @@ export default function ExpenseCoding() {
           onClose={() => setCoding(null)}
           onSaved={() => setCoding(null)}
         />
+      )}
+
+      {returnedItem && (
+        <ReturnedDepositDialog transaction={returnedItem} facilities={facilities} onClose={() => setReturnedItem(null)} />
       )}
 
       <BulkResultDialog result={sectionAcceptResult} onClose={() => setSectionAcceptResult(null)} />

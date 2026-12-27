@@ -59,7 +59,7 @@ export default function ReturnedPaymentDialog({ payment, onOpenChange }) {
         <DialogHeader><DialogTitle>Payment returned</DialogTitle></DialogHeader>
         <div className="space-y-3 text-sm">
           <p className="text-muted-foreground">
-            {money(payment?.amount)} {payment?.method || ""}{payment?.reference_number ? ` #${payment.reference_number}` : ""}. The payment is reversed and shows on the statement as returned. The bank deposit stays matched; code the bank's returned-item debit as usual.
+            {money(payment?.amount)} {payment?.method || ""}{payment?.reference_number ? ` #${payment.reference_number}` : ""}. The payment is reversed and shows on the statement as returned. The bank deposit stays matched. When the bank's returned-item line comes in, use Returned deposit on it in Expense Coding (it links to this return and codes the line to 985).
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
