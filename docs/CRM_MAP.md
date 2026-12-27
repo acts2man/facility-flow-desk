@@ -886,7 +886,9 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   status invoice owes $0 (whatever was not paid or credited is its written-off part). Credits and write-offs print as
   their own "Credits & Write-offs" lines per home and as their own rows above Balance Due (2026-12-27; before that the
   statement ignored them and showed written-off amounts as owed). A credit memo applied to an invoice is not printed as a
-  negative charge, because its credit is already on the target's `credits_applied`. Payments still print from the
+  negative charge, because its credit is already on the target's `credits_applied`; likewise a bad-debt write-off row
+  (`invoice_type 'write_off'`, from `CreditMemoDialog`) is not printed, because its amount is on the target's
+  `write_offs_applied`. Payments still print from the
   payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
   "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
 - Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at

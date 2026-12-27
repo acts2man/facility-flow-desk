@@ -49,8 +49,19 @@ const round2 = (n) => Math.round(n * 100) / 100;
 // the target invoice's credits_applied, so it is NOT printed as a separate
 // negative charge (that would count the same credit twice once credits are
 // shown). An unapplied credit memo still prints, as a credit line.
+export function isCreditMemo(inv) {
+  return inv?.invoice_type === "credit_memo" || inv?.status === "credit_memo";
+}
 export function isAppliedCreditMemo(inv) {
-  return inv?.invoice_type === "credit_memo" && inv?.applied_to_invoice_id != null;
+  return isCreditMemo(inv) && inv?.applied_to_invoice_id != null;
+}
+
+// A bad-debt write-off row (CreditMemoDialog "Write-Off"): its own negative
+// invoice row with invoice_type 'write_off'. The same amount is also added to
+// the target invoice's write_offs_applied, which is what the statement shows,
+// so the row itself is never printed (that would subtract it twice).
+export function isWriteOffRecord(inv) {
+  return inv?.invoice_type === "write_off";
 }
 
 // Credits applied to an invoice (credit memos, legacy QuickBooks credits).
@@ -62,12 +73,14 @@ export function invoiceCreditsApplied(inv) {
 // write_offs_applied. An invoice with status 'write_off' is a FULL write-off and
 // owes nothing (recomputeInvoiceBalance forces its balance to 0); some of those
 // carry no write_offs_applied, so whatever was not paid or credited is the
-// written-off part.
+// written-off part (and its balance is exactly $0, as stored).
 export function invoiceWriteOff(inv) {
   const recorded = Math.max(0, toNum(inv?.write_offs_applied));
   if (inv?.status === "write_off") {
+    // A full write-off owes exactly $0 (recomputeInvoiceBalance), so the
+    // written-off part is whatever was not paid or credited.
     const rest = toNum(inv?.total) - toNum(inv?.amount_paid) - invoiceCreditsApplied(inv);
-    return round2(Math.max(recorded, rest));
+    return round2(Math.max(0, rest));
   }
   return round2(recorded);
 }
@@ -285,7 +298,7 @@ export function outstandingByMonth(invoices = [], payments = [], payerLabels = {
 // Build one home section's view (charges / payments / outstanding / subtotal).
 function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerLabels) {
   const charges = invoices
-    .filter((inv) => inv?.status !== "void" && inv?.invoice_type !== "credit_memo")
+    .filter((inv) => inv?.status !== "void" && !isCreditMemo(inv) && !isWriteOffRecord(inv))
     .map((inv) => ({
       id: inv.id,
       date: inv.date || inv.created_date || null,
@@ -337,7 +350,8 @@ function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerL
   const adjustments = [];
   for (const inv of invoices) {
     if (inv?.status === "void") continue;
-    if (inv?.invoice_type === "credit_memo") {
+    if (isWriteOffRecord(inv)) continue; // shown on its target's write_offs_applied
+    if (isCreditMemo(inv)) {
       if (isAppliedCreditMemo(inv)) continue; // already on its target's credits_applied
       const amt = round2(Math.abs(toNum(inv.total)));
       if (amt > 0) {

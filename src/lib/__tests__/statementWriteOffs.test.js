@@ -106,6 +106,48 @@ describe("buildAccountStatement with write-offs and credits", () => {
     expect(s.totals.balanceDue).toBe(700);
   });
 
+  it("a bad-debt write-off (its own row + the target's write_offs_applied) is subtracted once", () => {
+    // Shape written by CreditMemoDialog's Write-Off path.
+    const invoices = [
+      inv({ id: "A", total: 1000, amount_paid: 200, write_offs_applied: 300 }),
+      inv({ id: "W", invoice_type: "write_off", status: "write_off", total: -300, balance: -300 }),
+    ];
+    const payments = [pay({ id: "p", invoice_id: "A", amount: 200, reference_number: "555" })];
+    const s = buildAccountStatement(invoices, payments, { year: 2026 });
+    const sec = s.sections[0];
+    expect(sec.charges.map((c) => c.id)).toEqual(["A"]);
+    expect(sec.adjustments.map((a) => a.kind)).toEqual(["write_off"]);
+    expect(s.totals.totalWriteOffs).toBe(300);
+    expect(s.totals.balanceDue).toBe(500);
+    expect(sec.outstanding.map((r) => r.balance)).toEqual([500]);
+  });
+
+  it("a full bad-debt write-off leaves nothing owed, not a credit", () => {
+    const invoices = [
+      inv({ id: "A", total: 1000, amount_paid: 200, write_offs_applied: 800, status: "write_off" }),
+      inv({ id: "W", invoice_type: "write_off", status: "write_off", total: -800 }),
+    ];
+    const payments = [pay({ id: "p", invoice_id: "A", amount: 200, reference_number: "555" })];
+    const s = buildAccountStatement(invoices, payments, { year: 2026 });
+    expect(s.totals.balanceDue).toBe(0);
+  });
+
+  it("a write_off status invoice owes exactly $0 even if more was recorded", () => {
+    const i = inv({ id: "o", total: 1000, amount_paid: 400, write_offs_applied: 800, status: "write_off" });
+    expect(invoiceWriteOff(i)).toBe(600);
+    expect(invoiceBalance(i)).toBe(0);
+  });
+
+  it("a credit memo marked only by status is still not counted twice", () => {
+    const invoices = [
+      inv({ id: "t", total: 500, credits_applied: 100 }),
+      inv({ id: "m", invoice_type: null, status: "credit_memo", total: -100, applied_to_invoice_id: "t" }),
+    ];
+    const s = buildAccountStatement(invoices, [], { year: 2026 });
+    expect(s.sections[0].charges.map((c) => c.id)).toEqual(["t"]);
+    expect(s.totals.balanceDue).toBe(400);
+  });
+
   it("void invoices carry no write-off or credit line", () => {
     const s = buildAccountStatement(
       [inv({ id: "v", status: "void", total: 500, credits_applied: 500 })],
