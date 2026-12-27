@@ -879,6 +879,26 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
+  a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
+  gets a **Returned deposit** button (`ReturnedDepositDialog`). `bank_returned_item_candidates(return_txn)` lists the
+  deposits on the same bank account dated up to 60 days before and at least the returned amount, with the payments
+  posted from each (via `accounting_payment.bank_transaction_id` or `bank_payment_match`). The user picks the deposit
+  and ticks the bounced payment(s); `bank_record_returned_item(...)` (money seats via `money_rpc_caller_ok('money')`,
+  dry run by default) calls `record_returned_payment` for each ticked payment not already returned (so the SAME invoice
+  reopens for the unpaid amount, optional fee, queued once to resend; an already-returned one is only linked), codes
+  the returned line to **985 Returned Deposit Items** (`non_expense`, so it never moves the P&L), and, when the deposit
+  carries no payments and is the same amount, recodes the deposit to 985 too so the pair cancels (a larger or
+  reconciled deposit is left alone with a warning). A posted deposit stays matched and untouched: its money was real and
+  the reopened invoice carries the debt. One row per returned line in `bank_returned_item` (unique `return_txn_id`;
+  keeps the earlier coding of both lines; RLS read for money seats, no client write) and one `billing_audit_log` row
+  (`bank_returned_item`). It does not touch collection cases: `run_collections_automation` picks the reopened invoice
+  up when it is past due, and collector reports already drop the voided payment. Rules: the returned-check fee is
+  charged at most once per returned line (on the first payment reversed; none when a payment from that deposit was
+  already returned on the Payments screen); ticking more than the bank returned is refused; a deposit whose payments
+  were all voided by hand needs no tick (only the return line is coded); a deposit flagged matched or carrying any
+  payment row is never recoded; the dry run is the real run undone in a subtransaction, so the preview fails where
+  saving would. One returned line per deposit.
 - Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
   it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
   so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
