@@ -643,7 +643,10 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   new posted), **Post payment** (one `accounting_payment` to the resident's open MasterCare invoice whose balance equals
   the deposit, SAME company as the bank account only; memo invoice number, then memo month picks among equal
   balances (when several fit and the memo names neither, it is Needs a person, listing the invoices it could be;
-  migration `20261227153100`); invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
+  migration `20261227153100`; each listed invoice has a button: `mc_deposit_apply_pick(id, invoice)`, dry run first, a
+  person only, never the automatic run, re-planned under the lock so the deposit must still be that hold and the invoice
+  still in its list, audit `mc_deposit_posted_pick`; a wrong-account hold lists no invoices and gets no button;
+  migration `20261227160500`); invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
   `mc_deposit_posted`), or **Needs a person** (no/initial-only name, 2+ residents, same Bill.com id on two bank lines,
   pending at the bank, money in another company = intercompany transfer, no exact-balance invoice). Resident = first
   initial + normalized surname prefix among residents with any MasterCare invoice; a prefix-only match is never
