@@ -1987,6 +1987,15 @@ export function canEditPCP(functionalRole, platformRole) {
   return false;
 }
 
+// Resident row writes (PCP, dentist, language, alerts) are refused by the database for these seats since the
+// 2026-12-27 resident-records lock (migration 20261227063000: only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead change resident records). Their Edit buttons are hidden so a save cannot fail.
+// home_overseer is deliberately NOT here: her PCP edit was an earlier explicit decision and is an open question.
+export const RESIDENT_RECORD_EDIT_BLOCKED_ROLES = ["it_department", "home_admin"];
+export function canEditResidentRecordFields(functionalRole) {
+  return !RESIDENT_RECORD_EDIT_BLOCKED_ROLES.includes(functionalRole);
+}
+
 /**
  * Scoped predicate for managing a resident's health flags (creating a new flag
  * TYPE and removing a flag from a resident) on the resident profile.

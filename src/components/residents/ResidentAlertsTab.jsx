@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
-import { canManageSensitiveResidentData } from "@/lib/permissions";
+import { canManageSensitiveResidentData, canEditResidentRecordFields } from "@/lib/permissions";
 
 export const ALERT_TYPE_CONFIG = {
   food_med_allergy: { label: "Food/Med Allergy", color: "bg-red-500 text-white" },
@@ -36,7 +36,7 @@ export default function ResidentAlertsTab({ residentId, residentName }) {
   // Editing/deleting/deactivating existing alerts is admin/management-only;
   // adding an alert stays open to all (e.g. caregivers flagging an observation).
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
+  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role) && canEditResidentRecordFields(actualFunctionalRole);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ ...EMPTY });
   const [editingId, setEditingId] = useState(null);

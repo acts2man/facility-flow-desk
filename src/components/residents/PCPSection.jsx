@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
-import { canEditPCP } from "@/lib/permissions";
+import { canEditPCP, canEditResidentRecordFields } from "@/lib/permissions";
 import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE, medicareChosenDoctor, medicarePcpNote } from "@/lib/pcpStatus";
 import { saveDialogPcp } from "@/lib/pcpSave";
 
@@ -33,7 +33,7 @@ export default function PCPSection({ resident, onUpdated }) {
   // Editing PCP status/appointment/override is admin/management-only (incl.
   // RSC); the read-only PCP display stays visible to everyone.
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = canEditPCP(actualFunctionalRole, actualUser?.role) && canEditResidentRecordFields(actualFunctionalRole);
   const qc = useQueryClient();
   const [editPCPOpen, setEditPCPOpen] = useState(false);
   const [savingPCP, setSavingPCP] = useState(false);
