@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
-import { canEditPCP } from "@/lib/permissions";
+import { canEditPCP, canEditResidentRecordFields } from "@/lib/permissions";
 
 /**
  * DentistSection — the resident's dentist, shown directly under the PCP block
@@ -27,7 +27,7 @@ const EMPTY = { dentist_name: "", dentist_address: "", dentist_phone: "", dentis
 
 export default function DentistSection({ resident, onUpdated, forceCanEdit = false }) {
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role) && canEditResidentRecordFields(actualFunctionalRole);
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
