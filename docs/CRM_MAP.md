@@ -891,6 +891,26 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `write_offs_applied`. Payments still print from the
   payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
   "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
+- Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
+  a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
+  gets a **Returned deposit** button (`ReturnedDepositDialog`). `bank_returned_item_candidates(return_txn)` lists the
+  deposits on the same bank account dated up to 60 days before and at least the returned amount, with the payments
+  posted from each (via `accounting_payment.bank_transaction_id` or `bank_payment_match`). The user picks the deposit
+  and ticks the bounced payment(s); `bank_record_returned_item(...)` (money seats via `money_rpc_caller_ok('money')`,
+  dry run by default) calls `record_returned_payment` for each ticked payment not already returned (so the SAME invoice
+  reopens for the unpaid amount, optional fee, queued once to resend; an already-returned one is only linked), codes
+  the returned line to **985 Returned Deposit Items** (`non_expense`, so it never moves the P&L), and, when the deposit
+  carries no payments and is the same amount, recodes the deposit to 985 too so the pair cancels (a larger or
+  reconciled deposit is left alone with a warning). A posted deposit stays matched and untouched: its money was real and
+  the reopened invoice carries the debt. One row per returned line in `bank_returned_item` (unique `return_txn_id`;
+  keeps the earlier coding of both lines; RLS read for money seats, no client write) and one `billing_audit_log` row
+  (`bank_returned_item`). It does not touch collection cases: `run_collections_automation` picks the reopened invoice
+  up when it is past due, and collector reports already drop the voided payment. Rules: the returned-check fee is
+  charged at most once per returned line (on the first payment reversed; none when a payment from that deposit was
+  already returned on the Payments screen); ticking more than the bank returned is refused; a deposit whose payments
+  were all voided by hand needs no tick (only the return line is coded); a deposit flagged matched or carrying any
+  payment row is never recoded; the dry run is the real run undone in a subtransaction, so the preview fails where
+  saving would. One returned line per deposit.
 - Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
   it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
   so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
@@ -1309,13 +1329,19 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
   `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
   untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
-  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  ("Pause billing now" on that task, which first shows a "Pause billing?" confirm saying MasterCare billing stops as of today; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
   off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
   (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
   tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
   was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
-  columns are refused to a direct signed-in write (trigger). Not built: deciding whether lapse months are billed after a
-  backdated reinstatement, and skipping lapse-paused profiles in discharge/transfer final invoices.
+  columns are refused to a direct signed-in write (trigger). **Final bill after a pause (owner decision 2026-12-26,
+  migration `20261227064500_lapse_paused_final_invoice.sql`):** when a resident whose MasterCare profile is paused for a
+  lapse is discharged or moves home, the final bill covers only days still owed: unbilled days up to the day before
+  billing was paused (Pacific; `billing_profile_lapse_last_owed_day(profile)`, NULL when the profile is not lapse-paused).
+  Nothing owed means no final bill, and the skip says "billing paused for insurance lapse; nothing owed". On a transfer a
+  paused profile is billed from the day after its last invoice (never before the month of the pause) at the old home; every other
+  profile is billed exactly as before. Proof: `runuser -u postgres -- bash scripts/verify-lapse-paused-final-invoice-sql.sh`.
+  Not built: deciding whether lapse months are billed after a backdated reinstatement.
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
   `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
   such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
@@ -1585,6 +1611,25 @@ The `lead` table had one policy that let any signed-in login read and write ever
 ### Email inbox tables: who can read and write (since 2026-12-22)
 
 `communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
+
+### Screen-vs-rule fixes after the 2026-12-27 role locks
+
+Method: read each screen's reads and writes in the code and compared them with the new policies. Only the overseer upload fix has a database proof (`supabase/tests/overseer_upload_types/`, local PG16, stub table, 11 checks); the two client fixes are covered by unit tests of the role lists, not by running the screens as each seat. Three screens would have blocked a seat Leadership allowed, and are corrected:
+
+- **Overseer Compliance / Documents upload.** The restrictive INSERT policy `resident_document_overseer_insert_pcs_only` (20261204013000) only allowed `pcs_form`, so the LIC 602 / 603 / 625 uploads (and every other type on her Documents tab) were refused. Migration `20261227090000_overseer_document_upload_types.sql` allows the types on `overseer_visible_doc_types()` (the list her SELECT already uses; mirrored by `OVERSEER_UPLOAD_DOC_TYPES`). SSN, ACH, payee and similar types stay refused; update and delete stay refused for her. Rollback in `supabase/rollbacks/`.
+- **Lead conversion.** It creates the resident, then updates the lead. A Team Lead (reads leads, cannot change them) reached the wizard and would have left a resident with an unconverted lead. `canConvertLeadToResident()` = activation route AND `canWriteLeads()` (twin of `can_write_leads()`), used by the lead page and `ConvertToResidentDialog`.
+- **Transfer / Discharge buttons.** Those RPCs write assignment, bed, resident and hold rows as the caller. `TRANSFER_DISCHARGE_BLOCKED_ROLES` now also hides them for caregiver, home_admin, care_home_admin, care_home_staff, home_overseer and it_department (plus placement_agent), so a click cannot half-finish.
+
+### Resident records: who may change them (since 2026-12-27)
+
+Owner answer (Q38, 2026-12-26). Migration `20261227063000_resident_records_change_roles.sql`, rollback `supabase/rollbacks/20261227063000_rollback_resident_records_change_roles.sql`, local proof `supabase/tests/resident_records_roles/01_local_pg16_proof.sql` (677 checks, 13 seats + anon), pinned by `residentRecordsChangeRoles.test.js`. Replaces the one policy on the 13 tables of the section below with one policy per command.
+
+- **Read is unchanged** for any active login with a role (caregiver screens, overseers and every office seat still list residents, beds and homes). **Write** counts a backup role like the primary role.
+- Residents, alerts, bed-lease homes, resident-document change/delete: resident services, accounting, executives, Operations Manager, Home Directors, Team Leads. Resident UPDATE also placement agents (the Assignments page re-syncs the resident after a placement).
+- Billing flags and insurance policies: accounting, resident services, executives only.
+- Hold events: the resident seats plus home admin. Assignments and beds: plus placement agents (reservations) and overseers. Rooms, facilities, care homes, facility documents: plus overseers. Resident document INSERT: plus overseers (Compliance tab upload).
+- Overseers stay bounded by the restrictive home policies already on these tables (own homes, allowed document types on insert, no delete); nothing here widens them.
+- The invoker procedures (activate, discharge, transfer, swap, convert, sync) run as the caller, so only these seats can run them. A seat that tries a blocked write gets no rows updated, which the screen shows as an error; the screens already hide most of those buttons.
 
 ### Email inbox rows: each login reads what its inbox screen shows (since 2026-12-27)
 
