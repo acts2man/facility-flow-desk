@@ -1,0 +1,150 @@
+Practice run of 20261227213000_payouts_1099_payq4_q7.sql on a local PostgreSQL 16 (2026-12-27).
+Command: bash run_proof.sh <proof_setup.sql> -h <socket dir> -p <port>
+The fixture (kept in project files, not in the repository) holds, read from live with plain SELECTs only:
+  - the live columns and CHECK constraints of the 10 tables the migration writes, plus minimal copies of the
+    tables their triggers read (llc, facility, vendor, audit_log, payment_allocation, check_deposit*,
+    bank_payment_match, pni_transaction, placement_payout_payment, resident_cash_refund*, staff_llc_ach_enrollment,
+    timecard, resident_transportation, user_profile);
+  - the live rows the migration reads: 217 bank lines, 161 allocations, 130 contractor payments (every payment of
+    the two service vendors plus every id in the file), the payment, invoice and register row of steps 5-6,
+    3 vendors, 6 categories, every company and home (home names replaced);
+  - the live bodies of every trigger function on contractor_payment, check_register, accounting_payment,
+    accounting_invoice and bank_transaction, of code_transaction and is_company_level_coding and of what they call,
+    and the 32 live trigger definitions (pg_get_functiondef / pg_get_triggerdef).
+Stubbed or changed in the fixture:
+  - auth.uid(): returns the request.jwt.claim.sub setting, NULL here (the same as a deploy, which has no login).
+  - tg_contractor_payment_transport_guard: its branch for a payment that already carries ride ids raises
+    "FIXTURE: transport payout branch not modelled"; no row in the fixture has ride ids, so it never runs.
+  - some error texts in placement / transport branches that cannot run here were shortened; logic unchanged.
+  - four triggers whose condition the migration can never meet were replaced by functions that RAISE if they
+    ever fire (so they fail the run instead of passing silently): the invoice bed-lease void cascade (fires only
+    when an invoice is voided or soft-deleted), the void-reverts-inferred-ACH trigger on contractor_payment status,
+    and the two AFTER INSERT collection triggers on accounting_payment (the migration inserts no payment).
+    None fired.
+  - plaid_transaction_id was not pulled (the migration does not read it); a placeholder keeps the live CHECK.
+
+Defect found and fixed in the migration (step 2):
+  Before the fix, step 2 recorded 55 payments and skipped bank line c37ba9aa ("a payment for it already exists").
+  Its near-duplicate test (same vendor, same amount, +-3 days) matched the payment this same run had just made
+  for bank line 20d0effd: two separate $80 Zelle payments to vendor N on 06/09, from two different bank accounts,
+  with different REF #s. Fix: that test now ignores payments this batch made for another bank line (their note
+  ends "(payouts 1099 batch Q5) - bank line <id>"); a re-run is still stopped by the first test (a payment whose
+  note names this bank line). Output of the unfixed file, step 2:
+    WARNING:  payq batch step 2: skipped c37ba9aa-56e6-45ae-bd85-6c3fbc3d2fad (a payment for it already exists)
+    NOTICE:  payq batch step 2: 55 payments recorded, 1 skipped
+
+Full run of the fixed file:
+
+== fixture
+rows: bank lines 217, allocations 161, contractor payments 130, triggers 36
+server: PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+
+== before
+s1 Q4 lines coded 900 (count, total, bank lines coded) | 0 / 0 / 0
+s2 Q5 Zelle payments vendor J (count, total) | 0 / 0
+s2 Q5 Zelle payments vendor N (count, total) | 0 / 0
+s2 Q5 bank lines with the payee set / lines still on 320 | 0 / 0
+s3 staff line $250 (status, category, amount, payee) | pending_coding / - / -
+s4 Q7 payments stamped (count, total, moves, with bank account) | 0 / 0 / 0 / 0
+s5 check 1361 (amount, status, matched, alloc total) | 9000 / void / - / 9000
+s6 payment soft-deleted / invoice paid, balance, status | false / 1444.07, 0.00, paid
+s6 return line (status, category, amount, home = invoice home) | pending_coding / -
+s6 returned_payment_event / bank_returned_item / audit rows | 0 / 0 / 0
+s7 reimbursement lines coded 950 (count, total) | 0 / 0
+z whole tables (bank lines coded, allocations, payments, contractor payments) | 152 / 161 / 1 / 130
+
+== run 1
+NOTICE:  payq batch step 1: 26 coded, 0 skipped
+NOTICE:  payq batch step 2: 56 payments recorded, 0 skipped
+NOTICE:  payq batch step 3: coded
+NOTICE:  payq batch step 4: 129 stamped (19 company moves), 0 skipped
+NOTICE:  payq batch step 5: check 1361 corrected
+NOTICE:  payq batch step 6: returned check recorded
+NOTICE:  payq batch step 7: 2 of 2 reimbursement lines coded
+PASS  run 1: seven step NOTICEs
+PASS  run 1: no WARNING
+PASS  run 1: step 1: 26 coded, 0 skipped
+PASS  run 1: step 2: 56 payments recorded, 0 skipped
+PASS  run 1: step 3: coded
+PASS  run 1: step 4: 129 stamped (19 company moves), 0 skipped
+PASS  run 1: step 5: check 1361 corrected
+PASS  run 1: step 6: returned check recorded
+PASS  run 1: step 7: 2 of 2 reimbursement lines coded
+
+== after run 1
+s1 Q4 lines coded 900 (count, total, bank lines coded) | 26 / 121214.32 / 26
+s2 Q5 Zelle payments vendor J (count, total) | 37 / 26521.50
+s2 Q5 Zelle payments vendor N (count, total) | 19 / 10210.00
+s2 Q5 bank lines with the payee set / lines still on 320 | 56 / 0
+s3 staff line $250 (status, category, amount, payee) | coded / 320 250 / 0ed87bc1-1165-46cb-9dc0-580c1b4f42f6
+s4 Q7 payments stamped (count, total, moves, with bank account) | 129 / 117802.75 / 19 / 129
+s5 check 1361 (amount, status, matched, alloc total) | 90000 / cleared / f3b4e303-a713-4b4c-b74d-cafcab334a88 / 90000.00
+s6 payment soft-deleted / invoice paid, balance, status | true / 0.00, 1444.07, overdue
+s6 return line (status, category, amount, home = invoice home) | coded / 985 1444.07 true
+s6 returned_payment_event / bank_returned_item / audit rows | 1 / 1 / 1
+s7 reimbursement lines coded 950 (count, total) | 2 / 59.82
+z whole tables (bank lines coded, allocations, payments, contractor payments) | 182 / 191 / 0 / 186
+PASS  s1 26 lines $121,214.32 coded 900
+PASS  s2 vendor J 37 lines $26,521.50
+PASS  s2 vendor N 19 lines $10,210
+PASS  s2 56 lines carry the payee, none left on 320
+PASS  s3 $250 line coded 320, payee set
+PASS  s4 129 rows $117,802.75, 19 moves, all with a bank account
+PASS  s5 check 1361 $90,000 cleared + matched
+PASS  s6 payment soft-deleted, invoice 0 / 1444.07 overdue
+PASS  s6 one return event, one returned item, one audit row
+PASS  s6 return line coded 985 at the invoice's home
+PASS  s7 two lines $59.82 coded 950
+
+== run 2 (must change nothing)
+      1 payq batch step 1: 0 coded, 26 skipped
+     26 payq batch step 1: skipped <row> 
+      1 payq batch step 2: 0 payments recorded, 56 skipped
+     56 payq batch step 2: skipped <row> 
+      1 payq batch step 3: skipped 
+      1 payq batch step 4: 0 stamped 
+    129 payq batch step 4: skipped <row> 
+      1 payq batch step 5: skipped 
+      1 payq batch step 6: skipped 
+      1 payq batch step 7: 0 of 2 reimbursement lines coded
+      1 payq batch step 7: line 7044b6c7-f0a6-4b6f-af50-25ab9c94838d skipped 
+      1 payq batch step 7: line a1a97e6b-272d-437f-8c39-579efcd2b1c6 skipped 
+PASS  run 2: no line applied
+PASS  run 2: no step stopped with an error
+PASS  run 2: counts unchanged
+
+== guards: one broken precondition per step (fresh copy each)
+PASS  guard s1: warns 'step 1: skipped e827f1b2-620c-4d86-ac82-a08928ee96fe (no longer an uncoded debit'
+PASS  guard s1: its row unchanged
+PASS  guard s1: no step stopped
+PASS  guard s1: the other steps still applied
+PASS  guard s2: warns 'step 2: vendor check failed, nothing changed'
+PASS  guard s2: its row unchanged
+PASS  guard s2: no step stopped
+PASS  guard s2: the other steps still applied
+PASS  guard s3: warns 'step 3: skipped (payment c5278622 not as planned)'
+PASS  guard s3: its row unchanged
+PASS  guard s3: no step stopped
+PASS  guard s3: the other steps still applied
+PASS  guard s4: warns 'step 4: skipped 29cbe94c-955f-4718-ae26-b3bbe536d366 (payment not as planned)'
+PASS  guard s4: its row unchanged
+PASS  guard s4: no step stopped
+PASS  guard s4: the other steps still applied
+PASS  guard s5: warns 'step 5: skipped (register row not as planned)'
+PASS  guard s5: its row unchanged
+PASS  guard s5: no step stopped
+PASS  guard s5: the other steps still applied
+PASS  guard s6: warns 'step 6: skipped (invoice changed since the plan)'
+PASS  guard s6: its row unchanged
+PASS  guard s6: no step stopped
+PASS  guard s6: the other steps still applied
+PASS  guard s7: warns 'step 7: line 7044b6c7-f0a6-4b6f-af50-25ab9c94838d skipped (line changed since the plan)'
+PASS  guard s7: its row unchanged
+PASS  guard s7: no step stopped
+PASS  guard s7: the other steps still applied
+  (s1, s4, s7 skip one line; the counts for those are checked below)
+PASS  guard s1: 25 of 26 coded
+PASS  guard s4: 128 of 129 stamped
+PASS  guard s7: 1 of 2 coded 950
+
+RESULT: ALL PASS

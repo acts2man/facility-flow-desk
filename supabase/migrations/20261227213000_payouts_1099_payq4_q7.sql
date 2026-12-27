@@ -108,7 +108,10 @@ begin
       if exists (select 1 from public.contractor_payment c where c.notes like '%' || r.txn::text || '%')
          or exists (select 1 from public.contractor_payment c where c.vendor_id = v_vendor
                       and coalesce(c.status, '') <> 'voided' and c.net_amount = r.amt
-                      and c.pay_date between b.transaction_date - 3 and b.transaction_date + 3) then
+                      and c.pay_date between b.transaction_date - 3 and b.transaction_date + 3
+                      -- a payment this batch made for ANOTHER bank line is not a duplicate of this one
+                      -- (two $80 Zelles on 06/09 from two accounts, different REF #s)
+                      and coalesce(c.notes, '') not like '%(payouts 1099 batch Q5) - bank line %') then
         n_skip := n_skip + 1; raise warning 'payq batch step 2: skipped % (a payment for it already exists)', r.txn; continue;
       end if;
       v_ref := coalesce(substring(b.description from 'REF # ([A-Z0-9]+)'), substring(b.description from '([0-9]{9,})\s*$'));
