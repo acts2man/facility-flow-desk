@@ -1,6 +1,6 @@
 -- Rolled-back dry run of 20261227183700: the migration body, then a RAISE EXCEPTION carrying every row and total, so
 -- nothing persists. Run on live 2026-12-27 (read-only in effect): see PROOF_RESULT.txt.
--- Post 24 unposted MasterCare bank deposits (Feb-Nov 2026, CSV bank imports) to the 30 old invoices they pay.
+-- Post 25 unposted MasterCare bank deposits (Feb-Nov 2026, CSV bank imports) to the 30 old invoices they pay.
 -- One-off data correction. Each deposit equals the open balance of the invoice(s) it pays, sits in the same company's
 -- bank account, and has no payment, allocation or bank match attached (read on live 2026-12-27, read-only).
 -- It mirrors the "post_new" writes of mc_deposit_apply__impl (20261225211700): one accounting_payment per invoice
@@ -22,6 +22,7 @@ declare
   v_ok boolean; v_why text; v_sum numeric; v_pid uuid; v_amt numeric; v_bal numeric; v_ref text;
   c record; v_open numeric; v_dep_n int; v_dep_amt numeric; v_posted int := 0; v_skipped int := 0; v_total numeric := 0;
 begin
+  perform pg_advisory_xact_lock(hashtext('mc_deposit_apply'));
   create temp table _mc_old_batch (n int, deposit_id uuid, deposit_amount numeric, llc_id text,
                                    invoice_id uuid, invoice_number text, balance numeric) on commit drop;
   insert into _mc_old_batch values
@@ -70,7 +71,7 @@ begin
       select * into bt from bank_transaction where id = dep.deposit_id for update;
       if not found then
         v_ok := false; v_why := 'bank line not found';
-      elsif v_ok and (bt.direction <> 'credit' or bt.description !~* 'mastercare' or bt.status <> 'pending_coding'
+      elsif v_ok and (bt.direction <> 'credit' or bt.description !~* 'mastercare' or bt.status <> 'pending_coding' or coalesce(bt.pending, false)
             or coalesce(bt.has_matched_payments, false) or abs(bt.amount - dep.deposit_amount) >= 0.005
             or bt.llc_id is distinct from dep.llc_id) then
         v_ok := false; v_why := 'bank line changed (status, amount, company or matched flag)';
@@ -78,6 +79,10 @@ begin
             or exists (select 1 from transaction_allocation a where a.bank_transaction_id = bt.id)
             or exists (select 1 from bank_payment_match m where m.bank_transaction_id = bt.id)) then
         v_ok := false; v_why := 'bank line already has a payment, allocation or match';
+      elsif v_ok and public.mc_deposit_memo_parse(bt.description)->>'billcom_id' is not null and exists (
+              select 1 from accounting_payment p where not coalesce(p.is_soft_deleted, false)
+                 and p.reference_number = public.mc_deposit_memo_parse(bt.description)->>'billcom_id') then
+        v_ok := false; v_why := 'a payment already carries this Bill.com id';
       end if;
 
       if v_ok then
@@ -104,7 +109,7 @@ begin
         continue;
       end if;
 
-      v_ref := 'BANK-' || left(bt.id::text, 8); v_dep_n := 0; v_dep_amt := 0;
+      v_ref := coalesce(public.mc_deposit_memo_parse(bt.description)->>'billcom_id', 'BANK-' || left(bt.id::text, 8)); v_dep_n := 0; v_dep_amt := 0;
       for r in select * from _mc_old_batch where deposit_id = dep.deposit_id order by n loop
         select * into inv from accounting_invoice where id = r.invoice_id for update;
 
