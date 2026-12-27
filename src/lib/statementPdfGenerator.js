@@ -27,7 +27,9 @@ const BAND_BG = [235, 240, 243];  // section band
 const WHITE = [255, 255, 255];
 const DARK = [31, 41, 55];        // slate-800 body text
 
-const STATUS_COLOR = { Paid: TEAL, Partial: AMBER, Open: GREY };
+const PURPLE = [91, 74, 139];     // #5b4a8b credits & write-offs
+
+const STATUS_COLOR = { Paid: TEAL, Partial: AMBER, Open: GREY, "Written off": PURPLE };
 
 const ORG_NAME = "Sacramento Senior Care";
 const ORG_TAGLINE = "Residential Care for the Elderly";
@@ -126,6 +128,8 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
   const totals = view.totals || {};
   const totalCharges = Number(totals.totalCharges || 0);
   const totalPaymentsApplied = Number(totals.totalPaymentsApplied || 0);
+  const totalCredits = Number(totals.totalCredits || 0);
+  const totalWriteOffs = Number(totals.totalWriteOffs || 0);
   const balanceDue = Number(totals.balanceDue || 0);
   const multiHome = sections.length > 1;
 
@@ -317,6 +321,57 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
     y += 18;
   };
 
+  // Credits & Write-offs table — drawn only when the home has any. A written-off
+  // part of an invoice is not owed, so it is listed and taken off the balance.
+  const adjustmentsHeader = () => {
+    doc.setFillColor(...PURPLE);
+    doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(...WHITE);
+    const ty = y + 10;
+    doc.text("Invoice", P.date, ty);
+    doc.text("Type", P.ref, ty);
+    doc.text("Applied To", P.applied, ty);
+    doc.text("Amount", P.amt, ty, { align: "right" });
+    y += ROW_H;
+  };
+
+  const drawAdjustmentsTable = (section) => {
+    const rows = section.adjustments || [];
+    if (rows.length === 0) return;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(...NAVY);
+    newPageIfNeeded(ROW_H * 2 + 24);
+    doc.text("Credits & Write-offs", MARGIN, y);
+    y += 6;
+    adjustmentsHeader();
+    rows.forEach((row, i) => {
+      if (y + ROW_H > BOTTOM_LIMIT) { doc.addPage(); y = MARGIN + 8; adjustmentsHeader(); }
+      if (i % 2 === 1) { doc.setFillColor(...ROW_ALT); doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F"); }
+      const ty = y + 10;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(...DARK);
+      fittedText(doc, row.number || "—", P.date, ty, P.ref - P.date - 6, 9);
+      doc.text(String(row.label || ""), P.ref, ty);
+      doc.text(String(row.appliedTo || "—"), P.applied, ty);
+      doc.text(usd(row.amount), P.amt, ty, { align: "right" });
+      y += ROW_H;
+    });
+    doc.setDrawColor(...PURPLE);
+    doc.setLineWidth(0.8);
+    doc.line(360, y, RIGHT, y);
+    y += 13;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...DARK);
+    doc.text("Total Credits & Write-offs", 470, y, { align: "right" });
+    doc.text(usd(section.subtotal.totalAdjustments), P.amt, y, { align: "right" });
+    y += 18;
+  };
+
   // Outstanding-by-Month block anchored at (x, top); returns the y it ended at.
   const drawOutstanding = (rows, x, top, widthRight) => {
     let oy = top;
@@ -372,6 +427,18 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
     doc.text("Total Payments Applied", labelX, sy);
     doc.text(`– ${usd(totalPaymentsApplied)}`, RIGHT, sy, { align: "right" });
     doc.line(sX, sy + 7, RIGHT, sy + 7);
+    if (totalCredits > 0) {
+      sy += 22;
+      doc.text("Credits", labelX, sy);
+      doc.text(`– ${usd(totalCredits)}`, RIGHT, sy, { align: "right" });
+      doc.line(sX, sy + 7, RIGHT, sy + 7);
+    }
+    if (totalWriteOffs > 0) {
+      sy += 22;
+      doc.text("Write-offs", labelX, sy);
+      doc.text(`– ${usd(totalWriteOffs)}`, RIGHT, sy, { align: "right" });
+      doc.line(sX, sy + 7, RIGHT, sy + 7);
+    }
     sy += 18;
     doc.setFillColor(...RED);
     doc.rect(sX, sy, RIGHT - sX, 26, "F");
@@ -406,6 +473,7 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
 
     drawChargesTable(section);
     drawPaymentsTable(section);
+    drawAdjustmentsTable(section);
 
     if (multiHome) {
       // Per-home Outstanding-by-Month + a home-balance line.
@@ -422,12 +490,12 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
 
   // ── BOTTOM ─────────────────────────────────────────────────────────────────────
   if (multiHome) {
-    newPageIfNeeded(90);
+    newPageIfNeeded(134);
     drawBalanceSummary(y);
-    y += 90;
+    y += 134;
   } else {
     const section = sections[0] || { outstanding: [] };
-    newPageIfNeeded(120);
+    newPageIfNeeded(164);
     const top = y;
     const oEnd = drawOutstanding(section.outstanding, MARGIN, top + 4, MARGIN + 250);
     const sEnd = drawBalanceSummary(top + 8);

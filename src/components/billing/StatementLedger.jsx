@@ -13,7 +13,8 @@ const AMBER = "#b7791f";
 const GREY = "#6b7280";
 const NAVY = "#1f3a52";
 const RED = "#b02a2a";
-const STATUS_COLOR = { Paid: TEAL, Partial: AMBER, Open: GREY };
+const PURPLE = "#5b4a8b";
+const STATUS_COLOR = { Paid: TEAL, Partial: AMBER, Open: GREY, "Written off": PURPLE };
 
 const usd = (n) =>
   "$" + Math.abs(Number(n || 0)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -128,6 +129,43 @@ function Section({ section, showHeader }) {
         </div>
       </div>
 
+      {/* Credits & Write-offs — only when this home has any. A written-off part
+          of an invoice is not owed, so it is shown and taken off the balance. */}
+      {section.adjustments?.length > 0 && (
+        <div>
+          <h4 className="text-sm font-bold mb-2" style={{ color: NAVY }}>Credits &amp; Write-offs</h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr style={{ backgroundColor: PURPLE, color: "#fff" }}>
+                  <th className="text-left px-3 py-2 font-semibold">Invoice</th>
+                  <th className="text-left px-3 py-2 font-semibold">Type</th>
+                  <th className="text-left px-3 py-2 font-semibold">Applied To</th>
+                  <th className="text-right px-3 py-2 font-semibold">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {section.adjustments.map((row, i) => (
+                  <tr key={row.id || i} className={i % 2 === 1 ? "bg-[#eef2f4]" : ""}>
+                    <td className="px-3 py-2 whitespace-nowrap">{row.number || "—"}</td>
+                    <td className="px-3 py-2">{row.label}</td>
+                    <td className="px-3 py-2">{row.appliedTo}</td>
+                    <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{usd(row.amount)}</td>
+                  </tr>
+                ))}
+                <tr style={{ borderTop: `2px solid ${PURPLE}` }}>
+                  <td colSpan={2} />
+                  <td className="px-3 py-2 text-right font-bold">Total Credits &amp; Write-offs</td>
+                  <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">
+                    {usd(section.subtotal.totalAdjustments)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Outstanding by month (this home) */}
       {section.outstanding.length > 0 && (
         <div>
@@ -169,7 +207,7 @@ export default function StatementLedger({ statement, isLoading }) {
   const sections = statement?.sections || [];
   const totals = statement?.totals || {};
   const multiHome = sections.length > 1;
-  const hasActivity = sections.some((s) => s.charges.length || s.payments.length);
+  const hasActivity = sections.some((s) => s.charges.length || s.payments.length || s.adjustments?.length);
 
   if (!hasActivity) {
     return (
@@ -202,6 +240,18 @@ export default function StatementLedger({ statement, isLoading }) {
             <span>Total Payments Applied</span>
             <span className="font-mono">– {usd(totals.totalPaymentsApplied)}</span>
           </div>
+          {Number(totals.totalCredits || 0) > 0 && (
+            <div className="flex justify-between py-1.5 border-b border-[#d0d7dd]">
+              <span>Credits</span>
+              <span className="font-mono">– {usd(totals.totalCredits)}</span>
+            </div>
+          )}
+          {Number(totals.totalWriteOffs || 0) > 0 && (
+            <div className="flex justify-between py-1.5 border-b border-[#d0d7dd]">
+              <span>Write-offs</span>
+              <span className="font-mono">– {usd(totals.totalWriteOffs)}</span>
+            </div>
+          )}
           <div
             className="flex justify-between items-center px-3 py-2 mt-2 font-bold text-white"
             style={{ backgroundColor: RED }}
