@@ -1,15 +1,11 @@
-Practice run of 20261227223500_payouts_1099_batch_dw.sql on local PostgreSQL 16, 2026-12-27.
-Fixture: the live rows the migration reads (one vendor, the three bank lines, the two backfill payments,
-the six homes), loaded by plain SELECT from live; two trigger functions stubbed for the fixture only
-(placement_release_payment: live has 0 placement_payout_payment rows for these payments;
-tg_contractor_payment_void_reverts_inferred_ach: returns early because the voided row's method is not 'ach').
+Practice run of 20261227223500_payouts_1099_batch_dw.sql on local PostgreSQL 16, 2026-12-27 (revised after
+the independent review found checks 1048 / 1128 already backed by disbursement backfill rows 91020b34 / 56f7cd82).
+Fixture: the live rows the migration reads (two payments, two bank lines, homes), loaded by plain SELECT from live.
 
-Run 1: NOTICE "1 duplicate voided, 1 stamped, 2 checks recorded ($833.14), 3 bank lines coded"
-  - backfill row f5ea2bf4 -> voided
-  - backfill row 8fce0701 -> method check, reference 1866, bank account set
-  - new payments: check 1048 $139.07 (LLC-0004), check 1128 $694.07 (LLC-0009), staff + vendor set
-  - bank lines 1866 / 1048 / 1128 -> coded; allocations 640.00 | 46.36 + 46.36 + 46.35 | 347.04 + 347.03 (320, staff set)
-  - non-voided taxable tagged total $1,473.14
-Run 2: NOTICE "already applied, nothing changed" (4 tagged payments, 6 allocations, unchanged)
-Broken precondition A (bank line 1048 already coded): WARNING "the bank lines are not as planned (2 of 3)", nothing kept
-Broken precondition B (row f5ea2bf4 already voided): WARNING "the two check 1866 payments are not as planned (1 of 2)", nothing kept
+Run 1: NOTICE "2 payments stamped with checks 1048 and 1128, 2 bank lines coded, no new payment"
+  - 91020b34 -> method check, reference 1048, bank account set, amount unchanged 139.01
+  - 56f7cd82 -> method check, reference 1128, bank account set, amount unchanged 694.01
+  - bank lines 1048 / 1128 -> coded; one allocation each, 320, staff set, homes #4 / #30 (139.07 / 694.07)
+  - the staff member's payment count is unchanged (no insert); check 1866 is not touched
+Run 2: NOTICE "already applied, nothing changed"
+Broken precondition (91020b34 already has a reference): WARNING "the two payments are not as planned (1 of 2)", nothing kept
