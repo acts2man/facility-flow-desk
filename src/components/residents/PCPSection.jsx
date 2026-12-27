@@ -13,6 +13,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canEditPCP, canEditResidentRecordFields } from "@/lib/permissions";
 import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE, medicareChosenDoctor, medicarePcpNote } from "@/lib/pcpStatus";
 import { saveDialogPcp } from "@/lib/pcpSave";
+import { isOverseerRole, overseerSaveResidentFields } from "@/lib/overseerResidentFieldsApi";
 
 /**
  * PCPSection — Primary Care Physician display + Edit PCP dialog.
@@ -54,7 +55,7 @@ export default function PCPSection({ resident, onUpdated }) {
 
   const handleSavePCP = async () => {
     setSavingPCP(true);
-    await saveDialogPcp(base44, resident, pcpForm);
+    await saveDialogPcp(base44, resident, pcpForm, isOverseerRole(actualFunctionalRole) ? (u) => overseerSaveResidentFields(resident.id, "pcp", u) : null);
     qc.invalidateQueries({ queryKey: ["residents"] });
     onUpdated?.();
     setSavingPCP(false);
