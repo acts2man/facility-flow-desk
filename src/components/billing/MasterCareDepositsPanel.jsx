@@ -82,7 +82,7 @@ export default function MasterCareDepositsPanel({ llcLabel = (x) => x }) {
                     )}
                     {p.reason}
                     {p.invoice_number && <> Invoice <span className="font-medium">{p.invoice_number}</span> ({day(p.period_start)}).</>}
-                    {p.open_invoices && <div className="text-muted-foreground">Open: {p.open_invoices}</div>}
+                    {p.open_invoices && <div className="text-muted-foreground">{p.candidate_invoices ? "Could be" : "Open"}: {p.open_invoices}</div>}
                   </TableCell>
                   <TableCell>
                     {mcPlanCanApply(p) && (

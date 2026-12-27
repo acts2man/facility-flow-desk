@@ -46,7 +46,7 @@ insert into accounting_payment (id, llc_id, invoice_id, resident_id, payer_alias
  ('00000000-0000-0000-0000-0000000cc101', 'LLC-A', '00000000-0000-0000-0000-00000000c011', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-0000000000a1', 3000.00, '2026-12-15', 'check', 'chk 1001');
 
 insert into bank_transaction (id, llc_id, transaction_date, amount, direction, description, source, pending) values
- ('00000000-0000-0000-0000-0000000d0001', 'LLC-A', '2026-12-22', 4810.55, 'credit', 'Mastercare Receivable 016AAAAAAAAAAA1 016AAAAAAAAAAA1 Mastercare Bill.com Inv A Quillfeather', 'plaid', false),
+ ('00000000-0000-0000-0000-0000000d0001', 'LLC-A', '2026-12-22', 4810.55, 'credit', 'Mastercare Receivable 016AAAAAAAAAAA1 016AAAAAAAAAAA1 Mastercare Bill.com Inv A Quillfeather - Oct', 'plaid', false),
  ('00000000-0000-0000-0000-0000000d0002', 'LLC-A', '2026-12-22', 4810.55, 'credit', 'Mastercare Receivable 016AAAAAAAAAAA2 016AAAAAAAAAAA2 Mastercare Bill.com Inv A Quillfeather', 'plaid', false),
  ('00000000-0000-0000-0000-0000000d0003', 'LLC-A', '2026-12-20', 4000.00, 'credit', 'Mastercare Receivable 456BBBBBBBBBBB1 456BBBBBBBBBBB1 Mastercare Bill.com Inv B Tollan', 'plaid', false),
  ('00000000-0000-0000-0000-0000000d0004', 'LLC-A', '2026-12-19', 3000.00, 'credit', 'Mastercare Receivable 777CCCCCCCCCCC1 777CCCCCCCCCCC1 Mastercare Bill.com Inv C Ruiz', 'csv', false),
@@ -66,7 +66,13 @@ select pg_temp.ok((mc_deposit_memo_parse('Mastercare Receivable 016AAAAAAAAAAA1 
 select pg_temp.ok(not (mc_deposit_memo_parse('ZELLE FROM X')->>'is_mastercare')::boolean, 'non-MasterCare memo');
 
 -- Plans
-select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0001') @> '{"action":"post_new","confidence":"medium","invoice_number":"A-INV-2026-0010"}', 'two same-balance invoices: oldest picked, medium (not automatic)');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0001') @> '{"action":"post_new","confidence":"medium","invoice_number":"A-INV-2026-0010"}', 'two same-balance invoices: the memo month picks October, medium (not automatic)');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0002') @> '{"action":"hold","matching_invoices":2}'
+  and mc_deposit_plan('00000000-0000-0000-0000-0000000d0002')->>'reason' like '%does not say which month%'
+  and jsonb_array_length(mc_deposit_plan('00000000-0000-0000-0000-0000000d0002')->'candidate_invoices') = 2
+  and mc_deposit_plan('00000000-0000-0000-0000-0000000d0002')->>'open_invoices' like '%A-INV-2026-0010%A-INV-2026-0011%'
+  and mc_deposit_plan('00000000-0000-0000-0000-0000000d0002')->>'plan_key' is null,
+  'two same-balance invoices and no month in the memo: hold, lists both, nothing to apply');
 select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0003') @> '{"action":"link_existing","confidence":"high"}', 'payment already posted with the Bill.com id: link, high');
 select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0004') @> '{"action":"link_existing","confidence":"medium"}', 'hand-posted payment, same amount, near date: link, medium');
 select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0005') @> '{"action":"hold"}' and mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'reason' like '%intercompany%', 'money in another company: hold for an intercompany transfer');
@@ -91,6 +97,16 @@ set test.money_ok = 'on';
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000f1';
 select pg_temp.ok(jsonb_array_length(mc_deposit_queue('2026-01-01')) = 10, 'queue lists the 10 open MasterCare deposits (not the non-MasterCare one)');
 
+select pg_temp.ok(mc_deposit_apply('00000000-0000-0000-0000-0000000d0002', null, false)->>'error' like '%does not say which month%', 'a hold cannot be applied');
+insert into bank_transaction (id, llc_id, transaction_date, amount, direction, description, source) values
+ ('00000000-0000-0000-0000-0000000d0019', 'LLC-A', '2026-12-22', 4810.55, 'credit', 'Mastercare Receivable 016AAAAAAAAAAB9 016AAAAAAAAAAB9 Mastercare Bill.com Inv A Quillfeather - Mar', 'csv');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0019') @> '{"action":"hold","matching_invoices":2}', 'memo month that matches no candidate: hold');
+insert into accounting_invoice (id, number, resident_id, payer_alias_id, total, balance, status, period_start, period_end, llc_id)
+  select '00000000-0000-0000-0000-00000000ad10', 'A-INV-2025-0010', resident_id, payer_alias_id, total, balance, 'open', '2025-10-01', '2025-10-31', llc_id
+    from accounting_invoice where number = 'A-INV-2026-0010';
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0001') @> '{"action":"hold","matching_invoices":3}', 'two candidates share the memo month (two years): hold');
+delete from accounting_invoice where id = '00000000-0000-0000-0000-00000000ad10';
+delete from bank_transaction where id = '00000000-0000-0000-0000-0000000d0019';
 -- Dry run writes nothing.
 create temp table snap as
   select (select count(*) from accounting_payment) p, (select sum(balance) from accounting_invoice) b,

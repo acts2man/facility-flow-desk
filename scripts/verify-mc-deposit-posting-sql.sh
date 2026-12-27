@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run migration 20261225211700 (MasterCare deposits -> resident invoices) and its behaviour proof against a
+# Run migrations 20261225211700 + 20261227153100 (MasterCare deposits -> resident invoices) and its behaviour proof against a
 # throwaway PostgreSQL cluster. Nothing here touches live.
 #
 #   ./scripts/verify-mc-deposit-posting-sql.sh
@@ -20,4 +20,5 @@ T=supabase/tests/mc_deposit_posting
 echo "→ fixture";   run -q -f "$T/01_local_fixture.sql" >/dev/null
 echo "→ migration"; run -q -f supabase/migrations/20261225211700_mastercare_deposit_posting.sql >/dev/null
 echo "→ migration again (re-apply is safe)"; run -q -f supabase/migrations/20261225211700_mastercare_deposit_posting.sql >/dev/null
+echo "→ ambiguous-month hold"; run -q -f supabase/migrations/20261227153100_mc_deposit_ambiguous_month_hold.sql >/dev/null
 echo "→ behaviour"; run -q -f "$T/02_checks.sql" 2>&1 | sed "s/^psql:[^:]*:[0-9]*: //" | grep -v "^$"
