@@ -31,7 +31,7 @@ import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced, canConvertToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
@@ -123,7 +123,7 @@ export default function LeadDetail() {
   // effective, impersonation-aware role inputs — mirrors the Layout route guard).
   // A user who can't reach the wizard must never start a conversion.
   const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
-  const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
+  const canConvert = canConvertLeadToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
   // Outside Placements: a lead placed at a facility that is not ours. Only seats that can open that page ask.
   const canOutside = canViewOutsidePlacements(authFunctionalRole, authAdditionalRoles);
   const { data: outsideLink } = useQuery({

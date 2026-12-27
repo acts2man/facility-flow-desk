@@ -13,7 +13,7 @@ import { format } from "date-fns";
 import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
 import { isDoNotReadmit } from "@/lib/doNotReadmit";
 import { useAuth } from "@/lib/AuthContext";
-import { canConvertToResident } from "@/lib/permissions";
+import { canConvertLeadToResident } from "@/lib/permissions";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
 import { returningResidentMatches, canConvertReturningResident, describeReturningMatch } from "@/lib/returningResident";
 import { convertReturningResident } from "@/lib/returningResidentApi";
@@ -38,7 +38,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   // Defense-in-depth: never let a user who can't reach the wizard trigger the
   // entity writes below — that would create a phantom resident and then bounce
   // them to "Access Denied".
-  const canConvert = canConvertToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
+  const canConvert = canConvertLeadToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
   // Duplicate person check — only when this conversion creates a resident.
   // The lead itself is excluded (and passed as source_lead_id so the
   // database guard ignores it too).
