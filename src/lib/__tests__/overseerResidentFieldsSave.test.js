@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import { stripServerStamped, isOverseerRole } from "@/lib/overseerResidentFieldsApi";
 
-const sql = fs.readFileSync("supabase/migrations/20261227100000_overseer_resident_fields_save.sql", "utf8");
+const sql = fs.readFileSync("supabase/migrations/20261227180000_overseer_resident_fields_save.sql", "utf8");
 const read = (p) => fs.readFileSync(p, "utf8");
 
 describe("overseer narrow resident save", () => {

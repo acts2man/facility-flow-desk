@@ -118,7 +118,7 @@ create function public.stub_audit() returns trigger language plpgsql security de
 begin insert into public.audit_log(actor_id, entity_type, entity_id, field_changes) values (auth.uid(),'resident',new.id::text, to_jsonb(new)-'id'); return new; end $$;
 create trigger trg_audit_resident after update on public.resident for each row execute function public.stub_audit();
 create policy resident_overseer_home_lock on public.resident as restrictive for all to authenticated using (not (select public.overseer_lock_applies()) or public.overseer_can_access_resident(id::text)) with check (not (select public.overseer_lock_applies()) or public.overseer_can_access_resident(id::text));
-\i supabase/migrations/20261227100000_overseer_resident_fields_save.sql
+\i supabase/migrations/20261227180000_overseer_resident_fields_save.sql
 create temp table res(who text, what text, ok boolean, detail text); grant all on res to authenticated, anon;
 create function try_save(p_uid text, p_res text, p_group text, p_fields jsonb) returns text language plpgsql as $$ begin
   perform set_config('request.jwt.claims', json_build_object('sub',p_uid)::text, false); set local role authenticated;
