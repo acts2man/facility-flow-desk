@@ -34,6 +34,8 @@ import StorageLink from "@/components/ui/StorageLink";
 import { rateOnFile } from "@/lib/rateOnFile";
 import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
 import RateFormDialog from "@/components/documents/RateFormDialog";
+import PacketDetailsDialog from "@/components/documents/PacketDetailsDialog";
+import { needsPacketDetails, packetWarnings, responsiblePartyFromResident, roomChoice } from "@/lib/packetDetailsDialog";
 import LeadPacketPicker from "@/components/documents/LeadPacketPicker";
 
 const EDGE_FUNCTION = "generate-admission-document";
@@ -85,6 +87,9 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const [pendingRateForm, setPendingRateForm] = useState(null); // rate form answers of the last attempt
   const [rateDialogForms, setRateDialogForms] = useState(null); // forms waiting on the rate form dialog
 
+  const [pendingDetails, setPendingDetails] = useState(null); // packet details of the last attempt
+  const [detailsForms, setDetailsForms] = useState(null); // forms waiting on the packet details dialog
+
   const { data: residents = [], isLoading: loadingResidents } = useQuery({
     queryKey: ["residents", "list-recent-604"],
     queryFn: () => base44.entities.Resident.list("-created_date", 500),
@@ -106,8 +111,29 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const selectedResidentDefaults = useMemo(() => {
     const r = (residents || []).find((x) => x.id === selected?.id) || {};
     const moveIn = r.move_in_date ? String(r.move_in_date).slice(0, 10) : "";
-    return { type: "initial", effective_date: moveIn, original_admission_date: moveIn, responsible_party: r.responsible_party_name || "" };
+    return { type: "initial", effective_date: moveIn, original_admission_date: moveIn, responsible_party: responsiblePartyFromResident(r, selected?.name || "")?.name || "" };
   }, [residents, selected]);
+
+  // The room they live in now (current assignment, its bed, its room) pre-picks the room type.
+  const { data: roomType } = useQuery({
+    queryKey: ["packet-room-type", selected?.id],
+    enabled: !!detailsForms && !!selected?.id,
+    queryFn: async () => {
+      const a = await supabase.from("assignment").select("bed_id").eq("resident_id", selected.id).eq("status", "active").not("bed_id", "is", null).limit(1).maybeSingle();
+      if (a.error) throw a.error;
+      if (!a.data?.bed_id) return null;
+      const b = await supabase.from("bed").select("room_id").eq("id", a.data.bed_id).maybeSingle();
+      if (b.error) throw b.error;
+      if (!b.data?.room_id) return null;
+      const r = await supabase.from("room").select("room_type").eq("id", b.data.room_id).maybeSingle();
+      if (r.error) throw r.error;
+      return r.data?.room_type || null;
+    },
+  });
+  const packetDefaults = useMemo(() => ({
+    responsible_party: responsiblePartyFromResident((residents || []).find((x) => x.id === selected?.id) || {}, selected?.name || ""),
+    room_type: roomChoice(roomType),
+  }), [residents, selected, roomType]);
 
   // The resident's active billing profiles and payer names, read only while the rate form is open ("Use the rate on file").
   const { data: onFileData } = useQuery({
@@ -175,8 +201,14 @@ export default function AdmissionAgreement604Generator({ onBack }) {
     }
   }
 
-  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "", rate_form } = {}) {
+  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "", rate_form, packet_details } = {}) {
     if (!selected?.id || !formsList?.length) return;
+    // Responsible party and the choices first (PacketDetailsDialog), then the rate form's answers.
+    if (needsPacketDetails(formsList) && packet_details === undefined) {
+      setDetailsForms(formsList);
+      return;
+    }
+    setPendingDetails(packet_details || null);
     // The rate form asks its answers first (RateFormDialog); null there means "generate it blank".
     if (formsList.includes("rate_disclosure") && rate_form === undefined) {
       setRateDialogForms(formsList);
@@ -193,6 +225,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         replace_reason,
         uploaded_by: user?.full_name || user?.email || undefined,
         ...(rate_form ? { rate_form } : {}),
+        ...(packet_details ? { packet_details } : {}),
       });
 
       // Keep the variant badge fresh from the real response.
@@ -393,6 +426,11 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                   </li>
                 ))}
               </ul>
+              {packetWarnings(results, FORM_LABEL).length > 0 && (
+                <div className="mt-3 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2 space-y-1">
+                  {packetWarnings(results, FORM_LABEL).map((w) => <p key={w}>{w}</p>)}
+                </div>
+              )}
               <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} /></div>
               <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
@@ -401,16 +439,25 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         </>)}
       </div>
 
+      <PacketDetailsDialog
+        open={!!detailsForms}
+        onOpenChange={(v) => { if (!v) setDetailsForms(null); }}
+        forms={detailsForms}
+        defaults={packetDefaults}
+        busy={generating}
+        onSubmit={(details) => { const f = detailsForms; setDetailsForms(null); runGenerate(f, { packet_details: details }); }}
+      />
+
       {/* Packet-aware replace-confirmation modal */}
       <RateFormDialog
         open={!!rateDialogForms}
         onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
         variant={preview?.variant}
-        defaults={selectedResidentDefaults}
+        defaults={pendingDetails ? { ...selectedResidentDefaults, responsible_party: pendingDetails.responsible_party?.name || "" } : selectedResidentDefaults}
         rateOnFile={rateOnFileInfo}
         busy={generating}
-        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: rateForm }); }}
-        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { rate_form: null }); }}
+        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { packet_details: pendingDetails, rate_form: rateForm }); }}
+        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); runGenerate(f, { packet_details: pendingDetails, rate_form: null }); }}
       />
 
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
@@ -450,7 +497,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
             <Button
               className="bg-purple-600 hover:bg-purple-700"
               disabled={!replaceReason.trim() || generating}
-              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm })}
+              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm, packet_details: pendingDetails })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & Generate"}
             </Button>
