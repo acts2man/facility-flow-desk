@@ -17,7 +17,7 @@
 // field names so the reviewed values hand straight to the Edge Function.
 
 import React, { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { Input } from "@/components/ui/input";
@@ -71,6 +71,7 @@ function blankState() {
 export default function MasterCareECMReferralGenerator({ onBack, onSave, initialLeadId = null }) {
   const { user } = useActor();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
   const [f, setF] = useState(blankState);
   const set = (key, val) => setF((p) => ({ ...p, [key]: val }));
@@ -194,6 +195,8 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
           uploaded_at: new Date().toISOString(),
           uploaded_by: user?.full_name || user?.email || null,
         });
+        // The page goes back to the lead card after saving; show the new document there straight away.
+        queryClient.invalidateQueries({ queryKey: ["lead-docs", selected.id] });
       }
 
       // Durable resident_document row — only when we have a real resident id (the
