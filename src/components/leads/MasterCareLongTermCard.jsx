@@ -14,6 +14,9 @@ import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { useMcLtTrack, mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { useUserNamesById } from "@/hooks/useUserNamesById";
 import MasterCareReferralBlock from "@/components/leads/MasterCareReferralBlock";
+import MasterCareEligibilityBlock from "@/components/leads/MasterCareEligibilityBlock";
+import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import { hasEligibilityProof } from "@/lib/mcEligibilityProof";
 import MasterCareWrapBlock from "@/components/leads/MasterCareWrapBlock";
 import {
   startTrack, advanceStage, previewAdvance, recordNavigator, logAttempt, recordDecision,
@@ -232,11 +235,13 @@ export function MasterCareLongTermTrackView({
   exists, track, events = [], names = new Map(),
   isLoading = false, loadError = null, actionError = null, pending = null,
   confirmAdvance = null,
+  eligibilitySlot = null,
   referralSlot = null,
   wrapSlot = null,
   onStart, onRequestAdvance, onCancelAdvance, onConfirmAdvance,
   onSaveNavigator, onLogAttempt, onDecision,
   preAssessmentDone,
+  eligibilityProofDone,
 }) {
   const shell = (body) => (
     <Card className="mt-4 border-teal-200 bg-teal-50/30">
@@ -286,7 +291,7 @@ export function MasterCareLongTermTrackView({
   }
 
   // ── (b) the track exists ──────────────────────────────────────────────────
-  const advance = advanceOption(track, { preAssessmentDone });
+  const advance = advanceOption(track, { preAssessmentDone, eligibilityProofDone });
   const decisions = decisionStates(track);
   const turnaround = wrapTurnaround(track);
 
@@ -336,6 +341,9 @@ export function MasterCareLongTermTrackView({
           </div>
         ))}
       </div>
+
+      {/* the Availity screenshot (stage-gated inside the block) */}
+      {eligibilitySlot}
 
       {/* the referral document, the send and its log (stage-gated inside the block) */}
       {referralSlot}
@@ -424,6 +432,10 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
   // including Recuperative and private-pay leads, where it renders nothing.
   const names = useUserNamesById(enabled);
   const { exists, track, events, isLoading, error } = useMcLtTrack(leadId, enabled);
+  // The Availity screenshot gate. Read only when the card is enabled (null id = no request), and
+  // shared with MasterCareEligibilityBlock through the same ["lead-docs", leadId] cache key.
+  const { documents: leadDocs, isLoading: docsLoading } = useLeadDocuments(enabled ? leadId : null);
+  const eligibilityProofDone = docsLoading ? undefined : hasEligibilityProof(leadDocs);
   const [actionError, setActionError] = useState(null);
   const [confirm, setConfirm] = useState(null);
 
@@ -453,7 +465,7 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
 
   if (!enabled) return null;
 
-  const advance = advanceOption(track, { preAssessmentDone });
+  const advance = advanceOption(track, { preAssessmentDone, eligibilityProofDone });
 
   const pending =
     (startM.isPending && "start") ||
@@ -487,6 +499,7 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
       actionError={actionError}
       pending={pending}
       confirmAdvance={confirm}
+      eligibilitySlot={exists ? <MasterCareEligibilityBlock leadId={leadId} track={track} /> : null}
       referralSlot={exists ? <MasterCareReferralBlock leadId={leadId} track={track} names={names} /> : null}
       wrapSlot={exists ? <MasterCareWrapBlock leadId={leadId} track={track} names={names} /> : null}
       onStart={() => startM.mutate()}
@@ -497,6 +510,7 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
       onLogAttempt={(note) => attemptM.mutate(note)}
       onDecision={(kind) => decisionM.mutate(kind)}
       preAssessmentDone={preAssessmentDone}
+      eligibilityProofDone={eligibilityProofDone}
     />
   );
 }

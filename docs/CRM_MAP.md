@@ -351,6 +351,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    It goes to the RSC only (primary role or backup role `resident_services_coordinator`, department `resident_services`),
    has no placement or chase copy and no 2 / 5 day escalation, Mark done logs no attempt, and it closes by itself when
    the card moves on to Submit Referral Packet.
+   **Anthem eligibility proof (migration `20261228223500`, owner decision 2026-12-28):** at Verify Anthem eligibility
+   the card's "Anthem eligibility proof" block lists what the Availity screenshot must show (active, Anthem, name and
+   DOB, the Transaction ID line) and takes the upload as lead document type `anthem_eligibility_proof` (own-folder CHECK,
+   like `mc_referral`; hidden from the deletable Other Documents list). `mc_lt_track_advance` refuses to leave the step
+   until one exists ("Upload the Availity screenshot showing Anthem is active first."); the card's Move button says the
+   same. It carries to the resident at conversion like every lead document.
    **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
    the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
    `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of

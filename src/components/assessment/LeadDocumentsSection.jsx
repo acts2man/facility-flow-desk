@@ -10,6 +10,7 @@ import { Upload, FileText, ExternalLink, X } from "lucide-react";
 import { WRAP_PACKET_TYPES } from "@/lib/wrapPacket";
 import { PACKET_DOCUMENT_TYPES } from "@/lib/leadAdmissionPacket";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import { ELIGIBILITY_PROOF_DOC_TYPE } from "@/lib/mcEligibilityProof";
 import StorageLink from "@/components/ui/StorageLink";
 
 // Clinical / other lead documents (separate from the Wrap Packet items). These
@@ -33,9 +34,11 @@ export default function LeadDocumentsSection({ leadId }) {
 
   // Only show non-wrap-packet docs here; packet docs live in the Wrap Packet card.
   // MasterCare referral documents are managed on the MasterCare Long-Term card (replacing keeps history), so they are
-  // not listed here, where a row can be deleted.
+  // not listed here, where a row can be deleted. The Anthem eligibility screenshot (shown on the
+  // MasterCare Long-Term card) is kept out too, so the proof the track relied on is not deleted here.
   // Admission packet forms generated from the lead are listed on the Admission packet card.
   const otherDocs = documents.filter(d => !WRAP_PACKET_TYPES.includes(d.document_type) && d.document_type !== "mc_referral"
+    && d.document_type !== ELIGIBILITY_PROOF_DOC_TYPE
     && !PACKET_DOCUMENT_TYPES.includes(d.document_type));
 
   const handleSave = () => {
