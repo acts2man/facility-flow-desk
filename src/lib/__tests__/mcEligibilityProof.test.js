@@ -5,7 +5,7 @@ import {
   ELIGIBILITY_PROOF_DOC_TYPE, ELIGIBILITY_PROOF_FIRST, eligibilityProofDocs, hasEligibilityProof,
 } from "../mcEligibilityProof.js";
 
-const MIG = "supabase/migrations/20261228223500_mc_lt_eligibility_proof_required.sql";
+const MIG = "supabase/migrations/20261228224100_mc_lt_eligibility_proof_required.sql";
 const read = (p) => fs.readFileSync(p, "utf8");
 const trackAt = (stage) => ({ id: "t", lead_id: "l", stage });
 
