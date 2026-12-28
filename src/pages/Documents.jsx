@@ -188,9 +188,16 @@ export default function Documents() {
 
   const handleDocumentView = (doc) => setViewingDocument(doc);
 
+  // A stored file (an upload, or a generated PDF such as the MasterCare ECM Referral, whose record keeps the
+  // file's link as its content) opens the real file. Only plain-text documents show their text.
+  const isStoredFile = (doc) =>
+    typeof doc?.content === "string" &&
+    /^https?:\/\//.test(doc.content.trim()) &&
+    (doc.type === "uploaded" || !!doc.metadata?.file_url || !/\s/.test(doc.content.trim()));
+
   const handleDocumentDownload = (doc) => {
-    if (doc.type === "uploaded" && doc.content?.startsWith("http")) {
-      openStorageFile(doc.content);
+    if (isStoredFile(doc)) {
+      openStorageFile(doc.content.trim());
     } else {
       const blob = new Blob([doc.content || ""], { type: "text/plain" });
       const url = URL.createObjectURL(blob);
@@ -474,10 +481,10 @@ export default function Documents() {
           </DialogHeader>
           <div className="flex-grow overflow-y-auto overscroll-contain bg-gray-100 p-8 max-md:p-3">
             <div className="max-w-3xl mx-auto bg-white shadow-lg p-12 max-md:p-5">
-              {viewingDocument?.type === "uploaded" && viewingDocument.content?.startsWith("http") ? (
+              {isStoredFile(viewingDocument) ? (
                 <div className="text-center space-y-4">
                   <p className="text-gray-500">This document is stored as an uploaded file.</p>
-                  <Button onClick={() => openStorageFile(viewingDocument.content)}>Open File</Button>
+                  <Button onClick={() => openStorageFile(viewingDocument.content.trim())}>Open File</Button>
                 </div>
               ) : (
                 <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed">
