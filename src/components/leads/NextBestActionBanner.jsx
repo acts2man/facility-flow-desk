@@ -27,7 +27,7 @@ export default function NextBestActionBanner({ lead, mcLtEnabled = false }) {
   const mcLt = useMcLtTrack(lead?.id, mcLtEnabled);
   const action = nextBestAction(
     lead,
-    mcLtEnabled ? mcLtActionContext({ isMcLt: true, track: mcLt.track }) : null,
+    mcLtEnabled ? { ...mcLtActionContext({ isMcLt: true, track: mcLt.track }), loading: !!mcLt.isLoading } : null,
   );
   if (!action) return null; // placed / closed_lost -> nothing to do
 
