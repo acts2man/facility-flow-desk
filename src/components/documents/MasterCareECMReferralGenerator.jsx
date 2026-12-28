@@ -17,7 +17,7 @@
 // field names so the reviewed values hand straight to the Edge Function.
 
 import React, { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { Input } from "@/components/ui/input";
@@ -37,6 +37,9 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
+
+import { currentReferralDoc, referralAnswersRecord, savedReferralAnswers } from "@/lib/mcReferralSend";
+import { formatPacificStamp } from "@/lib/mcLongTermTrackView";
 
 const EDGE_FUNCTION = "fill-mc-ecm-referral";
 const STATIC_KEYS = new Set(Object.keys(MC_STATIC));
@@ -71,6 +74,7 @@ function blankState() {
 export default function MasterCareECMReferralGenerator({ onBack, onSave, initialLeadId = null }) {
   const { user } = useActor();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
   const [f, setF] = useState(blankState);
   const set = (key, val) => setF((p) => ({ ...p, [key]: val }));
@@ -82,6 +86,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
   const [source, setSource] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [result, setResult] = useState(null); // { file_url, linked }
+  const [editingSaved, setEditingSaved] = useState(null); // { saved_at } when the form opened with a lead's saved answers
 
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "list-recent-mcref"],
@@ -127,17 +132,38 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
   }, [autofilled, f]);
   const isGap = (fld) => autofilled && fld.kind !== "checkbox" && !fld.static && !fld.optional && isBlank(f[fld.key]);
 
-  async function handlePickResident(person) {
+  // A lead whose current referral was made by this form reopens with those answers (an edit), not a fresh fill.
+  async function loadSavedAnswers(person) {
+    if (person.kind !== "Lead") return null;
+    try {
+      const rows = await base44.entities.LeadDocument.filter({ lead_id: person.id, document_type: "mc_referral" }, "-uploaded_at", 20);
+      return savedReferralAnswers(currentReferralDoc(rows));
+    } catch (err) {
+      console.warn("[MCReferral] could not read saved answers:", err);
+      return null;
+    }
+  }
+
+  async function handlePickResident(person, { startOver = false } = {}) {
     setSelected(person);
     setPickerQuery("");
     setResult(null);
+    setEditingSaved(null);
     setPrefilling(true);
     try {
       const { values, source: src } = await buildMCReferralPrefill(person.id);
-      setF((prev) => ({ ...prev, ...values, [MC_TEXT.REFERRING_INDIVIDUAL]: prev[MC_TEXT.REFERRING_INDIVIDUAL] || referringIndividualName(user) }));
+      const saved = startOver ? null : await loadSavedAnswers(person);
+      if (saved) {
+        setF({ ...blankState(), ...saved.values });
+        setEditingSaved({ saved_at: saved.saved_at });
+      } else {
+        setF((prev) => ({ ...(startOver ? blankState() : prev), ...values, [MC_TEXT.REFERRING_INDIVIDUAL]: (startOver ? "" : prev[MC_TEXT.REFERRING_INDIVIDUAL]) || referringIndividualName(user) }));
+      }
       setSource(src);
       setAutofilled(true);
-      toast({ title: `Auto-filled from ${person.name}'s assessments`, description: "Review the flagged gaps, then generate & save." });
+      toast(saved
+        ? { title: `Editing ${person.name}'s saved referral`, description: "Change what you need, then save the changes." }
+        : { title: `Auto-filled from ${person.name}'s assessments`, description: "Review the flagged gaps, then generate & save." });
     } catch (err) {
       console.error("[MCReferral] prefill failed:", err);
       toast({ title: "Couldn't auto-fill", description: err?.message || String(err), variant: "destructive" });
@@ -193,7 +219,10 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
           storage_path: up.storage_path,
           uploaded_at: new Date().toISOString(),
           uploaded_by: user?.full_name || user?.email || null,
+          key_findings: referralAnswersRecord(f),
         });
+        // The page goes back to the lead card after saving; show the new document there straight away.
+        queryClient.invalidateQueries({ queryKey: ["lead-docs", selected.id] });
       }
 
       // Durable resident_document row — only when we have a real resident id (the
@@ -264,7 +293,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
                 {prefilling && <Loader2 className="w-4 h-4 animate-spin text-teal-500" />}
                 {autofilled && !prefilling && <span className="text-xs text-emerald-600">auto-filled</span>}
               </div>
-              <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setAutofilled(false); setSource(null); setResult(null); setF(blankState()); }}>
+              <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setAutofilled(false); setSource(null); setResult(null); setEditingSaved(null); setF(blankState()); }}>
                 <X className="w-4 h-4 mr-1" />Change
               </Button>
             </div>
@@ -285,6 +314,14 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
                   ))}
                 </div>
               )}
+            </div>
+          )}
+          {selected && editingSaved && !prefilling && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs text-teal-900">
+              <span>Editing the referral saved {formatPacificStamp(editingSaved.saved_at) || "earlier"}. Saving makes a new version; the old one is kept.</span>
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handlePickResident(selected, { startOver: true })}>
+                Start over from assessments
+              </Button>
             </div>
           )}
           {source && !source.hasPre && !source.hasInPerson && (
@@ -363,7 +400,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
           </Card>
         ) : (
           <Button onClick={handleGenerateSave} disabled={!selected || generating} className="w-full bg-teal-600 hover:bg-teal-700">
-            {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Generate & Save"}
+            {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : editingSaved ? "Save changes" : "Generate & Save"}
           </Button>
         )}
       </div>
