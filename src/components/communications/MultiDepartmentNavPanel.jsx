@@ -3,6 +3,7 @@ import { Inbox, MessageSquare, User, Users, Trash2, Ban, Folder } from "lucide-r
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { useInboxUnreadCounts } from "@/hooks/useInboxUnreadCounts";
 import FoldersSection from "./workspace/FoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
@@ -100,15 +101,16 @@ export default function MultiDepartmentNavPanel({
   onSelectLlc,
 }) {
   const { isThreadUnread } = useThreadReadState();
+  const serverUnread = useInboxUnreadCounts();
   const deptUnread = useMemo(() => {
     const counts = {};
     for (const key of departments) {
-      counts[key] = allThreads.filter(
-        t => t.department_key === key && isThreadUnread(t)
-      ).length;
+      counts[key] = serverUnread
+        ? (serverUnread[key] || 0)
+        : allThreads.filter(t => t.department_key === key && isThreadUnread(t)).length;
     }
     return counts;
-  }, [allThreads, departments, isThreadUnread]);
+  }, [allThreads, departments, isThreadUnread, serverUnread]);
 
   const myUnread = allThreads.filter(
     t => t.inbox_type === "personal" && isThreadUnread(t) &&

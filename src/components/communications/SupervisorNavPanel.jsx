@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { useInboxUnreadCounts } from "@/hooks/useInboxUnreadCounts";
 import FoldersSection from "./workspace/FoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
@@ -98,6 +99,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
 
 export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads, llcSenders = [], activeLlcId, onSelectLlc }) {
   const { isThreadUnread } = useThreadReadState();
+  const serverUnread = useInboxUnreadCounts();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
   const { data: rawAllUsers = [] } = useQuery({
@@ -121,12 +123,12 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
   const deptUnread = useMemo(() => {
     const counts = {};
     DEPARTMENTS.forEach(d => {
-      counts[d.key] = allThreads.filter(
-        t => t.department_key === d.key && isThreadUnread(t)
-      ).length;
+      counts[d.key] = serverUnread
+        ? (serverUnread[d.key] || 0)
+        : allThreads.filter(t => t.department_key === d.key && isThreadUnread(t)).length;
     });
     return counts;
-  }, [allThreads, isThreadUnread]);
+  }, [allThreads, isThreadUnread, serverUnread]);
 
   const userUnread = useMemo(() => {
     const counts = {};
