@@ -66,6 +66,12 @@ describe("LeadAdmissionPacketCard + rate form dialog", () => {
     await mount();
     await act(async () => byText(/Rate Disclosure & Change Addendum/).querySelector("button").click());
     await act(async () => byText(/^Generate selected/).click());
+    expect(document.body.textContent).toContain("Packet details");
+    expect(document.body.textContent).not.toContain("Rate form (Private Pay)");
+    await act(async () => byText(/^Double \(shared\)$/).click());
+    await act(async () => byText(/^Eating$/i).querySelector("button").click());
+    await setInput(document.querySelector("#packet-name"), "Jane Sample");
+    await act(async () => byText(/^Fill in and continue$/).click());
     // Dialog is open; nothing generated yet.
     expect(document.body.textContent).toContain("Rate form (Private Pay)");
     expect(calls.invoke.filter((b) => !b.preview)).toHaveLength(0);
@@ -79,9 +85,12 @@ describe("LeadAdmissionPacketCard + rate form dialog", () => {
     const sent = calls.invoke.filter((b) => !b.preview);
     expect(sent).toHaveLength(1);
     expect(sent[0].forms).toEqual(["lic_604", "rate_disclosure"]);
+    // The first step's answers survive the second.
+    expect(sent[0].packet_details).toMatchObject({ room_type: "double", adl: ["eating"], responsible_party: { name: "Jane Sample" } });
     expect(sent[0].rate_form).toMatchObject({
       type: "initial",
       effective_date: "2027-01-04",
+      responsible_party: "Jane Sample",
       new: { resident_amount: "4800", resident_per: "month" },
       previous: null,
     });
@@ -90,6 +99,7 @@ describe("LeadAdmissionPacketCard + rate form dialog", () => {
   it("shows what is missing instead of sending, and can generate it blank", async () => {
     await mount();
     await act(async () => byText(/Full admissions packet/).click());
+    await act(async () => byText(/^Leave the choices blank$/).click());
     await act(async () => byText(/^Fill in and generate$/).click());
     expect(document.body.textContent).toContain("New rate: enter the resident's portion.");
     expect(calls.invoke.filter((b) => !b.preview)).toHaveLength(0);
@@ -104,8 +114,15 @@ describe("LeadAdmissionPacketCard + rate form dialog", () => {
   it("does not open the dialog when the rate form is not picked", async () => {
     await mount();
     await act(async () => byText(/^Generate selected/).click());
+    await setInput(document.querySelector("#packet-name"), "Jane Sample");
+    await act(async () => byText(/^Double \(shared\)$/).click());
+    await act(async () => byText(/^Leave the choices blank$/).click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(document.body.textContent).not.toContain("Rate form (");
-    expect(calls.invoke.filter((b) => !b.preview)).toHaveLength(1);
+    const sent = calls.invoke.filter((b) => !b.preview);
+    expect(sent).toHaveLength(1);
+    // Left for the overseer: only the responsible party is sent, never the choices.
+    expect(Object.keys(sent[0].packet_details)).toEqual(["responsible_party"]);
+    expect(sent[0].packet_details.responsible_party.name).toBe("Jane Sample");
   });
 });

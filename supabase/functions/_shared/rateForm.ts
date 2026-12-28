@@ -283,10 +283,10 @@ export function buildPlacements(input: RateFormInput, variant: RateVariant): Pla
 }
 
 // ---------------------------------------------------------------------------
-// XML patch
+// XML patch (the paragraph helpers are shared with admissionPacketDetails.ts and admissionSignerSpots.ts)
 // ---------------------------------------------------------------------------
 
-const PARA_RE = /<w:p(?: [^>]*)?>(?:(?!<w:p[ >])[\s\S])*?<\/w:p>/g;
+export const PARA_RE = /<w:p(?: [^>]*)?>(?:(?!<w:p[ >])[\s\S])*?<\/w:p>/g;
 const T_RE = /<w:t((?: [^>]*)?)>([^<]*)<\/w:t>/g;
 const BOX = "☐";
 const TICKED = "☒";
@@ -304,7 +304,7 @@ export function normalize(s: string): string {
   return s.replace(/[‘’ʼ]/g, "'").replace(/[ \t ]+/g, " ").toLowerCase();
 }
 
-type Para = {
+export type Para = {
   nodes: { attrs: string; text: string; changed: boolean }[];
   /** concatenated decoded text */
   text: string;
@@ -312,7 +312,7 @@ type Para = {
   map: [number, number][];
 };
 
-function readPara(xml: string): Para {
+export function readPara(xml: string): Para {
   const nodes: Para["nodes"] = [];
   xml.replace(T_RE, (_m, attrs, t) => {
     nodes.push({ attrs, text: decode(t), changed: false });
@@ -327,7 +327,7 @@ function readPara(xml: string): Para {
   return { nodes, text, map };
 }
 
-function writePara(xml: string, p: Para): string {
+export function writePara(xml: string, p: Para): string {
   let i = 0;
   return xml.replace(T_RE, (m, attrs) => {
     const n = p.nodes[i++];
@@ -366,9 +366,9 @@ export function labelEnd(text: string, label: string): number {
 }
 
 /** One change to one character of the paragraph text: replace it (ch may be several characters, or "" to drop it). */
-type Op = { pos: number; ch: string };
+export type Op = { pos: number; ch: string };
 
-function applyOps(p: Para, ops: Op[]) {
+export function applyOps(p: Para, ops: Op[]) {
   // Right to left, so a change never moves the position of one still to come.
   ops.sort((a, b) => b.pos - a.pos);
   for (const { pos, ch } of ops) {
@@ -380,7 +380,7 @@ function applyOps(p: Para, ops: Op[]) {
 }
 
 /** The ☐ that starts the paragraph. [] when it is already ticked; null when the paragraph has no leading box. */
-function tickFirstBoxOps(text: string): Op[] | null {
+export function tickFirstBoxOps(text: string): Op[] | null {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === BOX) return [{ pos: i, ch: TICKED }];
@@ -401,7 +401,7 @@ function tickPerOps(text: string, from: number, per: Per): Op[] | null {
 }
 
 /** The first run of underscores after the label, replaced by the value. Never past a box. */
-function fillOps(text: string, from: number, value: string): Op[] | null {
+export function fillOps(text: string, from: number, value: string): Op[] | null {
   let s = from;
   while (s < text.length && text[s] !== "_") {
     if (BOXES.test(text[s])) return null;

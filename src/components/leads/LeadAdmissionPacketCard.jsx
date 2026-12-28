@@ -15,7 +15,10 @@ import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons"
 import { useToast } from "@/components/ui/use-toast";
 import { useActor } from "@/hooks/useActor";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import { supabase } from "@/lib/supabaseClient";
 import RateFormDialog from "@/components/documents/RateFormDialog";
+import PacketDetailsDialog from "@/components/documents/PacketDetailsDialog";
+import { needsPacketDetails, packetWarnings, roomChoice } from "@/lib/packetDetailsDialog";
 import {
   PACKET_FORMS,
   ALL_PACKET_FORM_KEYS,
@@ -41,8 +44,21 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
   const [replaceReason, setReplaceReason] = useState("");
   const [pendingForms, setPendingForms] = useState([]);
   const [pendingRateForm, setPendingRateForm] = useState(null);
-  // Forms waiting on the rate form dialog (set when the rate form is among them).
+  const [pendingDetails, setPendingDetails] = useState(null);
+  // Forms waiting on the packet details, then on the rate form dialog (set when the rate form is among them).
+  const [detailsForms, setDetailsForms] = useState(null);
   const [rateDialogForms, setRateDialogForms] = useState(null);
+
+  // The room held for this lead, if any, pre-picks the room type.
+  const { data: leadRoomType } = useQuery({
+    queryKey: ["lead-packet-room", lead?.target_room_id],
+    enabled: !!detailsForms && !!lead?.target_room_id,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("room").select("room_type").eq("id", lead.target_room_id).maybeSingle();
+      if (error) throw error;
+      return data?.room_type || null;
+    },
+  });
 
   // Re-ask when the fields the packet is built from change.
   const previewQ = useQuery({
@@ -65,6 +81,12 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
 
   async function run(forms, opts = {}) {
     if (!forms.length) return;
+    // First the responsible party and the choices, then the rate form's answers. Each dialog calls run again.
+    if (needsPacketDetails(forms) && opts.packet_details === undefined) {
+      setDetailsForms(forms);
+      return;
+    }
+    setPendingDetails(opts.packet_details || null);
     // The rate form needs its answers first: the dialog asks them, then calls run again with rate_form set
     // (an object, or null for "generate it blank").
     if (forms.includes("rate_disclosure") && opts.rate_form === undefined) {
@@ -177,6 +199,11 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
             ))}
           </ul>
         )}
+        {packetWarnings(results, FORM_LABEL).length > 0 && (
+          <div className="mt-3 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2 space-y-1">
+            {packetWarnings(results, FORM_LABEL).map((w) => <p key={w}>{w}</p>)}
+          </div>
+        )}
         {results && results.length > 0 && (
           <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} />
         )}
@@ -193,6 +220,15 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
         )}
       </CardContent>
 
+      <PacketDetailsDialog
+        open={!!detailsForms}
+        onOpenChange={(v) => { if (!v) setDetailsForms(null); }}
+        forms={detailsForms}
+        defaults={{ room_type: roomChoice(leadRoomType) }}
+        busy={generating}
+        onSubmit={(packet_details) => { const f = detailsForms; setDetailsForms(null); run(f, { packet_details }); }}
+      />
+
       <RateFormDialog
         open={!!rateDialogForms}
         onOpenChange={(v) => { if (!v) setRateDialogForms(null); }}
@@ -201,10 +237,11 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
           type: "initial",
           effective_date: lead?.expected_move_in_date || "",
           original_admission_date: lead?.expected_move_in_date || "",
+          responsible_party: pendingDetails?.responsible_party?.name || "",
         }}
         busy={generating}
-        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); run(f, { rate_form: rateForm }); }}
-        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); run(f, { rate_form: null }); }}
+        onSubmit={(rateForm) => { const f = rateDialogForms; setRateDialogForms(null); run(f, { packet_details: pendingDetails, rate_form: rateForm }); }}
+        onSkip={() => { const f = rateDialogForms; setRateDialogForms(null); run(f, { packet_details: pendingDetails, rate_form: null }); }}
       />
 
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
@@ -228,7 +265,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
             <Button variant="ghost" onClick={() => { setReplaceState(null); setReplaceReason(""); }}>Cancel</Button>
             <Button
               disabled={!replaceReason.trim() || generating}
-              onClick={() => run(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm })}
+              onClick={() => run(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim(), rate_form: pendingRateForm, packet_details: pendingDetails })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & generate"}
             </Button>
