@@ -113,7 +113,7 @@ export const MC_FORM_SECTIONS = [
       { key: MC_TEXT.MEMBER_NAME, label: "Member name", kind: "text" },
       { key: MC_TEXT.MEMBER_CIN, label: "Medi-Cal client ID (CIN)", kind: "text" },
       { key: MC_TEXT.MEMBER_DOB, label: "Member DOB", kind: "text" },
-      { key: MC_TEXT.MEMBER_ADDRESS, label: "Member address", kind: "facility_address" },
+      { key: MC_TEXT.MEMBER_ADDRESS, label: "Member address", kind: "text", optional: true, hint: "Left blank on purpose for the home to fill in (owner, 2026-12-28)." },
       { key: MC_TEXT.MEMBER_PHONE, label: "Member primary phone number", kind: "text", optional: true },
       { key: MC_TEXT.BEST_TIME, label: "Best time to contact", kind: "text", optional: true },
       { key: MC_TEXT.MEMBER_PRONOUN, label: "Member preferred pronoun", kind: "text", optional: true, hint: "Manual only — never auto-filled." },
@@ -298,9 +298,8 @@ export async function buildMCReferralPrefill(id) {
   put(MC_TEXT.MEMBER_NAME, fullName(resident) || fullName(lead));
   put(MC_TEXT.MEMBER_CIN, firstOf(resident?.medi_cal_cin, lead?.medi_cal_cin, p.cin_number));
   put(MC_TEXT.MEMBER_DOB, formatDob(resident?.date_of_birth || lead?.date_of_birth));
-  // Member address: facility address if we resolved one, else the current-location
-  // name captured at pre-assessment. The dropdown can replace this.
-  put(MC_TEXT.MEMBER_ADDRESS, firstOf(facility?.address, p.current_location_name));
+  // Member address: left blank for the home to fill in (owner, 2026-12-28).
+  put(MC_TEXT.MEMBER_ADDRESS, "");
   put(MC_TEXT.MEMBER_PRONOUN, ""); // manual only
   put(MC_TEXT.MEMBER_PHONE, "");
   put(MC_TEXT.BEST_TIME, "Anytime", { real: false }); // default, not a "captured" value

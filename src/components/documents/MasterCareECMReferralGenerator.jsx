@@ -12,7 +12,7 @@
 // row (that FK needs a real resident) — surfaced honestly in the toast.
 //
 // Structure mirrors PreplacementAppraisalGenerator: picker card -> prefill ->
-// editable form for ALL fields with amber "needs review" flags -> facility address
+// editable form for ALL fields with amber "needs review" flags -> member address (left blank)
 // dropdown -> generate/save. The form is keyed directly by the mangled AcroForm
 // field names so the reviewed values hand straight to the Edge Function.
 
@@ -51,19 +51,6 @@ function base64ToFile(b64, filename) {
   return new File([bytes], filename, { type: "application/pdf" });
 }
 
-// Facilities sorted like the directory: numeric home_number ascending, active first.
-function sortFacilities(list) {
-  return [...(list || [])].sort((a, b) => {
-    const aActive = a.status === "active" ? 0 : 1;
-    const bActive = b.status === "active" ? 0 : 1;
-    if (aActive !== bActive) return aActive - bActive;
-    const an = /^\d+$/.test(String(a.home_number)) ? parseInt(a.home_number, 10) : 9999;
-    const bn = /^\d+$/.test(String(b.home_number)) ? parseInt(b.home_number, 10) : 9999;
-    if (an !== bn) return an - bn;
-    return String(a.name || "").localeCompare(String(b.name || ""));
-  });
-}
-
 function ReviewChip() {
   return (
     <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 bg-amber-100 border border-amber-200 rounded-full px-1.5 py-0.5">
@@ -93,7 +80,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
   const [prefilling, setPrefilling] = useState(false);
   const [autofilled, setAutofilled] = useState(false);
   const [source, setSource] = useState(null);
-  const [facilityChoice, setFacilityChoice] = useState("other"); // facility id, or "other"
   const [generating, setGenerating] = useState(false);
   const [result, setResult] = useState(null); // { file_url, linked }
 
@@ -105,11 +91,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
     queryKey: ["leads", "unplaced-for-mcref"],
     queryFn: () => base44.entities.Lead.filter({ status: { $ne: "placed" } }, "-created_date", 500),
   });
-  const { data: facilities = [] } = useQuery({
-    queryKey: ["facilities", "list-for-mcref"],
-    queryFn: () => base44.entities.Facility.list(),
-  });
-  const sortedFacilities = useMemo(() => sortFacilities(facilities), [facilities]);
 
   // Opened from a lead card: pick that lead and fill the form straight away (once its name has loaded).
   const autoPicked = React.useRef(false);
@@ -155,9 +136,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
       const { values, source: src } = await buildMCReferralPrefill(person.id);
       setF((prev) => ({ ...prev, ...values, [MC_TEXT.REFERRING_INDIVIDUAL]: prev[MC_TEXT.REFERRING_INDIVIDUAL] || referringIndividualName(user) }));
       setSource(src);
-      // Preselect the facility dropdown to the resident's assigned facility if we
-      // resolved one (its address/phone already seeded the fields).
-      setFacilityChoice(src?.defaultFacilityId || "other");
       setAutofilled(true);
       toast({ title: `Auto-filled from ${person.name}'s assessments`, description: "Review the flagged gaps, then generate & save." });
     } catch (err) {
@@ -166,18 +144,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
     } finally {
       setPrefilling(false);
     }
-  }
-
-  // Facility dropdown drives the member address. The referrer phone is the office line (fixed).
-  function handleFacilityChange(value) {
-    setFacilityChoice(value);
-    if (value === "other") return; // keep the current write-in address + phone
-    const fac = sortedFacilities.find((x) => x.id === value);
-    if (!fac) return;
-    setF((prev) => ({
-      ...prev,
-      [MC_TEXT.MEMBER_ADDRESS]: fac.address || "",
-    }));
   }
 
   async function handleGenerateSave() {
@@ -298,7 +264,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
                 {prefilling && <Loader2 className="w-4 h-4 animate-spin text-teal-500" />}
                 {autofilled && !prefilling && <span className="text-xs text-emerald-600">auto-filled</span>}
               </div>
-              <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setAutofilled(false); setSource(null); setResult(null); setFacilityChoice("other"); setF(blankState()); }}>
+              <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setAutofilled(false); setSource(null); setResult(null); setF(blankState()); }}>
                 <X className="w-4 h-4 mr-1" />Change
               </Button>
             </div>
@@ -347,32 +313,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
                         <Checkbox checked={!!f[fld.key]} onCheckedChange={(v) => set(fld.key, v === true)} className="mt-0.5" disabled={fld.static} />
                         <span className="text-sm text-gray-800">{fld.label}{fld.static && <span className="text-xs text-gray-400"> (fixed)</span>}</span>
                       </label>
-                    );
-                  }
-                  if (fld.kind === "facility_address") {
-                    return (
-                      <div key={fld.key}>
-                        <Label className="text-xs text-gray-600 flex items-center gap-2">{fld.label} {isGap(fld) && <ReviewChip />}</Label>
-                        <select
-                          value={facilityChoice}
-                          onChange={(e) => handleFacilityChange(e.target.value)}
-                          className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:ring-1 focus:ring-teal-500"
-                        >
-                          <option value="other">Other (write-in)</option>
-                          {sortedFacilities.map((fac) => (
-                            <option key={fac.id} value={fac.id}>
-                              {fac.name}{fac.address ? ` — ${fac.address}` : ""}
-                            </option>
-                          ))}
-                        </select>
-                        <Input
-                          value={f[fld.key] || ""}
-                          onChange={(e) => set(fld.key, e.target.value)}
-                          placeholder="Member address"
-                          className="mt-2 text-sm"
-                        />
-                        <p className="text-[11px] text-gray-400 mt-1">Selecting a facility fills this address and the referrer phone; “Other” lets you write in an address.</p>
-                      </div>
                     );
                   }
                   if (fld.kind === "textarea") {

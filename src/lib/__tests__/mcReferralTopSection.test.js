@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("@/api/base44Client", () => ({ base44: {} }));
 import {
-  MC_TEXT, MC_CHECK, MC_STATIC, MC_HUMAN_ONLY, buildMCReferralPayload, referringIndividualName,
+  MC_TEXT, MC_CHECK, MC_ALL_FIELDS, MC_STATIC, MC_HUMAN_ONLY, buildMCReferralPayload, referringIndividualName,
 } from "@/lib/mcReferralMapping.js";
 
 describe("ECM referral top section (owner, 2026-12-28)", () => {
@@ -28,5 +28,11 @@ describe("ECM referral top section (owner, 2026-12-28)", () => {
     expect(referringIndividualName({ id: "x", first_name: "Mike", last_name: "Her" })).toBe("Mike Her");
     expect(referringIndividualName({ id: "41e48971-5109-4b7f-b81c-02177f6cf06a", full_name: "Owner" })).toBe("");
     expect(referringIndividualName(null)).toBe("");
+  });
+
+  it("leaves the member address blank and not flagged", () => {
+    const f = MC_ALL_FIELDS.find((x) => x.key === MC_TEXT.MEMBER_ADDRESS);
+    expect(f.kind).toBe("text");
+    expect(f.optional).toBe(true);
   });
 });
