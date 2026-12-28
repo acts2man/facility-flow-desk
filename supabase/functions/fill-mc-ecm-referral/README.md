@@ -62,3 +62,7 @@ supabase functions deploy fill-mc-ecm-referral
 ```
 `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are auto-injected into the Edge
 runtime; no extra secrets are required.
+
+## Built-in copy (2026-12-28)
+
+If no stored template can be read, and the caller did not name its own bucket or path, the function uses the blank form kept in `blankTemplate.ts` (MasterCare ECM Referral v02_19_2024, 48 fields, sha256 in that file). A newer MasterCare form means replacing that file.
