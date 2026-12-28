@@ -345,6 +345,12 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    that day. The Wrap approval (`mc_lt_record_decision 'wrap_approved'`) is refused until the Navigator is entered.
    2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
    `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
+   **Verify Anthem eligibility task (migration `20261228214500`, owner decision 2026-12-28):** a track at Verify Anthem
+   eligibility whose lead has `pre_assessment_completed_at` gets a follow-up of kind `verify_eligibility` the moment both
+   are true (track start, or the pre-assessment save via trigger `trg_lead_mc_lt_followup_sync`), due the next work day.
+   It goes to the RSC only (primary role or backup role `resident_services_coordinator`, department `resident_services`),
+   has no placement or chase copy and no 2 / 5 day escalation, Mark done logs no attempt, and it closes by itself when
+   the card moves on to Submit Referral Packet.
    **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
    the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
    `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of

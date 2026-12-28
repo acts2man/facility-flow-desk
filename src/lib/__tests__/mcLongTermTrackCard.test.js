@@ -484,8 +484,10 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
     expect(nextBestAction(leadAt("decision"), waiting)).toBe(MC_LT_WAITING_ACTION);
   });
 
-  it("falls back to the ordinary action with no track, and once approved", () => {
+  it("says to start the track when there is none, the ordinary action while loading and once approved", () => {
     expect(nextBestAction(leadAt("lead"), mcLtActionContext({ isMcLt: true, track: null })))
+      .toBe("Start MasterCare Long-Term track");
+    expect(nextBestAction(leadAt("lead"), { ...mcLtActionContext({ isMcLt: true, track: null }), loading: true }))
       .toBe("Call to verify eligibility");
     const approved = mcLtActionContext({
       isMcLt: true,
