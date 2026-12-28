@@ -366,6 +366,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    mode and live switch (`MC_REFERRAL_LIVE_SEND`) as the referral. The MasterCare Score is a check-off with a Pacific
    date and time (`mc_lt_record_mc_score`, columns `mc_score_completed_at/_by/_recorded_at`), not an upload. A MasterCare
    Long-Term lead no longer shows the generic Wrap Packet checklist on the lead page.
+   **Lead card IDs (2026-12-28).** The lead page's Personal Information card shows the Medi-Cal CIN (the Anthem "XDJ" number, `lead.medi_cal_cin`) and the Insurance ID (`lead.insurance_id`) when the pre-assessment saved them, so staff don't open the pre-assessment to read them.
 3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. The form starts from the lead card (2026-12-26): home = `target_facility_id`, room / bed = the tentative hold when that bed is still free, move-in = `expected_move_in_date`; every choice stays editable. The new resident also gets the lead's `medi_cal_cin`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.

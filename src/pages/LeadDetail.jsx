@@ -415,6 +415,9 @@ export default function LeadDetail() {
             <Row label="Full Name" value={`${lead.first_name} ${lead.last_name}`} />
             <Row label="Date of Birth" value={lead.date_of_birth ? format(new Date(lead.date_of_birth + "T12:00:00"), "MMM d, yyyy") : null} />
             <Row label="Gender" value={lead.gender} capitalize />
+            {/* Saved by the pre-assessment, shown here so nobody has to open the form to read it. */}
+            {lead.medi_cal_cin && <Row label="Medi-Cal CIN (XDJ #)" value={lead.medi_cal_cin} />}
+            {lead.insurance_id && <Row label="Insurance ID" value={lead.insurance_id} />}
             {lead.care_level && (
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Care Level</span>
