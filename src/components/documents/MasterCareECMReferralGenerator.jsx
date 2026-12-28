@@ -27,11 +27,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  HeartHandshake, Search, Loader2, UserCheck, AlertTriangle, X, CheckCircle2, ExternalLink, Lock,
+  HeartHandshake, Search, Loader2, UserCheck, AlertTriangle, X, CheckCircle2, ExternalLink,
 } from "lucide-react";
 import {
   buildMCReferralPrefill, buildMCReferralPayload,
-  MC_FORM_SECTIONS, MC_TEXT_KEYS, MC_CHECK_KEYS, MC_TEXT, MC_STATIC,
+  MC_FORM_SECTIONS, MC_TEXT_KEYS, MC_CHECK_KEYS, MC_TEXT, MC_STATIC, referringIndividualName,
 } from "@/lib/mcReferralMapping";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { useActor } from "@/hooks/useActor";
@@ -153,7 +153,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
     setPrefilling(true);
     try {
       const { values, source: src } = await buildMCReferralPrefill(person.id);
-      setF((prev) => ({ ...prev, ...values }));
+      setF((prev) => ({ ...prev, ...values, [MC_TEXT.REFERRING_INDIVIDUAL]: prev[MC_TEXT.REFERRING_INDIVIDUAL] || referringIndividualName(user) }));
       setSource(src);
       // Preselect the facility dropdown to the resident's assigned facility if we
       // resolved one (its address/phone already seeded the fields).
@@ -168,7 +168,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
     }
   }
 
-  // Facility dropdown drives BOTH member address and referrer phone (task rule).
+  // Facility dropdown drives the member address. The referrer phone is the office line (fixed).
   function handleFacilityChange(value) {
     setFacilityChoice(value);
     if (value === "other") return; // keep the current write-in address + phone
@@ -177,7 +177,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
     setF((prev) => ({
       ...prev,
       [MC_TEXT.MEMBER_ADDRESS]: fac.address || "",
-      [MC_TEXT.REFERRER_PHONE]: fac.phone ? String(fac.phone) : "",
     }));
   }
 
@@ -403,12 +402,6 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave, initial
             </CardContent>
           </Card>
         ))}
-
-        {/* Legal attestations — human only */}
-        <div className="rounded-lg border border-gray-300 bg-gray-50 p-4">
-          <p className="text-sm font-medium text-gray-700 flex items-center gap-2"><Lock className="w-4 h-4" />Consent &amp; attestation — completed by a human</p>
-          <p className="text-sm text-gray-500 mt-1">The member-consent Yes/No and the “attesting the information is validated” box are legal attestations. They are never auto-filled and stay blank on the generated PDF for a person to complete on the interactive or printed form.</p>
-        </div>
 
         {/* Generate / result */}
         {result ? (
