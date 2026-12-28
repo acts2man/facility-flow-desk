@@ -31,11 +31,17 @@ export const MC_LT_STAGE_ACTION = Object.freeze({
 // back: there is nothing to send, only to chase.
 export const MC_LT_WAITING_ACTION = "Follow up with MasterCare";
 
+// Said at Verify Anthem Eligibility while the lead's pre-assessment is not saved:
+// the track cannot move on until it is (mc_lt_track_advance reads
+// lead.pre_assessment_completed_at), so that is the real next step.
+export const MC_LT_PRE_ASSESSMENT_ACTION = "Complete pre-assessment";
+
 // The MC-LT label, or null to fall through to the ordinary stage action
 // (no track started yet, the track is already Approved, or not an MC-LT lead).
-function mcLtOverride(mcLt) {
+function mcLtOverride(mcLt, lead) {
   if (!mcLt?.isMcLt || !mcLt.stage) return null;
   if (mcLt.waiting) return MC_LT_WAITING_ACTION;
+  if (mcLt.stage === "verify_eligibility" && !lead?.pre_assessment_completed_at) return MC_LT_PRE_ASSESSMENT_ACTION;
   return MC_LT_STAGE_ACTION[mcLt.stage] || null;
 }
 
@@ -51,7 +57,7 @@ export function nextBestAction(lead, mcLt = null) {
   const stage = normalizeStatus(lead.status);
   const ordinary = STAGE_ACTION[stage];
   if (!ordinary) return null; // placed / closed_lost -> no action, MC-LT or not
-  const base = mcLtOverride(mcLt) || ordinary;
+  const base = mcLtOverride(mcLt, lead) || ordinary;
 
   const sla = calcSlaStatus(lead);
   if (sla?.status === "red") return `Overdue — ${base}`;

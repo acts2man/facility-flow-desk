@@ -468,7 +468,9 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
 
   it("says the right step per track stage", () => {
     const ctx = (track) => mcLtActionContext({ isMcLt: true, track });
-    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Verify Anthem is active");
+    expect(nextBestAction({ ...leadAt("lead"), pre_assessment_completed_at: "2026-12-28T20:00:00Z" }, ctx(trackAt("verify_eligibility"))))
+      .toBe("Verify Anthem is active");
+    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Complete pre-assessment");
     expect(nextBestAction(leadAt("lead"), ctx(trackAt("referral_packet")))).toBe("Send referral packet to MasterCare");
     expect(nextBestAction(leadAt("full_assessment"), ctx(trackAt("wrap_packet"))))
       .toBe("Send Wrap packet and get the Navigator's contact");
