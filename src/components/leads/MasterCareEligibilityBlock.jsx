@@ -1,8 +1,9 @@
 import React, { useRef } from "react";
-import { FileText, Loader2, ShieldCheck, Upload } from "lucide-react";
+import { FileText, ImagePlus, Loader2, ShieldCheck, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import StorageLink from "@/components/ui/StorageLink";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import { imagesFromClipboard } from "@/lib/clipboardImages";
 import { formatPacificStamp } from "@/lib/mcLongTermTrackView";
 import { ELIGIBILITY_PROOF_CHECKS, ELIGIBILITY_PROOF_DOC_TYPE, eligibilityProofDocs } from "@/lib/mcEligibilityProof";
 
@@ -17,11 +18,21 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
   const atStep = track?.stage === "verify_eligibility";
   if (!atStep && proofs.length === 0) return null;
 
+  const save = (file) => {
+    if (!file || uploadMutation.isPending) return;
+    uploadMutation.mutate({ file, document_type: ELIGIBILITY_PROOF_DOC_TYPE, document_name: file.name });
+  };
   const onPick = (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
-    uploadMutation.mutate({ file, document_type: ELIGIBILITY_PROOF_DOC_TYPE, document_name: file.name });
+    save(file);
+  };
+  // A screenshot copied to the clipboard (Snipping Tool, Print Screen) is saved the same way as an upload.
+  const onPaste = (e) => {
+    const images = imagesFromClipboard(e.clipboardData);
+    if (!images.length) return;
+    e.preventDefault();
+    save(images[0]);
   };
 
   return (
@@ -58,7 +69,17 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
       )}
 
       {atStep && (
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Paste Availity screenshot here"
+            onPaste={onPaste}
+            className="flex min-h-[40px] min-w-[220px] flex-1 items-center gap-2 rounded-md border-2 border-dashed border-teal-300 px-3 py-1.5 text-sm text-muted-foreground outline-none focus:border-teal-600 focus:bg-teal-50"
+          >
+            <ImagePlus className="h-4 w-4" />
+            Click here, then press Ctrl+V to paste the screenshot
+          </div>
           <input ref={fileRef} type="file" className="hidden" accept=".png,.jpg,.jpeg,.webp,.pdf" onChange={onPick} />
           <Button size="sm" variant="outline" disabled={uploadMutation.isPending} onClick={() => fileRef.current?.click()}>
             {uploadMutation.isPending

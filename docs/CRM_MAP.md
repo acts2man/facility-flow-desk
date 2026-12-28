@@ -353,7 +353,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the card moves on to Submit Referral Packet.
    **Anthem eligibility proof (migration `20261228224100`, owner decision 2026-12-28):** at Verify Anthem eligibility
    the card's "Anthem eligibility proof" block lists what the Availity screenshot must show (active, Anthem, name and
-   DOB, the Transaction ID line) and takes the upload as lead document type `anthem_eligibility_proof` (own-folder CHECK,
+   DOB, the Transaction ID line) and takes the upload (or a pasted screenshot, Ctrl+V in its paste box) as lead document type `anthem_eligibility_proof` (own-folder CHECK,
    like `mc_referral`; hidden from the deletable Other Documents list). `mc_lt_track_advance` refuses to leave the step
    until one exists ("Upload the Availity screenshot showing Anthem is active first."); the card's Move button says the
    same. It carries to the resident at conversion like every lead document.
