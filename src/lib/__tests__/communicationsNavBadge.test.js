@@ -75,3 +75,18 @@ describe("SQL function communication_new_email_counts", () => {
     expect(inboxKeyForThread({ inbox_type: "team", department_key: "billing" })).toBe("billing");
   });
 });
+
+describe("communication_new_email_counts fast version (2026-12-28)", () => {
+  const dir = path.resolve(__dirname, "../../../supabase/migrations");
+  const file = fs.readdirSync(dir).find((f) => f.endsWith("_communication_new_email_counts_fast.sql"));
+  const sql = fs.readFileSync(path.join(dir, file), "utf8");
+  it("skips per-row row security but keeps the caller's own access rule and anon lock", () => {
+    expect(sql).toMatch(/security definer/i);
+    expect(sql).toMatch(/set search_path = public, pg_temp/i);
+    expect(sql).toMatch(/email_recipient_access\(\)/);
+    expect(sql).toMatch(/can_file_incident_report\(\)/);
+    expect(sql).toMatch(/rs\.user_id = acc\.user_id/);
+    expect(sql).toMatch(/revoke all on function public\.communication_new_email_counts\(timestamptz\) from public, anon/i);
+    expect(sql).not.toMatch(/\b(insert|update|delete)\b\s/i);
+  });
+});
