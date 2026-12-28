@@ -47,7 +47,8 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { PDFDocument } from "https://esm.sh/pdf-lib@1.17.1";
-import { encodeBase64 } from "jsr:@std/encoding/base64";
+import { decodeBase64, encodeBase64 } from "jsr:@std/encoding/base64";
+import { BLANK_TEMPLATE_BASE64 } from "./blankTemplate.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -103,7 +104,13 @@ Deno.serve(async (req) => {
       if (!r.error && r.data) { tplBlob = r.data; dlErr = null; break; }
       dlErr = r.error || dlErr;
     }
-    if (!tplBlob) {
+    let tplBytes: Uint8Array;
+    if (tplBlob) {
+      tplBytes = new Uint8Array(await tplBlob.arrayBuffer());
+    } else if (!payload?.template_bucket && !payload?.template_path) {
+      // No stored copy could be read: use the blank form kept with this function (owner sent it 2026-12-28).
+      tplBytes = decodeBase64(BLANK_TEMPLATE_BASE64);
+    } else {
       return json({
         success: false,
         error:
@@ -111,7 +118,6 @@ Deno.serve(async (req) => {
           `Upload the MasterCare ECM Referral fillable PDF there first (see the function README). ${dlErr?.message || ""}`.trim(),
       });
     }
-    const tplBytes = new Uint8Array(await tplBlob.arrayBuffer());
 
     let pdfDoc: PDFDocument;
     let form;
