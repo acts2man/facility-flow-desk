@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Download, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { safeFormat } from "@/lib/financeUtils";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
 import { residentSearchText } from "@/lib/residentName";
@@ -341,11 +343,27 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
   // table (different columns), so the grouped/charity table gets no rows.
   const showConversion = worklistFilter === "recup_needs_conversion";
 
-  const displayRows = useMemo(() => {
+  const baseDisplayRows = useMemo(() => {
     if (showConversion) return [];
     if (worklistFilter === "charity_pending") return charityRows;
     return rosterRows;
   }, [rosterRows, charityRows, worklistFilter, showConversion]);
+
+  // Column sort / filter apply inside each payer group (groups stay A to Z).
+  const rosterCols = useMemo(() => ({
+    resident: { get: r => `${r.resident.last_name || ""} ${r.resident.first_name || ""}`.trim() },
+    facility: { get: r => facilityMap[r.resident.assigned_facility_id]?.name },
+    payer: { get: r => r.displayPayer },
+    payerType: { get: r => r.payerType },
+    billingType: { get: r => (r.billingType ? r.billingType.replace(/_/g, " ") : null) },
+    status: { get: r => r.status },
+    start: { get: r => clockStart(r.profile), filter: false },
+    end: { get: r => r.profile.end_date, filter: false },
+    days: { get: r => (r.recup && r.daysRemaining != null ? r.daysRemaining : null), filter: false },
+    setup: { get: r => (r.billingSetupComplete === true ? "Yes" : "No") },
+  }), [facilityMap]);
+  const tbl = useTableSort(baseDisplayRows, rosterCols);
+  const displayRows = tbl.sorted;
 
   // Group displayed rows by payer alias name.
   const groups = useMemo(() => {
@@ -527,16 +545,16 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Resident</TableHead>
-            <TableHead>Facility</TableHead>
-            <TableHead>Payer</TableHead>
-            <TableHead>Payer Type</TableHead>
-            <TableHead>Billing Type</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Start</TableHead>
-            <TableHead>End</TableHead>
-            <TableHead className="text-right">Days Remaining</TableHead>
-            <TableHead>Setup Complete</TableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="facility" {...tbl}>Facility</SortableHead>
+            <SortableHead id="payer" {...tbl}>Payer</SortableHead>
+            <SortableHead id="payerType" {...tbl}>Payer Type</SortableHead>
+            <SortableHead id="billingType" {...tbl}>Billing Type</SortableHead>
+            <SortableHead id="status" {...tbl}>Status</SortableHead>
+            <SortableHead id="start" {...tbl}>Start</SortableHead>
+            <SortableHead id="end" {...tbl}>End</SortableHead>
+            <SortableHead id="days" {...tbl} className="text-right">Days Remaining</SortableHead>
+            <SortableHead id="setup" {...tbl}>Setup Complete</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

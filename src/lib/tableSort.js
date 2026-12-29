@@ -42,10 +42,52 @@ export function nextSort(sort, key) {
   return null;
 }
 
-/** const { sorted, sort, toggle } = useTableSort(rows, columns) */
+export const BLANK_LABEL = "(blank)";
+
+/** Text a row shows for a column in the filter list. Blank values read "(blank)". */
+export function filterLabel(col, row) {
+  const v = col.get(row);
+  if (isBlank(v)) return BLANK_LABEL;
+  if (typeof v === "number" && col.filterText) return col.filterText(row);
+  return String(v);
+}
+
+/** Keep rows whose label is in each column's selected set. filters = { key: Set<label> } */
+export function filterRows(rows, columns, filters) {
+  const active = Object.entries(filters || {}).filter(([k, set]) => set && set.size > 0 && columns[k]);
+  if (!active.length) return rows;
+  return rows.filter(row => active.every(([k, set]) => set.has(filterLabel(columns[k], row))));
+}
+
+/** Distinct labels (sorted) for a column over the given rows. */
+export function distinctLabels(rows, col) {
+  const seen = new Set();
+  for (const r of rows) seen.add(filterLabel(col, r));
+  return [...seen].sort((a, b) => (a === BLANK_LABEL) - (b === BLANK_LABEL) || collator.compare(a, b));
+}
+
+/**
+ * const { sorted, sort, toggle, filters, setColumnFilter, clearFilters, optionsFor }
+ *   = useTableSort(rows, columns)
+ * `sorted` is filtered then sorted. Display only.
+ */
 export function useTableSort(rows, columns, initial = null) {
   const [sort, setSort] = useState(initial);
+  const [filters, setFilters] = useState({});
   const toggle = useCallback((key) => setSort(s => nextSort(s, key)), []);
-  const sorted = useMemo(() => sortRows(rows, columns, sort), [rows, columns, sort]);
-  return { sorted, sort, toggle };
+  const setColumnFilter = useCallback((key, set) => setFilters(f => {
+    const next = { ...f };
+    if (!set || set.size === 0) delete next[key]; else next[key] = set;
+    return next;
+  }), []);
+  const clearFilters = useCallback(() => setFilters({}), []);
+  const filtered = useMemo(() => filterRows(rows, columns, filters), [rows, columns, filters]);
+  const sorted = useMemo(() => sortRows(filtered, columns, sort), [filtered, columns, sort]);
+  // Options come from every other column's filter applied, so the list never offers a dead end.
+  const optionsFor = useCallback((key) => {
+    const others = { ...filters }; delete others[key];
+    return distinctLabels(filterRows(rows, columns, others), columns[key]);
+  }, [rows, columns, filters]);
+  const canFilter = useCallback((key) => columns[key]?.filter !== false, [columns]);
+  return { sorted, sort, toggle, filters, setColumnFilter, clearFilters, optionsFor, canFilter, totalRows: rows.length };
 }

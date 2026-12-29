@@ -142,12 +142,13 @@ export default function LIC602Report({
   const columns = useMemo(() => ({
     resident: { get: x => `${x.resident.last_name || ""} ${x.resident.first_name || ""}`.trim() },
     facility: { get: x => facilityMap[x.resident.assigned_facility_id]?.name },
-    onFile: { get: x => (x.record ? 1 : 0) },
-    expiry: { get: x => x.record?.expiration_date },
+    onFile: { get: x => (x.record ? 1 : 0), filterText: x => (x.record ? "Yes" : "No") },
+    expiry: { get: x => x.record?.expiration_date, filter: false },
     status: { get: x => badgeFor(x.statusKey, x.record, asOfDate).label },
-    document: { get: x => x.record?.document_url },
+    document: { get: x => x.record?.document_url, filterText: x => (x.record?.document_url ? "Has document" : "None") },
   }), [facilityMap, asOfDate]);
-  const { sorted: sortedRows, sort, toggle } = useTableSort(visibleRows, columns);
+  const tbl = useTableSort(visibleRows, columns);
+  const sortedRows = tbl.sorted;
 
   const chipClass = (active) =>
     `border rounded-lg px-4 py-2 bg-card text-center transition-colors ${
@@ -205,12 +206,12 @@ export default function LIC602Report({
       <Table>
         <TableHeader>
           <TableRow>
-            <SortableHead id="resident" sort={sort} onSort={toggle}>Resident</SortableHead>
-            <SortableHead id="facility" sort={sort} onSort={toggle}>Facility</SortableHead>
-            <SortableHead id="onFile" sort={sort} onSort={toggle}>602 on File</SortableHead>
-            <SortableHead id="expiry" sort={sort} onSort={toggle}>Expiration Date</SortableHead>
-            <SortableHead id="status" sort={sort} onSort={toggle}>Status</SortableHead>
-            <SortableHead id="document" sort={sort} onSort={toggle}>Document</SortableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="facility" {...tbl}>Facility</SortableHead>
+            <SortableHead id="onFile" {...tbl}>602 on File</SortableHead>
+            <SortableHead id="expiry" {...tbl}>Expiration Date</SortableHead>
+            <SortableHead id="status" {...tbl}>Status</SortableHead>
+            <SortableHead id="document" {...tbl}>Document</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
