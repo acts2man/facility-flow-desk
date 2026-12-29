@@ -11,6 +11,12 @@ export const LOOKUP_LIMIT = 8;
 /** Digits only. */
 export const digitsOf = (s) => String(s || "").replace(/\D/g, "");
 
+/** Digits to search with: a typed US country code (+1 / 1-) is dropped so "+1 916.555.0142" finds 916-555-0142. */
+export function searchDigits(q) {
+  const d = digitsOf(q);
+  return d.length === 11 && d.startsWith("1") ? d.slice(1) : d;
+}
+
 /** True when the typed text looks like (part of) a phone number: only digits and ( ) - + . spaces, 3+ digits. */
 export function isPhoneQuery(q) {
   const t = String(q || "").trim();
@@ -19,12 +25,12 @@ export function isPhoneQuery(q) {
 
 /** ilike pattern that finds the digits in order whatever the punctuation: "916555" -> %9%1%6%5%5%5%. */
 export function phonePattern(q) {
-  return `%${digitsOf(q).split("").join("%")}%`;
+  return `%${searchDigits(q).split("").join("%")}%`;
 }
 
 /** The stored phone really contains the typed digits in a row (drops the wildcard pattern's false hits). */
 export function phoneMatches(stored, q) {
-  const want = digitsOf(q);
+  const want = searchDigits(q);
   return want.length >= 3 && digitsOf(stored).includes(want);
 }
 
