@@ -92,7 +92,7 @@ export default function OverseerTrainingCard({ users, assignments }) {
           The trainer sees the trainee's homes, residents, schedule and Today list for the dates picked; the trainee's own tasks, reminders and weekly
           duties stay theirs, so nothing doubles. Tick the box if the trainee should also see the trainer's homes. Windows are NOT view only: the person
           covering can do what an overseer can in those homes (including medication entries), but cannot open a walkthrough, MAR check or scorecard
-          the other already started. Trainees never see each other's homes. Both need an active overseer login. At most 30 days, ends by itself.
+          the other already started. Trainees never see each other's homes. Both need an active overseer login. At most 120 days (30 for an ordinary vacation cover), ends by itself. To change the dates of a running pair, press End now and turn it on again.
         </p>
         <div className="flex flex-wrap gap-2 items-center">
           <span>Trainer</span>{pick(trainer, setTrainer, trainers, "Pick trainer")}

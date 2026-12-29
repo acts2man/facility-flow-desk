@@ -24,3 +24,17 @@ describe("walkthrough training view (read only)", () => {
     expect(UI).toMatch(/visibilityState === "visible"/);
   });
 });
+
+describe("training pair 120-day window", () => {
+  const fs = require("fs");
+  const sql = fs.readFileSync("supabase/migrations/20261230073500_training_pair_120_days.sql", "utf8");
+  it("starts with a lock timeout and keeps 30 days for ordinary cover", () => {
+    expect(sql).toMatch(/set local lock_timeout = '3s'/);
+    expect(sql).toMatch(/ends_on - starts_on <= 29 or \(training and ends_on - starts_on <= 119\)/);
+    expect(sql).toMatch(/elsif p_ends_on - p_starts_on > 29/);
+  });
+  it("keeps the function private and pg_temp last", () => {
+    expect(sql).toMatch(/search_path = public, pg_temp/);
+    expect(sql).toMatch(/revoke all on function public\.overseer_cover_set[^;]*from public, anon/);
+  });
+});
