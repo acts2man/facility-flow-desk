@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { moneyTotals, placementExport } from "@/lib/placementMoneyReport";
 
-const sql = readFileSync("supabase/migrations/20261229155200_placement_report_summary.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261229161300_placement_report_summary_agents_fix.sql", "utf8");
 
 describe("placement_report_summary migration", () => {
   it("is read-only, gated, and hides money from non-payout seats", () => {
@@ -10,6 +10,8 @@ describe("placement_report_summary migration", () => {
     expect(sql).toMatch(/v_money := coalesce\(public\.can_run_payout\(\), false\)/);
     expect(sql).toMatch(/revoke all on function public\.placement_report_summary\(date, date\) from anon/);
     expect(sql).not.toMatch(/\b(insert into|update public\.|delete from)\b/i);
+    // the agent table must not read the placement CTE from an earlier statement (42P01 on live)
+    expect(sql).not.toMatch(/0 as lost\s+from pl\b/);
   });
 });
 

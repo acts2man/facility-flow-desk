@@ -561,6 +561,38 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `outside_placement_partner_set_legacy()` by `can_manage_outside_placement_money()` seats, with a reason. A legacy
   partner can take placements with no contract on file; the created event records it.
 
+### 6.1b Anthem Recuperative Care (phases 1-3; added 2026-12-29)
+
+Sacramento Senior Care LLC holds the Anthem Blue Cross Community Supports **Recuperative Care** contract directly with
+Anthem. It is **not a MasterCare program** and shares no table, function or card with the MasterCare tracks.
+Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postgres -- bash scripts/verify-recup-track-sql.sh`
+(throwaway cluster, 19 checks + direct-access refusals), tests `recupTrack.test.js`, `recupCareCard.client.test.jsx`.
+
+- **Payer** `Anthem Recuperative Care` (canonical `anthem_recuperative`, `isAnthemRecup()`), daily $213.37, **automation off,
+  schedule manual**. Nothing invoices it: billing (claims in Care Central, one line per date of service) is phase 4 and
+  needs the owner's OK. No billing profile, invoice or customer is created.
+- **Lead card** (`src/components/leads/RecupCareCard.jsx`, on `/leads/:id`) shows when the lead's primary payer is that
+  payer AND the seat passes `can_use_recup_track()` (today = `can_use_mc_lt_track()`: placement agent, RSC, office
+  manager, executives; JS `canUseRecupTrack()`). Staff choose **our home** (a facility; convert + activation wizard as
+  usual when the member moves in) or an **outside subcontracted home** (`recup_home`; never a resident, never occupancy;
+  the record ends at discharge). The choice lives on `recup_track`, not on `lead`.
+- **Track** (`recup_track`, `recup_authorization`, `recup_track_event`): intake date, move-in date, Anthem authorizations
+  typed in from Care Central (one row per span, at most 91 days, no overlap, a reauthorization filed no earlier than 30
+  days before the prior span ends), and the **182-day global cap** over the 12 months ending at the latest authorization
+  (`recup_cap_used()`, plus days already used that staff enter from Anthem / TMV). Over the cap is a warning, not a refusal.
+- **Due duties** (`recup_due_items()`, Pacific dates, from Provider Guide p.49-51 and P&Ps 006/011): Housing Transition
+  Navigation referral by intake + 3 days; progress update by move-in + 10 days then monthly (sent via the RTF);
+  reauthorization opens and is due at authorization end - 30; unplanned exit notice by exit + 1 day; discharge summary
+  by exit + 1 business day. Each open duty is a `recup_duty` task for every active RSC (reviewer = assignee, key
+  md5(track:kind:due), unique index), made and closed by `recup_duty_sync()` from statement triggers and cron
+  `recup-duty-daily` (15:15 UTC). Recording the duty on the card closes its tasks.
+- **Outside homes** ("Outside homes" button on the card, `RecupHomesDialog.jsx`): license number / capacity / expiry,
+  MOU signed date, documents (license, MOU, other), inspections and corrective action notices (open / overdue / closed
+  with a note). Files in the private bucket `recup-home-documents`, path `<home id>/<kind>/<uuid>.<ext>`, signed links.
+- **Access:** every table RLS-on with no client grant; every read and write is a SECURITY DEFINER function gated on
+  `can_use_recup_track()`; anon has nothing. **Not built yet:** billing to Anthem and payouts to homes (phase 4), daily
+  wellness / PCP / ECM / supervisor duties, a stand-alone page for outside homes.
+
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`

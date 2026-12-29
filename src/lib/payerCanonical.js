@@ -20,6 +20,8 @@ export const PAYER_CANONICAL = Object.freeze({
   CALAIM: "calaim",
   ALTA: "alta",
   CHARITY: "charity_subsidy",
+  // Anthem Blue Cross Community Supports, Recuperative Care (contract held directly with Anthem, NOT MasterCare).
+  ANTHEM_RECUP: "anthem_recuperative",
 });
 
 export function getCanonical(alias) {
@@ -39,6 +41,7 @@ export const isSutter = (a) => getCanonical(a) === PAYER_CANONICAL.SUTTER;
 export const isCalAIM = (a) => getCanonical(a) === PAYER_CANONICAL.CALAIM;
 export const isAlta = (a) => getCanonical(a) === PAYER_CANONICAL.ALTA;
 export const isCharity = (a) => getCanonical(a) === PAYER_CANONICAL.CHARITY;
+export const isAnthemRecup = (a) => getCanonical(a) === PAYER_CANONICAL.ANTHEM_RECUP;
 
 // Short customer-facing BRAND label for a payer, dispatched off the canonical
 // (the same signal invoices use) — never the raw alias variant. Both MasterCare
