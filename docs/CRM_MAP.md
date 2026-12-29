@@ -615,6 +615,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   back-filled. A fault only raises a WARNING. Daily cron `proration-gap-daily` (15:48 UTC) runs `proration_gap_sweep()`, **warn-only**:
   an active, primary, billable profile (not Kaiser/Sutter/charity) whose authorization/start date is within the last 60 days but
   not covered by any invoice period gets ONE high-priority `proration_gap` task for the accountant naming the uncovered days.
+  A payer billed at the end of the period (A Voice for Seniors, MasterCare) is skipped while its upcoming bill still covers the start date.
   It never creates, changes or blocks an invoice or profile. Proof: `scripts/verify-activation-verify-proration-sql.sh`.
 - Each profile goes to `generate_invoices_for_profile(profile)`:
   - `kaiser` / `sutter`: LOA invoices via `generate_loa_invoice`, up to the profile's `max_invoices`.
