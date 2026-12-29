@@ -1696,6 +1696,8 @@ Owner answer (Q41, 2026-12-26): lock each login to the email its screen shows. M
 
 Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.
 
+**Hold events and overseers (2026-12-29, migration `20261229031500`).** `can_change_resident_holds()` (write gate on `resident_hold_event`) had left out `home_overseer`, so an overseer pressing Mark Returned on her own resident matched zero rows and saw "Cannot coerce the result to a single JSON object". She is now in the list; the restrictive `resident_hold_event_overseer_home_lock` still limits her to residents in her own homes.
+
 ### Leads: who reads and who changes them (since 2026-12-27)
 
 Owner answer to Q40 (2026-12-26). Migration `20261227050000_lead_read_write_roles.sql`, rollback `supabase/rollbacks/20261227050000_rollback_lead_read_write_roles.sql`, local proof `supabase/tests/lead_read_write_roles/` (96 PASS), pinned by `leadReadWriteRoles.test.js`.
