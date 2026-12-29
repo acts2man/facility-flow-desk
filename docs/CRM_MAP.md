@@ -1354,6 +1354,15 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
+- **Overseers pick each resident's pharmacy (2026-12-29, migration `20261229190700`, owner decision).** On the Pharmacy card at the
+  top of the MAR tab an Administrator Overseer can now pick a listed pharmacy or write in "Other" for residents in her own homes.
+  Her save goes through `overseer_set_resident_pharmacy()` (SECURITY DEFINER, `overseer__is_overseer()` + `overseer_can_access_resident()`),
+  which writes only the six pharmacy columns of that resident; she still cannot edit the shared pharmacy list or anything else on the
+  MAR (medications stay view-only for her, `src/lib/marPhase.js`). Client switch `OVERSEER_PHARMACY_PICK_ENABLED` in `src/lib/pharmacy.js`.
+  `generate_overseer_pharmacy_tasks()` (job `overseer-pharmacy-tasks-daily`, weekdays 15:26 UTC, plus one run at deploy) gives each
+  overseer one task per home ("Pick each resident's pharmacy - Home #N", task_type `overseer_pharmacy`) listing the active residents
+  with no pharmacy; same homes and one-overseer rule as the form renewal tasks, list rewritten each run, closes itself when empty.
+  Homes with no overseer get no task. Proof: `bash scripts/verify-overseer-resident-pharmacy-sql.sh`.
 - **Medication list upload, AI read, compare to the MAR (2026-12-24, migration `20261224041700`, edge function `read-med-list`).**
   On a resident's MAR tab (desktop and phone) the "Medication list" card lets an edit-level login upload an updated list (PDF or
   photo, one file per upload) and say whether it is the whole current list or only changes. The AI only READS the sheet

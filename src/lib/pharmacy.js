@@ -10,6 +10,13 @@
 export const OTHER_CHOICE = "__other__";
 export const NO_CHOICE = "";
 
+/**
+ * The Administrator Overseer may pick each resident's pharmacy for her own homes (owner decision 2026-12-29). This is the
+ * pharmacy only: medications on her MAR tab stay view-only (src/lib/marPhase.js). The database enforces her homes
+ * (overseer_set_resident_pharmacy, migration 20261229190700).
+ */
+export const OVERSEER_PHARMACY_PICK_ENABLED = true;
+
 /** The four contact boxes. Same names on the pharmacy row and (prefixed) on the resident for "Other". */
 export const CONTACT_FIELDS = ["address", "phone", "fax", "email"];
 
@@ -139,13 +146,14 @@ export function pharmacyOptions(pharmacies, selectedId) {
  *   canManage            canManageSensitiveResidentData(real role): the same seats that edit medications today, and the seats
  *                        the database lets write the shared pharmacy list (public.can_manage_sensitive_resident_data()).
  *   isOverseer           the real functional role is home_overseer
- *   overseerEditEnabled  canOverseerEditMar(), still false: the overseer's MAR tab is view-only in phase 1
+ *   overseerEditEnabled  OVERSEER_PHARMACY_PICK_ENABLED: the overseer may pick her residents' pharmacy (owner decision
+ *                        2026-12-29), while the rest of her MAR tab stays view-only (canOverseerEditMar() is still false)
  *
  *   canPick         may change which pharmacy THIS resident uses (and the write-in values)
  *   canEditContact  may edit the shared pharmacy row, which changes it for every resident on it
  *
- * An overseer reads the card and, once her MAR switch is turned on, may pick her residents' pharmacy; she never edits the
- * shared list (the database would refuse it).
+ * An overseer may pick her residents' pharmacy (saved through overseer_set_resident_pharmacy(), her own homes only); she never
+ * edits the shared list (the database would refuse it).
  */
 export function pharmacyCardAccess({ canManage, isOverseer, overseerEditEnabled }) {
   const overseerMayPick = !!isOverseer && overseerEditEnabled === true;
