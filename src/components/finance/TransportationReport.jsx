@@ -228,13 +228,14 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
     resident: { get: x => `${x.resident.last_name || ""} ${x.resident.first_name || ""}`.trim() },
     facility: { get: x => facilityMap[x.resident.assigned_facility_id]?.name },
     plan: { get: x => x.planLabel },
-    appt: { get: x => x.rep?.appointment_date },
+    appt: { get: x => x.rep?.appointment_date, filter: false },
     mode: { get: x => x.rep && (TRANSPORT_MODE_LABEL[x.rep.transport_mode] || x.rep.transport_mode) },
     pcs: { get: x => pcsStatusLabel(x.rep, today) },
-    pre: { get: x => (x.rep && preschedulingRecorded(x.rep) ? (x.rep.prescheduled_6_days ? 1 : 0) : null) },
+    pre: { get: x => (x.rep && preschedulingRecorded(x.rep) ? (x.rep.prescheduled_6_days ? 1 : 0) : null), filterText: x => (x.rep.prescheduled_6_days ? "Yes" : "No") },
     status: { get: x => x.status.key },
   }), [facilityMap, today]);
-  const { sorted: sortedRows, sort, toggle } = useTableSort(visibleRows, sortColumns);
+  const tbl = useTableSort(visibleRows, sortColumns);
+  const sortedRows = tbl.sorted;
 
   const upcomingCount = allRows.filter(r => r.status.key === STATUS.UPCOMING.key).length;
   const pendingCount  = allRows.filter(r => r.status.key === STATUS.PENDING.key).length;
@@ -303,14 +304,14 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
       <Table>
         <TableHeader>
           <TableRow>
-            <SortableHead id="resident" sort={sort} onSort={toggle}>Resident</SortableHead>
-            <SortableHead id="facility" sort={sort} onSort={toggle}>Facility</SortableHead>
-            <SortableHead id="plan" sort={sort} onSort={toggle}>MotiveCare Plan</SortableHead>
-            <SortableHead id="appt" sort={sort} onSort={toggle}>Next / Relevant Appointment</SortableHead>
-            <SortableHead id="mode" sort={sort} onSort={toggle}>Transport Mode</SortableHead>
-            <SortableHead id="pcs" sort={sort} onSort={toggle}>PCS Status</SortableHead>
-            <SortableHead id="pre" sort={sort} onSort={toggle}>Pre-scheduled</SortableHead>
-            <SortableHead id="status" sort={sort} onSort={toggle}>Status</SortableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="facility" {...tbl}>Facility</SortableHead>
+            <SortableHead id="plan" {...tbl}>MotiveCare Plan</SortableHead>
+            <SortableHead id="appt" {...tbl}>Next / Relevant Appointment</SortableHead>
+            <SortableHead id="mode" {...tbl}>Transport Mode</SortableHead>
+            <SortableHead id="pcs" {...tbl}>PCS Status</SortableHead>
+            <SortableHead id="pre" {...tbl}>Pre-scheduled</SortableHead>
+            <SortableHead id="status" {...tbl}>Status</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

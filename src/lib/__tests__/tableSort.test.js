@@ -33,3 +33,20 @@ describe("tableSort", () => {
     expect(nextSort(s, "d")).toEqual({ key: "d", dir: "asc" });
   });
 });
+
+import { filterRows, distinctLabels, BLANK_LABEL } from "@/lib/tableSort";
+
+describe("column filters", () => {
+  const c = { f: { get: r => r.f }, y: { get: r => r.y, filterText: r => (r.y ? "Yes" : "No") } };
+  const rows = [{ f: "A", y: 1 }, { f: "B", y: 0 }, { f: null, y: 1 }, { f: "A", y: 0 }];
+  it("keeps rows whose value is picked, blank included as (blank)", () => {
+    expect(filterRows(rows, c, { f: new Set(["A"]) })).toHaveLength(2);
+    expect(filterRows(rows, c, { f: new Set([BLANK_LABEL]) })).toEqual([rows[2]]);
+    expect(filterRows(rows, c, { f: new Set(["A"]), y: new Set(["Yes"]) })).toEqual([rows[0]]);
+  });
+  it("lists distinct values with (blank) last; empty selection filters nothing", () => {
+    expect(distinctLabels(rows, c.f)).toEqual(["A", "B", BLANK_LABEL]);
+    expect(distinctLabels(rows, c.y)).toEqual(["No", "Yes"]);
+    expect(filterRows(rows, c, { f: new Set() })).toBe(rows);
+  });
+});

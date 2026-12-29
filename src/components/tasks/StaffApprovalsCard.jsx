@@ -4,7 +4,7 @@ import { format, parseISO } from "date-fns";
 import { ShieldCheck } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { approvalCategoryLabel, formatApprovalAmount } from "@/lib/taskApprovals";
+import { approvalCategoryLabel, formatApprovalAsk } from "@/lib/taskApprovals";
 import { HISTORY_STATUSES, historyStatus } from "@/lib/approvalHistory";
 import { listApprovalsAboutStaff } from "@/lib/approvalHistoryApi";
 
@@ -36,7 +36,7 @@ export default function StaffApprovalsCard({ staffId }) {
                 <Badge className={`${STATUS_STYLE[st]} border-0`}>{HISTORY_STATUSES.find((s) => s.value === st)?.label}</Badge>
                 <span className="font-medium">{t.title}</span>
                 <span className="text-muted-foreground">{approvalCategoryLabel(t.approval_category)}</span>
-                {t.approval_amount != null && <span className="font-semibold">{formatApprovalAmount(t.approval_amount, t.approval_recurrence)}</span>}
+                {t.approval_amount != null && <span className="font-semibold">{formatApprovalAsk(t)}</span>}
               </div>
               <p className="text-xs text-muted-foreground">
                 Submitted by {t.submitted_by_name || "Unknown"} on {day(t.created_at)}

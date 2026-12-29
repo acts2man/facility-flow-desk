@@ -1,6 +1,8 @@
 import { listAll } from "@/lib/paginatedFetch";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import React, { useState, useMemo } from "react";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Input } from "@/components/ui/input";
@@ -151,7 +153,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
   }, [rows, scopeLLCIds, contactFilter, typeFilter, facilityFilter, payerFilter]);
 
   // Group by contact name
-  const groups = useMemo(() => {
+  const baseGroups = useMemo(() => {
     const g = {};
     for (const r of filtered) {
       const key = r.contactName;
@@ -165,6 +167,17 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
     });
   }, [filtered]);
 
+  // Column sort / filter act on the contact groups (default order: largest balance first).
+  const groupCols = useMemo(() => ({
+    contact: { get: g => g.contactName },
+    type: { get: g => CONTACT_TYPE_LABELS[g.contactType] || g.contactType },
+    email: { get: g => g.contactEmail },
+    residents: { get: g => g.rows.length, filter: false },
+    total: { get: g => g.rows.reduce((s, r) => s + r.balance, 0), filter: false },
+  }), []);
+  const tbl = useTableSort(baseGroups, groupCols);
+  const groups = tbl.sorted;
+
   const toggleGroup = (name) => {
     setExpandedGroups(prev => {
       const s = new Set(prev);
@@ -176,11 +189,12 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
   const expandAll = () => setExpandedGroups(new Set(groups.map(g => g.contactName)));
   const collapseAll = () => setExpandedGroups(new Set());
 
-  const grandTotal = filtered.reduce((s, r) => s + r.balance, 0);
+  const shownRows = groups.flatMap(g => g.rows);
+  const grandTotal = shownRows.reduce((s, r) => s + r.balance, 0);
   const uniqueContacts = groups.length;
 
   const handleExport = () => {
-    exportToCSV(filtered.map(r => ({
+    exportToCSV(shownRows.map(r => ({
       contact_name: r.contactName,
       contact_type: CONTACT_TYPE_LABELS[r.contactType] || r.contactType,
       contact_email: r.contactEmail,
@@ -273,11 +287,11 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
             <TableHeader>
               <TableRow className="bg-muted/50">
                 <TableHead className="w-8" />
-                <TableHead>Billing Contact</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Email</TableHead>
-                <TableHead>Residents</TableHead>
-                <TableHead className="text-right">Total Outstanding</TableHead>
+                <SortableHead id="contact" {...tbl}>Billing Contact</SortableHead>
+                <SortableHead id="type" {...tbl}>Type</SortableHead>
+                <SortableHead id="email" {...tbl}>Email</SortableHead>
+                <SortableHead id="residents" {...tbl}>Residents</SortableHead>
+                <SortableHead id="total" {...tbl} className="text-right">Total Outstanding</SortableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -346,7 +360,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
 
               {/* Grand total */}
               <TableRow className="bg-foreground text-background font-bold">
-                <TableCell colSpan={5} className="text-sm pl-4">Grand Total — {filtered.length} residents across {uniqueContacts} contacts</TableCell>
+                <TableCell colSpan={5} className="text-sm pl-4">Grand Total — {shownRows.length} residents across {uniqueContacts} contacts</TableCell>
                 <TableCell className="text-right font-mono text-sm">{formatCurrency(grandTotal)}</TableCell>
               </TableRow>
             </TableBody>

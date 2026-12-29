@@ -303,14 +303,15 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
     [payments, startDate, endDate, scopeLLCIds]);
   const total = filtered.reduce((s, p) => s + (p.amount || 0), 0);
   const sortCols = useMemo(() => ({
-    date: { get: p => p.payment_date },
+    date: { filter: false, get: p => p.payment_date },
     resident: { get: p => { const r = residentMap[p.resident_id]; return r ? `${r.last_name || ""} ${r.first_name || ""}`.trim() : null; } },
     payer: { get: p => aliasMap[p.payer_alias_id]?.alias },
     method: { get: p => p.method },
     reference: { get: p => p.reference_number },
-    amount: { get: p => p.amount },
+    amount: { filter: false, get: p => p.amount },
   }), [residentMap, aliasMap]);
-  const { sorted: sortedPayments, sort, toggle } = useTableSort(filtered, sortCols);
+  const tbl = useTableSort(filtered, sortCols);
+  const sortedPayments = tbl.sorted;
 
   return (
     <div className="p-4">
@@ -324,8 +325,8 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
       <Table>
         <TableHeader>
           <TableRow>
-            <SortableHead id="date" sort={sort} onSort={toggle}>Date</SortableHead><SortableHead id="resident" sort={sort} onSort={toggle}>Resident</SortableHead><SortableHead id="payer" sort={sort} onSort={toggle}>Payer</SortableHead>
-            <SortableHead id="method" sort={sort} onSort={toggle}>Method</SortableHead><SortableHead id="reference" sort={sort} onSort={toggle}>Reference</SortableHead><SortableHead id="amount" sort={sort} onSort={toggle} className="text-right">Amount</SortableHead>
+            <SortableHead id="date" {...tbl}>Date</SortableHead><SortableHead id="resident" {...tbl}>Resident</SortableHead><SortableHead id="payer" {...tbl}>Payer</SortableHead>
+            <SortableHead id="method" {...tbl}>Method</SortableHead><SortableHead id="reference" {...tbl}>Reference</SortableHead><SortableHead id="amount" {...tbl} className="text-right">Amount</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -890,39 +891,41 @@ function FinanceReportsInner() {
     resident: { get: i => nameOf(residentMap[i.resident_id]) },
     facility: { get: i => facilityMap[i.facility_id]?.name },
     payer: { get: i => aliasMap[i.payer_alias_id]?.alias },
-    date: { get: i => i.date },
-    dueDate: { get: i => i.due_date },
-    balance: { get: i => i.balance || 0 },
-    writeOffDate: { get: i => (i.voided_at ? i.voided_at.slice(0, 10) : (i.updated_date ? i.updated_date.slice(0, 10) : i.date)) },
-    original: { get: i => Math.abs(i.total || 0) },
-    writeOff: { get: i => badDebtWriteOffAmount(i) },
-    aging: { get: i => BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf)) },
+    date: { filter: false, get: i => i.date },
+    dueDate: { filter: false, get: i => i.due_date },
+    balance: { filter: false, get: i => i.balance || 0 },
+    writeOffDate: { filter: false, get: i => (i.voided_at ? i.voided_at.slice(0, 10) : (i.updated_date ? i.updated_date.slice(0, 10) : i.date)) },
+    original: { filter: false, get: i => Math.abs(i.total || 0) },
+    writeOff: { filter: false, get: i => badDebtWriteOffAmount(i) },
+    aging: { get: i => BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf)), filterText: i => BUCKET_ORDER[BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf))] },
     status: { get: i => getPaymentStatus(i) },
     delivery: { get: i => i.delivery_status },
-    lastActivity: { get: i => {
+    lastActivity: { filter: false, get: i => {
       const cc = caseByResident[i.resident_id];
       return getLastActivity(i, paymentsByResident[i.resident_id] || [], cc ? (effortsByCase[cc.id] || []) : [])?.date;
     } },
-    followUp: { get: i => caseByResident[i.resident_id]?.next_follow_up_date },
+    followUp: { filter: false, get: i => caseByResident[i.resident_id]?.next_follow_up_date },
     ptp: { get: i => {
       const cc = caseByResident[i.resident_id];
       const ptp = (cc ? ptpByCase[cc.id] : null) || ptpByResident[i.resident_id] || null;
       return computePTPStatus(ptp, paymentsByResident[i.resident_id] || [], asOf);
     } },
   }), [residentMap, facilityMap, aliasMap, caseByResident, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
-  const { sorted: sortedInvoices, sort: invSort, toggle: invToggle } = useTableSort(filteredInvoices, invoiceSortCols);
+  const invTbl = useTableSort(filteredInvoices, invoiceSortCols);
+  const sortedInvoices = invTbl.sorted;
 
   const caseSortCols = useMemo(() => ({
     resident: { get: c => nameOf(residentMap[c.resident_id]) },
     facility: { get: c => facilityMap[c.facility_id]?.name },
     payer: { get: c => aliasMap[c.payer_alias_id]?.alias || c.payer_name },
     status: { get: c => c.status },
-    balance: { get: c => c.balance_due || 0 },
-    lastContact: { get: c => getLastActivity(null, paymentsByResident[c.resident_id] || [], effortsByCase[c.id] || [])?.date },
-    followUp: { get: c => c.next_follow_up_date },
+    balance: { filter: false, get: c => c.balance_due || 0 },
+    lastContact: { filter: false, get: c => getLastActivity(null, paymentsByResident[c.resident_id] || [], effortsByCase[c.id] || [])?.date },
+    followUp: { filter: false, get: c => c.next_follow_up_date },
     ptp: { get: c => computePTPStatus(ptpByCase[c.id] || ptpByResident[c.resident_id] || null, paymentsByResident[c.resident_id] || [], asOf) },
   }), [residentMap, facilityMap, aliasMap, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
-  const { sorted: sortedCases, sort: caseSort, toggle: caseToggle } = useTableSort(filteredCases, caseSortCols);
+  const caseTbl = useTableSort(filteredCases, caseSortCols);
+  const sortedCases = caseTbl.sorted;
 
   // ── outstanding by payer groups ──
   const outstandingGroups = useMemo(() => {
@@ -1133,9 +1136,9 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <SortableHead id="number" sort={invSort} onSort={invToggle}>Invoice #</SortableHead><SortableHead id="resident" sort={invSort} onSort={invToggle}>Resident</SortableHead><SortableHead id="facility" sort={invSort} onSort={invToggle}>Facility</SortableHead>
-                         <SortableHead id="payer" sort={invSort} onSort={invToggle}>Payer</SortableHead>
-                         {isBadDebtReport ? <><SortableHead id="date" sort={invSort} onSort={invToggle}>Invoice Date</SortableHead><SortableHead id="writeOffDate" sort={invSort} onSort={invToggle}>Write-Off Date</SortableHead><SortableHead id="original" sort={invSort} onSort={invToggle} className="text-right">Original Amount</SortableHead><SortableHead id="writeOff" sort={invSort} onSort={invToggle} className="text-right">Write-Off Amount</SortableHead></> : <><SortableHead id="date" sort={invSort} onSort={invToggle}>Invoice Date</SortableHead><SortableHead id="dueDate" sort={invSort} onSort={invToggle}>Due Date</SortableHead><SortableHead id="balance" sort={invSort} onSort={invToggle} className="text-right">Balance</SortableHead><SortableHead id="aging" sort={invSort} onSort={invToggle}>Aging</SortableHead><SortableHead id="status" sort={invSort} onSort={invToggle}>Status</SortableHead><SortableHead id="delivery" sort={invSort} onSort={invToggle}>Delivery</SortableHead><SortableHead id="lastActivity" sort={invSort} onSort={invToggle}>Last Activity</SortableHead><SortableHead id="followUp" sort={invSort} onSort={invToggle}>Follow-Up</SortableHead><SortableHead id="ptp" sort={invSort} onSort={invToggle}>PTP Status</SortableHead></>}
+                    <SortableHead id="number" {...invTbl}>Invoice #</SortableHead><SortableHead id="resident" {...invTbl}>Resident</SortableHead><SortableHead id="facility" {...invTbl}>Facility</SortableHead>
+                         <SortableHead id="payer" {...invTbl}>Payer</SortableHead>
+                         {isBadDebtReport ? <><SortableHead id="date" {...invTbl}>Invoice Date</SortableHead><SortableHead id="writeOffDate" {...invTbl}>Write-Off Date</SortableHead><SortableHead id="original" {...invTbl} className="text-right">Original Amount</SortableHead><SortableHead id="writeOff" {...invTbl} className="text-right">Write-Off Amount</SortableHead></> : <><SortableHead id="date" {...invTbl}>Invoice Date</SortableHead><SortableHead id="dueDate" {...invTbl}>Due Date</SortableHead><SortableHead id="balance" {...invTbl} className="text-right">Balance</SortableHead><SortableHead id="aging" {...invTbl}>Aging</SortableHead><SortableHead id="status" {...invTbl}>Status</SortableHead><SortableHead id="delivery" {...invTbl}>Delivery</SortableHead><SortableHead id="lastActivity" {...invTbl}>Last Activity</SortableHead><SortableHead id="followUp" {...invTbl}>Follow-Up</SortableHead><SortableHead id="ptp" {...invTbl}>PTP Status</SortableHead></>}
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1339,9 +1342,9 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <SortableHead id="resident" sort={caseSort} onSort={caseToggle}>Resident</SortableHead><SortableHead id="facility" sort={caseSort} onSort={caseToggle}>Facility</SortableHead><SortableHead id="payer" sort={caseSort} onSort={caseToggle}>Payer</SortableHead>
-                    <SortableHead id="status" sort={caseSort} onSort={caseToggle}>Status</SortableHead><SortableHead id="balance" sort={caseSort} onSort={caseToggle} className="text-right">Balance</SortableHead>
-                    <SortableHead id="lastContact" sort={caseSort} onSort={caseToggle}>Last Contact</SortableHead><SortableHead id="followUp" sort={caseSort} onSort={caseToggle}>Next Follow-Up</SortableHead><SortableHead id="ptp" sort={caseSort} onSort={caseToggle}>PTP</SortableHead>
+                    <SortableHead id="resident" {...caseTbl}>Resident</SortableHead><SortableHead id="facility" {...caseTbl}>Facility</SortableHead><SortableHead id="payer" {...caseTbl}>Payer</SortableHead>
+                    <SortableHead id="status" {...caseTbl}>Status</SortableHead><SortableHead id="balance" {...caseTbl} className="text-right">Balance</SortableHead>
+                    <SortableHead id="lastContact" {...caseTbl}>Last Contact</SortableHead><SortableHead id="followUp" {...caseTbl}>Next Follow-Up</SortableHead><SortableHead id="ptp" {...caseTbl}>PTP</SortableHead>
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
