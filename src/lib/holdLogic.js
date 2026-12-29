@@ -15,10 +15,18 @@
  *   - 48-hour hold notification email required
  *   - Discharge upload required on return
  *
+ * HOSPITAL PAUSE — pause_logic_type "hospitalization_only" (A Voice for Seniors)
+ *   - Hospital, ER or SNF only: the day they leave and the day they return are billed, full days between are $0
+ *   - Any other reason for being out does not pause billing
+ *   - No payer notification email. The bill itself is worked out in Postgres (public.hospital_unpaid_days).
+ *
  * ALL OTHER PAYERS — track hold only, NO billing changes, NO emails
  */
 
 import { laDateOf } from "@/lib/dateLA";
+
+// Same three reasons as public.hospital_stays() in Postgres.
+export const HOSPITAL_HOLD_REASONS = ["emergency_room", "admitted_hospital", "discharged_snf"];
 
 export const HOLD_REASONS = [
   { value: "emergency_room",    label: "Emergency Room" },
@@ -72,7 +80,7 @@ export function computeDaysOut(holdStart, holdEnd) {
  * IMPORTANT: daysOut=0 means "just being placed now" (preview for future).
  *            daysOut>0 means showing current/return state.
  */
-export function computeHoldBillingImpact({ payerCanonical, pauseLogicType, holdStart, holdEnd, daysOut }) {
+export function computeHoldBillingImpact({ payerCanonical, pauseLogicType, holdStart, holdEnd, daysOut, holdReason }) {
   // ── MasterCare Recuperative ────────────────────────────────────────────────────────
   if (isMasterCareRecuperative(payerCanonical, pauseLogicType)) {
     if (daysOut <= 0) {
@@ -168,6 +176,31 @@ export function computeHoldBillingImpact({ payerCanonical, pauseLogicType, holdS
         `Day ${dayNum} of absence — $0 billing`,
         "Resident may be dropped from program",
         "⚠ MasterCare 48-hour notification has been triggered",
+      ],
+    };
+  }
+
+  // ── Hospital pause (A Voice for Seniors) ─────────────────────────────────────
+  if (pauseLogicType === "hospitalization_only") {
+    if (holdReason && !HOSPITAL_HOLD_REASONS.includes(holdReason)) {
+      return {
+        shouldPauseBilling: false,
+        impactNotes: "This payer's billing pauses only for the ER, a hospital or a skilled nursing facility. Billing continues for this reason.",
+        billingTier: "full",
+        payerType: "hospital_pause",
+        lines: ["Billing continues: this reason does not pause it"],
+      };
+    }
+    return {
+      shouldPauseBilling: false,
+      impactNotes: "The day they leave and the day they return are billed. Full days in between are $0 on the next bill.",
+      billingTier: "hospital_adjusted",
+      payerType: "hospital_pause",
+      lines: [
+        "Day they leave: billed at full rate",
+        "Full days away: $0",
+        "Day they return: billed at full rate",
+        "Mark them returned the same day, or the bill keeps treating them as away",
       ],
     };
   }

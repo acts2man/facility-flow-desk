@@ -20,6 +20,7 @@ export const PAYER_CANONICAL = Object.freeze({
   CALAIM: "calaim",
   ALTA: "alta",
   CHARITY: "charity_subsidy",
+  AVFS: "a_voice_for_seniors",
   // Anthem Blue Cross Community Supports, Recuperative Care (contract held directly with Anthem, NOT MasterCare).
   ANTHEM_RECUP: "anthem_recuperative",
 });
@@ -41,6 +42,7 @@ export const isSutter = (a) => getCanonical(a) === PAYER_CANONICAL.SUTTER;
 export const isCalAIM = (a) => getCanonical(a) === PAYER_CANONICAL.CALAIM;
 export const isAlta = (a) => getCanonical(a) === PAYER_CANONICAL.ALTA;
 export const isCharity = (a) => getCanonical(a) === PAYER_CANONICAL.CHARITY;
+export const isAVoiceForSeniors = (a) => getCanonical(a) === PAYER_CANONICAL.AVFS;
 export const isAnthemRecup = (a) => getCanonical(a) === PAYER_CANONICAL.ANTHEM_RECUP;
 
 // Short customer-facing BRAND label for a payer, dispatched off the canonical
@@ -57,6 +59,7 @@ export function payerBrandLabel(alias) {
   if (isSutter(alias)) return "Sutter";
   if (isAlta(alias)) return "Alta";
   if (isCharity(alias)) return "Charity";
+  if (isAVoiceForSeniors(alias)) return "A Voice for Seniors";
   // Unknown payer: clean the raw alias (drop any "(variant)" parenthetical).
   return String(alias?.alias || "")
     .replace(/\s*\(.*?\)\s*/g, " ")
@@ -65,12 +68,13 @@ export function payerBrandLabel(alias) {
 }
 
 // Single source of truth for rate_type stamping (mirrors ActivationWizard).
-// Only MasterCare Recuperative bills on a true DAILY rate. EVERY other payer —
+// Only MasterCare Recuperative and A Voice for Seniors (its form lists the days
+// and a per-day rate) bill on a true DAILY rate. EVERY other payer —
 // including CalAIM, MC Long-Term, Kaiser, Sutter, ILS, Alta, Private Pay, and
 // Charity — bills on a flat MONTHLY rate. billing_type="usage_based" governs
 // hold/absence adjustments, NOT rate granularity; never derive rate_type from
 // it ("usage_based ⇒ daily" 31x-overbills the monthly payers).
-export const isDailyRateAlias = (a) => isMCRecup(a);
+export const isDailyRateAlias = (a) => isMCRecup(a) || isAVoiceForSeniors(a);
 export const rateTypeForAlias = (a) => (isDailyRateAlias(a) ? "daily" : "monthly");
 
 // Auto-select on lead conversion: map free-text payer_type_confirmed (from the
@@ -97,6 +101,9 @@ const PAYER_TEXT_TO_CANONICAL = {
   charity: PAYER_CANONICAL.CHARITY,
   charity_subsidy: PAYER_CANONICAL.CHARITY,
   subsidy: PAYER_CANONICAL.CHARITY,
+  a_voice_for_seniors: PAYER_CANONICAL.AVFS,
+  "a voice for seniors": PAYER_CANONICAL.AVFS,
+  avfs: PAYER_CANONICAL.AVFS,
 };
 
 export function findAliasByPayerText(payerText, payerAliases) {

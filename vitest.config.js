@@ -5,6 +5,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(process.cwd(), "src"),
+      // The edge functions import this by URL; the same version is a dev dependency so tests fill a real PDF.
+      "https://esm.sh/pdf-lib@1.17.1": "pdf-lib",
     },
   },
   test: {

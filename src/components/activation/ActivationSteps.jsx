@@ -40,6 +40,7 @@ import {
   isKaiser,
   isSutter,
   isCalAIM,
+  isAVoiceForSeniors,
   isAlta,
   isCharity,
   findAliasByPayerText,
@@ -479,6 +480,7 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     };
     if (alias.rate_type) updates.rate_type = alias.rate_type === "flat_period" ? "monthly" : alias.rate_type;
     if (alias.default_rate !== null && alias.default_rate !== undefined) updates.rate_amount = alias.default_rate;
+    if (isAVoiceForSeniors(alias)) updates.rate_type = "daily";
     if (isMCRecup(alias)) {
       updates.rate_type = "daily";
       updates.pay_terms = "net_45";
@@ -669,6 +671,16 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
               <p className="text-xs text-muted-foreground mt-1">Login credentials and portal-specific notes — visible to accounting when processing invoices.</p>
             </div>
           )}
+        </div>
+      );
+    }
+
+    if (isAVoiceForSeniors(selectedAlias)) {
+      return (
+        <div>
+          <Label>Daily Rate *</Label>
+          <Input type="number" min="0" step="0.01" value={draft?.rate_amount || ""} onChange={e => onDraftChange({ rate_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" />
+          <p className="text-xs text-muted-foreground mt-1">The amount this payer pays per day. Full days in the hospital are not billed. The resident&apos;s own share goes on a separate Private Pay (Resident&apos;s Portion) profile.</p>
         </div>
       );
     }
@@ -1436,7 +1448,7 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
   // "Minimal" doc list applies to portal/calendar payers without payer-specific
   // requirements: ASC, CalAIM, Alta, ILS. Charity also fits but had no branch
   // before — leaving it routed to the "default" doc list to preserve behavior.
-  const isMinimal = isASC(selectedAlias) || isCalAIM(selectedAlias) || isAlta(selectedAlias) || isILS(selectedAlias);
+  const isMinimal = isASC(selectedAlias) || isCalAIM(selectedAlias) || isAlta(selectedAlias) || isILS(selectedAlias) || isAVoiceForSeniors(selectedAlias);
   const payeeMethod = draft?.payee_method || "";
 
   return (

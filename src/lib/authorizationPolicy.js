@@ -50,6 +50,9 @@ const NO_AUTHORIZATION = new Set([
 // date only.
 const START_DATE_ONLY = new Set(["mastercare_long_term"]);
 
+// Ongoing approval with no end date (owner decision 2026-12-28), but not an SBA.
+const ONGOING_APPROVAL = new Set(["a_voice_for_seniors"]);
+
 // Payers that authorize a bounded window. BOTH dates are required — this is the
 // enforcement the module exists for.
 const WINDOWED = new Set([
@@ -111,6 +114,17 @@ export function authorizationPolicy(alias) {
       endRequired: false,
       startLabel: AUTH_SBA_START_LABEL,
       note: "An SBA has no expiration date and is never renewed — only the start date is recorded.",
+    };
+  }
+
+  if (ONGOING_APPROVAL.has(canonical)) {
+    return {
+      ...base,
+      showStart: true,
+      showEnd: false,
+      startRequired: aliasRequires,
+      endRequired: false,
+      note: "This approval is ongoing, so only the start date is recorded.",
     };
   }
 
