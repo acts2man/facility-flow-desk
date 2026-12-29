@@ -202,9 +202,10 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
   // Derive billing hold impact from payer alias hold_adjustment_type (display only)
   const billingStatusInfo = useMemo(() => {
     if (!primaryProfile) return { label: "Not Set Up", color: "text-muted-foreground" };
-    if (primaryProfile.billing_active === false) return { label: "Pending Go-Live", color: "text-amber-600" };
     if (primaryProfile.status === "paused") return { label: "Paused", color: "text-amber-600" };
-    if (primaryProfile.status !== "active") return { label: "Inactive", color: "text-muted-foreground" };
+    if (primaryProfile.status === "ended") return { label: "Ended", color: "text-muted-foreground" };
+    if (primaryProfile.status && primaryProfile.status !== "active") return { label: "Inactive", color: "text-muted-foreground" };
+    if (primaryProfile.billing_active === false) return { label: "Pending Go-Live", color: "text-amber-600" };
 
     if (!activeHold) return { label: "Active", color: "text-emerald-600" };
 

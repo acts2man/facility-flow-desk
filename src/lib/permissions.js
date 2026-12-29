@@ -407,6 +407,9 @@ export const ROLE_NAV_ACCESS = {
     "/",
     "/pipeline",
     "/leads/:id",
+    // Owner decision 2026-12-28: placement agents convert a placed lead and finish the activation wizard.
+    "/activation/:residentId",
+    "/pending-activations",
     "/residents",
     "/residents/:id",
     "/residents/:id/face-sheet",
@@ -1459,6 +1462,8 @@ export const BILLING_WRITE_ROLES = [
   "app_manager",
   "accounting_manager",
   "resident_services_coordinator",
+  // Back in since 2026-12-28 (migration 20261229004000): the activation wizard writes billing profiles.
+  "placement_agent",
 ];
 
 /**
@@ -1473,7 +1478,12 @@ export const BILLING_WRITE_ROLES = [
  * So the controls are hidden for this role. This is a UI control, not a database one: the RPCs are still
  * executable by any signed-in login. Every other role (and no role) is unaffected.
  */
-export const TRANSFER_DISCHARGE_BLOCKED_ROLES = ["placement_agent"];
+// Owner decision 2026-12-27 (resident records, migration 20261227063000): transfer_resident / discharge_resident write
+// assignment, bed, resident and hold rows as the caller, and only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead may change those records. Every other role is blocked so a click cannot half-finish.
+export const TRANSFER_DISCHARGE_BLOCKED_ROLES = [
+  "placement_agent", "caregiver", "home_admin", "care_home_admin", "care_home_staff", "home_overseer", "it_department",
+];
 
 /**
  * Returns false only for a role in TRANSFER_DISCHARGE_BLOCKED_ROLES; true for every other value, including null.
@@ -1772,14 +1782,28 @@ export function canSwapBeds(functionalRole, platformRole) {
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
  */
-export function canVerifyInsuranceAddress(functionalRole, platformRole) {
-  if (
-    functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager" ||
-    functionalRole === "home_admin"
-  ) return true;
+export const INSURANCE_ADDRESS_ROLES = [
+  "resident_services_coordinator",
+  "accounting_manager",
+  "home_admin",
+  "executive_director",
+  "app_manager",
+];
+// Leadership seats: their saves are recorded as "Leadership", never by name (owner rule 2026-12-16).
+export const INSURANCE_ADDRESS_LEADERSHIP_ROLES = ["executive_director", "app_manager"];
+// Primary role OR a backup role in additional_roles (owner decision 2026-12-23: Julie is a Team Lead
+// with Resident Services as an additional role and must get the same button).
+export function canVerifyInsuranceAddress(functionalRole, platformRole, additionalRoles = []) {
+  const roles = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])].filter(Boolean);
+  if (roles.some((r) => INSURANCE_ADDRESS_ROLES.includes(r))) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
+}
+export function insuranceAddressSavedByLabel(functionalRole, platformRole, fallbackName) {
+  if (INSURANCE_ADDRESS_LEADERSHIP_ROLES.includes(functionalRole) || (!functionalRole && platformRole === "admin")) {
+    return "Leadership";
+  }
+  return fallbackName || "Unknown user";
 }
 
 // Functional roles permitted to fast-track a lead straight to "Placed" — and,
@@ -1834,6 +1858,29 @@ const ACTIVATION_PROBE_PATH = "/activation/__probe__";
  */
 export function canConvertToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   return canAccess(functionalRole, platformRole, ACTIVATION_PROBE_PATH, additionalRoles, tabAccess);
+}
+
+/**
+ * May this login change a lead? Twin of public.can_write_leads() (migration 20261227050000, owner decision 2026-12-26):
+ * primary OR additional role placement_agent / resident_services_coordinator / executive_director / app_manager /
+ * office_manager, the "Placement" tab grant, or a platform admin with no functional role.
+ * Team Leads, Home Directors and accounting READ leads but cannot change them.
+ */
+export const LEAD_WRITE_ROLES = ["placement_agent", "resident_services_coordinator", "executive_director", "app_manager", "office_manager"];
+export function canWriteLeads(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  if ([functionalRole, ...(additionalRoles || [])].some((r) => LEAD_WRITE_ROLES.includes(r))) return true;
+  if ((tabAccess || []).includes("Placement")) return true;
+  return !functionalRole && platformRole === "admin";
+}
+
+/**
+ * Converting a lead updates the lead (converted_resident_id, status "placed") after it creates the resident, so the
+ * seat needs BOTH the activation route and lead write access. Without the second, a Team Lead would create a resident
+ * and then be refused on the lead, leaving a half-converted record.
+ */
+export function canConvertLeadToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canConvertToResident(functionalRole, platformRole, additionalRoles, tabAccess)
+    && canWriteLeads(functionalRole, platformRole, additionalRoles, tabAccess);
 }
 
 /**
@@ -1943,6 +1990,15 @@ export function canEditPCP(functionalRole, platformRole) {
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
+}
+
+// Resident row writes (PCP, dentist, language, alerts) are refused by the database for these seats since the
+// 2026-12-27 resident-records lock (migration 20261227063000: only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead change resident records). Their Edit buttons are hidden so a save cannot fail.
+// home_overseer is deliberately NOT here: her PCP edit was an earlier explicit decision and is an open question.
+export const RESIDENT_RECORD_EDIT_BLOCKED_ROLES = ["it_department", "home_admin"];
+export function canEditResidentRecordFields(functionalRole) {
+  return !RESIDENT_RECORD_EDIT_BLOCKED_ROLES.includes(functionalRole);
 }
 
 /**

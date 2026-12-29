@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { ExternalLink, FileText, Loader2, Send, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 import { useActor } from "@/hooks/useActor";
 import { fetchSendLog } from "@/lib/mcReferralSendApi";
 import {
-  REFERRAL_ADL_NOTE, REFERRAL_DOC_TYPE, canOfferReferralTestMode, currentReferralDoc, earlierReferralDocs,
+  REFERRAL_ADL_NOTE, REFERRAL_DOC_TYPE, canEditReferralForm, canOfferReferralTestMode, currentReferralDoc, earlierReferralDocs,
   groupSends, isReferralStep, sendsOfKind, lastRealSend, sendHeading, stageAllowsReferralSend,
 } from "@/lib/mcReferralSend";
 import { formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
@@ -152,9 +153,11 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
           </Button>
           {atStep && (
             <Button size="sm" variant="outline" asChild>
-              <a href={`/documents?generator=mc_ecm_referral&lead=${leadId}`} target="_blank" rel="noreferrer">
-                <FileText className="mr-1.5 h-3.5 w-3.5" />Fill out the referral form
-              </a>
+              {/* Same tab on every device: the form's Save and Back both return to this lead. A new tab on a phone
+                  reloaded the whole CRM with no sign it was working, so people tapped again (2026-12-28: three taps). */}
+              <Link to={`/documents?generator=mc_ecm_referral&lead=${leadId}`}>
+                <FileText className="mr-1.5 h-3.5 w-3.5" />{canEditReferralForm(documents) ? "Edit the referral form" : "Fill out the referral form"}
+              </Link>
             </Button>
           )}
           <Button size="sm" disabled={!current} onClick={() => setDialogOpen(true)}>

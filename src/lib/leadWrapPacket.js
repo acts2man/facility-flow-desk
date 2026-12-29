@@ -105,10 +105,10 @@ export function wrapApprovalChecklist(track, documents) {
     { key: "navigator", label: "MasterCare Navigator entered", done: !!track?.navigator_known_at,
       hint: "Enter the Navigator name above. 'Wrap approved' stays grey until you do." },
     { key: "approved", label: "Wrap approved by MasterCare", done: !!track?.wrap_approved_at,
-      hint: "When MasterCare approves, press 'Wrap approved'." },
+      hint: "When MasterCare approves, press 'Wrap approved' below." },
     { key: "stage", label: "Track moved to Approved", done: track?.stage === "approved",
       hint: "Press 'Move to Approved' once the approval is recorded." },
     { key: "sba", label: "Approved SBA uploaded", done: sba.length > 0,
-      hint: "Upload the approved SBA here once MasterCare has approved the wrap." },
+      hint: "Upload the approved SBA here once MasterCare has approved the wrap. The lead can't move to Placed until it is here." },
   ];
 }

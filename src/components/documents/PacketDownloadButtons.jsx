@@ -4,13 +4,20 @@
 import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { Download, FileDown, Loader2 } from "lucide-react";
+import { Download, FileDown, Loader2, PenLine } from "lucide-react";
+import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
+import SendForSignatureDialog from "@/components/documents/SendForSignatureDialog";
 import { downloadCombinedPdf, downloadDocx } from "@/lib/packetPdf";
 
-/** results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names. */
-export default function PacketDownloadButtons({ results, labels = {}, name }) {
+/**
+ * results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names.
+ * source ("resident" | "lead") + signDefaults ({ responsible_party?: {name,email}, ... }) turn on "Send for signature".
+ */
+export default function PacketDownloadButtons({ results, labels = {}, name, source, signDefaults }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(null);
+  const [signing, setSigning] = useState(null);
+  const canSign = useCanSendWrapPacket() && !!source;
   const ok = (results || []).filter((r) => r.status === "generated" && r.file_url);
   if (ok.length === 0) return null;
 
@@ -48,6 +55,17 @@ export default function PacketDownloadButtons({ results, labels = {}, name }) {
           {labels[r.form] || r.form} (Word)
         </Button>
       ))}
+      {canSign && ok.map((r) => {
+        const docId = source === "lead" ? r.lead_document_id : r.resident_document_id;
+        return docId ? (
+          <Button key={`sign-${r.form}`} size="sm" variant="outline" disabled={!!busy} onClick={() => setSigning({ id: docId, label: labels[r.form] || r.form })}>
+            <PenLine className="w-3 h-3 mr-1" /> Send for signature: {labels[r.form] || r.form}
+          </Button>
+        ) : null;
+      })}
+      {signing && (
+        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
+      )}
     </div>
   );
 }

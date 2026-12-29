@@ -10,6 +10,7 @@ import PullToRefresh from "@/components/mobile/PullToRefresh";
 import CodeTransactionSheet from "@/components/mobile/finance/CodeTransactionSheet";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
+import { isMissingReceipt, RECEIPT_DATE_FILTER } from "@/lib/receiptRequired";
 
 // Mobile expense coding — "My Charges".
 //
@@ -50,7 +51,7 @@ export default function MobileExpenseCoding() {
   const { data: missingRows = [], isLoading: missingLoading } = useQuery({
     queryKey: ["bank-transactions", "mobile-missing-receipt"],
     queryFn: () => base44.entities.BankTransaction.filter(
-      { status: "coded", receipt_url: null },
+      { status: "coded", receipt_url: null, ...RECEIPT_DATE_FILTER },
       "-transaction_date",
       MOBILE_SECTION_LIMIT,
     ),
@@ -71,7 +72,7 @@ export default function MobileExpenseCoding() {
     [pendingRows],
   );
   const codedMissingReceipt = useMemo(
-    () => missingRows.filter(t => t.status === "coded" && !t.receipt_url && Math.abs(Number(t.amount) || 0) >= 25),
+    () => missingRows.filter(t => isMissingReceipt(t) && Math.abs(Number(t.amount) || 0) >= 25),
     [missingRows],
   );
   const pendingCapped = pendingRows.length >= MOBILE_SECTION_LIMIT;

@@ -22,6 +22,7 @@ import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog"
 import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
 import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
 import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
+import MasterCareDepositsPanel from "@/components/billing/MasterCareDepositsPanel";
 import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
@@ -1751,8 +1752,17 @@ export default function DepositMatching() {
             <Sparkles className="w-3.5 h-3.5" />
             Ready to reconcile ({isLoading || poolLoading || linksLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
           </TabsTrigger>
+          <TabsTrigger value="mastercare">MasterCare</TabsTrigger>
         </TabsList>
       </Tabs>
+
+      {view === "mastercare" && (
+        <Card>
+          <CardContent className="p-4">
+            <MasterCareDepositsPanel llcLabel={llcLabel} />
+          </CardContent>
+        </Card>
+      )}
 
       {view === "ready" && (
         <Card>

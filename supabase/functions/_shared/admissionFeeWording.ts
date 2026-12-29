@@ -91,12 +91,15 @@ export function patchFeeWordingXml(xml: string): { xml: string; counts: FeeWordi
       return true;
     };
     const cl = texts.findIndex((t) => /^Credit\s*\/\s*Debit\s*Card\s*:?$/i.test(t));
-    const ca = texts.findIndex((t) => /^3\s*%$/.test(t));
-    if (cl >= 0 && ca >= 0 && swap(cl, ca, CREDIT_LABEL_ONLY, CREDIT_LABEL, "up to 3%")) counts.credit++;
-    const al = texts.findIndex((t) => /^ACH\s*:?$/.test(t));
-    const aa = texts.findIndex((t) => /^1\s*%$/.test(t));
+    // The live templates read "Credit/Debit Card | 3% of the transaction amount" and
+    // "ACH / Electronic Transfer | 1% of the transaction amount"; a bare "3%" / "1%" is handled the same way.
+    const ca = texts.findIndex((t) => /^3\s*%(\s+of the transaction amount)?$/i.test(t));
+    const ofAmount = (t: string) => (/of the transaction amount/i.test(t) ? " of the transaction amount" : "");
+    if (cl >= 0 && ca >= 0 && swap(cl, ca, CREDIT_LABEL_ONLY, CREDIT_LABEL, `up to 3%${ofAmount(texts[ca])}`)) counts.credit++;
+    const al = texts.findIndex((t) => /^ACH(\s*\/\s*Electronic\s+Transfer)?\s*:?$/i.test(t));
+    const aa = texts.findIndex((t) => /^1\s*%(\s+of the transaction amount)?$/i.test(t));
     if (al >= 0 && aa >= 0) {
-      const a2 = replaceInParagraph(paras[aa], /\s*1\s*%\s*/, "up to 1%");
+      const a2 = replaceInParagraph(paras[aa], /^\s*[^<\s][\s\S]*$/, `up to 1%${ofAmount(texts[aa])}`);
       if (a2) { cur = cur.replace(paras[aa], a2); counts.ach++; }
     }
     return cur;

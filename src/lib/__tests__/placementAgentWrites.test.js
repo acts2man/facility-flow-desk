@@ -40,7 +40,7 @@ const fnBody = (name) => {
 };
 
 describe("placement agents cannot modify financial records", () => {
-  it("the write predicate does NOT list placement_agent", () => {
+  it("the 2026-11-28 write predicate did NOT list placement_agent (re-added 2026-12-28, see below)", () => {
     expect(fnBody("can_write_billing_data")).not.toContain("placement_agent");
   });
 
@@ -52,16 +52,19 @@ describe("placement agents cannot modify financial records", () => {
     expect(fnBody("can_read_billing_data")).not.toContain("can_write_billing_data");
   });
 
-  it("the client write list matches the SQL write predicate exactly", () => {
-    const inSql = [...fnBody("can_write_billing_data").matchAll(/'([a-z_]+)'/g)]
+  it("the client write list matches the NEWEST SQL write predicate exactly (owner 2026-12-28: placement_agent back in)", () => {
+    const newest = read("supabase/migrations/20261229004000_placement_agent_convert_and_activate.sql");
+    const start = newest.indexOf("create or replace function public.can_write_billing_data");
+    const body = newest.slice(start, newest.indexOf("$fn$;", start));
+    const inSql = [...body.matchAll(/'([a-z_]+)'/g)]
       .map((m) => m[1])
       .filter((r) => r !== "admin" && r !== "accounting" && r !== "public");
     expect([...inSql].sort()).toEqual([...BILLING_WRITE_ROLES].sort());
+    expect(BILLING_WRITE_ROLES).toContain("placement_agent");
   });
 
-  it("canWriteBillingData refuses placement_agent and every non-finance seat", () => {
+  it("canWriteBillingData refuses every non-finance seat", () => {
     for (const seat of [
-      "placement_agent",
       "caregiver",
       "home_director",
       "home_admin",

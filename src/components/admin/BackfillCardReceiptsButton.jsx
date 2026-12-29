@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { FULL_ACCESS_ROLES } from "@/lib/permissions";
+import { RECEIPTS_REQUIRED_FROM } from "@/lib/receiptRequired";
 import { createReceiptRequestForTransaction, parseCardLast4, sendTestReceiptEmail, BACKFILL_IMPORTED_ON_OR_AFTER, importedPacificDate } from "@/lib/cardReceiptMatch";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -33,6 +34,9 @@ function findCandidates(transactions) {
     if (t.status === "reconciled") return false;
     const imported = importedPacificDate(t);
     if (!imported || imported < BACKFILL_IMPORTED_ON_OR_AFTER) return false;
+    // Fresh start (Dec 23 2026): only charges DATED on/after this day get a receipt request.
+    const dated = String(t.transaction_date || "").slice(0, 10);
+    if (!dated || dated < RECEIPTS_REQUIRED_FROM) return false;
     const isOutflow = Number(t.amount) < 0 || t.direction === "debit";
     if (!isOutflow) return false;
     return !!t.card_last_four || CARD_RE.test(t.description || "");
@@ -135,7 +139,7 @@ export default function BackfillCardReceiptsButton() {
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
         Opens a receipt request, and emails the card holder, for each card charge
-        imported on or after {BACKFILL_IMPORTED_ON_OR_AFTER} that has none yet.
+        dated on or after {RECEIPTS_REQUIRED_FROM} that has none yet. Older charges are never chased.
         These are REAL emails. Charges on a card with no card holder, charges
         that already have a request, and recurring bills (rent, utilities,
         insurance, subscriptions) are skipped. Safe to run more than once.
@@ -168,8 +172,8 @@ export default function BackfillCardReceiptsButton() {
           <AlertDialogHeader>
             <AlertDialogTitle>Backfill card receipts?</AlertDialogTitle>
             <AlertDialogDescription>
-              {candidateCount} card charge{candidateCount === 1 ? "" : "s"} imported on or after{" "}
-              {BACKFILL_IMPORTED_ON_OR_AFTER} found. Each one on a card with a card holder that has no
+              {candidateCount} card charge{candidateCount === 1 ? "" : "s"} dated on or after{" "}
+              {RECEIPTS_REQUIRED_FROM} found. Each one on a card with a card holder that has no
               request yet gets a request and a real email to that card holder. Proceed?
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -19,6 +19,7 @@ import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { openBalanceOf, OPEN_BALANCE_EPSILON } from "@/lib/openBalance";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
+import { isBadDebtInvoice, isLegacyBadDebtMemo, badDebtWriteOffAmount } from "@/lib/badDebt";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -822,12 +823,9 @@ function FinanceReportsInner() {
     else if (reportType === "overdue_invoices")     result = result.filter(i => isCollectibleInvoice(i) && isOverdue(i, aliasMap[i.payer_alias_id], asOf));
     else if (reportType === "ar_aging")             result = result.filter(i => isCollectibleInvoice(i));
     else if (reportType === "ar_detail")            result = result.filter(i => isCollectibleInvoice(i));
-    else if (reportType === "bad_debt")             result = result.filter(i => {
-      // Include BOTH new write_off type AND legacy credit memos used as bad debt
-      const isNewWriteOff = i.invoice_type === "write_off" || i.status === "write_off";
-      const isLegacyBadDebt = (i.invoice_type === "credit_memo" || i.status === "credit_memo") && i.credit_reason === "bad_debt_write_off";
-      return (isNewWriteOff || isLegacyBadDebt) && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate);
-    });
+    else if (reportType === "bad_debt")             result = result.filter(i =>
+      // Any invoice with a written-off part (see lib/badDebt.js), incl. partial write-offs on paid invoices
+      isBadDebtInvoice(i) && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate));
     else if (reportType === "all_invoices" && (startDate || endDate)) result = result.filter(i => (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate));
     // Smart filter — auto-populated from resident/facility/payer/invoice selection
     if (smartFilter?.resident_id)    result = result.filter(i => i.resident_id === smartFilter.resident_id);
@@ -885,9 +883,9 @@ function FinanceReportsInner() {
     return Object.values(groups).sort((a, b) => b.total - a.total);
   }, [filteredInvoices, reportType, aliasMap]);
 
-  // For bad debt report, show total write-off amount (invoice.total); for all others use invoice.balance.
+  // For bad debt report, show the written-off amount (lib/badDebt.js); for all others use invoice.balance.
   const totalBalance = isBadDebtReport
-    ? filteredInvoices.reduce((s, i) => s + (i.total || 0), 0)
+    ? filteredInvoices.reduce((s, i) => s + badDebtWriteOffAmount(i), 0)
     : filteredInvoices.reduce((s, i) => s + (i.balance || 0), 0);
   const totalCasesBalance= filteredCases.reduce((s, c) => s + (c.balance_due || 0), 0);
   const reportInfo       = REPORT_TYPES.find(r => r.id === reportType);
@@ -1055,7 +1053,7 @@ function FinanceReportsInner() {
               <Button size="sm" variant="outline" onClick={() => exportToCSV(filteredInvoices.map(i => {
               const r = residentMap[i.resident_id]; const a = aliasMap[i.payer_alias_id]; const f = facilityMap[i.facility_id];
               return isBadDebtReport 
-              ? { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", writeoff_date: i.voided_at ? i.voided_at.slice(0,10) : (i.updated_date ? i.updated_date.slice(0,10) : i.date), original_amount: i.total || 0, writeoff_amount: i.total || 0, status: i.status }
+              ? { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", writeoff_date: i.voided_at ? i.voided_at.slice(0,10) : (i.updated_date ? i.updated_date.slice(0,10) : i.date), original_amount: i.total || 0, writeoff_amount: badDebtWriteOffAmount(i), status: i.status }
               : { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", date: i.date, due_date: i.due_date, total: i.total, balance: i.balance, status: i.status, aging: getBucket(i, aliasMap[i.payer_alias_id], asOf) };
               }), `${reportType}.csv`)}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
             </div>
@@ -1097,7 +1095,7 @@ function FinanceReportsInner() {
                       const a = aliasMap[inv.payer_alias_id];
                       const f = facilityMap[inv.facility_id];
                       const writeOffDate = inv.voided_at ? inv.voided_at.slice(0, 10) : (inv.updated_date ? inv.updated_date.slice(0, 10) : inv.date);
-                      const isLegacy = (inv.invoice_type === "credit_memo" || inv.status === "credit_memo") && inv.credit_reason === "bad_debt_write_off";
+                      const isLegacy = isLegacyBadDebtMemo(inv);
                       return (
                         <TableRow key={inv.id} className="hover:bg-muted/30">
                           <TableCell className="w-8 pr-0" />
@@ -1108,7 +1106,7 @@ function FinanceReportsInner() {
                           <TableCell className="text-xs">{safeFormat(inv.date)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{safeFormat(writeOffDate)}</TableCell>
                           <TableCell className="text-right font-mono text-xs font-semibold">{formatCurrency(Math.abs(inv.total || 0))}</TableCell>
-                          <TableCell className="text-right font-mono text-xs font-semibold text-red-600">{formatCurrency(Math.abs(inv.total || 0))}</TableCell>
+                          <TableCell className="text-right font-mono text-xs font-semibold text-red-600">{formatCurrency(badDebtWriteOffAmount(inv))}</TableCell>
                           <TableCell>
                             <Badge variant="outline" className="text-xs bg-red-100 text-red-800 border-red-300">
                               Bad Debt{isLegacy ? " (legacy)" : ""}

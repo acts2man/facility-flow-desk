@@ -1,4 +1,5 @@
 import { listAll } from "@/lib/paginatedFetch";
+import { isMissingReceipt } from "@/lib/receiptRequired";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -16,7 +17,7 @@ import { calculateDueDate } from "@/lib/invoiceDueDate";
  * Bucket logic is lifted VERBATIM from FinanceAlerts.jsx:
  *   - overdue          : unpaid/non-void/non-credit invoices past their due date
  *   - uncoded          : BankTransaction status === "pending_coding"
- *   - missingReceipts  : BankTransaction status === "coded" && !receipt_url
+ *   - missingReceipts  : isMissingReceipt() (src/lib/receiptRequired.js)
  *   - staleCollections : open CollectionCase with no attempt in 7+ days
  *
  * Returns the bucket ARRAYS (so the page can render its lists unchanged) plus
@@ -75,7 +76,7 @@ export function useFinanceAlerts() {
 
   // Alert 3: Missing receipts on coded transactions
   const missingReceipts = useMemo(() =>
-    transactions.filter(t => t.status === "coded" && !t.receipt_url),
+    transactions.filter(isMissingReceipt),
     [transactions]
   );
 

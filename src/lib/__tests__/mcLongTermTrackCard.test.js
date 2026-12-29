@@ -468,7 +468,9 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
 
   it("says the right step per track stage", () => {
     const ctx = (track) => mcLtActionContext({ isMcLt: true, track });
-    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Verify Anthem is active");
+    expect(nextBestAction({ ...leadAt("lead"), pre_assessment_completed_at: "2026-12-28T20:00:00Z" }, ctx(trackAt("verify_eligibility"))))
+      .toBe("Verify Anthem is active");
+    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Complete pre-assessment");
     expect(nextBestAction(leadAt("lead"), ctx(trackAt("referral_packet")))).toBe("Send referral packet to MasterCare");
     expect(nextBestAction(leadAt("full_assessment"), ctx(trackAt("wrap_packet"))))
       .toBe("Send Wrap packet and get the Navigator's contact");
@@ -482,8 +484,10 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
     expect(nextBestAction(leadAt("decision"), waiting)).toBe(MC_LT_WAITING_ACTION);
   });
 
-  it("falls back to the ordinary action with no track, and once approved", () => {
+  it("says to start the track when there is none, the ordinary action while loading and once approved", () => {
     expect(nextBestAction(leadAt("lead"), mcLtActionContext({ isMcLt: true, track: null })))
+      .toBe("Start MasterCare Long-Term track");
+    expect(nextBestAction(leadAt("lead"), { ...mcLtActionContext({ isMcLt: true, track: null }), loading: true }))
       .toBe("Call to verify eligibility");
     const approved = mcLtActionContext({
       isMcLt: true,

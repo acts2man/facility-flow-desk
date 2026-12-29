@@ -54,21 +54,38 @@ export const MC_CHECK = {
   SUD: "SUD",
   LIMITED_SOCIAL: "Limited social supportisolated creating poor quality of life",
   BARRIERS_SELFMGMT: "Barriers to selfmanagementpoor treatment adherence",
+  // "Member provides consent for requested services: [ ] Yes or [ ] No" - the Yes box is the
+  // PDF field named "undefined" (left of "undefined_2", the No box; read from the widget positions).
+  CONSENT_YES: "undefined",
+  ATTEST_VALIDATED: "By checking this box you are attesting that all information provided on this form has been validated",
 };
 
-// Consent Yes/No + the "attesting … validated" box are legal attestations and are
-// NEVER auto-filled — a human completes them on the interactive/printed PDF. They
-// are listed here so the generator can render a read-only reminder, and so the
-// payload builder can assert it never sends them.
-export const MC_HUMAN_ONLY = Object.freeze(["undefined", "undefined_2"]);
+// Owner decision 2026-12-28: consent "Yes" and the "attesting ... validated" box start checked
+// (staff can untick either before generating). The "No" box is never sent.
+export const MC_HUMAN_ONLY = Object.freeze(["undefined_2"]);
 
-// Hardcoded referral standards (SSC is a placement org; these never vary).
+// Hardcoded referral standards: Sacramento Senior Care's office details (owner, 2026-12-28).
+// These never vary by resident or home.
 export const MC_STATIC = Object.freeze({
   [MC_TEXT.REFERRING_ORG]: "Sacramento Senior Care",
+  [MC_TEXT.REFERRER_PHONE]: "916-538-6066",
   [MC_TEXT.REFERRER_FAX]: "916-367-5336",
-  [MC_TEXT.REFERRER_EMAIL]: "residentservices@inbox.sacseniorcarecrm.com",
+  [MC_TEXT.REFERRER_EMAIL]: "Teamcouncil12@gmail.com",
   [MC_CHECK.SOURCE_OTHER]: true,
+  [MC_CHECK.CONSENT_YES]: true,
+  [MC_CHECK.ATTEST_VALIDATED]: true,
 });
+
+// The owner's login never prints its own name on a company document (standing rule); for that
+// login the referring individual is left blank to type in.
+const OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+/** Referring individual = the signed-in person creating the form (blank for the owner login). */
+export function referringIndividualName(user) {
+  if (!user || user.id === OWNER_USER_ID) return "";
+  const name = String(user.full_name || [user.first_name, user.last_name].filter(Boolean).join(" ") || "").trim();
+  return name;
+}
 
 // UI section registry — drives the generator's editable form AND tells the
 // generator which keys are text vs checkbox and which are static (never a "gap").
@@ -83,9 +100,9 @@ export const MC_FORM_SECTIONS = [
   {
     title: "Referrer",
     fields: [
-      { key: MC_TEXT.REFERRING_INDIVIDUAL, label: "Referring individual name", kind: "text" },
+      { key: MC_TEXT.REFERRING_INDIVIDUAL, label: "Referring individual name", kind: "text", hint: "The person signed in and creating this form." },
       { key: MC_TEXT.REFERRING_ORG, label: "Referring organization name", kind: "text", static: true },
-      { key: MC_TEXT.REFERRER_PHONE, label: "Referrer phone number", kind: "text", hint: "Filled from the selected facility's phone." },
+      { key: MC_TEXT.REFERRER_PHONE, label: "Referrer phone number", kind: "text", static: true },
       { key: MC_TEXT.REFERRER_FAX, label: "Referrer fax number", kind: "text", static: true },
       { key: MC_TEXT.REFERRER_EMAIL, label: "Referrer email address", kind: "text", static: true },
     ],
@@ -96,7 +113,7 @@ export const MC_FORM_SECTIONS = [
       { key: MC_TEXT.MEMBER_NAME, label: "Member name", kind: "text" },
       { key: MC_TEXT.MEMBER_CIN, label: "Medi-Cal client ID (CIN)", kind: "text" },
       { key: MC_TEXT.MEMBER_DOB, label: "Member DOB", kind: "text" },
-      { key: MC_TEXT.MEMBER_ADDRESS, label: "Member address", kind: "facility_address" },
+      { key: MC_TEXT.MEMBER_ADDRESS, label: "Member address", kind: "text", optional: true, hint: "Left blank on purpose for the home to fill in (owner, 2026-12-28)." },
       { key: MC_TEXT.MEMBER_PHONE, label: "Member primary phone number", kind: "text", optional: true },
       { key: MC_TEXT.BEST_TIME, label: "Best time to contact", kind: "text", optional: true },
       { key: MC_TEXT.MEMBER_PRONOUN, label: "Member preferred pronoun", kind: "text", optional: true, hint: "Manual only — never auto-filled." },
@@ -127,6 +144,14 @@ export const MC_FORM_SECTIONS = [
       { key: MC_CHECK.SUD, label: "Substance use disorder (SUD)", kind: "checkbox" },
       { key: MC_CHECK.LIMITED_SOCIAL, label: "Limited social support / isolated", kind: "checkbox" },
       { key: MC_CHECK.BARRIERS_SELFMGMT, label: "Barriers to self-management / poor treatment adherence", kind: "checkbox" },
+    ],
+  },
+  {
+    title: "Consent & attestation",
+    hint: "Checked by default. Untick either one if it is not true for this person.",
+    fields: [
+      { key: MC_CHECK.CONSENT_YES, label: "Member provides consent for requested services: Yes", kind: "checkbox" },
+      { key: MC_CHECK.ATTEST_VALIDATED, label: "I attest that all information on this form has been validated", kind: "checkbox" },
     ],
   },
   {
@@ -267,19 +292,14 @@ export async function buildMCReferralPrefill(id) {
   // ── Static / config ─────────────────────────────────────────────────────────
   for (const [key, val] of Object.entries(MC_STATIC)) put(key, val, { real: typeof val !== "boolean" });
 
-  // Referring individual = assigned agent if we have one, else blank.
-  put(MC_TEXT.REFERRING_INDIVIDUAL, firstOf(resident?.assigned_agent, lead?.assigned_agent));
-
-  // ── Referrer phone (from the facility; BLANK if none — never fabricated) ─────
-  put(MC_TEXT.REFERRER_PHONE, facility?.phone ? String(facility.phone) : "");
+  // Referring individual: the signed-in person, set by the generator (referringIndividualName).
 
   // ── Member ──────────────────────────────────────────────────────────────────
   put(MC_TEXT.MEMBER_NAME, fullName(resident) || fullName(lead));
   put(MC_TEXT.MEMBER_CIN, firstOf(resident?.medi_cal_cin, lead?.medi_cal_cin, p.cin_number));
   put(MC_TEXT.MEMBER_DOB, formatDob(resident?.date_of_birth || lead?.date_of_birth));
-  // Member address: facility address if we resolved one, else the current-location
-  // name captured at pre-assessment. The dropdown can replace this.
-  put(MC_TEXT.MEMBER_ADDRESS, firstOf(facility?.address, p.current_location_name));
+  // Member address: left blank for the home to fill in (owner, 2026-12-28).
+  put(MC_TEXT.MEMBER_ADDRESS, "");
   put(MC_TEXT.MEMBER_PRONOUN, ""); // manual only
   put(MC_TEXT.MEMBER_PHONE, "");
   put(MC_TEXT.BEST_TIME, "Anytime", { real: false }); // default, not a "captured" value

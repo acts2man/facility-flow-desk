@@ -33,6 +33,13 @@ verify_jwt = true
 [functions.mc-referral-send]
 verify_jwt = true
 
+# mc-navigator-update: emails the MasterCare Navigator for a case update from the
+# lead card (after the Wrap packet is submitted). Browser call with the user's
+# session, so JWT verification stays ON. Real sends use the same switch as the
+# referral (MC_REFERRAL_LIVE_SEND). Declared 2026-12-28 so a merge deploys it.
+[functions.mc-navigator-update]
+verify_jwt = true
+
 # fill-mc-ecm-referral: fills the blank MasterCare ECM referral PDF for the Document Generator and the lead card.
 # Declared 2026-12-20 so a merge deploys it (it was hand-deployed and could not find its template).
 [functions.fill-mc-ecm-referral]
@@ -204,3 +211,13 @@ verify_jwt = true
 # lives in Vault (push_vapid_get / push_vapid_init), never in the repo. Migration 20261224223500.
 [functions.calendar-push]
 verify_jwt = true
+
+# pandadoc-send: sends a generated admission form to PandaDoc for e-signature (caller check in the code, same seats as
+# submit-wrap-packet). Needs the secret PANDADOC_API_KEY. verify_jwt stays ON.
+[functions.pandadoc-send]
+verify_jwt = true
+
+# pandadoc-webhook: PandaDoc's status calls. verify_jwt is OFF because PandaDoc cannot send a login; every call must carry
+# PandaDoc's own signature (HMAC of the raw body, secret PANDADOC_WEBHOOK_KEY) or it gets 403 and nothing happens.
+[functions.pandadoc-webhook]
+verify_jwt = false

@@ -476,7 +476,7 @@ export default function HoldEventDialog({
                   <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-3">
                     <div>
                       <Label>Return Date & Time *</Label>
-                      <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                      <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1 w-full min-w-0 max-w-full" />
                     </div>
                     <div>
                       <Label>
@@ -597,7 +597,7 @@ export default function HoldEventDialog({
               <>
                 <div>
                   <Label>Return Date & Time *</Label>
-                  <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                  <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1 w-full min-w-0 max-w-full" />
                 </div>
                 <div>
                   <Label>

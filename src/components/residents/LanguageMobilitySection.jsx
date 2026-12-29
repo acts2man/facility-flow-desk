@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
-import { canEditPCP } from "@/lib/permissions";
+import { isOverseerRole, overseerSaveResidentFields } from "@/lib/overseerResidentFieldsApi";
+import { canEditPCP, canEditResidentRecordFields } from "@/lib/permissions";
 import { AMBULATORY_OPTIONS, AMBULATORY_LABEL } from "@/lib/rosterForm";
 
 /**
@@ -20,7 +21,7 @@ import { AMBULATORY_OPTIONS, AMBULATORY_LABEL } from "@/lib/rosterForm";
  */
 export default function LanguageMobilitySection({ resident, onUpdated, forceCanEdit = false }) {
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = forceCanEdit || (canEditPCP(actualFunctionalRole, actualUser?.role) && canEditResidentRecordFields(actualFunctionalRole));
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
@@ -38,10 +39,12 @@ export default function LanguageMobilitySection({ resident, onUpdated, forceCanE
   const handleSave = async () => {
     setSaving(true);
     try {
-      await base44.entities.Resident.update(resident.id, {
+      const languageFields = {
         language_read: form.language_read.trim() || null,
         ambulatory_status: form.ambulatory_status || null,
-      });
+      };
+      if (isOverseerRole(actualFunctionalRole)) await overseerSaveResidentFields(resident.id, "language", languageFields);
+      else await base44.entities.Resident.update(resident.id, languageFields);
       qc.invalidateQueries({ queryKey: ["residents"] });
       onUpdated?.();
       setOpen(false);

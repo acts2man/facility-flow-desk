@@ -32,6 +32,8 @@ export function readTrackPayload(payload) {
  * Approved needs the payer's approval already recorded.
  * Returns null at the end of the list (nothing left to move to).
  */
+import { ELIGIBILITY_PROOF_FIRST } from "@/lib/mcEligibilityProof";
+
 export const PRE_ASSESSMENT_FIRST =
   "Finish the pre-assessment first, then check Anthem eligibility.";
 
@@ -47,6 +49,9 @@ export function advanceOption(track, opts = {}) {
   const option = { toStage: to, toLabel: stageLabel(to), label: `Move to ${stageLabel(to)}` };
   if (track.stage === "verify_eligibility" && opts.preAssessmentDone === false) {
     return { ...option, allowed: false, reason: PRE_ASSESSMENT_FIRST };
+  }
+  if (track.stage === "verify_eligibility" && opts.eligibilityProofDone === false) {
+    return { ...option, allowed: false, reason: ELIGIBILITY_PROOF_FIRST };
   }
   if (to === "approved" && !track.wrap_approved_at) {
     return {

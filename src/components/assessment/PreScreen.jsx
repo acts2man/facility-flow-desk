@@ -28,7 +28,8 @@ const orNull = (v) => (typeof v === "string" && v.trim() === "" ? null : v);
 // runs the Title 22 condition screen, syncs LeadCondition, computes
 // screening_result, and routes the lead (prohibited -> On Hold–Recheck;
 // restricted/pass -> Full Assessment). Mobile-first single column.
-export default function PreScreen({ open, onOpenChange, lead }) {
+// viewOnly: read the saved Pre-Assessment (the placement approval task). Everything is disabled and there is no Save.
+export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actorUserId, actorRole } = useActor();
@@ -269,10 +270,10 @@ export default function PreScreen({ open, onOpenChange, lead }) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[92vh] flex flex-col p-0">
         <DialogHeader className="px-4 pt-4">
-          <DialogTitle>Pre-Assessment Pre-Screen</DialogTitle>
+          <DialogTitle>{viewOnly ? "Pre-Assessment (view only)" : "Pre-Assessment Pre-Screen"}</DialogTitle>
         </DialogHeader>
 
-        <div className="overflow-y-auto flex-1 px-4 pb-2 space-y-6">
+        <fieldset disabled={viewOnly} className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 border-0 m-0">
           {resultBanner && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-1">
               <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">
@@ -310,13 +311,15 @@ export default function PreScreen({ open, onOpenChange, lead }) {
               <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-base">
                 {sourceLabel(lead) || <span className="text-amber-700">Not set - set it on the lead card</span>}
               </div>
-              <Link
-                to={`/leads/${lead.id}`}
-                onClick={() => onOpenChange(false)}
-                className="mt-1 inline-block text-sm text-primary underline"
-              >
-                Change on lead card
-              </Link>
+              {!viewOnly && (
+                <Link
+                  to={`/leads/${lead.id}`}
+                  onClick={() => onOpenChange(false)}
+                  className="mt-1 inline-block text-sm text-primary underline"
+                >
+                  Change on lead card
+                </Link>
+              )}
             </Field>
           </section>
 
@@ -350,11 +353,11 @@ export default function PreScreen({ open, onOpenChange, lead }) {
             <Field label="Monthly Income ($)"><Input type="number" inputMode="decimal" className="h-12 text-base" value={identity.income_monthly} onChange={setId("income_monthly")} /></Field>
             <Field label="Income Source"><Input className="h-12 text-base" value={identity.income_source} onChange={setId("income_source")} /></Field>
           </section>
-        </div>
+        </fieldset>
 
         {/* Sticky footer */}
         <DialogFooter className="px-4 py-3 border-t border-border bg-background">
-          {resultBanner ? (
+          {resultBanner || viewOnly ? (
             <Button size="lg" className="h-12 w-full text-base" onClick={() => onOpenChange(false)}>Close</Button>
           ) : (
             <div className="flex gap-2 w-full">

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -8,6 +8,16 @@ import { navHardGate } from "@/lib/navConfig";
 import { listAll } from "@/lib/paginatedFetch";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { SEARCHABLE_PAGES, fuzzyScore, bestScore } from "@/lib/searchablePages";
+import { isPhoneQuery, phoneMatches, lookupWanted, mergeById } from "@/lib/globalSearchLookup";
+import {
+  lookupInvoices,
+  lookupPayments,
+  lookupChecks,
+  lookupResidentParties,
+  lookupResidentContacts,
+  lookupBillingContacts,
+  lookupLeadContacts,
+} from "@/lib/globalSearchLookupApi";
 
 const MAX_PER_CATEGORY = 5;
 const ENTITY_FETCH_LIMIT = 300;
@@ -24,6 +34,17 @@ function loadLocalDocuments() {
   } catch {
     return [];
   }
+}
+
+const LOOKUP_DEBOUNCE_MS = 250;
+
+function useDebounced(value, ms) {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
 }
 
 function rankAndCap(items, query, getCandidates, getKey) {
@@ -90,12 +111,16 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
   const wantInvoices = wantBillingProfiles;
   const wantPayments = wantBillingProfiles;
   const wantIncidents = canSearchEntity("/daily-operations") || canSearchEntity("/");
+  // Database lookups (older invoice numbers, check numbers, phone numbers, responsible parties). Each is asked for
+  // only when the role can open the page that data lives on; row security still applies on top.
+  const wantChecks = canSearchEntity("/check-register");
+  const wantBillingContacts = canSearchEntity("/billing-contacts");
 
   const queryActive = Boolean(query && query.trim().length > 0);
 
   const residentsQ = useQuery({
     queryKey: ["residents"],
-    queryFn: () => base44.entities.Resident.list("-created_date"),
+    queryFn: () => listAll("Resident", "-created_date"),
     // Also fire when invoice/payment search is enabled — those groups need the
     // resident-resolution map to filter out orphans (records whose resident_id
     // doesn't resolve to any loaded Resident), otherwise a billing-access-but-
@@ -181,6 +206,23 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     staleTime: STALE_MS,
   });
 
+  // ── Database lookups, debounced ────────────────────────────────────────────
+  const lookupText = useDebounced(query ? query.trim() : "", LOOKUP_DEBOUNCE_MS);
+  const lookupOn = searchEnabled && lookupWanted(lookupText);
+  const lookupOpts = (key, fn, want) => ({
+    queryKey: ["global-search", "lookup", key, lookupText],
+    queryFn: () => fn(lookupText).catch(() => []),
+    enabled: lookupOn && want,
+    staleTime: STALE_MS,
+  });
+  const invoiceLookupQ = useQuery(lookupOpts("invoices", lookupInvoices, wantInvoices));
+  const paymentLookupQ = useQuery(lookupOpts("payments", lookupPayments, wantPayments));
+  const checkLookupQ = useQuery(lookupOpts("checks", lookupChecks, wantChecks));
+  const partyLookupQ = useQuery(lookupOpts("parties", lookupResidentParties, wantResidents));
+  const contactLookupQ = useQuery(lookupOpts("contacts", lookupResidentContacts, wantResidents));
+  const leadContactLookupQ = useQuery(lookupOpts("lead-contacts", lookupLeadContacts, wantLeads));
+  const billingContactLookupQ = useQuery(lookupOpts("billing-contacts", lookupBillingContacts, wantBillingContacts));
+
   const isLoading =
     (leadsQ.isLoading && wantLeads) ||
     (residentsQ.isLoading && wantResidents) ||
@@ -190,7 +232,15 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     (billingProfilesQ.isLoading && wantBillingProfiles) ||
     (invoicesQ.isLoading && wantInvoices) ||
     (paymentsQ.isLoading && wantPayments) ||
-    (incidentsQ.isLoading && wantIncidents);
+    (incidentsQ.isLoading && wantIncidents) ||
+    (lookupOn &&
+      (invoiceLookupQ.isLoading ||
+        paymentLookupQ.isLoading ||
+        checkLookupQ.isLoading ||
+        partyLookupQ.isLoading ||
+        contactLookupQ.isLoading ||
+        leadContactLookupQ.isLoading ||
+        billingContactLookupQ.isLoading));
 
   const facilityMap = useMemo(() => {
     const map = {};
@@ -393,10 +443,21 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
         if (!ids.length) return false;
         return ids.some((id) => allowedSet.has(id));
       });
+      const staffPhoneQuery = isPhoneQuery(q);
       const matched = rankAndCap(
         visible,
         q,
-        (s) => [`${s.first_name || ""} ${s.last_name || ""}`.trim(), s.first_name, s.last_name, s.email, s.role, s.title],
+        (s) => [
+          `${s.first_name || ""} ${s.last_name || ""}`.trim(),
+          s.first_name,
+          s.last_name,
+          s.email,
+          s.contact_email,
+          s.role,
+          s.title,
+          // a phone typed in any format finds the stored number
+          staffPhoneQuery && (phoneMatches(s.contact_phone, q) || phoneMatches(s.phone, q)) ? q : null,
+        ],
         (s) => s.id,
       );
       if (matched.length) {
@@ -506,10 +567,15 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
         if (!(inv.resident_id in residentNameById)) return false;
         return true;
       });
+      // Older invoices than the 300 loaded above: found by number in the database.
+      const loadedIds = new Set(visible.map((i) => i.id));
+      const fromLookup = (invoiceLookupQ.data || []).filter(
+        (inv) => !loadedIds.has(inv.id) && !inv.is_soft_deleted && facilityAllowed(inv.facility_id),
+      );
       const scored = [];
       const seen = new Set();
-      for (const inv of visible) {
-        const textCandidates = [inv.number].filter(Boolean);
+      for (const inv of [...visible, ...fromLookup]) {
+        const textCandidates = [inv.number, inv.legacy_qb_invoice_number].filter(Boolean);
         const amountCandidates = [];
         if (inv.total != null) amountCandidates.push(String(inv.total), Number(inv.total).toFixed(2));
         if (inv.balance != null) amountCandidates.push(String(inv.balance), Number(inv.balance).toFixed(2));
@@ -554,13 +620,18 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
       // Defensive filter: skip soft-deleted payments and any whose resident_id
       // doesn't resolve to a loaded Resident (orphan from a hard-deleted test
       // resident). Prevents "Unknown resident" dead-end search results.
-      const visible = (paymentsQ.data || []).filter((p) => {
+      const visibleLoaded = (paymentsQ.data || []).filter((p) => {
         if (p.is_soft_deleted) return false;
         if (!facilityAllowed(p.facility_id)) return false;
         if (!p.resident_id) return false;
         if (!(p.resident_id in residentNameById)) return false;
         return true;
       });
+      // Older payments than the 300 loaded above: found by check / reference number in the database.
+      const visible = mergeById(
+        visibleLoaded,
+        (paymentLookupQ.data || []).filter((p) => !p.is_soft_deleted && facilityAllowed(p.facility_id)),
+      );
       // Hybrid scoring: try normal fuzzy match on textual fields with the raw
       // query; separately try the normalized amount-query against the amount
       // candidates. Take the better of the two scores per row.
@@ -598,6 +669,99 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
               path: p.resident_id ? `/residents/${p.resident_id}?tab=billing` : "/finance-reports",
             };
           }),
+        });
+      }
+    }
+
+    // ── Checks written (Check Register) ─────────────────────────────────────
+    if (wantChecks) {
+      const hits = (checkLookupQ.data || []).slice(0, MAX_PER_CATEGORY);
+      if (hits.length) {
+        out.push({
+          key: "checks",
+          label: "Checks",
+          results: hits.map((c) => ({
+            id: `check-${c.id}`,
+            label: `Check #${c.check_number}`,
+            sublabel: [
+              c.amount != null ? `$${Number(c.amount).toLocaleString("en-US", { minimumFractionDigits: 2 })}` : null,
+              c.check_date,
+              c.status,
+              c.memo,
+            ].filter(Boolean).join(" · "),
+            path: "/check-register",
+          })),
+        });
+      }
+    }
+
+    // ── Responsible parties and other contacts (names, phones, emails) ─────
+    if (wantResidents) {
+      const phoneQ = isPhoneQuery(q);
+      const parties = [];
+      const seenParty = new Set();
+      const push = (key, row) => {
+        if (seenParty.has(key)) return;
+        seenParty.add(key);
+        parties.push(row);
+      };
+      for (const r of partyLookupQ.data || []) {
+        if (!facilityAllowed(getResidentFacilityId(r))) continue;
+        const resName = `${r.first_name || ""} ${r.last_name || ""}`.trim() || "resident";
+        const viaSms = phoneQ && phoneMatches(r.sms_phone, q) && !phoneMatches(r.responsible_party_phone, q);
+        push(`rp-${r.id}`, {
+          id: `party-${r.id}`,
+          label: viaSms ? `${resName} · text phone` : r.responsible_party_name || resName,
+          sublabel: viaSms
+            ? r.sms_phone
+            : `Responsible party of ${resName}${r.responsible_party_phone ? ` · ${r.responsible_party_phone}` : ""}`,
+          path: `/residents/${r.id}`,
+        });
+      }
+      for (const c of contactLookupQ.data || []) {
+        const r = c.resident;
+        if (!r || !facilityAllowed(getResidentFacilityId(r))) continue;
+        const resName = `${r.first_name || ""} ${r.last_name || ""}`.trim() || "resident";
+        push(`rc-${c.id}`, {
+          id: `contact-${c.id}`,
+          label: c.name || "(unnamed contact)",
+          sublabel: `${c.relationship || "Contact"} of ${resName}${c.phone ? ` · ${c.phone}` : ""}`,
+          path: `/residents/${r.id}`,
+        });
+      }
+      if (parties.length) {
+        out.push({ key: "responsible_parties", label: "Responsible Parties & Contacts", results: parties.slice(0, MAX_PER_CATEGORY + 3) });
+      }
+    }
+    if (wantLeads) {
+      const leadHits = [];
+      for (const a of leadContactLookupQ.data || []) {
+        const leadName = `${a.lead.first_name || ""} ${a.lead.last_name || ""}`.trim() || "lead";
+        const who = [a.rp_name, a.referral_contact_name].filter(Boolean);
+        const phones = [a.rp_phone_primary, a.rp_phone_secondary, a.referral_contact_phone].filter(Boolean);
+        leadHits.push({
+          id: `lead-contact-${a.id}`,
+          label: who[0] || phones[0] || "(contact)",
+          sublabel: `Contact for lead ${leadName}${phones[0] ? ` · ${phones[0]}` : ""}`,
+          path: `/leads/${a.lead.id}`,
+        });
+      }
+      if (leadHits.length) {
+        out.push({ key: "lead_contacts", label: "Lead Contacts", results: leadHits.slice(0, MAX_PER_CATEGORY) });
+      }
+    }
+    if (wantBillingContacts) {
+      const hits = (billingContactLookupQ.data || []).slice(0, MAX_PER_CATEGORY);
+      if (hits.length) {
+        out.push({
+          key: "billing_contacts",
+          label: "Billing Contacts",
+          results: hits.map((c) => ({
+            id: `billing-contact-${c.id}`,
+            label: c.name || "(unnamed contact)",
+            sublabel: [c.type, c.phone, c.email].filter(Boolean).join(" · "),
+            path: "/billing-contacts",
+          })),
         });
       }
     }
@@ -642,6 +806,15 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     wantBillingProfiles,
     wantInvoices,
     wantPayments,
+    wantChecks,
+    wantBillingContacts,
+    invoiceLookupQ.data,
+    paymentLookupQ.data,
+    checkLookupQ.data,
+    partyLookupQ.data,
+    contactLookupQ.data,
+    billingContactLookupQ.data,
+    leadContactLookupQ.data,
     residentsQ.data,
     facilitiesQ.data,
     roomsQ.data,

@@ -122,9 +122,15 @@ including the 83 tables no migration creates).
 | Alerts | `/alerts?category=...` | `system_alert` feed by category; many alerts are promoted to tasks |
 | Placement | `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill`, `/outside-placements` | Lead pipeline (Kanban + Work list), lead detail, vacancies and room types; one-time placement fees billed to outside facilities (6.1a) |
 
-**MasterCare referral form from the lead card (added 2026-12-20).** The Referral packet block on a MasterCare Long-Term lead has "Fill out the referral form", which opens Documents > MasterCare ECM Referral for that lead (`/documents?generator=mc_ecm_referral&lead=<id>`), pre-filled from the lead's assessments. Staff fill the gaps; "Generate & Save" fills MasterCare's own fillable PDF (edge function `fill-mc-ecm-referral`, now declared in `config.toml`; it also finds the blank form at its real storage name) and, for a lead that is not yet a resident, saves it on the lead as document type `mc_referral`, the file the "Preview and send" button emails. Real sends are still off until `MC_REFERRAL_LIVE_SEND` is turned on.
+**MasterCare referral form from the lead card (added 2026-12-20).** The Referral packet block on a MasterCare Long-Term lead has "Fill out the referral form", which opens Documents > MasterCare ECM Referral for that lead (`/documents?generator=mc_ecm_referral&lead=<id>`), pre-filled from the lead's assessments. It opens in the same tab, and the form's Save and Back both return to the lead card (since 2026-12-28; a new tab on phones needed several taps). Generate & Save also stores the answers on the new `mc_referral` row (`lead_document.key_findings.mc_referral_form`; the PDF is flattened, so answers can't be read back from it). Once the current referral was made by the form, the button reads "Edit the referral form" and the form reopens with those answers ("Save changes" makes a new version, older ones are kept; "Start over from assessments" refills from the assessments). Staff fill the gaps; "Generate & Save" fills MasterCare's own fillable PDF (edge function `fill-mc-ecm-referral`, now declared in `config.toml`; it tries the blank form at its storage names, and since 2026-12-28 falls back to a copy of MasterCare's blank form (v02_19_2024) kept inside the function, `blankTemplate.ts`, because the stored copy's double-slash name was never found) and, for a lead that is not yet a resident, saves it on the lead as document type `mc_referral`, the file the "Preview and send" button emails. Real sends are still off until `MC_REFERRAL_LIVE_SEND` is turned on. The top section is filled with Sacramento Senior Care's office details (organization, phone, fax, email; `MC_STATIC` in `src/lib/mcReferralMapping.js`), the referring individual is the signed-in person (left blank for the owner login), the member address is left blank for the home to fill in, and member consent Yes plus the attestation box start ticked (staff can untick them); the No box is never sent. On the Documents page, the saved record's View and Download open the stored PDF (any record whose content is a file link), not the link as text.
 
 **Steps to Placed and the Wrap packet checklist (added 2026-12-19).** The lead page shows a "Steps to Placed" strip (`PlacementStepsGuide`, rules in `src/lib/placementSteps.js`): Pre-Assessment, Full Assessment, Submit for approval (Decision stage, Placement review card), approval by a Home Director or Executive Director, then Placed. On a MasterCare Long-Term lead the Wrap packet block shows "What is left" (`wrapApprovalChecklist`): packet submitted, Navigator entered, Wrap approved, moved to Approved, approved SBA uploaded. The SBA upload (lead document type `approved_sba`) turns on once the Wrap approval is recorded.
+
+**Placement approval tasks (added 2026-12-28, migration `20261229000500`).** Submitting a lead for placement approval (`lead.approval_status` -> `pending`, from any screen) makes one high-priority task per active Home Director (primary role `home_director`; none -> every active `executive_director`), `task_type 'placement_approval'`, due the next day, opening the lead. The task closes by itself when the placement is approved or denied, or the lead is placed or closed (trigger `trg_lead_placement_approval_tasks`). The `placement_approval` alert is unchanged. The phone top bar's Alerts bell shows only for a seat that may open `/alerts` (a placement agent, Home Director or caregiver sees no bell).
+
+**Placement approval, round 2 (added 2026-12-28, migration `20261229003000`).** The approval task now goes to every active Home Director AND every active Executive Director (by role), one copy each; the first Approve / Deny closes all. Opening the task shows the Pre-Assessment and Full Assessment read-only (`PreScreen` / `InPersonAssessmentForm` with `viewOnly`), the assessment summary, Approve / Deny (`PlacementApprovalControls`) and "Ask a question" (a task comment; the requester is the task's `assigned_by`, so they are told). Mark done is not offered on it. Once decided, the agent who asked gets a `placement_decision_notice` task ("Placement approved (XX)" / "denied" with the reason); it closes when the lead is placed or closed. When a lead is moved to Placed, every active primary `resident_services_coordinator` (plus a Team Lead who also holds that role) gets a `lead_convert_to_resident` task; it closes for everyone when `lead.converted_resident_id` is set, the lead gets an outside placement, or it leaves Placed. A MasterCare Long-Term lead cannot be moved to Placed until "Wrap approved" is recorded and the approved SBA is uploaded (`stageMoveBlock` `mcLt`). "Wrap approved" can be pressed at the top of the MasterCare card, in "What is left", or beside "Move to Approved"; all record the same decision. A lead that is approved and ready to place (MC-LT: Wrap approved too) shows green on the pipeline card and the lead page (`src/lib/readyToPlace.js`).
+
+**Placement agents convert and activate (owner decision 2026-12-28, migration `20261229004000`).** A placement agent can press Convert to Resident on a placed lead and finish the activation wizard: `/activation/:residentId` and `/pending-activations` are on their route list, `can_write_billing_data()` / `BILLING_WRITE_ROLES` list `placement_agent` again (billing profiles, billing log, the Kaiser LOA invoice), `can_add_resident_documents()` lists it, and the `resident` INSERT policy uses `can_update_resident_row()` (resident DELETE stays on `can_change_resident_records()`, so they still cannot delete a resident). Unchanged for them: the resident Billing tab stays hidden and Transfer / Discharge stay blocked on screen. The lead page has a name bar pinned to the top at all times (`LeadStickyHeader`).
 
 **Bed counts: one rule everywhere (added 2026-12-18, owner rule).** Every screen that shows Total / Occupied / Vacant beds (main Dashboard, Executive, Placement, Home Admin, Home Director and Caregiver dashboards, mobile home via `useOccupancyData`, the Vacancy Tracker) uses `src/lib/occupancyCounts.js`: main care homes only (`facility_type 'main'`; bed-lease and room-and-board beds are left out), occupied = bed with an ACTIVE assignment, vacant = bookable opening (no active assignment, `bed.status 'vacant'`, active resident-type room), total = every bed in scope. Do not write a new `beds.length - occupied` anywhere. On the Vacancy Tracker card, On Hold (orange) now wins over Needs Billing Review (grey); the card lists the billing-review reason as a pill.
 
@@ -138,7 +144,7 @@ including the 83 tables no migration creates).
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
 | Office Files | `/office-files` (sidebar Documents) | Office-wide documents that belong to no home and no one person (imported Trello office boards). Table `office_file`, private bucket `office-files`, read/insert/update only for primary or backup role `accounting_manager`, `office_manager`, `executive_director`, `app_manager` (`public.can_use_office_files()` / `canUseOfficeFiles()`, migration `20261222144500`); no delete grant; list is read-only, files open through a signed link made at click time. |
-| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
+| Dropbox Import | `/dropbox-import` (sidebar Executive) | Landing page for files imported from Dropbox that have no clear home (resident, staff, home or company) yet, labelled "<what it is> - <name> (Dropbox import)". Table `dropbox_import_file`, private bucket `dropbox-import`; read, write and **delete** only for primary role `executive_director` / `app_manager` (`public.can_use_dropbox_import()` / `canUseDropboxImport()`, migration `20261224171500`); every row has a Delete button that removes the row and the stored file. **Upload folder / Upload files** (same seats, browser upload to the private bucket, 3 at a time, progress bar): each file keeps its folder path in `dropbox_folder` / `dropbox_path`; the storage key is deterministic (`src/lib/dropboxImportPaths.js`), so re-picking the same folder skips files already stored (resume after a dropped connection); the bucket limit is 50 MB per file. Files that clearly belong elsewhere go to that resident, staff or home record instead. |
 | Executive | `/admin-personnel`, `/lawsuits`, `/permits-projects` | Executive-only sections, each with its own SQL gate |
 | Security / System | `/security-policies`, `/access-reviews`, `/user-management`, `/AdminUsers`, `/system-health`, `/ai-developer`, `/audit-log`, `/admin/impersonation-audit` | Users, roles, audit, AI developer |
 | Overseer portal | `/care-home?facility_id=...` with tabs (today, walkthrough, MAR check, scorecard, staff, reports) | Administrator Overseers (`home_overseer`) see only their own homes; see `docs/overseer-portal/` |
@@ -242,11 +248,27 @@ SNF holds (one row per hold, history appended).
 is several rows sharing `reference_number`), `payment_allocation`, `collection_case` / `collection_effort` /
 `promise_to_pay` / `collections_worklist_item`, `billing_audit_log`, `invoice_delivery_log`, `invoice_pay_link` (Stripe), `check_deposit` / `check_deposit_payment` /
 `check_deposit_event` (mobile deposit + audit queue for posted checks, §6.4).
+- **Turning a billing profile off (2026-12-23).** `billing_profile.status` is `active`, `inactive`, `paused` or `ended`
+  (`billing_profile_status_check`); the billing engine bills only `active`, so the other three stop billing alike and
+  differ only in meaning (paused = expected back, ended = over, e.g. the payer dropped the resident). The edit dialog's
+  Status list offers all four (`src/lib/billingProfileStatus.js`); saving any of the three non-active statuses turns
+  `recurring_enabled` off, and saving Ended or Paused also turns `billing_active` off (as `run_recuperative_autostop` and
+  `ensure_mc_lt_billing_on_wrap` do), because some readers (`get_collections_worklist_groups`'s recipient pick, the payer
+  roster) exclude by `billing_active` or by status `inactive` only. To bring a paused profile back, set Active and tick
+  Billing Active. A non-active profile sits under "Show N inactive profiles" on the resident's Billing tab; the
+  Billing Profiles page filters by each status. **Delete is for mistakes only:** the dialog first counts invoices and hold
+  records on the profile and refuses (telling the person to set Ended / Inactive with an end date) if any exist or the
+  count cannot be read; the database refuses the same delete anyway (`accounting_invoice` FK RESTRICT, hold events and
+  the two autopay tables NO ACTION; the autopay tables are not readable by signed-in logins, so their refusal is shown
+  as a plain message). There is no one-click "End profile" button yet.
 
 **Money out and bank:** `bank_account`, `bank_transaction` (imported / Plaid), `transaction_allocation` (coding),
 `check_register`, `vendor`, `contractor_payment` (payouts, 1099 source of truth with the sacred quad; read
 `docs/PAYMENT_1099_ARCHITECTURE.md`), `intercompany_transfer`, `staff_loan`.
 The 1099 report (`form_1099_report_rows`) and the payout statements count each payout as `net_amount + loan_deduction` (paid before loan installments; 2026-12-22), so the two always agree.
+
+**1099-MISC rent from the bank (2026-12-24, migration `20261226201500`).** Rent is paid straight from the company bank accounts (WF Direct Pay, checks), not through payouts, so the report also reads coded bank lines: the part of each debit coded to `510 Rent / Lease` in Expense Coding counts as 1099-MISC rent for the line's payee when that vendor's `form_1099_type` is `misc_rent`, under the paying account's company. A line with no payee, or one transfer that pays two landlords, is listed in `form_1099_bank_line_payee` (RLS on, no policy, no client grant; changes only by migration), and then counts by those rows only. A line a contractor check in the register already stands for is left out. It shows in the report's "Register / bank" column and flows to `/form-1099-filing`. So rent reaches the 1099 only once it is coded 510 with the landlord as payee; a rent line left uncoded is not on it.
+On `/payout-statements`, "Single pay period" lists only pay periods that have started (newest first) and opens on the newest one whose pay date has come; future periods have no payouts and are left out (2026-12-24, `pickablePayPeriods` / `defaultPayPeriodId` in `src/lib/payoutStatementModel.js`). The model still gets every pay period, so "Add the next scheduled (unpaid) payout" is unchanged.
 
 **1099 Filing (`/form-1099-filing`, added 2026-12-24, draft, migration `20261224210000`).** Payroll nav, same screen gates as `/form-1099-report` (`PAYROLL_PATHS` + `PayrollAccessGuard`; `has_finance_access()` on the filing rows in the database). Read-only: one tab per paying company (`llc_id`). `form_1099_filing_rows(year)` (SECURITY DEFINER) splits the same 1099 sum (`form_1099_report_rows`, its `by_llc`) by paying company and applies the reporting floor to what THAT company paid (each company files its own 1099s; the 1099 Report applies the floor to the payee's total across companies, so the two pages can differ for a payee paid by several companies). It returns last four of the TIN only. Each recipient shows amount, form, TIN on file (masked), W-9, address and a "Ready" / "Missing: ..." chip; the company's own gaps (EIN, legal name, address) are listed above. Copy B PDFs are built in the browser (`src/lib/form1099CopyBPdf.js`, masked TIN, "Copy B - For Recipient", says it is not the official Copy A), only for a ready recipient of a ready company (the button is disabled with the reason otherwise; "Print all" prints the ready ones). A recipient is ready with a TIN, a TIN type, a W-9 and a complete address whose ZIP is 5 digits or ZIP+4 and whose state is two letters. The IRIS data file needs full TINs: `form_1099_iris_export(pin, year, llc)` (SECURITY DEFINER; `has_finance_access()` AND `_can_access_ssn()` AND `can_run_payout()` (the page's payroll seats, so an accounting or resident-services seat with finance and SSN access is refused) AND the 6-digit PIN through `_check_sensitive_doc_pin`; one company and year; refuses before the PIN a company with no `llc` row such as `UNASSIGNED` (`company_unknown`) and any year from 2027 (`threshold_not_set`); one `ssn_access_log` row `iris_1099_export` per number returned; recipients missing a TIN, a TIN type or a well-formed address are skipped and listed). The data-file button is disabled for an unknown or not-ready company. Files download one at a time. A file without TINs can be downloaded and is named "not uploadable". **The column order is NOT the official IRIS template** (that template is only downloadable inside the IRIS portal); copy the columns into the official template before upload. Rules: `src/lib/form1099Filing.js`; format notes and sources: `docs/IRIS_1099_FORMAT.md`. The shared SQL floor (`form_1099_threshold`) is $2,000 for every year from 2026; the IRS adjusts it for inflation from 2027, so this page treats 2027 on as having no floor and blocks those years (screen message, `threshold` NULL in the filing rows, export refused) until the published amount is added.
 - **In-transit transfer task (2026-12-16, migration `20261216231500`).** When an `intercompany_transfer` becomes
@@ -287,6 +309,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
 1. A lead is created on `/pipeline` or `/leads/:id` (`LeadFormDialog`). BEFORE INSERT trigger `guard_duplicate_person`
 **Search bar (added 2026-12-21).** `useGlobalSearch` has a Leads group (`/leads/:id`, stage in the sub-line) for every login that can open `/pipeline`. Converted leads are left out (they show as Residents); leads are not home-scoped.
 
+**Phone numbers are stored as xxx-xxx-xxxx (2026-12-27, migration `20261227010000`).** `public.normalize_us_phone()` turns 10 digits (or 1 + 10) into `916-555-1234`; anything with an extension, words, two numbers or a foreign/short number is left as typed. A BEFORE INSERT/UPDATE trigger `trg_normalize_phone` on each table with phone columns (resident, resident_contact, billing_contact, staff, facility, llc, vendor, contact tables, assessments, care-home Operations records, ...) applies it on every save. The one-time rewrite saved each old value in `phone_format_backup` (no client access) and the rollback file restores them. `billing_profile.billing_contact_phone` is included;  no trigger is paused for the rewrite (every guard stays on); resident_transportation and mc_lt_track are left out. The search bar compares digits only and now starts at 3 digits (an area code).
+
+**Search bar database lookups (added 2026-12-24).** Besides the lists it loads in the browser, `useGlobalSearch` asks the database (debounced 250 ms, 2+ characters, 3+ for a bare number; `src/lib/globalSearchLookup.js` rules, `globalSearchLookupApi.js` read-only calls) for: invoice numbers (also the QuickBooks number) beyond the 300 newest invoices; payment check / reference / transaction numbers beyond the 300 newest; Check Register check numbers (group "Checks", needs `/check-register`); responsible-party name / phone / email and the resident's text phone, plus the resident's other contacts (group "Responsible Parties & Contacts", needs `/residents`, home-scoped like Residents); Billing Contacts (needs `/billing-contacts`); open leads' family / referral contacts, read from the lead's pre-assessment (group "Lead Contacts", needs `/pipeline`; leads have no phone column of their own); and staff phone / email (client-side, same staff gating). A phone typed in any format ("916-555-1234", "9165551") finds the stored number. Every group follows the page access of the role (`canAccess`) and row security; resident-linked hits are narrowed to the seat's homes. No SSN, bank, PIN-locked or document column is ever selected (`globalSearchLookup.test.js`). The resident list now loads in full pages (`listAll`), not the silent 1,000-row cap.
+
 **Search bar pages (changed 2026-12-21).** The Pages group is `SEARCHABLE_PAGES` (`src/lib/searchablePages.js`) = a hand-written `CURATED_PAGES` list (extra keywords, optional) PLUS every item of the sidebar config (`ALL_NAV_ITEMS`, `SECURITY_NAV_ITEMS`, `IT_COMMUNICATIONS_NAV_ITEMS` in `navConfig.js`) the curated list does not cover, added automatically by path. A page added to the sidebar is therefore searchable with no second edit (Check Deposits had been missing because the list was hand-kept and nobody added it; Outside Placements, `/vacancy-tracker`, `/contractors` and the Task/Finance alert links were missing too). Access = `canAccess()` AND `navHardGate()` (exported from `navConfig.js`, the per-page rules the sidebar uses for Check Deposits, Outside Placements, Lawsuits, Licensing, Permits, Administrator Certificates, Care Home Reports, Weekly Insurance Check, ACH Setups, Administrative Personnel, AI Developer, Birthday Report), so search never offers a page the sidebar refuses a seat. `globalSearchPages.test.js` fails if a sidebar page is not searchable.
 
    refuses a strong duplicate of a resident or open lead unless a reason is given; `trg_lead_intake_required` enforces
@@ -298,13 +324,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    `lead_source_check` / `lead_intake_required()` / `placement_payout_rule()` (today `20261216064500`) and in
    `leadCardFields.js`; the drift tests fail if they differ.
 2. Stage moves go through `src/hooks/useLeadStageMove.js` (sets `status`, resets SLA clock, writes `lead_event`). SLA hours
-   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment, Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
+   **Forward moves are checked first** (`src/lib/stageMoveRules.js` / `stageMoveGate.js`, used by the board and the hook): past Pre-Assessment needs a completed Pre-Assessment (`isPreAssessmentDone`: the lead's PreScreen stamp `lead.pre_assessment_completed_at`, or an older complete `pre_assessment` row; until 2026-12-26 only the table was read, and the PreScreen never writes it, so every lead was blocked past Full Assessment), Decision needs a completed Full Assessment, Placed needs `approval_status = approved`; backward moves and side lanes are never blocked. A move to Placed from the board opens `/leads/:id?convert=1`, which opens the conversion and activation wizard. This is a screen rule; a direct API write can still change `lead.status`. The Referral packet block keeps its Upload/Resend buttons after the stage has passed, once a send exists.
    and stage list live only in `src/lib/assessmentPipeline.js`. MasterCare Long-Term leads also run a separate four-stage
    track (`mc_lt_track`, CLAUDE.md §12). Its first stage reads "Verify Anthem Eligibility" and cannot be left until
    the lead's pre-assessment is finished (`lead.pre_assessment_completed_at`; refused in `mc_lt_track_advance`, button
    greyed with the reason on the card; migration `20261216065000`).
+   **Timer tasks (added 2026-12-28, migration `20261229011000`).** When a lead's SLA timer runs out (same rule as the chip: from `last_activity_at`, else `stage_entered_at`, else `created_at`, for the stage's hours; none while `snooze_until` is today or later, and none in Placed / On Hold / Closed - Lost), `lead_sla_sync()` opens a `lead_sla` task due that day, one per person: until 2027-01-01 every active login whose PRIMARY role is `placement_agent`, from 2027-01-01 the login named in `lead.assigned_agent` (else the primary placement agents), via `lead_agent_task_recipients()`. It runs on every lead save that moves the timer (trigger `trg_lead_sla_sync`) and weekdays 07:10 PST (cron `lead-sla-tasks-daily`). A moved timer moves the due date; a lead with no timer due closes the task as approved. Mark done counts as working the lead: it stamps `last_activity_at` and logs a `lead_event`, which closes the other copy. SQL hours are pinned to `MAIN_STAGES` by `leadSlaTasks.test.js`.
    **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
-   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
+   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department (the default, placement, uses `lead_agent_task_recipients()` since 2026-12-28: Mike and Jose until 2027-01-01, then the lead's agent),
    role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
    functional role at run time (`lead_followup_recipients()`; department map placement -> placement_agent,
    resident_services -> resident_services_coordinator, accounting -> accounting_manager, admin -> executive_director),
@@ -317,14 +344,38 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
    referral sent but not accepted is due 2 work days after the step or the newest logged attempt; Wrap submitted with
    no Navigator is due 10 work days after (migration `20261216080000`, Troy 2026-12-15); Navigator known but Wrap not
-   approved is due 5 work days after. When due, every active
-   `placement_agent` gets a `mc_lt_followup` task and every active `resident_services_coordinator` a "Chase placement"
+   approved is due 5 work days after. When due, the lead's placement agent gets a `mc_lt_followup` task
+   (`lead_agent_task_recipients()`: Mike and Jose until 2027-01-01, then the login named in `lead.assigned_agent`,
+   falling back to both; changed 2026-12-28, migration `20261229013000`, backup placement agents no longer get a copy
+   and an open copy of someone no longer a recipient closes) and every active primary `resident_services_coordinator` a "Chase placement"
    copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
    Marking a placement agent's copy done (not the chase copy) while its follow-up is still current logs a
    `followup_attempt` with the review note (`trg_mc_lt_followup_task_done`), so the next follow-up is scheduled from
    that day. The Wrap approval (`mc_lt_record_decision 'wrap_approved'`) is refused until the Navigator is entered.
    2 and 5 work days past due, an in-app `system_alert` (`mc_lt_followup_overdue`, no email) goes to the people in
    `mc_lt_escalation_rule`. Closed-lost and on-hold leads get none.
+   **Verify Anthem eligibility task (migration `20261228214500`, owner decision 2026-12-28):** a track at Verify Anthem
+   eligibility whose lead has `pre_assessment_completed_at` gets a follow-up of kind `verify_eligibility` the moment both
+   are true (track start, or the pre-assessment save via trigger `trg_lead_mc_lt_followup_sync`), due the next work day.
+   It goes to the RSC only (primary role or backup role `resident_services_coordinator`, department `resident_services`),
+   has no placement or chase copy and no 2 / 5 day escalation, Mark done logs no attempt, and it closes by itself when
+   the card moves on to Submit Referral Packet.
+   **Ask Navigator for update (migration `20261229013000`, owner ask 2026-12-28):** once the Wrap is submitted and
+   before it is approved, the MasterCare Long-Term card shows "Ask Navigator for update" when a Navigator email is saved
+   (`NavigatorUpdateButton`). It emails the saved Navigator (CC senioradvisors@ and residentservices@ inboxes, Reply-To
+   senioradvisors@) asking where the case stands and whether any other documents are needed, via edge function
+   `mc-navigator-update` (declared in `config.toml`, `verify_jwt` on; same five roles and the same caller check as
+   `mc-referral-send`). The recipient is never a request parameter. Preview first; "Test: send it only to me" sends only
+   to the sender's login email with a [TEST] banner. A real send is refused until the function secret
+   `MC_REFERRAL_LIVE_SEND` is `on`. The record is written only by `mc_lt_record_navigator_update()` (service_role only):
+   a real send is a `followup_attempt` (it closes the open follow-up task and restarts its clock; escalation unchanged),
+   a test is a `note`. Retries reuse the send id (Idempotency-Key `mcnav-...`), so one press never emails twice.
+   **Anthem eligibility proof (migration `20261228224100`, owner decision 2026-12-28):** at Verify Anthem eligibility
+   the card's "Anthem eligibility proof" block lists what the Availity screenshot must show (active, Anthem, name and
+   DOB, the Transaction ID line) and takes the upload (or a pasted screenshot, Ctrl+V in its paste box) as lead document type `anthem_eligibility_proof` (own-folder CHECK,
+   like `mc_referral`; hidden from the deletable Other Documents list). `mc_lt_track_advance` refuses to leave the step
+   until one exists ("Upload the Availity screenshot showing Anthem is active first."); the card's Move button says the
+   same. It carries to the resident at conversion like every lead document.
    **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
    the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
    `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of
@@ -334,7 +385,8 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    mode and live switch (`MC_REFERRAL_LIVE_SEND`) as the referral. The MasterCare Score is a check-off with a Pacific
    date and time (`mc_lt_record_mc_score`, columns `mc_score_completed_at/_by/_recorded_at`), not an upload. A MasterCare
    Long-Term lead no longer shows the generic Wrap Packet checklist on the lead page.
-3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. A
+   **Lead card IDs (2026-12-28).** The lead page's Personal Information card shows the Medi-Cal CIN (the Anthem "XDJ" number, `lead.medi_cal_cin`) and the Insurance ID (`lead.insurance_id`) when the pre-assessment saved them, so staff don't open the pre-assessment to read them.
+3. **Convert** (`ConvertToResidentDialog`): creates the `resident` (with `source_lead_id`) and the first `assignment`. The form starts from the lead card (2026-12-26): home = `target_facility_id`, room / bed = the tentative hold when that bed is still free, move-in = `expected_move_in_date`; every choice stays editable. The new resident also gets the lead's `medi_cal_cin`. A
    returning (discharged) resident is reactivated instead through `convert_lead_to_returning_resident`, which calls
    `reactivate_resident`; it never inserts a second resident row.
    **Carry-over:** the moment either route first sets `lead.converted_resident_id`, trigger
@@ -376,7 +428,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    anywhere: leads and residents have no rate columns for them.
    **Initial admission reason (2026-12-18):** the reason list starts with "Initial admission / move-in rate" (default when type is Initial Rate Disclosure). It is a screen-only choice: `toRateFormPayload` sends it as the form's "Other" with the text "Initial admission rate" (plus any other typed reason after a semicolon), so the Word template and server checks are unchanged.
    **Fee wording (2026-12-17, owner decision, new agreements only).** `_shared/admissionFeeWording.ts` rewrites "Credit/Debit Card 3%" to "Credit card up to 3% (no fee on debit or prepaid cards)" and "ACH 1%" to "ACH up to 1%" in the rendered `word/document.xml` (same line or label and percentage in two cells of one row); idempotent, no template row changes, agreements already on file are untouched. Matches the pay portal rules in `_shared/paymentFees.ts`.
-   **Downloads (2026-12-17).** Under the results of the resident generator and the lead packet card, `PacketDownloadButtons` offers each generated form as a Word file, or all of them as ONE PDF (`src/lib/packetPdf.js`: the saved .docx files are drawn in the browser with `docx-preview`, photographed with html2canvas and put into one letter-size PDF with jsPDF; pages taller than a letter page are cut into letter-height slices). Nothing is saved to the CRM and no server runs; the saved .docx files are unchanged. The PDF is page pictures, so text in it cannot be selected.
+   **Packet details step (2026-12-28).** When the LIC 604, Addendum, Fee Schedule or House Rules is picked, `PacketDetailsDialog` opens first (before the rate form dialog) in both the resident generator and the lead card. It shows the responsible party (prefilled from the resident's `responsible_party_*` fields; leads have none; the CRM stores no address for them, so it is typed) and the choices staff may already know: capacity, room type (preselected from the resident's room or the lead's target room), item 9 daily living, other meals, bedside care, inventory accept/decline, where notices go. "Fill in and continue" sends all of it as `packet_details`; "Leave the choices blank" sends only the responsible party, so the overseer ticks the rest by hand. Answers are not stored. Rules shared by screen and function: `_shared/admissionPacketDetails.ts`.
+   **Send for signature (2026-12-29).** Next to the Word downloads, "Send for signature: <form>" (resident generator and lead card; the five wrap-packet roles, `canSendWrapPacket`) opens `SendForSignatureDialog`. Edge function `pandadoc-send` (`verify_jwt = true`, caller check `authorizeWrapPacketCaller` before the body is read) reads the saved `.docx` from `resident-documents`, puts PandaDoc field tags at the signer spots (`_shared/pandadocFieldTags.ts`, reusing the spot rules of `admissionSignerSpots.ts`; only people given an email get tags, the rest stay blank lines), uploads it to PandaDoc, waits for `document.draft`, sends it, and records one `esign_request` row. Signing order: resident, responsible party, administrator. A document with an open request (sent / viewed) is not sent twice unless the dialog's "Send again" is ticked. Secret `PANDADOC_API_KEY` (Supabase function secret). Webhook `pandadoc-webhook` (`verify_jwt = false`, reviewed exception: PandaDoc cannot send a login; every call must carry `?signature=` = HMAC-SHA256 of the raw body with secret `PANDADOC_WEBHOOK_KEY`, else 403) updates the request status and, on completion, downloads the signed PDF, stores it in `resident-documents`, files a "Signed - ..." `resident_document` / `lead_document` row of the same type and sets `signed_document_id`. Table `esign_request`: RLS on, no client grant; read through `esign_request_list(resident, lead)` (`can_use_esign()`, same five roles). Setup: create the webhook in the PandaDoc Developer Dashboard pointing at `https://<project>.supabase.co/functions/v1/pandadoc-webhook` for `document_state_changed` and `document_completed_pdf_ready`, and store its shared key as `PANDADOC_WEBHOOK_KEY`. A sandbox API key sends only to emails on the key owner's domain and watermarks the PDF; use it to test, then switch the secret to a production key. Not built: outside-placement agreements, templates, a status list on the resident page.
+
+   **Everything written after the tokens** goes through one function for residents and leads, `_shared/admissionFinish.ts` (`finishAdmissionForm`): rate answers, choices, responsible party (604 section 2 and every signature block; "self", "n/a" or the resident's own name count as nobody; on the rate form its own box wins), names, fee wording, then signing colors. A spot that cannot be found by its label becomes a `warnings` line under the results, never a silent blank.
+   **Signing colors (2026-12-28, owner decision).** `_shared/admissionSignerSpots.ts` shades where each person signs, dates or initials: soft yellow = resident, soft blue = responsible party (only when there is one), soft green = administrator. Any highlight in the original template is replaced, so originals may carry highlights or not. Choices still open are shaded; answered ones are not. `findSignerSpots(xml)` returns the same spots in order (`role`, `kind` signature/date/initials) for placing e-signature fields later.
+   **Use the rate on file (2026-12-25).** In the resident generator's rate form, an optional "Use the rate on file (from the billing profile)" tick fills the NEW rate block from the resident's active `billing_profile` rows (`src/lib/rateOnFile.js`: private-pay payers = the resident's portion, other non-charity payers = the program portion with the payer name as funding source; a daily `rate_type` stays per day). Read only (`billing_profile`, `payer_alias`), every amount stays editable, unticking clears it. Not offered on the lead card (leads have no billing profile).
+   **Downloads (2026-12-17).** Under the results of the resident generator and the lead packet card, `PacketDownloadButtons` offers each generated form as a Word file, or all of them as ONE PDF (`src/lib/packetPdf.js`: the saved .docx files are drawn in the browser with `docx-preview`, pictured and put into one letter-size PDF with jsPDF). Since 2026-12-28 each form is drawn in its own empty frame and the browser itself makes the picture (SVG), with html2canvas only as a fallback: html2canvas set text a few pixels low, so lines ran through words. Long forms break between lines and table rows, repeat the header and footer, and carry the real "Page X of Y". Nothing is saved to the CRM and no server runs; the saved .docx files are unchanged. The PDF is page pictures, so text in it cannot be selected.
    (The temporary service-role `{ inspect: true }` mode used to check the signature names was removed again on
    2026-12-15; it returned resident data.)
    **Signature names (added 2026-12-15).** After the tokens are filled, `_shared/admissionSignatureNames.ts` patches
@@ -501,6 +559,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
   (Pacific), with a time budget (unfinished profiles keep their date for the next run). Bed-lease residents' private-pay
   portion is skipped and logged.
+- **Payers come from the lead card (added 2026-12-28).** The activation wizard's Billing step fills the payer with the lead's Primary Payer and the Resident's Portion with the lead's Secondary Payer (charity or private pay; `src/lib/leadToActivation.js`), once the lead and payer list are loaded, and only when the draft has no payer yet. It says "Filled in from the lead card. Check it is right." and shows the lead's transition (from → to). The assessment's payer text is used only when the lead names no payer.
 - **Activation checklist tasks and the proration guard (added 2026-12-22; migration `20261222171730`).** The activation wizard
   still writes its two alerts (`accountant_verify_new_resident_billing`, `rsc_verify_new_resident_setup`); an AFTER INSERT trigger
   on `system_alert` now also makes a task with a step list for the accounting manager (`activation_verify_billing`, includes
@@ -554,6 +613,13 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
 - **Bookkeeping inbox removed from billing profiles (2026-12-16, migration `20261216225500`).** The internal
   bookkeeping Gmail was on three private-pay profiles as the payer's address; it was cleared (guarded by id and value),
   so two of them now land in the manual delivery queue and the third keeps sending to its real billing contact.
+- **PACE payers (added 2026-12-29, migration `20261229041700`).** One payer per PACE organization, named
+  "<Organization> (PACE)" (first: `Habitat Health (PACE)`, canonical `habitat_health_pace`, usage_based, reverse /
+  arrears, prorate_by_days, collections track `program_slow`). Each member has a patient-specific LOA with a monthly
+  cap. Habitat takes claims on paper (Meridian PACE Solutions) or through a clearinghouse (payer ID MPSAB), within 60
+  days of service, with the LOA attached, so the payer has no invoice email and its invoices land in the manual
+  delivery queue. **Not built yet:** the activation wizard has no PACE branch (a PACE canonical renders no payer
+  fields), and the PACE paired Resident's Portion rule ($0 = recurring off) is not enforced.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
 ### 6.3 Invoice delivery
@@ -614,6 +680,27 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+- **MasterCare deposits (added 2026-12-24, migration `20261225211700`).** Deposit Matching > **MasterCare** tab lists
+  every unmatched MasterCare (Bill.com) deposit from the last 90 days with the plan `mc_deposit_plan()` worked out:
+  **Tie to posted payment** (a payment with the memo's Bill.com id as its reference, or one hand-posted payment of the
+  same amount for the memo's resident dated 7 days before to 15 days after, whose reference is not another Bill.com
+  id and that no other open deposit could also be; `reconcile_deposit_to_payments__impl`, nothing
+  new posted), **Post payment** (one `accounting_payment` to the resident's open MasterCare invoice whose balance equals
+  the deposit, SAME company as the bank account only; memo invoice number, then memo month picks among equal
+  balances (when several fit and the memo names neither, it is Needs a person, listing the invoices it could be;
+  migration `20261227153100`; each listed invoice has a button: `mc_deposit_apply_pick(id, invoice)`, dry run first, a
+  person only, never the automatic run, re-planned under the lock so the deposit must still be that hold and the invoice
+  still in its list, audit `mc_deposit_posted_pick`; a wrong-account hold lists no invoices and gets no button;
+  migration `20261227160500`); invoice recomputed, collection cases re-totalled, bank line reconciled, `billing_audit_log`
+  `mc_deposit_posted`), or **Needs a person** (no/initial-only name, 2+ residents, same Bill.com id on two bank lines,
+  pending at the bank, money in another company = intercompany transfer, no exact-balance invoice). Resident = first
+  initial + normalized surname prefix among residents with any MasterCare invoice; a prefix-only match is never
+  high confidence. Reversed / returned payments are never tied. Each button calls
+  `mc_deposit_apply(id, plan_key)` dry run first, then real; it re-plans under a row lock and refuses a changed plan.
+  Gate `money_rpc_caller_ok('money')`. Auto posting `mc_deposit_autopost_run()` takes only HIGH-confidence plans on
+  bank-feed rows (`source = 'plaid'`), attributed "System (automatic)"; it ships OFF twice (app_config
+  `mc_deposit_autopost` must be `on`; cron `mc-deposit-autopost-daily` 14:47 UTC registered inactive). Proof:
+  `scripts/verify-mc-deposit-posting-sql.sh`.
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
@@ -624,7 +711,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   "CARD ####"), matches an active card holder (prefer the row's LLC), opens one `receipt_pending` request with a random
   token, and emails each active email contact through `crm-send-messages` (from the accounting address, signed with the
   card's company): amount, merchant, date, card ending last 4, and a link to `/submit-receipt/:token` (needs a CRM
-  login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. Unique index
+  login) to attach the receipt and pick home + category; the accountant approves on `/receipts-review`. The page uploads the photo to `billing-documents` at `receipts/<request id>/<file>`; an Administrator Overseer may add a file only there and only while the request is pending, submitted or rejected (`overseer_can_add_object`, migration `20261225223100`; before it every overseer card holder got "new row violates row-level security policy"). Unique index
   `receipt_pending_one_per_bank_transaction` (migration `20261224160300`) means one request per charge. The import
   result screen lists requests opened / emailed and card last-4s with no card holder. Runs in the importer's browser
   (needs a finance seat) for CSV / manual imports. **Plaid rows:** `plaid-bank` runs the same loop server-side after
@@ -636,6 +723,12 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   memberships) or whose text names a utility, landlord / rent or insurer (`RECURRING_BILL_PATTERNS` /
   `isRecurringBill()`) stays in Expense Coding with no email; only store and online purchases go to the card holder.
   The import result screen counts them. Add a pattern there to exempt another kind of bill.
+  **Missing Receipts start on 2026-12-22 (owner rule 2026-12-23):** every "Missing Receipts" count and list (Finance
+  dashboard, Finance Alerts, Alert Center, Daily Operations, the sidebar badge, the phone Accounting home and phone
+  Expense Coding) uses `isMissingReceipt()` in `src/lib/receiptRequired.js`: coded, no receipt, charged on/after
+  `RECEIPTS_REQUIRED_FROM` and not a recurring bill. Older charges are not chased; nothing about them was changed.
+  Receipt requests still open from before that date were closed as `cancelled` (migration `20261225081700`), which the
+  submit function refuses.
 - **Live bank feeds (Plaid, migration `20261224141700`, edge function `plaid-bank`, page `/bank-connections`).** An
   administrator (`is_exec()`) saves the Plaid keys from the page (`plaid_set_credentials` -> Vault; nobody can read them
   back except the service role) and connects a bank login through Plaid Link (the account holder signs in to the bank in
@@ -654,7 +747,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   transaction), which refuses a start date on or before the last day the feed already wrote for that account, since a
   reconnected login gets new Plaid ids. New rows land as
   `pending_coding`, `import_batch_id 'plaid-<date>'`. Cron `plaid-bank-sync-daily` (14:17 UTC) syncs every started
-  production login; Sandbox tests never write a bank row. Card receipt emails are NOT sent for feed rows yet (that
+  production login; Sandbox tests never write a bank row. Each real run also stores `bank_status` in the login's `last_sync_summary` (Plaid `/item/get`: login error, last successful / failed update from the bank) and, when the last successful update is over a day old and there is no login error, asks Plaid for `/transactions/refresh` (a separately billed Plaid add-on, possibly not enabled: asked at most once while the bank's last update stays the same, a refusal is only recorded) (`refresh_requested`: `ok` or Plaid's error code); new days then arrive on the next run. Card receipt emails are NOT sent for feed rows yet (that
   matcher still runs in the browser after a manual import). Proof: `bash scripts/verify-plaid-bank-sync-sql.sh`.
   **Add accounts (migration `20261224201500`):** a login that is already importing gets more accounts through "Add
   accounts", which opens Plaid Link in update mode on the SAME login with the bank's account picker shown again
@@ -835,6 +928,46 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   ($35, `returned_check_fee_default()`) to the check's own invoice and queues it to resend. Once per check
   (`returned_payment_event.payment_id` unique). It never charges the $100 late fee (`run_late_fees` does that) and
   leaves the bank deposit reconciled.
+- Resident Account Statement (resident Billing -> Statements tab, the phone statement page, the PDF and Print): one
+  builder, `buildAccountStatement` in `src/lib/statementDisplay.js`, feeds every view (`StatementLedger.jsx`,
+  `MobileResidentStatement.jsx`, `statementPdfGenerator.js`). Display only, it writes nothing. Each invoice's balance is
+  `total - amount_paid - credits_applied - write_offs_applied`, the same as the invoice's own balance; a `write_off`
+  status invoice owes $0 (whatever was not paid or credited is its written-off part). Credits and write-offs print as
+  their own "Credits & Write-offs" lines per home and as their own rows above Balance Due (2026-12-27; before that the
+  statement ignored them and showed written-off amounts as owed). A credit memo applied to an invoice is not printed as a
+  negative charge, because its credit is already on the target's `credits_applied`; likewise a bad-debt write-off row
+  (`invoice_type 'write_off'`, from `CreditMemoDialog`) is not printed, because its amount is on the target's
+  `write_offs_applied`. Payments still print from the
+  payment rows, so a resident whose payment rows disagree with `amount_paid` still shows a different total there.
+  A payment row hidden or shown is decided by `classifyPayment`: the last `[VOIDED]` / `[Reinstated]` note marker
+  decides first; with no marker, a row with `status 'returned'` is a bounced check (printed as "Returned unpaid",
+  not counted as paid; 2026-12-27), and otherwise `is_soft_deleted` hides it.
+  "Email Statement" has no backend route (`emailStatement` is not in `FUNCTION_ROUTES`), so it fails and sends nothing.
+- Finance Reports -> "Bad Debt Write-Offs" (rules in `src/lib/badDebt.js`, display only): lists every invoice with any
+  written-off part: `write_offs_applied > 0` (a partial write-off on an invoice that still reads "paid"), status /
+  type `write_off`, or a legacy credit memo with `credit_reason 'bad_debt_write_off'`. The Write-Off Amount, the CSV and
+  the total use `write_offs_applied` when it is set, else the invoice total (older full write-offs). Original Amount
+  stays the invoice total. Before 2026-12-27 it listed only status `write_off` and missed partial write-offs.
+- Returned deposit (bank side, migration `20261227083700`): on Expense Coding a money-out line whose wording reads like
+  a returned item (`looksLikeReturnedItem`, `src/lib/returnedDeposit.js`: RETN, DEPOSITED ITEM RETURNED, NSF, ...)
+  gets a **Returned deposit** button (`ReturnedDepositDialog`). `bank_returned_item_candidates(return_txn)` lists the
+  deposits on the same bank account dated up to 60 days before and at least the returned amount, with the payments
+  posted from each (via `accounting_payment.bank_transaction_id` or `bank_payment_match`). The user picks the deposit
+  and ticks the bounced payment(s); `bank_record_returned_item(...)` (money seats via `money_rpc_caller_ok('money')`,
+  dry run by default) calls `record_returned_payment` for each ticked payment not already returned (so the SAME invoice
+  reopens for the unpaid amount, optional fee, queued once to resend; an already-returned one is only linked), codes
+  the returned line to **985 Returned Deposit Items** (`non_expense`, so it never moves the P&L), and, when the deposit
+  carries no payments and is the same amount, recodes the deposit to 985 too so the pair cancels (a larger or
+  reconciled deposit is left alone with a warning). A posted deposit stays matched and untouched: its money was real and
+  the reopened invoice carries the debt. One row per returned line in `bank_returned_item` (unique `return_txn_id`;
+  keeps the earlier coding of both lines; RLS read for money seats, no client write) and one `billing_audit_log` row
+  (`bank_returned_item`). It does not touch collection cases: `run_collections_automation` picks the reopened invoice
+  up when it is past due, and collector reports already drop the voided payment. Rules: the returned-check fee is
+  charged at most once per returned line (on the first payment reversed; none when a payment from that deposit was
+  already returned on the Payments screen); ticking more than the bank returned is refused; a deposit whose payments
+  were all voided by hand needs no tick (only the return line is coded); a deposit flagged matched or carrying any
+  payment row is never recoded; the dry run is the real run undone in a subtransaction, so the preview fails where
+  saving would. One returned line per deposit.
 - Deleting an invoice (resident Billing tab, `InvoiceList.jsx`) is refused while ANY `accounting_payment` row points at
   it, voided rows included (`accounting_payment_invoice_id_fkey`, ON DELETE RESTRICT). The screen checks first and says
   so in plain words (`src/lib/invoiceDelete.js`); the audit row is written only after a delete succeeds. A duplicate
@@ -855,7 +988,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   "Questions: contact billing@sacseniorcarecrm.com", in the header, and the Statement Date as a Pacific calendar date
   (`pniStatementDateText`, `todayLA()` from the tab). A balance above zero shows green with "Credit on account", below
   zero red with "Amount owed", zero plain (`pniBalanceTone`), on the tab and in the ledger's Balance column / Current
-  Balance.
+  Balance. The Admin Settings > Maintenance "Backfill card receipts" button follows the same rule: it offers only charges dated on/after that day.
 
 Resident photo zoom (2026-12-19): the resident's photo on the profile header, the sticky header and the phone resident page (`ZoomablePhoto`, `src/components/residents/ZoomablePhoto.jsx`) opens larger in a dialog on click or tap; tap outside, Escape or the X closes it. Change Photo is a separate button and is unchanged.
 
@@ -934,6 +1067,19 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   billing run) never resolved its own rows. `resolve_cleared_billing_gap_alerts(p_dry_run default true)` (cron
   `resolve-cleared-billing-gap-alerts`, 13:40 UTC, after the billing run) resolves an open one once
   `billing_expected_periods()` shows no due, unbilled period for that profile. It writes `system_alert` only.
+- **Billing date check alerts clear themselves (since 2026-12-24, migration `20261226193300`).** `reconcile_billing_dates()`
+  (11:30 UTC, observe mode) now closes, as `System`, any open `billing_date_reconcile_observe` / `_verify` alert it did not
+  raise again in that run (profile back in sync, stopped, or a newer date superseded it); skipped if any profile errored.
+  For Kaiser and Sutter (rolling 30-day periods) the expected next date is the day after the last billed period, not a
+  calendar-month walk (that walk raised false month-end alerts). Both payers stay alert-only; no date is ever written for them.
+  CalAIM and ASC also carry `billing_period_days = 30` but are left on the old walk.
+- **Settled invoice alerts clear themselves.** `resolve_settled_invoice_alerts(p_dry_run default true)` (cron
+  `resolve-settled-invoice-alerts`, 13:45 UTC) closes `invoice_no_email` once the invoice is paid, void, soft-deleted or
+  delivered, and `invoice_past_due_notice_failed` once it is paid, void or has no balance. Writes `system_alert` only.
+  The same migration gave each billing alert that needs a person a task (one-off, not a job): `billing_manual_delivery`
+  (accounting) for no-email invoices and failed past-due notices, `revised_sba_upload` (RSC) after a transfer, and the
+  existing `auth_renewal` task moved off an inactive login. Task `source_entity_id` = the alert id; the alert keeps no
+  `task_id` (`idx_system_alert_task_once` reserves that for the task's own "task assigned" alert).
 - `sync_payer_auth_tasks()` now assigns its tasks to `weekly_insurance_rsc_assignee()` (the active RSC) instead of a
   hard-coded inactive login, and uses the Pacific date.
 - `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
@@ -1081,7 +1227,8 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
 - **Home setup (2026-12-17, migration `20261217080000`).** Care-home tab "Home Setup" (overseers see it for their own homes): bathrooms, living rooms and staff rooms counts (`home_setup`, no client grant) and a per-bedroom "hospice or bedridden" tick (`room.hospice_bedridden`). Read and saved only through `home_setup_read` / `home_setup_save`, gated by `maintenance_review_scope_ok(home)` (leadership and Maintenance members every home, an overseer her own). The walkthrough draws Living Room 2 from the start when the home has two or more living rooms. **Since 2026-12-18 (migration `20261218150500`) the room counts drive the walkthrough too:** the hot-water check P21B (Bathroom(s), photo required) starts with one row per bathroom ("Bathroom 1", "Bathroom 2", ...), and the new SR02 "Caregiver room is locked" starts with one row per caregiver room; setup not filled in = one row each, caregiver rooms 0 = no Caregiver Room section. SR01 (one answer for the whole home) is switched off, its past answers kept. Rows are filled by the screen (`useSeedSetupRows`, `setupRowNames` in `walkthroughSections.js`) only when the item has no rows yet; she can still add or remove rows. If the setup read does not answer in 8 seconds the defaults are used.
 - **Home setup update (2026-12-17, migrations `20261217103000`, `20261217104000`).** Each special bedroom is picked as a hospice room or a bedridden room (`room.care_kind`; `room.hospice_bedridden` is kept equal to "has a kind"), the labels ask for a number and say "caregiver rooms" (the `home_setup.staff_rooms` column keeps its name), and there is an "Other notes about this home" box (`home_setup.other_notes`). `home_setup_save` now takes `(facility, bathrooms, living, caregiver rooms, room kinds jsonb, notes)`. The overseer Maintenance tab also lists the home's other maintenance tasks (`home_maintenance_tasks`: tasks at the home assigned to a Maintenance member, plus the "Buy new" tasks) and has a message box on every repair and task (`home_task_post_message`; same `maintenance_review_scope_ok` gate). Words shown to overseers avoid "staff" and "contractor"; everyone is a 1099 caregiver.
 - **Home setup: ambulatory rooms (2026-12-18, migration `20261218140500`).** Each bedroom also gets Ambulatory or Non-ambulatory (`room.mobility`, NULL = not set), separate from hospice / bedridden; a bedridden room is always stored non-ambulatory. Saved through a new seven-argument `home_setup_save(..., p_room_mobility jsonb)` with the same `maintenance_review_scope_ok` gate; the six-argument save stays and leaves mobility alone (the screen falls back to it if the new one is not there yet). `home_setup_read` returns `mobility`. Nothing else reads it yet; the walkthrough redesign will.
-- **Resident diets in Home Setup (2026-12-23, migration `20261225093000`, step 1 of home menus).** `resident` gains `diet_type` (regular / diabetic / low sodium / renal / cardiac / other), `food_texture` (regular / soft / pureed / liquid), `food_allergies text[]`, `diet_note`, `diet_order_date`, `diet_updated_at/by` (all nullable; the old free-text `allergies` box is untouched). The Home Setup tab lists the residents placed in the home (Assignment -> Bed -> Room -> Facility, active) with these dropdowns (`HomeDietList`). Read and saved only through `home_diet_list` / `home_diet_save`, same `maintenance_review_scope_ok(home)` gate as Home Setup, and the resident must be placed in that home; a non-regular diet or texture needs the doctor's order date on screen. Rules and options: `src/lib/residentDiet.js` (a test pins them to the CHECKs). Not built yet: overseer alert on a diet change, the resident edit dialog, the 14-day menu, recipes, cook screen, shopping list and supply min/max (steps 2-4; they will use these fields).
+- **Resident diets in Home Setup (2026-12-23, migration `20261229140500`, step 1 of home menus).** `resident` gains `diet_type` (regular / diabetic / low sodium / renal / cardiac / other), `food_texture` (regular / soft / pureed / liquid), `food_allergies text[]`, `diet_note`, `diet_order_date`, `diet_updated_at/by` (all nullable; the old free-text `allergies` box is untouched). The Home Setup tab lists the residents placed in the home (Assignment -> Bed -> Room -> Facility, active) with these dropdowns (`HomeDietList`). Read and saved only through `home_diet_list` / `home_diet_save`, same `maintenance_review_scope_ok(home)` gate as Home Setup, and the resident must be placed in that home; a non-regular diet or texture needs the doctor's order date on screen. Rules and options: `src/lib/residentDiet.js` (a test pins them to the CHECKs). Not built yet: overseer alert on a diet change, the resident edit dialog, the 14-day menu, recipes, cook screen, shopping list and supply min/max (steps 2-4; they will use these fields).
+- **Level 10 Admin Overseer Playbook made to match the CRM (2026-12-24, migration `20261226214700`).** (1) Eight new walkthrough checks, photo only on a problem: EF10 front and RX11 rear/side steps, ramps and handrails (health and safety, Urgent offered), EF11 mail collected and business mail to the office by Friday, CP04 the home's own locked toolkit (with touch-up paint), HW09 walls/corners/corner guards, HW10 door knobs and hinges tight, HW11 sliding and closet door tracks, BA07 grab bars and nonskid surfaces (health and safety, Urgent offered); hint text added to EF07 (battery or video doorbell) and HW04 (points at the monthly task). (2) The monthly overseer task keeps its rules, key and `task_type overseer_filter_change` but is now titled **"Monthly safety check - Home #N"** and lists four steps: replace every filter (photos), test every smoke alarm, test every reset-button (GFCI) outlet, check every exit chime. (3) **Shutoffs** card on the Home Setup tab (`HomeShutoffs.jsx`, `src/lib/homeShutoffApi.js`): location text and one photo each for the water main, irrigation, electrical main and gas, in `home_shutoff` (RLS on, no client grant) through `home_shutoff_read` / `home_shutoff_save`, photos in the private bucket `home-shutoff-photos` at `<facility_id>/<uuid>.jpg` (policies through `home_shutoff_photo_ok(name)`); all gated by `maintenance_review_scope_ok(home)`, the Home Setup gate. (4) Vendor phones: CJ the bug guy 916-215-2078, Cesar Salas 279-444-6607, new vendor NRN Appliance Repair (appliance repair, 916-533-6059); the "Who's fixing this?" list and the work order show the phone. (5) Team Hub: the overseer articles on risk levels, toolkit, filters, shutoffs, GFCIs, smoke alarms, exit chimes, appliances, RCFE checks and vendors now describe what the CRM does; five new articles (Doorbells, Mail, Walls/touch-up paint/corner guards, Sliding doors and closet tracks, Ramps/steps/handrails) and a new overseer start-here article `level-10-overseer-playbook-index` (the old index slug holds the caregiver playbook).
 - **Resident Roster page date sort and filters (2026-12-22).** `/roster` (`src/pages/Roster.jsx`, rules `src/lib/rosterSort.js`): click any column header (Resident, Facility, Room, Since, Move-in, Date of birth) to sort ascending/descending; empty dates always sort last. Filters: name search, home, and a From/To range on a chosen date (Since = current bed start, Move-in, Date of birth); rows with no date are left out of a date range. Read-only screen, no database change, access unchanged.
 - **Resident Roster generator (2026-12-17).** Document Generators > "LIC 9020A - Resident Roster" (`src/components/documents/RosterGenerator.jsx`, rules `src/lib/rosterForm.js`): pick a home and the register of facility residents fills from current residents (Assignment -> Bed -> Room, active residents only; physician from the resident's current PCP, representative from the responsible party). Language read and ambulatory status come from `resident.language_read` / `ambulatory_status` (migration `20261217113500`, edited on the resident's PCP & Transportation tab in the Language & Mobility card, `LanguageMobilitySection.jsx`), every cell is editable, rows can be added or removed, and it prints landscape with the header on each page. Nothing is saved; reprint after any move-in or move-out. Column layout follows the CDSS description of the form, not a copy of the official PDF.
 - **Document Generators regrouped + ASC CalAIM invoice (2026-12-17).** `/documents` sidebar now has four headed groups: Licensing & Admission, Assessments & Placement, Letters & Rates, Accounting (CEPS form, both auto-pay letters, ASC CalAIM Invoice). "Staff Documents" is now "Team Member Documents" (label only; `?category=staff_document` unchanged) and there is an `accounting_document` category for uploads. **ASC CalAIM Invoice** (`CalAIMInvoiceGenerator.jsx`, rules `src/lib/calaimInvoice.js`): one member, one billing period; charge = count x cost; flags missing fields, mixed periods and future periods the way ASC rejects them; print / Save as PDF to email to accounting@aseniorconnection.com. Nothing is posted to billing. The accountant SOP is a Team Hub article in the new Accountant category (migration `20261218023000`, visible to accounting_manager, office_manager and executives).
@@ -1220,6 +1367,16 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
   deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
   `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.
+- **Medi-Medi policy option (Insurance tab, 2026-12-24).** Policy Name dropdown offers "Medi-Medi (Medicare + SSI)" with an on-screen hint: Medicare plus Medi-Cal that came automatically through SSI, no separate county renewal. The label deliberately omits "Medi-Cal": `sync_insurance_renewal_due_alerts()` matches `policy_name ilike '%medi-cal%'` and the mailing-address section uses `includes("Medi-Cal")`, so a Medi-Medi policy raises no renewal alert and shows no mailing-address verify. It gets the Medicare/Social Security address reminder. `coverage_lapse` rules only look at the exact Anthem policy name, so nothing changes there. No migration.
+- **Medi-Cal mailing address (Insurance tab).** "Verify Mailing Address" (card button, and now also inside the policy's Edit
+  window) saves through `save_insurance_mailing_address` only (one save path: address, confirmed date and alert clearing).
+  Who sees it: `canVerifyInsuranceAddress()` in `permissions.js` = primary role OR a backup role in `additional_roles` of
+  `resident_services_coordinator`, `accounting_manager`, `home_admin`, `executive_director`, `app_manager` (so a Team Lead
+  holding Resident Services as an additional role, e.g. Julie Vunimatana, has it). The RPC has no role list of its own
+  Migration `20261225140000_insurance_mailing_address_gate.sql` puts the same role list inside the RPC (primary or additional
+  role, or platform admin) and sets the "confirmed by" name in the database from the signed-in login (`p_saved_by` is ignored
+  for a signed-in caller); executive_director / app_manager / platform admin are recorded as "Leadership", never by name.
+  Overseers are not on the list. Proof: `runuser -u postgres -- bash scripts/verify-insurance-address-gate-sql.sh`.
 - **Insurance coverage lapse (MasterCare / Anthem).** A lapse is a `coverage_lapse_event` row, written by "Mark Coverage
   Lapsed" on the Insurance tab or by a Lapsed save on `/weekly-insurance-check`. **Saving a lapse never pauses billing**
   (owner decision 2026-10-28; migration `20261216051500_coverage_lapse_notice_tasks.sql`). The 30-day clock runs from
@@ -1230,13 +1387,19 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   notice date is set (resolved when it is added); on notice + 30 days, if MasterCare billing is still on, one
   `coverage_lapse_pause_billing` task for the first active `accounting_manager`; executive alerts when the RSC task is
   untouched 3 days or the accounting task 2 days. Billing is paused only by `coverage_lapse_pause_billing(lapse, dry_run)`
-  ("Pause billing now" on that task; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
+  ("Pause billing now" on that task, which first shows a "Pause billing?" confirm saying MasterCare billing stops as of today; `accounting_manager` / `executive_director` / `app_manager` by primary role): it turns
   off `billing_active` / `recurring_enabled` on the resident's active MasterCare profiles only, stamps the lapse
   (`paused_billing`, `billing_paused_at/_by`) and closes the task. Closing the lapse (re-established) cancels the open lapse
   tasks and resolves its alerts; billing that was paused stays paused until the wrap is redone. A resident whose MC profile
   was paused for an open lapse stays on the weekly insurance list (`v_insurance_verification_targets`). The task/pause
-  columns are refused to a direct signed-in write (trigger). Not built: deciding whether lapse months are billed after a
-  backdated reinstatement, and skipping lapse-paused profiles in discharge/transfer final invoices.
+  columns are refused to a direct signed-in write (trigger). **Final bill after a pause (owner decision 2026-12-26,
+  migration `20261227064500_lapse_paused_final_invoice.sql`):** when a resident whose MasterCare profile is paused for a
+  lapse is discharged or moves home, the final bill covers only days still owed: unbilled days up to the day before
+  billing was paused (Pacific; `billing_profile_lapse_last_owed_day(profile)`, NULL when the profile is not lapse-paused).
+  Nothing owed means no final bill, and the skip says "billing paused for insurance lapse; nothing owed". On a transfer a
+  paused profile is billed from the day after its last invoice (never before the month of the pause) at the old home; every other
+  profile is billed exactly as before. Proof: `runuser -u postgres -- bash scripts/verify-lapse-paused-final-invoice-sql.sh`.
+  Not built: deciding whether lapse months are billed after a backdated reinstatement.
 - **Documents that carry an SSN (Cheema packet, Social Security Card).** They upload like any document into
   `resident-documents`, but the file is locked in place (migration `20261216003000`): `resident_locked_object` lists every
   such object (filled by a trigger on `resident_document`, never emptied by a client), and a restrictive storage policy
@@ -1331,6 +1494,9 @@ rolled-back live proof `supabase/tests/security_records_and_logging/`, tests `se
   It cannot see who holds the Supabase dashboard or a service key.
 
 ---
+
+#### Administrator Certificates: documents per certificate and the editable packet checklist (added 2026-12-23)
+`admin_cert_file` gains `kind` (certificate / approval_email / exam_results / mailing_receipt / other; existing rows = certificate), an optional `note` (200 characters) and a removal record (`removed_at/by/reason`, reason 5 to 200 characters). Only `kind = 'certificate'` keeps the one-current-file rule. **Removing a document hides it** (the row and stored file stay): only `executive_director` / `app_manager` (`is_exec_projects_access()`) may, only through the owner-rights function, and a removed row is readable by those two only. `admin_cert_packet_template` holds the packet checklist items (seeded from the old hard-coded lists, same keys so saved ticks still match); the five tab seats read it, only the two executive roles add, rename, reorder or hide an item (no delete). Migration `20261225151500`, rollback in `supabase/rollbacks/`, screens in `src/components/admincerts/`. Supersedes the duplicate pair #1506/#1507.
 
 ## 7. Scheduled jobs (pg_cron, live 2026-12-14; times UTC)
 
@@ -1433,6 +1599,9 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    Team Lead trimmed alert view and three RSC banners. **Not covered (follow-up):** single-person RSC tasks (the weekly
    insurance PCP tasks go to one RSC, Sophia, see `weekly_insurance_rsc_assignee()`), role dashboards and mobile home, which stay
    on her primary (Team Lead) layout. To give someone else the same, add a row by migration.
+   **Admin team inbox for named people (2026-12-23):** `public.admin_inbox_member` (RLS on, no client grant, migration only; seeded with one login by id) lets a non-owner-tier login open the Admin inbox without any role change. `my_admin_inbox_access()` answers for the
+   caller; `email_recipient_access()` and the client flag `src/lib/adminInboxGrant.js` (read by `getAccessibleDepartments`, cleared
+   during "view as") add `admin`. Nothing else about her access moves. To add someone, add a row by migration.
 9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
 10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
     inactive) and are turned on by the owner.
@@ -1501,6 +1670,48 @@ The `lead` table had one policy that let any signed-in login read and write ever
 
 `communication_thread`, `communication_message`, `communication_attachment` and `communication_contact` had one policy that let any signed-in login read and write every row. Migration `20261223000500_email_tables_role_gate.sql` alters each in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Which inbox a person sees is still decided by the app (`threadAccess.js`, `filterThreadsByAccess`) and the SQL twin `email_recipient_access()`; putting those per-department rules into row security is a later decision. Proof: `supabase/tests/email_gate/`; rollback in `supabase/rollbacks/`.
 
+### Screen-vs-rule fixes after the 2026-12-27 role locks
+
+Method: read each screen's reads and writes in the code and compared them with the new policies. Only the overseer upload fix has a database proof (`supabase/tests/overseer_upload_types/`, local PG16, stub table, 11 checks); the two client fixes are covered by unit tests of the role lists, not by running the screens as each seat. Three screens would have blocked a seat Leadership allowed, and are corrected:
+
+- **Overseer Compliance / Documents upload.** The restrictive INSERT policy `resident_document_overseer_insert_pcs_only` (20261204013000) only allowed `pcs_form`, so the LIC 602 / 603 / 625 uploads (and every other type on her Documents tab) were refused. Migration `20261227090000_overseer_document_upload_types.sql` allows the types on `overseer_visible_doc_types()` (the list her SELECT already uses; mirrored by `OVERSEER_UPLOAD_DOC_TYPES`). SSN, ACH, payee and similar types stay refused; update and delete stay refused for her. Rollback in `supabase/rollbacks/`.
+- **Lead conversion.** It creates the resident, then updates the lead. A Team Lead (reads leads, cannot change them) reached the wizard and would have left a resident with an unconverted lead. `canConvertLeadToResident()` = activation route AND `canWriteLeads()` (twin of `can_write_leads()`), used by the lead page and `ConvertToResidentDialog`.
+- **Transfer / Discharge buttons.** Those RPCs write assignment, bed, resident and hold rows as the caller. `TRANSFER_DISCHARGE_BLOCKED_ROLES` now also hides them for caregiver, home_admin, care_home_admin, care_home_staff, home_overseer and it_department (plus placement_agent), so a click cannot half-finish.
+- **Edit buttons for IT and Home Admin.** `canEditResidentRecordFields()` hides Edit on the PCP, dentist, language and resident-alert sections for `it_department` and `home_admin` (the database refuses their resident writes). `home_overseer` is unchanged: her PCP edit was an earlier explicit decision and is an open question against the resident-records lock.
+- **Overseer PCP / dentist / language save (2026-12-27, migration `20261227180000`).** Owner decision 2026-12-04 let overseers use the PCP & Transportation tab (`canEditPCP` includes `home_overseer`: PCP, dentist, language/mobility Edit buttons). After the resident-records lock she has no resident UPDATE policy, so her saves go through `overseer_resident_fields_save(resident, group, fields)` (SECURITY DEFINER, overseer only via `overseer_lock_applies()`, resident must pass `overseer_can_access_resident`, whitelist per group `pcp` / `dentist` / `language`; any other column raises 42501; a bypass's by/date are stamped by the database). Audit: `trg_audit_resident` records old/new per field. Everyone else still writes the row directly. Proof: `supabase/tests/overseer_resident_fields_save/01_local_pg16_proof.sql` (21 checks, local PG16, stubbed lock/home/audit trigger). Rollback: `supabase/rollbacks/20261227180000_rollback_overseer_resident_fields_save.sql`.
+- **Overseer upload, full-rules proof.** `supabase/tests/overseer_upload_types/02_with_real_resident_policies.sql` runs the upload against the real 20261227063000 policies plus the live restrictive overseer policies (stubbed lock, home and type list): 17 checks pass.
+
+### Resident records: who may change them (since 2026-12-27)
+
+Owner answer (Q38, 2026-12-26). Migration `20261227063000_resident_records_change_roles.sql`, rollback `supabase/rollbacks/20261227063000_rollback_resident_records_change_roles.sql`, local proof `supabase/tests/resident_records_roles/01_local_pg16_proof.sql` (677 checks, 13 seats + anon), pinned by `residentRecordsChangeRoles.test.js`. Replaces the one policy on the 13 tables of the section below with one policy per command.
+
+- **Read is unchanged** for any active login with a role (caregiver screens, overseers and every office seat still list residents, beds and homes). **Write** counts a backup role like the primary role.
+- Residents, alerts, bed-lease homes, resident-document change/delete: resident services, accounting, executives, Operations Manager, Home Directors, Team Leads. Resident UPDATE also placement agents (the Assignments page re-syncs the resident after a placement).
+- Billing flags and insurance policies: accounting, resident services, executives only.
+- Hold events: the resident seats plus home admin. Assignments and beds: plus placement agents (reservations) and overseers. Rooms, facilities, care homes, facility documents: plus overseers. Resident document INSERT: plus overseers (Compliance tab upload).
+- Overseers stay bounded by the restrictive home policies already on these tables (own homes, allowed document types on insert, no delete); nothing here widens them.
+- The invoker procedures (activate, discharge, transfer, swap, convert, sync) run as the caller, so only these seats can run them. A seat that tries a blocked write gets no rows updated, which the screen shows as an error; the screens already hide most of those buttons.
+
+### Email inbox rows: each login reads what its inbox screen shows (since 2026-12-27)
+
+Owner answer (Q41, 2026-12-26): lock each login to the email its screen shows. Migration `20261227060000_email_inbox_row_access.sql`, rollback `supabase/rollbacks/20261227060000_rollback_email_inbox_row_access.sql`, local proof `supabase/tests/email_row_access/01_local_pg16_proof.sql` (127 checks, 16 seats + anon, backups and the Admin-inbox member included), pinned by `emailInboxRowAccess.test.js`.
+
+- `communication_thread`, `_message`, `_attachment` now have one policy per command. A thread is visible exactly as `filterThreadsByAccess` in `src/lib/threadAccess.js` decides, through the SQL twin `email_recipient_access()`: supervisors see all; internal chat only to participants; personal only to the assignee (id or email); team inboxes by the login's departments and role grants (accounting manager / RSC four inboxes, office manager five, the named Admin-inbox member Admin, Team Lead / Home Director / office manager the workforce inboxes). Everything still requires `can_file_incident_report()` (an active login with a role).
+- A message follows its thread; an attachment follows its message, and a resident-linked attachment stays readable to role-holders (the resident Documents tab lists them).
+- Non-inbox system threads (task, timecard, attendance, unavailability alerts, created by screens for any login) are unchanged: any role-holder. `communication_contact` is unchanged.
+- `created_by` is now stamped on a direct insert, and a creator can read back what she created, so composing and replying keep working. Side effect: a creator keeps database read of a thread after reassigning it away; the inbox screens still filter it out.
+- Reassigning a thread to someone else goes through `communication_thread_reassign()` (the person would otherwise lose sight of the row mid-update); `GHLContactPanel` calls it.
+
 ### Resident records, placements and homes: who can read and write (since 2026-12-22)
 
 Thirteen tables had one policy that let any signed-in login read and write every row: `resident`, `resident_document`, `resident_alert`, `resident_billing_flag`, `resident_hold_event`, `insurance_policy`, `assignment`, `bed`, `room`, `facility`, `facility_document`, `care_home`, `bed_lease_facility`. Migration `20261222150500_resident_homes_role_gate.sql` alters each policy in place so read and write need `can_file_incident_report()` (active login with a functional role). Anonymous, inactive and role-less logins get nothing. Every existing restrictive policy (overseer locks, document PIN locks, facility licensing and ops-record gates) and trigger is unchanged. Per-role limits (for example caregivers seeing only their own home) are a later owner decision. Proof: `supabase/tests/resident_gate/`; rollback in `supabase/rollbacks/`.
+
+**Hold events and overseers (2026-12-29, migration `20261229031500`).** `can_change_resident_holds()` (write gate on `resident_hold_event`) had left out `home_overseer`, so an overseer pressing Mark Returned on her own resident matched zero rows and saw "Cannot coerce the result to a single JSON object". She is now in the list; the restrictive `resident_hold_event_overseer_home_lock` still limits her to residents in her own homes.
+
+### Leads: who reads and who changes them (since 2026-12-27)
+
+Owner answer to Q40 (2026-12-26). Migration `20261227050000_lead_read_write_roles.sql`, rollback `supabase/rollbacks/20261227050000_rollback_lead_read_write_roles.sql`, local proof `supabase/tests/lead_read_write_roles/` (96 PASS), pinned by `leadReadWriteRoles.test.js`.
+- **Read** (`can_read_leads()`): placement agents, Resident Services, executives, Operations Manager, plus Team Leads, Home Directors and the accountant; also the Document Generators packet seats (`can_generate_lead_packet()`, which includes Administrator Overseers) because that picker lists leads. **Write** (`can_write_leads()`): placement agents, Resident Services, executives, Operations Manager. Team Leads, Home Directors and accounting are read only.
+- A role held as a backup (`additional_roles`) counts like the primary role. A "Placement" tab grant and a platform admin with no functional role keep access, as in `can_access_pipeline()`. One policy per command replaced the single open one; a change by a read-only seat matches no row and the screen shows an error. Home Admin and caregivers no longer see leads.
+- `can_manage_support_tickets()` (Q45, support tickets) now also counts a backup role for its four staff roles; nobody gains or loses access today.
+- Not changed: `lead_event` and `lead_document` (still `can_access_pipeline()`), every lead trigger, and which screens a role can open.

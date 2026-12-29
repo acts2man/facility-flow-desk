@@ -1,4 +1,7 @@
+import { readyToPlace } from "@/lib/readyToPlace";
+import { useMcLtTrack } from "@/hooks/useMcLtTrack";
 import React, { useState, useEffect } from "react";
+import LeadStickyHeader from "@/components/leads/LeadStickyHeader";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -31,7 +34,7 @@ import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced, canConvertToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
@@ -123,7 +126,7 @@ export default function LeadDetail() {
   // effective, impersonation-aware role inputs — mirrors the Layout route guard).
   // A user who can't reach the wizard must never start a conversion.
   const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
-  const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
+  const canConvert = canConvertLeadToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
   // Outside Placements: a lead placed at a facility that is not ours. Only seats that can open that page ask.
   const canOutside = canViewOutsidePlacements(authFunctionalRole, authAdditionalRoles);
   const { data: outsideLink } = useQuery({
@@ -222,6 +225,7 @@ export default function LeadDetail() {
   // rules itself on every RPC; this only decides what is shown.
   const mcLtEnabled =
     isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
+  const mcLtReady = useMcLtTrack(lead?.id, mcLtEnabled);
 
   const preAssessment = preAssessments[0];
   const inPersonAssessment = inPersonAssessments[0];
@@ -300,6 +304,7 @@ export default function LeadDetail() {
 
   return (
     <div>
+      <LeadStickyHeader lead={lead} stage={stage} />
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
@@ -311,6 +316,12 @@ export default function LeadDetail() {
         rpEmail={preAssessment?.rp_email}
         mcLtEnabled={mcLtEnabled}
       />
+
+      {readyToPlace(lead, { isMcLt: isMCLongTermLead(lead, payerAliases), mcLtTrack: mcLtReady.track }) && (
+        <div className="mb-4 rounded-lg border-2 border-green-500 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          Approved - ready to move to Placed.
+        </div>
+      )}
 
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
       <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
@@ -415,6 +426,9 @@ export default function LeadDetail() {
             <Row label="Full Name" value={`${lead.first_name} ${lead.last_name}`} />
             <Row label="Date of Birth" value={lead.date_of_birth ? format(new Date(lead.date_of_birth + "T12:00:00"), "MMM d, yyyy") : null} />
             <Row label="Gender" value={lead.gender} capitalize />
+            {/* Saved by the pre-assessment, shown here so nobody has to open the form to read it. */}
+            {lead.medi_cal_cin && <Row label="Medi-Cal CIN (XDJ #)" value={lead.medi_cal_cin} />}
+            {lead.insurance_id && <Row label="Insurance ID" value={lead.insurance_id} />}
             {lead.care_level && (
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Care Level</span>

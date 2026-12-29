@@ -1,13 +1,14 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { FolderOpen, Search, Trash2 } from "lucide-react";
+import { FolderOpen, Search, Trash2, Upload } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { listAll } from "@/lib/paginatedFetch";
+import { dropboxImportKey, dropboxImportMeta } from "@/lib/dropboxImportPaths";
 
 // Dropbox Import (/dropbox-import, Executive group): files imported from Dropbox that do not clearly belong to one
 // resident, staff member, home or company yet. Private bucket dropbox-import, opened through a signed link made at click
@@ -32,6 +33,9 @@ export default function DropboxImport() {
   const [q, setQ] = useState("");
   const [folder, setFolder] = useState("all");
   const [busy, setBusy] = useState(null);
+  const [prog, setProg] = useState(null); // { done, total, skipped, failed }
+  const folderInput = useRef(null);
+  const filesInput = useRef(null);
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ["dropbox-import-files"],
     queryFn: () => listAll("DropboxImportFile", "-created_at"),
@@ -42,6 +46,46 @@ export default function DropboxImport() {
     return rows.filter((r) => (folder === "all" || r.dropbox_folder === folder)
       && (!t || `${r.title} ${r.file_name} ${r.dropbox_folder || ""} ${r.dropbox_path || ""} ${r.notes || ""}`.toLowerCase().includes(t)));
   }, [rows, q, folder]);
+
+  // Upload whole folders (or loose files). Each file keeps its folder path. Same file picked again = same storage key, so a
+  // dropped connection can simply be re-run: files already stored are counted as skipped, never added twice.
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const state = { done: 0, total: files.length, skipped: 0, failed: [] };
+    setProg({ ...state });
+    const queue = [...files];
+    const worker = async () => {
+      while (queue.length) {
+        const f = queue.shift();
+        const rel = f.webkitRelativePath || f.name;
+        const key = dropboxImportKey(rel);
+        const meta = dropboxImportMeta(rel);
+        try {
+          const { error: upErr } = await supabase.storage.from("dropbox-import").upload(key, f, { upsert: false, contentType: f.type || undefined });
+          const already = upErr && /exist|duplicate/i.test(upErr.message || "");
+          if (upErr && !already) throw upErr;
+          const { error: rowErr } = await supabase.from("dropbox_import_file").upsert({
+            title: meta.title, dropbox_folder: meta.dropbox_folder, dropbox_path: meta.dropbox_path, file_name: meta.file_name,
+            storage_bucket: "dropbox-import", storage_path: key, mime_type: f.type || null, file_size_bytes: f.size,
+          }, { onConflict: "storage_path", ignoreDuplicates: true });
+          if (rowErr) throw rowErr;
+          if (already) state.skipped += 1;
+        } catch {
+          state.failed.push(rel);
+        }
+        state.done += 1;
+        setProg({ ...state });
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    qc.invalidateQueries({ queryKey: ["dropbox-import-files"] });
+    toast({
+      title: state.failed.length ? "Upload finished with problems" : "Upload finished",
+      description: `${state.total - state.failed.length - state.skipped} added, ${state.skipped} already there, ${state.failed.length} failed. Pick the same folder again to retry failures.`,
+      variant: state.failed.length ? "destructive" : undefined,
+    });
+  }
 
   async function remove(row) {
     if (!window.confirm(`Delete "${row.title}"? This removes the file and cannot be undone.`)) return;
@@ -73,7 +117,21 @@ export default function DropboxImport() {
           {folders.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <span className="text-sm text-slate-500">{shown.length} of {rows.length}</span>
+        <input ref={folderInput} type="file" className="hidden" multiple webkitdirectory="" onChange={(e) => { uploadFiles(e.target.files); e.target.value = ""; }} />
+        <input ref={filesInput} type="file" className="hidden" multiple onChange={(e) => { uploadFiles(e.target.files); e.target.value = ""; }} />
+        <Button type="button" size="sm" disabled={!!prog && prog.done < prog.total} onClick={() => folderInput.current?.click()}>
+          <Upload className="w-4 h-4 mr-1" /> Upload folder
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={!!prog && prog.done < prog.total} onClick={() => filesInput.current?.click()}>
+          Upload files
+        </Button>
       </div>
+      {prog ? (
+        <div className="text-sm" role="status">
+          <div className="h-2 rounded bg-slate-200 overflow-hidden"><div className="h-2 bg-blue-600" style={{ width: `${Math.round((prog.done / prog.total) * 100)}%` }} /></div>
+          <p className="text-slate-600 mt-1">{prog.done} of {prog.total} files{prog.skipped ? `, ${prog.skipped} already there` : ""}{prog.failed.length ? `, ${prog.failed.length} failed` : ""}. Keep this page open until it finishes.</p>
+        </div>
+      ) : null}
       {isLoading ? <p className="text-sm text-slate-500">Loading...</p> : shown.length === 0 ? (
         <p className="text-sm text-slate-500">No Dropbox files here yet.</p>
       ) : (

@@ -1,0 +1,5 @@
+ALL PASS|96|0
+lead_delete_writers|d
+lead_insert_writers|a
+lead_select_readers|r
+lead_update_writers|w

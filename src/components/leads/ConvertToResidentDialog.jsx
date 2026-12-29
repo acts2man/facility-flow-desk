@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -13,9 +13,9 @@ import { format } from "date-fns";
 import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
 import { isDoNotReadmit } from "@/lib/doNotReadmit";
 import { useAuth } from "@/lib/AuthContext";
-import { canConvertToResident } from "@/lib/permissions";
+import { canConvertLeadToResident } from "@/lib/permissions";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
-import { returningResidentMatches, canConvertReturningResident, describeReturningMatch, explainReturningError } from "@/lib/returningResident";
+import { returningResidentMatches, canConvertReturningResident, describeReturningMatch } from "@/lib/returningResident";
 import { convertReturningResident } from "@/lib/returningResidentApi";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
@@ -38,7 +38,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   // Defense-in-depth: never let a user who can't reach the wizard trigger the
   // entity writes below — that would create a phantom resident and then bounce
   // them to "Access Denied".
-  const canConvert = canConvertToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
+  const canConvert = canConvertLeadToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
   // Duplicate person check — only when this conversion creates a resident.
   // The lead itself is excluded (and passed as source_lead_id so the
   // database guard ignores it too).
@@ -111,6 +111,20 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const returningOffered = createsResident && returningMatches.length > 0 && mayConvertReturning;
   const chosenReturning = returningMatches.find((m) => m.id === returningResidentId) || null;
 
+  // Start from what the lead card already says (target home, tentative room / bed, expected move-in), so the
+  // move-in form is not typed twice. Only fills empty choices; a bed someone else now holds is left unpicked.
+  useEffect(() => {
+    if (!open || !lead) return;
+    if (!facilityId && lead.target_facility_id) setFacilityId(lead.target_facility_id);
+    if (!roomId && lead.target_room_id && rooms.some((r) => r.id === lead.target_room_id)) setRoomId(lead.target_room_id);
+    if (!bedId && lead.target_bed_id && beds.some((b) => b.id === lead.target_bed_id) && !occupiedBedIds.has(lead.target_bed_id)) {
+      setBedId(lead.target_bed_id);
+    }
+  }, [open, lead?.id, rooms.length, beds.length, occupiedBedIds]);
+  useEffect(() => {
+    if (open && lead?.expected_move_in_date) setMoveInDate(lead.expected_move_in_date);
+  }, [open, lead?.id, lead?.expected_move_in_date]);
+
   const handleFacilityChange = (v) => { setFacilityId(v); setRoomId(""); setBedId(""); };
   const handleRoomChange = (v) => { setRoomId(v); setBedId(""); };
 
@@ -154,6 +168,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
           last_name: lead.last_name,
           date_of_birth: lead.date_of_birth || null,
           gender: lead.gender || null,
+          medi_cal_cin: lead.medi_cal_cin || null,
           status: "active",
           move_in_date: moveInDate,
           resident_match_key: `${lead.first_name.toLowerCase().trim()}|${lead.last_name.toLowerCase().trim()}|${lead.date_of_birth || ""}`,
@@ -203,6 +218,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
     },
     onSuccess: (resident) => {
       qc.invalidateQueries({ queryKey: ["leads"] });
+      if (lead?.id) qc.invalidateQueries({ queryKey: ["lead", lead.id] });
       qc.invalidateQueries({ queryKey: ["active-assignments"] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
       qc.invalidateQueries({ queryKey: ["residents"] });

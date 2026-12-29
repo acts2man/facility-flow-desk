@@ -1,4 +1,5 @@
 import { listAll, filterAllColumns } from "@/lib/paginatedFetch";
+import { isMissingReceipt, MISSING_RECEIPT_COLUMNS, RECEIPT_DATE_FILTER } from "@/lib/receiptRequired";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, Receipt, DollarSign, CreditCard } from "lucide-react";
@@ -11,7 +12,7 @@ import MobileEmptyState from "../MobileEmptyState";
 // Cards:
 //   1. Pending Approvals — BankTransaction status="pending_coding".
 //      (No dedicated approval entity; this matches AlertCenter / FinanceDashboard usage.)
-//   2. Missing Receipts — BankTransaction.status==="coded" && !receipt_url, |amount| >= 25.
+//   2. Missing Receipts — isMissingReceipt() (from Dec 22, no recurring bills), |amount| >= 25.
 //   3. A/R Snapshot — AccountingInvoice with status not in (paid, void) +
 //      30/60/90+ aging buckets from invoice.balance.
 //   4. Recent Payments — AccountingPayment ordered by payment_date desc.
@@ -30,7 +31,7 @@ export default function AccountingHome() {
   });
   const { data: missingReceiptAmounts = [], isLoading: mrLoading } = useQuery({
     queryKey: ["bank-transactions", "mobile-home-missing-receipt-amounts"],
-    queryFn: () => filterAllColumns("BankTransaction", "id,amount", { status: "coded", receipt_url: null }),
+    queryFn: async () => (await filterAllColumns("BankTransaction", MISSING_RECEIPT_COLUMNS, { status: "coded", receipt_url: null, ...RECEIPT_DATE_FILTER })).filter(isMissingReceipt),
   });
   const btLoading = pcLoading || mrLoading;
   const missingReceipts = useMemo(

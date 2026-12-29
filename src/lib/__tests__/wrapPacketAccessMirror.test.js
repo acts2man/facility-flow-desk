@@ -31,7 +31,9 @@ const uiAllows = (r) => canOpenBillingTab(r) || canOpenWizard(r);
 // Seats that can open a Submit screen but are NOT allowed to send (leadership decision: compliance_manager / Team Lead).
 // They keep the screens (uploads, the other wizard steps, "Mark as Submitted (outside CRM)"); only the send is refused,
 // and the send control is hidden for them (useCanSendWrapPacket) so they never meet an error toast.
-const EXCLUDED_BY_DECISION = ["compliance_manager"];
+// placement_agent (2026-12-28) opens the activation wizard to activate, but sends the Wrap packet from the LEAD card
+// (mc-referral-send), not from the resident side, so the resident-side send stays with the five approved roles.
+const EXCLUDED_BY_DECISION = ["compliance_manager", "placement_agent"];
 const mayCallFunction = (r) => uiAllows(r) && !EXCLUDED_BY_DECISION.includes(r);
 
 describe("WRAP_PACKET_ROLES is exactly the set of primary roles that can open a Submit screen", () => {
