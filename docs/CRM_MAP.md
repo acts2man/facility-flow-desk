@@ -1421,6 +1421,19 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   "First shift here" is the earliest shift on the board at that home, not a hire date (staff has no hire-date column). For an
   overseer a worker outside her staff directory scope shows as "Name not available". Not built (owner, 2026-12-29): a staff
   pool per LLC that becomes the LIC 500 for every home in that LLC.
+- **Caregiver onboarding and training, database part (2026-12-29, migrations `20261230090000`, `20261230091000`, `20261230110000`, rollback
+  `supabase/rollbacks/20261230110000_rollback_staff_onboarding_training.sql`; OFF until `overseer_rule staff_onboarding_enabled` is `true`
+  and cron `staff-onboarding-sync-daily` is activated; the daily job is registered INACTIVE).** Association is per HOME, health screen / TB test
+  and the 40 training hours are per LLC (`staff_home_association`, `staff_llc_onboarding`, `staff_training_entry`, `staff_hiring_record`,
+  `training_module`; RLS on, no client grant, every read and write is a SECURITY DEFINER function). A person with no earlier shift at a home
+  before the 30-day window gets an association task for the Team Leads; with no earlier shift in the LLC the overseer of the home gets TWO tasks
+  (`staff_health_screen_tb`, `staff_training_first20`). 20 hours recorded closes the first and opens `staff_training_next20` due hire date + 28
+  days; 40 hours starts the yearly 20-hour renewal per LLC. Existing staff are NOT given tasks (only new pairs). Trainer is a certified
+  administrator or a LIC 308 authorized representative. The overseer Staff list (`staff_directory`) now also shows anyone scheduled within 30 days
+  back / 30 forward or with a completed association. Home Directors and Team Leads never show on a home's staff list unless licensee, caregiver
+  or administrator on record (helpers in `20261230101500_home_staff_leader_rule.sql`). Team Hub has the 40-hour manual (homes under 15 beds) and
+  the first-20 / next-20 six-bed manuals. Screens, the scheduling-board "Is this a training?" prompt, POC training and the LIC 501 executive
+  report screen are not built yet; `staff_lic501_report()` exists.
 - **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
   Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
   `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with
