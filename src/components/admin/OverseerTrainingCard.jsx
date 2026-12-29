@@ -43,18 +43,30 @@ export default function OverseerTrainingCard({ users, assignments }) {
     supabase.rpc("overseer_cover_set", { p_covered: covered, p_covering: covering, p_starts_on: starts, p_ends_on: ends, p_note: "Training pair", p_dry_run: dry });
 
   // Main window: the TRAINER sees the TRAINEE's homes. Optional second window: the trainee also sees the trainer's homes.
+  // Each half is independent: if one is refused (for example the trainee has no homes yet), the other still goes ahead and the
+  // message says exactly which half is on and which is not.
   const call = async (dry) => {
     setBusy(true); setMsg("");
-    const legs = [[trainee, trainer], ...(both ? [[trainer, trainee]] : [])];
-    const out = [];
-    for (const [covered, covering] of legs) {
-      const { data, error } = await setOne(covered, covering, dry);
-      if (error || !data?.ok) { setBusy(false); setMsg(error?.message || data?.error || "Could not set up the training pair."); setPreview(null); return; }
-      out.push(data);
+    const legs = [
+      { label: "Trainer sees trainee's homes", covered: trainee, covering: trainer },
+      ...(both ? [{ label: "Trainee sees trainer's homes", covered: trainer, covering: trainee }] : []),
+    ];
+    const results = [];
+    for (const l of legs) {
+      const { data, error } = await setOne(l.covered, l.covering, dry);
+      results.push({ ...l, ok: !error && data?.ok === true, data, why: error?.message || data?.error || "refused" });
     }
     setBusy(false);
-    if (dry) { setPreview(out); return; }
-    setPreview(null); setMsg("Training pair is on."); qc.invalidateQueries({ queryKey: ["overseer-cover-windows"] });
+    const okLegs = results.filter((r) => r.ok), badLegs = results.filter((r) => !r.ok);
+    const badText = badLegs.map((r) => `${r.label}: NOT set (${r.why})`).join(" ");
+    if (dry) {
+      setPreview(okLegs.length ? results : null);
+      setMsg(badText);
+      return;
+    }
+    setPreview(null);
+    setMsg([...okLegs.map((r) => `${r.label}: on.`), badText].filter(Boolean).join(" "));
+    qc.invalidateQueries({ queryKey: ["overseer-cover-windows"] });
   };
 
   const endWindow = async (id) => {
@@ -91,8 +103,8 @@ export default function OverseerTrainingCard({ users, assignments }) {
           <Button disabled={busy || !trainer || !trainee || !ends} onClick={() => call(true)}>Preview</Button>
           {preview && <Button disabled={busy} onClick={() => call(false)}>Turn on</Button>}
         </div>
-        {preview && preview.map((d, i) => (
-          <p key={i}>{i === 0 ? "Trainer will see" : "Trainee will also see"}: {(d.homes || []).map((h) => `#${h.home_number}`).join(", ")}.</p>
+        {preview && preview.filter((r) => r.ok).map((r, i) => (
+          <p key={i}>{r.label}: {(r.data.homes || []).map((h) => `#${h.home_number}`).join(", ")}.</p>
         ))}
         {msg && <p className="font-medium">{msg}</p>}
         {windows.length > 0 && (
