@@ -130,7 +130,8 @@ export function canUseFacilityVisits(functionalRole) {
   return canViewFacilityLicensing(functionalRole) || functionalRole === "home_overseer";
 }
 
-/** Document upload on a visit stays with the licensing seats (the database refuses an overseer). */
+/** Changing or removing an attached document stays with the licensing seats. Adding one is open to everyone who can use
+ * the tab, the overseer included for her homes (facility_visit_attach_document, 2026-12-29). */
 export function canAttachVisitDocuments(functionalRole) {
   return canViewFacilityLicensing(functionalRole);
 }
@@ -144,8 +145,28 @@ export function canRemoveCitation(functionalRole) {
 export function emptyCitation() {
   return {
     id: null, choice: "", other: "", section_cited: "", deficiency_text: "", poc_text: "",
-    poc_due_date: "", responsible: "", responsible_name: "", status: "open",
+    poc_due_date: "", responsible: "", responsible_name: "", status: "open", deficiency_type: "",
   };
+}
+
+/** Citation types (the existing deficiency_type column). Type A tasks are due ON the correction date (Type A is
+ * usually due the next business day); Type B tasks the day before (owner rule 2026-12-29). */
+export const CITATION_TYPES = [
+  { value: "type_a", label: "Type A" },
+  { value: "type_b", label: "Type B" },
+];
+
+/** The day a citation's correction task is due, or "" when there is no correction date. */
+export function citationTaskDue(deficiencyType, pocDueDate) {
+  if (!pocDueDate) return "";
+  return deficiencyType === "type_a" ? pocDueDate : dayBefore(pocDueDate);
+}
+
+/** Select value for a Responsible pick: "u:<login id>" or "s:<staff id>" (an administrator with no CRM login). */
+export function responsibleKey(p) {
+  if (p?.user_id) return `u:${p.user_id}`;
+  if (p?.staff_id) return `s:${p.staff_id}`;
+  return "";
 }
 
 /** Form state from a saved citation row. */
@@ -155,8 +176,11 @@ export function citationToForm(c) {
     id: c.id, choice, other: choice === OTHER_REASON ? c.regulation_title || "" : "",
     section_cited: c.section_cited || "", deficiency_text: c.deficiency_text || "", poc_text: c.poc_text || "",
     poc_due_date: c.poc_due_date || "",
-    responsible: c.responsible_user_id || (c.responsible_name ? "__typed__" : ""),
+    responsible: c.responsible_user_id ? `u:${c.responsible_user_id}`
+      : c.responsible_staff_id ? `s:${c.responsible_staff_id}`
+      : (c.responsible_name ? "__typed__" : ""),
     responsible_name: c.responsible_name || "", status: c.status || "open",
+    deficiency_type: c.deficiency_type === "type_a" || c.deficiency_type === "type_b" ? c.deficiency_type : "",
   };
 }
 
@@ -164,7 +188,9 @@ export function citationToForm(c) {
 export function citationPayload(f) {
   const reason = resolveReason(f.choice, f.other, f.section_cited);
   if (!reason) return { error: "Choose what the home was cited for (or write it in under Other)." };
+  if (f.deficiency_type !== "type_a" && f.deficiency_type !== "type_b") return { error: "Choose Type A or Type B for each citation." };
   const typed = f.responsible === "__typed__";
+  const r = String(f.responsible || "");
   return {
     value: {
       ...(f.id ? { id: f.id } : {}),
@@ -173,9 +199,54 @@ export function citationPayload(f) {
       deficiency_text: f.deficiency_text,
       poc_text: f.poc_text,
       poc_due_date: f.poc_due_date || "",
-      responsible_user_id: f.responsible && !typed ? f.responsible : "",
+      deficiency_type: f.deficiency_type,
+      responsible_user_id: r.startsWith("u:") ? r.slice(2) : "",
+      responsible_staff_id: r.startsWith("s:") ? r.slice(2) : "",
+      // A name typed before 2026-12-29 is sent back unchanged so it is kept; no new typed names.
       responsible_name: typed ? f.responsible_name : "",
       status: f.status || "open",
     },
   };
+}
+
+/** The reason in the list whose section number matches a section printed on a report ("87303(a)" matches "87303"), or null. */
+export function reasonForSection(section) {
+  const base = String(section || "").match(/\d{4,5}(?:\.\d+)?/)?.[0];
+  if (!base) return null;
+  return CITATION_REASONS.find(r => r.section && r.section === base) || null;
+}
+
+/**
+ * Fill the visit form from an AI read of a scanned report (edge function read-visit-report). Only empty boxes are filled,
+ * so nothing a person already typed is overwritten; each citation on the report is added as a new citation box (an empty
+ * box opened by choosing "Cited" is replaced). Returns { form, cites, added }. The person still checks it and presses Save.
+ */
+export function applyReportRead(form, cites, read) {
+  if (!read || read.isReport === false) return { form, cites, added: 0 };
+  const next = { ...form };
+  if (!next.visit_date && read.visitDate) next.visit_date = read.visitDate;
+  if (read.agency && !form.visit_date) next.visit_agency = read.agency; // "Who visited" always has a value; a new form takes the report's
+  if (!next.lpa_name && read.inspector) next.lpa_name = read.inspector;
+  const found = (read.citations || []).map(c => {
+    const hit = reasonForSection(c.section);
+    return {
+      ...emptyCitation(),
+      choice: hit ? hit.title : OTHER_REASON,
+      other: hit ? "" : (c.title || (c.section ? `Section ${c.section}` : "Citation from the report")),
+      section_cited: c.section || "",
+      deficiency_text: c.whatItSaid || "",
+      poc_text: c.plan || "",
+      poc_due_date: c.dueDate || "",
+      deficiency_type: c.type === "type_a" || c.type === "type_b" ? c.type : "",
+    };
+  });
+  if (!next.cited) {
+    if (found.length || read.cited === true) next.cited = "yes";
+    else if (read.cited === false) next.cited = "no";
+  }
+  const isBlank = (c) => !c.id && !c.choice && !c.deficiency_text && !c.poc_text && !c.poc_due_date && !c.responsible;
+  const kept = (cites || []).filter(c => !isBlank(c));
+  let outCites = [...kept, ...found];
+  if (next.cited === "yes" && outCites.length === 0) outCites = [emptyCitation()];
+  return { form: next, cites: outCites, added: found.length };
 }

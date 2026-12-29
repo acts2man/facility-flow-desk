@@ -9,6 +9,7 @@ import { todayLA } from "@/lib/dateLA";
 import { isOverseerRole } from "@/lib/overseerAccess";
 import { scheduledWindow, summarizeScheduledStaff, buildRosterHtml, roleLabel, fmtDate } from "@/lib/homeScheduledStaff";
 import { fetchHomeScheduledStaff } from "@/lib/homeScheduledStaffApi";
+import { fetchHomeStaffLeaderRows, applyHomeStaffLeaderRule } from "@/lib/homeStaffLeaderRule";
 
 // "Scheduled here in the last 4 weeks" on the Staff Association tab (owner request 2026-12-29): the people on the scheduling board
 // at this home, a link to the board, and a printable LIC 500 style roster of the same list. Read only.
@@ -24,9 +25,23 @@ export default function ScheduledStaffCard({ careHome }) {
     enabled: !!facilityId,
     staleTime: 5 * 60 * 1000,
   });
+  // Home Directors and Team Leads are left off unless at this home they are the licensee, a caregiver or the administrator on
+  // record (owner rule 2026-12-29, homeStaffLeaderRule.js). The same list feeds the LIC 500 print.
+  const { data: leaderAnswer, isLoading: leadersLoading } = useQuery({
+    queryKey: ["home-staff-leader-rows", facilityId],
+    queryFn: () => fetchHomeStaffLeaderRows(facilityId),
+    enabled: !!facilityId,
+    staleTime: 5 * 60 * 1000,
+  });
   const people = useMemo(
-    () => (data ? summarizeScheduledStaff(data.rows, data.staffById, data.firstShiftById) : []),
-    [data],
+    () => (data
+      ? applyHomeStaffLeaderRule(
+          summarizeScheduledStaff(data.rows, data.staffById, data.firstShiftById),
+          leaderAnswer ? leaderAnswer.leaders : null,
+          { idOf: (p) => p.staff_id, titleOf: (p) => p.role },
+        )
+      : []),
+    [data, leaderAnswer],
   );
   const boardHref = facilityId ? `/scheduling?home=${encodeURIComponent(facilityId)}` : "/scheduling";
 
@@ -56,7 +71,7 @@ export default function ScheduledStaffCard({ careHome }) {
           <Button asChild size="sm" variant="outline">
             <Link to={boardHref}><CalendarRange className="w-4 h-4 mr-1.5" />Schedule board</Link>
           </Button>
-          <Button size="sm" variant="outline" onClick={print} disabled={isLoading || !!error}>
+          <Button size="sm" variant="outline" onClick={print} disabled={isLoading || leadersLoading || !!error}>
             <Printer className="w-4 h-4 mr-1.5" />Print LIC 500 roster
           </Button>
         </div>
@@ -86,7 +101,7 @@ export default function ScheduledStaffCard({ careHome }) {
                     <td className="py-1.5 pr-3">
                       {overseer ? p.name : <Link className="text-primary hover:underline" to={`/staff/${p.staff_id}`}>{p.name}</Link>}
                     </td>
-                    <td className="py-1.5 pr-3">{roleLabel(p.role)}</td>
+                    <td className="py-1.5 pr-3">{p.home_list_label || roleLabel(p.role)}</td>
                     <td className="py-1.5 pr-3">{p.shifts}</td>
                     <td className="py-1.5 pr-3">{p.days}</td>
                     <td className="py-1.5 pr-3">{p.hours}</td>

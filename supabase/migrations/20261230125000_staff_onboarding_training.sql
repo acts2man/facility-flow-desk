@@ -17,7 +17,7 @@
 -- The task generator is OFF: overseer_rule 'staff_onboarding_enabled' is seeded false (on conflict do nothing) and its cron job is
 -- registered INACTIVE. A real run only creates records/tasks for people with NO earlier shift at that home / LLC before the
 -- 30-day window, so staff who already work here are never flooded (they show as "no record on file" for the overseer).
--- Rollback: supabase/rollbacks/20261230110000_rollback_staff_onboarding_training.sql
+-- Rollback: supabase/rollbacks/20261230125000_rollback_staff_onboarding_training.sql
 set local lock_timeout = '3s';
 
 -- ── 1. the rules in ONE place (JS twin: src/lib/staffTraining.js, drift-tested) ─────────────────────────────────────
@@ -1085,7 +1085,7 @@ select s.id, s.first_name, s.last_name, s.role,
             else true end;
 
 comment on view public.staff_directory is
-  'Staff without pay columns for every non-pay seat. An Administrator Overseer (overseer_lock_applies) gets only staff at her homes (assigned, active role row, completed association, or on a shift there within 30 days back / 30 forward) and only name, role, status, aka names, phone, email. Migrations 20261204014000, 20261218134500, 20261230110000.';
+  'Staff without pay columns for every non-pay seat. An Administrator Overseer (overseer_lock_applies) gets only staff at her homes (assigned, active role row, completed association, or on a shift there within 30 days back / 30 forward) and only name, role, status, aka names, phone, email. Migrations 20261204014000, 20261218134500, 20261230125000.';
 
 -- ── 9. the daily job: registered INACTIVE ────────────────────────────────────────────────────────────────────────
 do $$

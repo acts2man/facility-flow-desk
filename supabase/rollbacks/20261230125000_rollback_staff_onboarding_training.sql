@@ -1,4 +1,4 @@
--- Rollback of 20261230110000_staff_onboarding_training.sql (NOT in supabase/migrations on purpose).
+-- Rollback of 20261230125000_staff_onboarding_training.sql (NOT in supabase/migrations on purpose).
 -- Restores staff_directory to its 20261218134500 definition, removes the cron job, the guard, the functions and the tables.
 -- WARNING: drops recorded onboarding / training data. Export it first.
 begin;
