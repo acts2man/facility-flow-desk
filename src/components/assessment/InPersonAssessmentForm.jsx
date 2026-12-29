@@ -203,7 +203,9 @@ const emptyForm = {
   // are deliberately NOT here: see IN_PERSON_PARKED_KEYS.
 };
 
-export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental }) {
+// viewOnly: open the saved assessment to READ it (the placement approval task). Nothing can be typed, no device
+// draft is read or written, and there is no Complete button.
+export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental, viewOnly = false }) {
   const [section, setSection] = useState(0);
   const [form, setForm] = useState(emptyForm);
   // What the form held when it was last loaded; differs from `form` = unsaved changes.
@@ -244,7 +246,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
     setBaseline(initial);
     baselineRef.current = initial;
     // A draft saved on this device wins over the database row and brings its step back.
-    const draft = loadDraft(leadId);
+    const draft = viewOnly ? null : loadDraft(leadId);
     if (draft) {
       const restored = { ...initial, ...draft.form };
       // The SSN is never kept in a draft; keep whatever the saved row had.
@@ -276,13 +278,14 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   const flushDraft = useCallback(() => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    if (viewOnly) return true;
     if (!leadId) return false;
     const dirty = formIsDirty(formRef.current, baselineRef.current);
     if (!dirty && sectionRef.current === 0) { clearDraft(leadId); setSaveState({ status: "idle", savedAt: null }); return true; }
     const r = saveDraft(leadId, { form: formRef.current, step: sectionRef.current });
     setSaveState(r.ok ? { status: "saved", savedAt: r.savedAt } : { status: "failed", savedAt: null });
     return r.ok;
-  }, [leadId]);
+  }, [leadId, viewOnly]);
 
   // A few seconds after typing stops.
   useEffect(() => {
@@ -546,9 +549,9 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
       <DialogContent className="max-w-2xl md:max-w-5xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-[92vh] sm:max-h-[92vh]">
         <DialogHeader className="px-4 pt-4 pb-3 pr-12 shrink-0 space-y-2 border-b border-border">
           <div className="flex items-center justify-between gap-2">
-            <DialogTitle className="text-lg">Full Assessment</DialogTitle>
+            <DialogTitle className="text-lg">{viewOnly ? "Full Assessment (view only)" : "Full Assessment"}</DialogTitle>
             <Button type="button" variant="outline" size="sm" className="min-h-[44px] gap-1.5" onClick={closeWithDraft}>
-              <Save className="w-4 h-4" aria-hidden="true" />Save draft &amp; close
+              {viewOnly ? "Close" : <><Save className="w-4 h-4" aria-hidden="true" />Save draft &amp; close</>}
             </Button>
           </div>
           <p className="text-sm text-muted-foreground">{residentName}{age != null ? ` · ${age} yrs` : ""}</p>
@@ -570,7 +573,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">{answeredLabel}</span>
           </div>
           <p className="text-xs text-muted-foreground" aria-live="polite">
-            {statusText ? `${statusText} - ` : ""}Drafts stay on this phone/browser only. Nothing reaches the CRM until you complete the assessment.
+            {viewOnly ? "View only. Use Next and Back, or the step list, to read every step." : <>{statusText ? `${statusText} - ` : ""}Drafts stay on this phone/browser only. Nothing reaches the CRM until you complete the assessment.</>}
           </p>
           {under60 && (
             <Badge className="bg-amber-100 text-amber-800 border-0 gap-1 w-fit">
@@ -592,13 +595,15 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           <h2 ref={stepHeadingRef} tabIndex={-1} className="text-xl font-semibold flex items-center gap-2 outline-none">
             <StepIcon className="w-5 h-5 text-primary" aria-hidden="true" />{STEP_NAMES[section]}
           </h2>
+          {/* View only: every input, choice and button in the step is disabled by the fieldset. */}
+          <fieldset disabled={viewOnly} className="space-y-5 min-w-0 border-0 p-0 m-0">
           {restoredFrom && (
             <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 text-sky-900 px-3 py-2.5 text-sm flex flex-wrap items-center gap-2">
               <span className="flex-1">Restored your draft from this device ({savedLabel(restoredFrom).replace("Saved ", "saved ")}). SSN is never kept in a draft, so re-enter it if needed.</span>
               <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={discardDraft}>Discard draft</Button>
             </div>
           )}
-          {stepMissing.length > 0 && (
+          {!viewOnly && stepMissing.length > 0 && (
             <div role="status" className="rounded-lg border border-red-200 bg-red-50 text-red-800 px-3 py-2.5 text-sm">
               {stepMissing.map((it) => it.message).join(". ")}. You can keep going; it only blocks completing.
             </div>
@@ -966,6 +971,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               </p>
             </SectionCard>
           )}
+          </fieldset>
           </div>
         </div>
 
@@ -974,7 +980,13 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <Button type="button" variant="outline" className="min-h-[48px] min-w-[48px] gap-1" onClick={goBack} disabled={section === 0}>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />Back
             </Button>
-            {section < REVIEW_STEP ? (
+            {viewOnly ? (
+              section < REVIEW_STEP - 1 ? (
+                <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={saveAndNext}>Next</Button>
+              ) : (
+                <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={closeWithDraft}>Close</Button>
+              )
+            ) : section < REVIEW_STEP ? (
               <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={saveAndNext}>
                 {section === REVIEW_STEP - 1 ? "Review" : "Save & Next"}
               </Button>

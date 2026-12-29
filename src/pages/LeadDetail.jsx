@@ -1,3 +1,5 @@
+import { readyToPlace } from "@/lib/readyToPlace";
+import { useMcLtTrack } from "@/hooks/useMcLtTrack";
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -222,6 +224,7 @@ export default function LeadDetail() {
   // rules itself on every RPC; this only decides what is shown.
   const mcLtEnabled =
     isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
+  const mcLtReady = useMcLtTrack(lead?.id, mcLtEnabled);
 
   const preAssessment = preAssessments[0];
   const inPersonAssessment = inPersonAssessments[0];
@@ -311,6 +314,12 @@ export default function LeadDetail() {
         rpEmail={preAssessment?.rp_email}
         mcLtEnabled={mcLtEnabled}
       />
+
+      {readyToPlace(lead, { isMcLt: isMCLongTermLead(lead, payerAliases), mcLtTrack: mcLtReady.track }) && (
+        <div className="mb-4 rounded-lg border-2 border-green-500 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          Approved - ready to move to Placed.
+        </div>
+      )}
 
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
       <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
