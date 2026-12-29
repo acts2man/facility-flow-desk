@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { PlacementReadOnly, PayerReadOnly } from "@/components/assessment/LeadFactsReadOnly";
+import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, dietNeedsInRateAnswer } from "@/lib/residentDiet";
 import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 import {
   REQUIRED_ITEMS, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
@@ -52,7 +53,7 @@ const TAB_FIELDS = [
   ["cognitive_status", "cognition_diagnosis", "short_term_memory", "long_term_memory", "communication_ability", "orientation_person", "orientation_place", "orientation_time", "orientation_situation"],
   ["current_diagnoses", "medications_list", "medical_allergies", "physician_name", "physician_phone", "pcp_established_duration", "next_appointment_details", "chca_referral", "other_providers", "other_upcoming_appointments"],
   ["mental_health_history", "mental_health_diagnosis", "suicidal_ideation", "suicidal_attempts", "psych_most_recent_episode", "suicide_risk", "psych_behaviors_symptoms", "psych_meds_prescribed", "psych_prn_medications", "mental_health_agency_linked", "mental_health_agency_name", "psychiatrist_name", "psychiatrist_phone", "case_manager_name", "case_manager_phone", "psych_next_appointment", "emotional_status", "elopement_risk", "behavior_wandering", "behavior_aggression_verbal", "behavior_aggression_physical", "behavior_other"],
-  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wounds_present", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
+  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "diet_reason", "food_texture", "diet_extras", "diet_other_text", "diet_store_avoid", "diet_in_rate", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wounds_present", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
   ["substance_tobacco", "substance_tobacco_buyer", "substance_marijuana", "substance_alcohol", "substance_methadone", "substance_methadone_treatment", "substance_clinic_name", "substance_clinic_phone", "substance_other", "substance_other_frequency", "substance_history", "substance_sobriety_length", "smoking", "legal_history_when", "legal_conviction_type", "legal_current_status", "legal_other_details"],
   ["likes", "dislikes", "triggers", "what_helps", "preferred_activities", "social_history", "environmental_preference"],
   ["known_complainer", "owns_cell_phone", "cell_phone_number", "visitation_restrictions", "visitation_restricted_who", "can_leave_unassisted", "form_602a_marked_correctly", "transportation_form", "has_vehicle", "valid_drivers_license", "valid_vehicle_registration", "active_vehicle_insurance", "routine_appointments_outings"],
@@ -168,7 +169,7 @@ const emptyForm = {
   behavior_wandering: "", behavior_aggression_verbal: "", behavior_aggression_physical: "", behavior_other: "",
   // Conditions
   diabetes_insulin: "", diabetes_insulin_frequency: "", diabetes_self_managed: "", diabetes_care_plan: "",
-  diet_type: "", fluid_consistency: "", feeding_assistance: false, dietary_preferences: "", food_allergies: "",
+  diet_type: "", diet_reason: "", food_texture: "", diet_extras: [], diet_other_text: "", diet_store_avoid: "", diet_in_rate: "", fluid_consistency: "", feeding_assistance: false, dietary_preferences: "", food_allergies: "",
   weight_loss: false, weight_loss_details: "", history_of_choking: "",
   dialysis: false, dialysis_schedule: "", dialysis_chair_time: "", dialysis_clinic_name: "",
   dialysis_clinic_phone: "", dialysis_clinic_address: "", dialysis_transport_provider: "", dialysis_transport_phone: "",
@@ -454,14 +455,15 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const Chips = ({ label, field, options, hint }) => (
     <Field label={label} group>
       <div className="flex flex-wrap gap-2">
-        {options.map(o => {
+        {options.map(opt => {
+          const [o, shown] = Array.isArray(opt) ? opt : [opt, opt];
           const selected = form[field] === o;
           return (
             <button
               key={o} type="button" onClick={() => fs(field)(selected ? "" : o)} aria-pressed={selected}
               className={`px-4 min-h-[44px] rounded-full border text-sm transition-colors ${selected ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}
             >
-              {o}
+              {shown}
             </button>
           );
         })}
@@ -788,7 +790,23 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {showInsulin && T({ label: "Care plan", field: "diabetes_care_plan", multiline: true })}
               </SectionCard>
               <SectionCard icon={ClipboardCheck} title="Diet & nutrition">
-                {Chips({ label: "Diet type", field: "diet_type", options: ["Regular", "Mechanical soft", "Pureed", "Liquid", "Diabetic", "Other"] })}
+                {Chips({ label: "Diet type", field: "diet_type", options: DIET_TYPES })}
+                {Chips({ label: "Why this diet", field: "diet_reason", options: DIET_REASONS, hint: "Doctor ordered is part of care. Religious or personal choice may be an optional paid service." })}
+                {Chips({ label: "Food texture", field: "food_texture", options: FOOD_TEXTURES })}
+                <Field label="Also (pick any)" group>
+                  <div className="flex flex-wrap gap-4">
+                    {DIET_EXTRAS.map(([v, l]) => (
+                      <label key={v} className="flex items-center gap-2 text-sm min-h-[44px]">
+                        <input type="checkbox" checked={(form.diet_extras || []).includes(v)}
+                          onChange={(e) => fs("diet_extras")(e.target.checked ? [...(form.diet_extras || []), v] : (form.diet_extras || []).filter((x) => x !== v))} />
+                        {l}
+                      </label>
+                    ))}
+                  </div>
+                </Field>
+                {(form.diet_extras || []).includes("other") && T({ label: "Other diet: what is it?", field: "diet_other_text" })}
+                {T({ label: "Won't eat food from this store (optional)", field: "diet_store_avoid", placeholder: "e.g. Walmart" })}
+                {dietNeedsInRateAnswer(form) && Chips({ label: "Is the special diet included in their rate?", field: "diet_in_rate", options: [["yes", "Yes"], ["no", "No"]], hint: "Yes means no separate diet fee. No means the diet fee rules apply once they are set. This only records the answer." })}
                 {Chips({ label: "Fluid consistency", field: "fluid_consistency", options: ["Thin", "Nectar thick", "Honey thick", "Pudding thick"] })}
                 {Toggle({ label: "Feeding assistance", field: "feeding_assistance", bool: true })}
                 {T({ label: "Dietary preferences", field: "dietary_preferences" })}
