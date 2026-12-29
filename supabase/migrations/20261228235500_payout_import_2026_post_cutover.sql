@@ -185,8 +185,9 @@ begin
            ('JP','af6301bb-478e-4a9f-880b-9eb37a71cbba'::uuid,'LLC-0013'),('JA','583909e8-968d-487e-8ab8-cb2643890163'::uuid,'LLC-0014'),
            ('JN','d6c64769-bc3f-4611-9999-327d5da09959'::uuid,'LLC-0013'),('LT','065ec196-1487-450f-9366-82597d41ddde'::uuid,'LLC-0013'),
            ('NJ','6c54ee62-3374-4513-9ce0-f22a3151c32b'::uuid,'LLC-0013'))
-    -- LLC-0013 codes at company level (blank home). LLC-0014 is not a company-level company, so its lines
-    -- go to its one home, "Sacramento Senior Placement - Office", as its other online-payroll lines do.
+    -- LLC-0013 codes at company level (blank home). LLC-0014 is not a company-level company
+    -- (is_company_level_coding = false), so code_transaction needs a home: its only home,
+    -- "Sacramento Senior Placement - Office".
     select s.txn_id, p.vendor_id, s.amt, p.llc,
            case when p.llc = 'LLC-0014' then '18b09d25-23da-4fcf-8082-37f73dfb503c'::uuid end as fac
       from src s join payee p using (pc)
@@ -205,7 +206,7 @@ begin
         n_skip := n_skip + 1; continue;
       end if;
       update public.bank_transaction
-         set payee_vendor_id = r.vendor_id,
+         set payee_vendor_id = coalesce(payee_vendor_id, r.vendor_id),   -- keep a payee already set
              vendor_name = coalesce((select coalesce(v.display_name, v.name, v.legal_name, v.dba_name)
                                        from public.vendor v where v.id = r.vendor_id), vendor_name)
        where id = r.txn_id;
