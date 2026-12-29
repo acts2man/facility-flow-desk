@@ -9,6 +9,9 @@
 -- 3. task_approval_notify_executives: live body from 20261223050000 with one change, the alert title reads "+$2.00 per day
 --    increase" for a pay rate change. Recipients, gate and return value unchanged.
 
+-- task is a busy table: fail fast instead of queueing behind a long lock during the deploy.
+set local lock_timeout = '3s';
+
 alter table public.task add column if not exists approval_rate_unit text;
 do $$
 begin
