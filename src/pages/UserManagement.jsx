@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "lucide-react";
 import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
+import ResetSignInCode from "@/components/admin/ResetSignInCode";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
 import { applyActiveChange, setLoginActive, sweepPendingLocks, retryAllFromClick, listPendingLocks } from "@/lib/userLockClient";
@@ -628,6 +629,14 @@ export default function UserManagement() {
                   />
                 </div>
               </div>
+
+              {mayAdminAccounts && editingUser?.id && (
+                <ResetSignInCode
+                  userId={editingUser.id}
+                  userName={[editingUser.first_name, editingUser.last_name].filter(Boolean).join(" ") || editingUser.display_name || editingUser.email}
+                  isSelf={editingUser.id === authUser?.id}
+                />
+              )}
 
               <div>
                 <label className="text-sm font-semibold text-foreground">Additional Tab Access</label>

@@ -13,6 +13,9 @@
  *   { action: "list_pending" }                -> { ok, requests: [...] }
  *   { action: "retry", request_id, confirm_unlock? }
  *                                             -> LockResult | { ok, stale: true }
+ *   { action: "reset_mfa", user_id }          -> MfaResetResult (owner decision
+ *       2026-12-29: removes the person's authenticator so they set up a new one at
+ *       next sign-in; rules and order in _shared/mfaReset.ts)
  *
  * RETRY RULES: a LOCK request may be retried by anyone with access (the page
  * does it on open). An UNLOCK request is never run automatically: it needs
@@ -46,6 +49,7 @@ import {
   runLock,
   runUnlock,
 } from "../_shared/userLock.ts";
+import { type MfaResetDeps, parseMfaReset, runMfaReset } from "../_shared/mfaReset.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -91,6 +95,17 @@ Deno.serve(async (req) => {
   } catch (_e) {
     body = null;
   }
+  if ((body as { action?: unknown } | null)?.action === "reset_mfa") {
+    const p = parseMfaReset(body);
+    if (!p.ok) return json({ ok: false, error: p.error }, 400);
+    try {
+      return json(await runMfaReset(p.user_id, { id: callerId, email: who.user.email ?? null }, makeMfaDeps(service, callerId)));
+    } catch (e) {
+      console.error("[set-user-lock] reset_mfa unexpected", e instanceof Error ? e.message : e);
+      return json({ ok: false, code: "unexpected", message: "Could not confirm the reset. Check again in a minute.", removed: 0 });
+    }
+  }
+
   const parsed = parseRequest(body);
   if (parsed.kind === "invalid") return json({ ok: false, error: parsed.error }, 400);
 
@@ -241,6 +256,41 @@ function makeDeps(service: ReturnType<typeof createClient>, callerId: string): L
       } catch (e) {
         console.error("[set-user-lock] could not update request row", errText(e));
       }
+    },
+  };
+}
+
+function makeMfaDeps(service: ReturnType<typeof createClient>, callerId: string): MfaResetDeps {
+  return {
+    async getProfile(id) {
+      const { data, error } = await service.from("user_profile").select("id, email").eq("id", id).maybeSingle();
+      if (error) throw new Error(error.message);
+      return (data as { id: string; email: string | null } | null) ?? null;
+    },
+    async listFactorIds(id) {
+      const { data, error } = await service.auth.admin.mfa.listFactors({ userId: id });
+      if (error || !data) return { ok: false, error: error?.message ?? "no factor list" };
+      return { ok: true, ids: (data.factors ?? []).map((f: { id: string }) => f.id) };
+    },
+    async deleteFactor(userId, factorId) {
+      const { error } = await service.auth.admin.mfa.deleteFactor({ id: factorId, userId });
+      return error ? { ok: false, error: error.message } : { ok: true };
+    },
+    async revokeSessions(id) {
+      const { error } = await service.rpc("auth_lock_revoke_sessions", { p_user_id: id });
+      return error ? { ok: false, error: error.message } : { ok: true };
+    },
+    async audit(entry) {
+      const { data: actor } = await service.rpc("effective_actor_uuid", { p_uid: callerId });
+      await service.from("audit_log").insert({
+        actor_id: (actor as string | null) ?? callerId,
+        source: "user",
+        event_category: "security",
+        action: "mfa_reset",
+        entity_type: "user_profile",
+        entity_id: entry.target,
+        field_changes: { removed: entry.removed, sessions_ended: entry.sessions_ended, result: entry.result },
+      });
     },
   };
 }

@@ -130,3 +130,15 @@ export async function retryAllFromClick(requests, invoke = invokeSetUserLock) {
   }
   return listPendingLocks(invoke);
 }
+
+// ── Reset sign-in code (owner decision 2026-12-29) ───────────────────────────
+// Asks set-user-lock to remove the person's authenticator (MFA factor) so the CRM
+// makes them set up a new one at their next sign-in. Shown as done only when the
+// function says ok (it reads the factors back and finds none left).
+export const RESET_MFA_FAILED_TEXT = "Could not reset the sign-in code. Try again in a minute.";
+
+export async function resetSignInCode(userId, client = supabase) {
+  const res = await invokeSetUserLock({ action: "reset_mfa", user_id: userId }, client);
+  if (res?.ok === true) return { ok: true, message: res.message || "Sign-in code reset." };
+  return { ok: false, message: (typeof res?.message === "string" && res.message) || RESET_MFA_FAILED_TEXT };
+}
