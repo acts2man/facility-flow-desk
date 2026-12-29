@@ -557,6 +557,7 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
   (Pacific), with a time budget (unfinished profiles keep their date for the next run). Bed-lease residents' private-pay
   portion is skipped and logged.
+- **Payers come from the lead card (added 2026-12-28).** The activation wizard's Billing step fills the payer with the lead's Primary Payer and the Resident's Portion with the lead's Secondary Payer (charity or private pay; `src/lib/leadToActivation.js`), once the lead and payer list are loaded, and only when the draft has no payer yet. It says "Filled in from the lead card. Check it is right." and shows the lead's transition (from → to). The assessment's payer text is used only when the lead names no payer.
 - **Activation checklist tasks and the proration guard (added 2026-12-22; migration `20261222171730`).** The activation wizard
   still writes its two alerts (`accountant_verify_new_resident_billing`, `rsc_verify_new_resident_setup`); an AFTER INSERT trigger
   on `system_alert` now also makes a task with a step list for the accounting manager (`activation_verify_billing`, includes
