@@ -611,6 +611,13 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
 - **Bookkeeping inbox removed from billing profiles (2026-12-16, migration `20261216225500`).** The internal
   bookkeeping Gmail was on three private-pay profiles as the payer's address; it was cleared (guarded by id and value),
   so two of them now land in the manual delivery queue and the third keeps sending to its real billing contact.
+- **PACE payers (added 2026-12-29, migration `20261229041700`).** One payer per PACE organization, named
+  "<Organization> (PACE)" (first: `Habitat Health (PACE)`, canonical `habitat_health_pace`, usage_based, reverse /
+  arrears, prorate_by_days, collections track `program_slow`). Each member has a patient-specific LOA with a monthly
+  cap. Habitat takes claims on paper (Meridian PACE Solutions) or through a clearinghouse (payer ID MPSAB), within 60
+  days of service, with the LOA attached, so the payer has no invoice email and its invoices land in the manual
+  delivery queue. **Not built yet:** the activation wizard has no PACE branch (a PACE canonical renders no payer
+  fields), and the PACE paired Resident's Portion rule ($0 = recurring off) is not enforced.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
 ### 6.3 Invoice delivery
