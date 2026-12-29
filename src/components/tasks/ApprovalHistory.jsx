@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { approvalCategoryLabel, formatApprovalAmount } from "@/lib/taskApprovals";
+import { approvalCategoryLabel, formatApprovalAsk } from "@/lib/taskApprovals";
 import {
   HISTORY_STATUSES, REGARDING_KINDS, historyStatus, filterApprovalHistory, historyFilterOptions,
   regardingKindLabel, regardingName, PAY_STATUS_LABELS, payWorkers,
@@ -170,7 +170,7 @@ export default function ApprovalHistory({ approvals, nameFor, staffNameFor, resi
       ) : rows.map((t) => {
         const st = historyStatus(t);
         const about = regardingName(t, names);
-        const amount = t.approval_amount != null ? formatApprovalAmount(t.approval_amount, t.approval_recurrence) : "";
+        const amount = t.approval_amount != null ? formatApprovalAsk(t) : "";
         return (
           <Card key={t.id} className="cursor-pointer hover:bg-slate-50" onClick={() => onOpen?.(t.id)}>
             <CardContent className="p-3 space-y-1">

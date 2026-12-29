@@ -1120,6 +1120,12 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   `can_see_task(...)` OR (`approval_is_money(category, amount)` AND `can_view_money_approvals()` = active login holding
   `accounting_manager`, primary or backup). Read only; deciding is unchanged. Money = every category except
   `policy_exception` / `other` without a dollar amount and `task_extension`. Comments and events on those tasks follow.
+- Approval request form (since 2026-12-29, migration `20261230053500`): the Approver list comes from
+  `task_approver_options()` (active `executive_director` / `home_director`, ids and roles only), because an Administrator
+  Overseer cannot read other logins' role rows and used to see only "Any executive". A **Contractor pay rate change** asks
+  only for the increase: the Amount box reads "Increase by" with a Per choice (hour / day / week / month,
+  `task.approval_rate_unit`); nobody is asked for or shown a current rate, and every screen, email and the executive alert
+  show it as "+$2.00 per day increase" (`formatApprovalAsk`). Approving still changes nobody's pay.
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
   alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.

@@ -526,3 +526,39 @@ export async function claimApprovalDecision(supabase, { taskId, patch }) {
   const row = Array.isArray(data) ? data[0] : null;
   return { claimed: !!row, task: row || null };
 }
+
+/**
+ * Contractor pay rate change (owner rule 2026-12-29): the requester never types or sees anyone's current rate. The Amount box
+ * is the INCREASE they are asking for, with what it is per (task.approval_rate_unit, CHECK in migration 20261230053500). Approving
+ * the request changes nobody's pay by itself; whoever runs pay changes the rate on the staff profile.
+ */
+export const RATE_INCREASE_CATEGORY = "contractor_rate";
+export const RATE_UNITS = [
+  { value: "hour", label: "per hour" },
+  { value: "day", label: "per day" },
+  { value: "week", label: "per week" },
+  { value: "month", label: "per month" },
+];
+export const DEFAULT_RATE_UNIT = "day";
+
+export function isRateIncrease(category) {
+  return category === RATE_INCREASE_CATEGORY;
+}
+
+export function rateUnitLabel(unit) {
+  return RATE_UNITS.find((u) => u.value === unit)?.label || "";
+}
+
+/**
+ * What a request asks for, the way every screen and email shows it: "+$2.00 per day increase" for a pay rate change (no unit on
+ * a row saved before the unit existed), otherwise the amount with its recurrence, exactly as formatApprovalAmount.
+ */
+export function formatApprovalAsk(task) {
+  if (isRateIncrease(task?.approval_category)) {
+    const base = formatApprovalAmount(task?.approval_amount);
+    if (base === "—") return base;
+    const unit = rateUnitLabel(task?.approval_rate_unit);
+    return `+${base}${unit ? ` ${unit}` : ""} increase`;
+  }
+  return formatApprovalAmount(task?.approval_amount, task?.approval_recurrence);
+}
