@@ -63,6 +63,12 @@ ph() { $P -d postgres -c "set role $1; select set_config('app.uid','$2',false); 
 [ "$(ph authenticated $T 10000000-0000-0000-0000-000000000001/x.jpg)" = t ] && { pass=$((pass+1)); echo "PASS trainer photo"; } || { fail=$((fail+1)); echo "FAIL trainer photo"; }
 [ "$(ph authenticated $S 10000000-0000-0000-0000-000000000001/x.jpg)" = f ] && { pass=$((pass+1)); echo "PASS stranger photo refused"; } || { fail=$((fail+1)); echo "FAIL stranger photo"; }
 [ "$(ph authenticated $T 10000000-0000-0000-0000-000000000002/x.jpg)" = f ] && { pass=$((pass+1)); echo "PASS practice photo refused"; } || { fail=$((fail+1)); echo "FAIL practice photo"; }
+$P -d postgres -c "insert into public.walkthrough values ('10000000-0000-0000-0000-000000000003','$E',false,'draft','2026-12-21','2026-12-22'),('10000000-0000-0000-0000-000000000004','$E',false,'cancelled','2026-12-28','2026-12-29')"
+[ "$(ph authenticated $T 10000000-0000-0000-0000-000000000003/x.jpg)" = f ] && { pass=$((pass+1)); echo "PASS old-week photo refused"; } || { fail=$((fail+1)); echo "FAIL old-week photo"; }
+[ "$(ph authenticated $T 10000000-0000-0000-0000-000000000004/x.jpg)" = f ] && { pass=$((pass+1)); echo "PASS cancelled photo refused"; } || { fail=$((fail+1)); echo "FAIL cancelled photo"; }
+$P -d postgres -c "update public.user_profile set is_active=false where id='$E'"
+chk "inactive trainee refused" authenticated $T $E deny
+$P -d postgres -c "update public.user_profile set is_active=true where id='$E'"
 # anon has no EXECUTE on any of the three
 for f in "walkthrough_training_view('$E')" "walkthrough_training_can_view('$E')" "walkthrough_training_can_read_photo('a/b')"; do
   r=$($P -d postgres -c "set role anon; select public.$f" 2>&1 || true)

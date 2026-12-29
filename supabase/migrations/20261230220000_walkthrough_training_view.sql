@@ -13,6 +13,7 @@ language sql stable security definer set search_path = public, pg_temp as $$
   select auth.uid() is not null and p_owner is not null and exists (
     select 1 from public.overseer_cover c
     join public.user_profile cu on cu.id = c.covering_user_id and coalesce(cu.is_active, false)
+    join public.user_profile tu on tu.id = c.covered_user_id and coalesce(tu.is_active, false)
     where c.training and c.cancelled_at is null
       and c.covering_user_id = auth.uid() and c.covered_user_id = p_owner
       and public.overseer__today() between c.starts_on and c.ends_on)
@@ -24,7 +25,9 @@ declare v_id uuid;
 begin
   begin v_id := (storage.foldername(p_name))[1]::uuid; exception when others then return false; end;
   return exists (select 1 from public.walkthrough w
-    where w.id = v_id and not w.is_practice and public.walkthrough_training_can_view(w.overseer_id));
+    where w.id = v_id and not w.is_practice and w.status <> 'cancelled'
+      and w.week_start = public.overseer__week_start(public.overseer__today())
+      and public.walkthrough_training_can_view(w.overseer_id));
 end $$;
 
 create or replace function public.walkthrough_training_view(p_owner uuid) returns jsonb
