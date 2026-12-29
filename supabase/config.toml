@@ -174,6 +174,13 @@ verify_jwt = true
 [functions.read-med-list]
 verify_jwt = true
 
+# read-visit-report: AI reads a scanned licensing / ombudsman visit report to FILL the care-home visit form (nothing is saved
+# until a person presses Save). Declared 2026-12-29 so the merge deploys it. verify_jwt ON; who may ask, which file and the cost
+# limits are decided in SQL by facility_visit_report_read_start(), called with the caller's own token. Uses the existing
+# ANTHROPIC_API_KEY secret; model override VISIT_REPORT_MODEL. Stores no report text.
+[functions.read-visit-report]
+verify_jwt = true
+
 # ai-help-assistant: the in-app "Ask AI" panel. Declared 2026-12-22 so the merge deploys the login-checked version (live was a
 # temporary 503 shut-off stub). verify_jwt ON; the function also requires an active staff login, tells the caller only what
 # the caller's role may open (functional_assignment, read on the server), and reads Team Hub / policies as the caller.

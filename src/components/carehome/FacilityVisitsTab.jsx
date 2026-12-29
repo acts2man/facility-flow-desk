@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Plus, Pencil, Trash2, ClipboardList, Camera, Paperclip, X } from "lucide-react";
+import { Plus, Pencil, Trash2, ClipboardList, Camera, Paperclip, X, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -13,11 +13,12 @@ import { useAuth } from "@/lib/AuthContext";
 import { todayLA } from "@/lib/dateLA";
 import {
   listVisitsForHome, listResponsibleCandidates, saveVisit, attachVisitFiles, listOnsiteCandidates, listVisitOnsite, setVisitOnsite,
+  scanVisitReport, attachUploadedVisitFiles,
 } from "@/lib/facilityVisitsApi";
 import {
   VISIT_AGENCIES, CITATION_STATUSES, CITATION_REASON_GROUPS, OTHER_REASON, agencyLabel, citationState,
   visitSummary, emptyCitation, citationToForm, citationPayload, canAttachVisitDocuments, canRemoveCitation,
-  CITATION_TYPES, citationTaskDue, responsibleKey,
+  CITATION_TYPES, citationTaskDue, responsibleKey, applyReportRead,
 } from "@/lib/facilityVisits";
 
 const selectCls = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm";
@@ -56,6 +57,31 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
   const [removed, setRemoved] = useState([]);
   const [saving, setSaving] = useState(false);
   const [files, setFiles] = useState([]); // picked on this form, uploaded once the visit is saved
+  const [scanned, setScanned] = useState([]); // scanned reports, already uploaded; attached to the visit after Save
+  const [scanning, setScanning] = useState(false);
+  async function scanReport(e) {
+    const file = (e.target.files || [])[0];
+    e.target.value = "";
+    if (!file) return;
+    setScanning(true);
+    try {
+      const r = await scanVisitReport({ facilityId, file });
+      if (r.path) setScanned(list => [...list, { path: r.path, name: r.file?.name || file.name, type: r.file?.type || file.type, size: r.file?.size ?? file.size }]);
+      if (!r.ok) {
+        toast({ title: "Could not fill the form from that scan.", description: r.message, variant: "destructive" });
+        return;
+      }
+      const out = applyReportRead(form, cites, r.read);
+      setForm(out.form);
+      setCites(out.cites);
+      toast({
+        title: out.added ? `Filled in ${out.added} citation${out.added === 1 ? "" : "s"} from the report.` : "Filled in what the report shows.",
+        description: `Check every box against the report before you save${r.read.confidence === "low" ? " (the scan was hard to read)" : ""}. Pick who is responsible yourself.`,
+      });
+    } finally {
+      setScanning(false);
+    }
+  }
   // Who was on site: staff ids. For an existing visit the saved list is read once and then edited here.
   const [onsite, setOnsite] = useState(null);
   const onsiteQ = useQuery({
@@ -113,6 +139,12 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
           toast({ title: "The visit saved, but who was on site did not.", description: e?.message || String(e), variant: "destructive" });
         }
       }
+      if (scanned.length && res?.visit_id) {
+        const sc = await attachUploadedVisitFiles({ visitId: res.visit_id, uploads: scanned });
+        if (sc.failed.length) {
+          toast({ title: "The scanned report did not attach.", description: sc.failed.map(f => `${f.name}: ${f.message}`).join("; "), variant: "destructive" });
+        }
+      }
       if (files.length && res?.visit_id) {
         const up = await attachVisitFiles({ facilityId, visitId: res.visit_id, files });
         if (up.failed.length) {
@@ -138,6 +170,25 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{editing ? "Edit visit" : "Add a licensing / ombudsman visit"}</DialogTitle></DialogHeader>
+        <div className="rounded-lg border border-dashed p-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+          <div className="text-sm">
+            <p className="font-medium flex items-center gap-1"><ScanLine className="w-4 h-4" /> Fill from a scanned report</p>
+            <p className="text-xs text-muted-foreground">Scan or pick the licensing / ombudsman report. The CRM fills in what it can read; you check it and press Save. The report is attached to the visit.</p>
+          </div>
+          <div className="flex gap-2">
+            <label className={`inline-flex items-center gap-1 rounded-md border bg-white px-3 h-8 text-sm ${scanning ? "opacity-50" : "cursor-pointer hover:bg-slate-50"}`}>
+              <Camera className="w-4 h-4" /> {scanning ? "Reading..." : "Scan report"}
+              <input type="file" accept="image/*" capture="environment" className="hidden" disabled={scanning} onChange={scanReport} />
+            </label>
+            <label className={`inline-flex items-center gap-1 rounded-md border bg-white px-3 h-8 text-sm ${scanning ? "opacity-50" : "cursor-pointer hover:bg-slate-50"}`}>
+              <Paperclip className="w-4 h-4" /> Choose file
+              <input type="file" accept="image/*,application/pdf" className="hidden" disabled={scanning} onChange={scanReport} />
+            </label>
+          </div>
+          {scanned.length > 0 && (
+            <p className="w-full text-xs text-muted-foreground">Will be attached: {scanned.map(f => f.name || "report").join(", ")}</p>
+          )}
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Visit date"><Input type="date" value={form.visit_date} onChange={setF("visit_date")} /></Field>
           <Field label="Who visited">
@@ -181,9 +232,10 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
                         <option value={OTHER_REASON}>Other (write in)</option>
                       </select>
                     </Field>
-                    {c.choice === OTHER_REASON
-                      ? <Field label="Write in what it was cited for"><Input value={c.other} onChange={setC(i, "other")} /></Field>
-                      : <Field label="Regulation section (optional)"><Input value={c.section_cited} onChange={setC(i, "section_cited")} placeholder="Filled in for known reasons" /></Field>}
+                    {c.choice === OTHER_REASON && (
+                      <Field label="Write in what it was cited for"><Input value={c.other} onChange={setC(i, "other")} /></Field>
+                    )}
+                    <Field label="Regulation section (optional)"><Input value={c.section_cited} onChange={setC(i, "section_cited")} placeholder="Filled in for known reasons" /></Field>
                     <Field label="What the citation said" className="sm:col-span-2">
                       <Textarea rows={2} value={c.deficiency_text} onChange={setC(i, "deficiency_text")} />
                     </Field>

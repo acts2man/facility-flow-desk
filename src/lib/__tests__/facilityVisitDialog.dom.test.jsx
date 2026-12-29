@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import fs from "node:fs";
 
-const calls = { save: [], attach: [], onsite: [] };
+const calls = { save: [], attach: [], onsite: [], scanAttach: [] };
 vi.mock("@/lib/facilityVisitsApi", () => ({
   listVisitsForHome: vi.fn(async () => []),
   listResponsibleCandidates: vi.fn(async () => []),
@@ -15,6 +15,12 @@ vi.mock("@/lib/facilityVisitsApi", () => ({
   attachVisitFiles: vi.fn(async (args) => { calls.attach.push(args); return { added: args.files.length, failed: [] }; }),
   listOnsiteCandidates: vi.fn(async () => []),
   listVisitOnsite: vi.fn(async () => []),
+  scanVisitReport: vi.fn(async ({ file }) => ({
+    ok: true, path: "f1/licensing_visit/r-report.pdf", file,
+    read: { isReport: true, visitDate: "2026-12-10", agency: "licensing", inspector: "Pat", cited: true, confidence: "high",
+      citations: [{ type: "type_b", section: "87202", title: "Fire", whatItSaid: "No clearance", plan: "Get it", dueDate: "2026-12-20" }] },
+  })),
+  attachUploadedVisitFiles: vi.fn(async (args) => { calls.scanAttach.push(args); return { added: args.uploads.length, failed: [] }; }),
   setVisitOnsite: vi.fn(async (visitId, ids) => { calls.onsite.push({ visitId, ids }); return ids.length; }),
 }));
 
@@ -109,6 +115,29 @@ describe("licensing / ombudsman visit form", () => {
     expect(c.responsible_staff_id).toBe("s-ad");
     expect(c.responsible_user_id).toBe("");
     expect(calls.onsite).toEqual([{ visitId: "v-new", ids: ["s-lic"] }]);
+  });
+
+  it("a scanned report fills the form, and the report is attached after Save", async () => {
+    document.body.innerHTML = "";
+    calls.save.length = 0;
+    await mount(<VisitDialog open onClose={() => {}} facilityId="f1" visit={null}
+      candidates={[{ user_id: "u-ov", staff_id: null, display_name: "Ov One", role: "overseer" }]}
+      canRemove canDocs={false} onSaved={() => {}} />);
+    expect(document.body.textContent).toContain("Fill from a scanned report");
+    const input = [...document.querySelectorAll('input[type="file"]')].find(i => i.accept === "image/*,application/pdf");
+    const file = new File(["%PDF"], "report.pdf", { type: "application/pdf" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); await new Promise(r => setTimeout(r, 10)); });
+    expect(document.querySelector('input[type="date"]').value).toBe("2026-12-10");
+    expect(document.body.textContent).toContain("Will be attached: report.pdf");
+    const resp = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "u:u-ov"));
+    await act(async () => { setValue(resp, "u:u-ov"); });
+    const save = [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
+    await act(async () => { save.click(); await new Promise(r => setTimeout(r, 10)); });
+    expect(calls.save).toHaveLength(1);
+    expect(calls.save[0].visit).toMatchObject({ visit_date: "2026-12-10", cited: true, lpa_name: "Pat" });
+    expect(calls.save[0].citations[0]).toMatchObject({ regulation_title: "Fire clearance", deficiency_type: "type_b", poc_due_date: "2026-12-20", responsible_user_id: "u-ov" });
+    expect(calls.scanAttach).toEqual([{ visitId: "v-new", uploads: [{ path: "f1/licensing_visit/r-report.pdf", name: "report.pdf", type: "application/pdf", size: 4 }] }]);
   });
 
   it("a citation without Type A or B is refused before saving", async () => {

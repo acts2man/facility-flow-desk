@@ -208,3 +208,45 @@ export function citationPayload(f) {
     },
   };
 }
+
+/** The reason in the list whose section number matches a section printed on a report ("87303(a)" matches "87303"), or null. */
+export function reasonForSection(section) {
+  const base = String(section || "").match(/\d{4,5}(?:\.\d+)?/)?.[0];
+  if (!base) return null;
+  return CITATION_REASONS.find(r => r.section && r.section === base) || null;
+}
+
+/**
+ * Fill the visit form from an AI read of a scanned report (edge function read-visit-report). Only empty boxes are filled,
+ * so nothing a person already typed is overwritten; each citation on the report is added as a new citation box (an empty
+ * box opened by choosing "Cited" is replaced). Returns { form, cites, added }. The person still checks it and presses Save.
+ */
+export function applyReportRead(form, cites, read) {
+  if (!read || read.isReport === false) return { form, cites, added: 0 };
+  const next = { ...form };
+  if (!next.visit_date && read.visitDate) next.visit_date = read.visitDate;
+  if (read.agency && !form.visit_date) next.visit_agency = read.agency; // "Who visited" always has a value; a new form takes the report's
+  if (!next.lpa_name && read.inspector) next.lpa_name = read.inspector;
+  const found = (read.citations || []).map(c => {
+    const hit = reasonForSection(c.section);
+    return {
+      ...emptyCitation(),
+      choice: hit ? hit.title : OTHER_REASON,
+      other: hit ? "" : (c.title || (c.section ? `Section ${c.section}` : "Citation from the report")),
+      section_cited: c.section || "",
+      deficiency_text: c.whatItSaid || "",
+      poc_text: c.plan || "",
+      poc_due_date: c.dueDate || "",
+      deficiency_type: c.type === "type_a" || c.type === "type_b" ? c.type : "",
+    };
+  });
+  if (!next.cited) {
+    if (found.length || read.cited === true) next.cited = "yes";
+    else if (read.cited === false) next.cited = "no";
+  }
+  const isBlank = (c) => !c.id && !c.choice && !c.deficiency_text && !c.poc_text && !c.poc_due_date && !c.responsible;
+  const kept = (cites || []).filter(c => !isBlank(c));
+  let outCites = [...kept, ...found];
+  if (next.cited === "yes" && outCites.length === 0) outCites = [emptyCitation()];
+  return { form: next, cites: outCites, added: found.length };
+}
