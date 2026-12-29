@@ -23,6 +23,7 @@ const placementGate = (auth) =>
 export const PLACEMENT_REPORT_TYPES = [
   { id: "agent_performance", label: "Agent Performance", group: "Placement", canRun: placementGate },
   { id: "former_residents",  label: "Former Residents",  group: "Placement", canRun: placementGate },
+  { id: "placements_payouts", label: "Placements & Payouts", group: "Placement", canRun: placementGate },
 ];
 
 export const DEFAULT_PLACEMENT_REPORT = "agent_performance";
