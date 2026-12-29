@@ -129,8 +129,8 @@ export default function AdminPersonnel() {
   return (
     <div>
       <PageHeader
-        title="Administrative Personnel"
-        description="Executives, owners, administrators and consultants. Visible to executives only."
+        title="Owners"
+        description="The owners of the company. Visible to executives only."
       >
         <Button onClick={openAdd}><Plus className="w-4 h-4 mr-1.5" />Add Person</Button>
       </PageHeader>
