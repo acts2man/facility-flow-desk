@@ -1,6 +1,7 @@
 import { readyToPlace } from "@/lib/readyToPlace";
 import { useMcLtTrack } from "@/hooks/useMcLtTrack";
 import React, { useState, useEffect } from "react";
+import LeadStickyHeader from "@/components/leads/LeadStickyHeader";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -303,6 +304,7 @@ export default function LeadDetail() {
 
   return (
     <div>
+      <LeadStickyHeader lead={lead} stage={stage} />
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>

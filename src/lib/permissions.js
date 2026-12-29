@@ -407,6 +407,9 @@ export const ROLE_NAV_ACCESS = {
     "/",
     "/pipeline",
     "/leads/:id",
+    // Owner decision 2026-12-28: placement agents convert a placed lead and finish the activation wizard.
+    "/activation/:residentId",
+    "/pending-activations",
     "/residents",
     "/residents/:id",
     "/residents/:id/face-sheet",
@@ -1459,6 +1462,8 @@ export const BILLING_WRITE_ROLES = [
   "app_manager",
   "accounting_manager",
   "resident_services_coordinator",
+  // Back in since 2026-12-28 (migration 20261229004000): the activation wizard writes billing profiles.
+  "placement_agent",
 ];
 
 /**

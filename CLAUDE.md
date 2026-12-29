@@ -889,6 +889,8 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### A placement agent may read billing status, not change money
 
+> **Changed 2026-12-28 (owner decision, migration `20261229004000_placement_agent_convert_and_activate.sql`):** placement agents now convert placed leads and run the activation wizard, so `placement_agent` is back in `can_write_billing_data()` and `BILLING_WRITE_ROLES`, in `can_add_resident_documents()`, and the `resident` INSERT policy uses `can_update_resident_row()`. The Billing tab stays hidden and Transfer / Discharge stay blocked for them. The section below is the history of the 2026-11-28 rule.
+
 > **Added 2026-11-23, re-scoped 2026-11-28 (migration `20261128024500_placement_agent_no_financial_writes.sql`, pending owner approval; draft).** Proof `bash scripts/verify-placement-agent-writes-sql.sh` (throwaway cluster: this migration alone, then - when #1240's migration is present or `MONEY_MIGRATION` is set - both orders against it) and `src/lib/__tests__/placementAgentWrites.test.js`. Live proof: `supabase/tests/placement_agent_writes/04_live_dry_run.sql` (one transaction, always ends in RAISE EXCEPTION).
 >
 > **Owner decision 2026-11-23:** placement agents should not modify invoices, payments, credit memos, payment allocations, deposit applications, intercompany transfers or other financial transactions merely because they can open a resident.
