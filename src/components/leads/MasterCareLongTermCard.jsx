@@ -18,6 +18,7 @@ import MasterCareEligibilityBlock from "@/components/leads/MasterCareEligibility
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 import { hasEligibilityProof } from "@/lib/mcEligibilityProof";
 import MasterCareWrapBlock from "@/components/leads/MasterCareWrapBlock";
+import NavigatorUpdateButton from "@/components/leads/NavigatorUpdateButton";
 import {
   startTrack, advanceStage, previewAdvance, recordNavigator, logAttempt, recordDecision,
 } from "@/lib/mcLongTermTrackApi";
@@ -238,6 +239,7 @@ export function MasterCareLongTermTrackView({
   eligibilitySlot = null,
   referralSlot = null,
   wrapSlot = null,
+  navigatorUpdateSlot = null,
   onStart, onRequestAdvance, onCancelAdvance, onConfirmAdvance,
   onSaveNavigator, onLogAttempt, onDecision,
   preAssessmentDone,
@@ -360,6 +362,9 @@ export function MasterCareLongTermTrackView({
         pending={pending === "navigator"}
         onSave={onSaveNavigator}
       />
+
+      {/* after the Wrap packet is submitted: email the Navigator for an update (owner, 2026-12-28) */}
+      {navigatorUpdateSlot}
 
       {/* one forward move, with a confirm step */}
       {advance && !confirmAdvance && (
@@ -515,6 +520,7 @@ export default function MasterCareLongTermCard({ leadId, enabled, preAssessmentD
       eligibilitySlot={exists ? <MasterCareEligibilityBlock leadId={leadId} track={track} /> : null}
       referralSlot={exists ? <MasterCareReferralBlock leadId={leadId} track={track} names={names} /> : null}
       wrapSlot={exists ? <MasterCareWrapBlock leadId={leadId} track={track} names={names} /> : null}
+      navigatorUpdateSlot={exists ? <NavigatorUpdateButton leadId={leadId} track={track} /> : null}
       onStart={() => startM.mutate()}
       onRequestAdvance={requestAdvance}
       onCancelAdvance={() => setConfirm(null)}

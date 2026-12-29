@@ -33,6 +33,13 @@ verify_jwt = true
 [functions.mc-referral-send]
 verify_jwt = true
 
+# mc-navigator-update: emails the MasterCare Navigator for a case update from the
+# lead card (after the Wrap packet is submitted). Browser call with the user's
+# session, so JWT verification stays ON. Real sends use the same switch as the
+# referral (MC_REFERRAL_LIVE_SEND). Declared 2026-12-28 so a merge deploys it.
+[functions.mc-navigator-update]
+verify_jwt = true
+
 # fill-mc-ecm-referral: fills the blank MasterCare ECM referral PDF for the Document Generator and the lead card.
 # Declared 2026-12-20 so a merge deploys it (it was hand-deployed and could not find its template).
 [functions.fill-mc-ecm-referral]

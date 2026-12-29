@@ -331,7 +331,7 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    greyed with the reason on the card; migration `20261216065000`).
    **Timer tasks (added 2026-12-28, migration `20261229011000`).** When a lead's SLA timer runs out (same rule as the chip: from `last_activity_at`, else `stage_entered_at`, else `created_at`, for the stage's hours; none while `snooze_until` is today or later, and none in Placed / On Hold / Closed - Lost), `lead_sla_sync()` opens a `lead_sla` task due that day, one per person: until 2027-01-01 every active login whose PRIMARY role is `placement_agent`, from 2027-01-01 the login named in `lead.assigned_agent` (else the primary placement agents), via `lead_agent_task_recipients()`. It runs on every lead save that moves the timer (trigger `trg_lead_sla_sync`) and weekdays 07:10 PST (cron `lead-sla-tasks-daily`). A moved timer moves the due date; a lead with no timer due closes the task as approved. Mark done counts as working the lead: it stamps `last_activity_at` and logs a `lead_event`, which closes the other copy. SQL hours are pinned to `MAIN_STAGES` by `leadSlaTasks.test.js`.
    **Lead follow-ups (migration `20261215213000`):** a Working Update with a "Check back on" date (`WorkingUpdateSheet`)
-   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department,
+   sets `lead.snooze_until` AND, through `lead_followup_set()`, makes a `lead_followup` task for the chosen department (the default, placement, uses `lead_agent_task_recipients()` since 2026-12-28: Mike and Jose until 2027-01-01, then the lead's agent),
    role or person (picker `FollowUpRoutePicker`; default = placement department). Recipients are resolved by PRIMARY
    functional role at run time (`lead_followup_recipients()`; department map placement -> placement_agent,
    resident_services -> resident_services_coordinator, accounting -> accounting_manager, admin -> executive_director),
@@ -344,8 +344,10 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    15:05 UTC, and a trigger after any `mc_lt_track` / `mc_lt_track_event` write) gives each open track one follow-up:
    referral sent but not accepted is due 2 work days after the step or the newest logged attempt; Wrap submitted with
    no Navigator is due 10 work days after (migration `20261216080000`, Troy 2026-12-15); Navigator known but Wrap not
-   approved is due 5 work days after. When due, every active
-   `placement_agent` gets a `mc_lt_followup` task and every active `resident_services_coordinator` a "Chase placement"
+   approved is due 5 work days after. When due, the lead's placement agent gets a `mc_lt_followup` task
+   (`lead_agent_task_recipients()`: Mike and Jose until 2027-01-01, then the login named in `lead.assigned_agent`,
+   falling back to both; changed 2026-12-28, migration `20261229013000`, backup placement agents no longer get a copy
+   and an open copy of someone no longer a recipient closes) and every active primary `resident_services_coordinator` a "Chase placement"
    copy (reviewer = assignee, Mark done closes). Logging a follow-up or recording the step closes them at once.
    Marking a placement agent's copy done (not the chase copy) while its follow-up is still current logs a
    `followup_attempt` with the review note (`trg_mc_lt_followup_task_done`), so the next follow-up is scheduled from
@@ -358,6 +360,16 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    It goes to the RSC only (primary role or backup role `resident_services_coordinator`, department `resident_services`),
    has no placement or chase copy and no 2 / 5 day escalation, Mark done logs no attempt, and it closes by itself when
    the card moves on to Submit Referral Packet.
+   **Ask Navigator for update (migration `20261229013000`, owner ask 2026-12-28):** once the Wrap is submitted and
+   before it is approved, the MasterCare Long-Term card shows "Ask Navigator for update" when a Navigator email is saved
+   (`NavigatorUpdateButton`). It emails the saved Navigator (CC senioradvisors@ and residentservices@ inboxes, Reply-To
+   senioradvisors@) asking where the case stands and whether any other documents are needed, via edge function
+   `mc-navigator-update` (declared in `config.toml`, `verify_jwt` on; same five roles and the same caller check as
+   `mc-referral-send`). The recipient is never a request parameter. Preview first; "Test: send it only to me" sends only
+   to the sender's login email with a [TEST] banner. A real send is refused until the function secret
+   `MC_REFERRAL_LIVE_SEND` is `on`. The record is written only by `mc_lt_record_navigator_update()` (service_role only):
+   a real send is a `followup_attempt` (it closes the open follow-up task and restarts its clock; escalation unchanged),
+   a test is a `note`. Retries reuse the send id (Idempotency-Key `mcnav-...`), so one press never emails twice.
    **Anthem eligibility proof (migration `20261228224100`, owner decision 2026-12-28):** at Verify Anthem eligibility
    the card's "Anthem eligibility proof" block lists what the Availity screenshot must show (active, Anthem, name and
    DOB, the Transaction ID line) and takes the upload (or a pasted screenshot, Ctrl+V in its paste box) as lead document type `anthem_eligibility_proof` (own-folder CHECK,
