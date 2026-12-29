@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
+import { fetchHomeStaffLeaderRows, applyHomeStaffLeaderRule } from "@/lib/homeStaffLeaderRule";
 import {
   STAFF_ROLE_OPTIONS,
   STAFF_ROLE_COLORS,
@@ -67,7 +68,16 @@ export default function StaffTab({ careHome, canManage }) {
   });
   const homeRoleStaffIds = useMemo(() => new Set(homeRoleRows.map(r => r.staff_id)), [homeRoleRows]);
 
-  const staff = useMemo(() =>
+  // Home Directors and Team Leads never show here unless at this home they are the licensee, a caregiver or the administrator on
+  // record (owner rule 2026-12-29; decided in the database, see homeStaffLeaderRule.js). While that answer loads, leaders are hidden.
+  const { data: leaderAnswer } = useQuery({
+    queryKey: ["home-staff-leader-rows", facilityId],
+    queryFn: () => fetchHomeStaffLeaderRows(facilityId),
+    enabled: !!facilityId,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const staffBase = useMemo(() =>
     overseerView
       ? allStaff.filter(s => !!facilityId && (s.assigned_facility_id === facilityId || homeRoleStaffIds.has(s.id)))
       : allStaff.filter(s =>
@@ -76,13 +86,20 @@ export default function StaffTab({ careHome, canManage }) {
         ),
     [allStaff, careHome?.id, facilityId, overseerView, homeRoleStaffIds]
   );
+  const staff = useMemo(
+    () => applyHomeStaffLeaderRule(staffBase, leaderAnswer ? leaderAnswer.leaders : null),
+    [staffBase, leaderAnswer],
+  );
+  // The role this list shows: a leader who is shown appears as the role that lets her be shown, never as Director / Team Lead.
+  const listRole = s => (s.home_list_role === "administrator_on_record" ? "stationed_administrator" : s.home_list_role) || s.role;
+  const listRoleLabel = s => s.home_list_label || staffRoleLabel(s.role);
 
   const isFloat = s => (s.care_home_assignments?.length > 1) || normalizeStaffRole(s.role) === "placement_agent";
 
   const stats = [
     { label: "Active Staff", value: staff.filter(s => s.status === "active").length, color: "text-blue-600" },
-    { label: "Admin Staff", value: staff.filter(s => ADMIN_STAFF_ROLES.has(normalizeStaffRole(s.role))).length, color: "text-purple-600" },
-    { label: "Caregivers", value: staff.filter(s => normalizeStaffRole(s.role) === "caregiver").length, color: "text-green-600" },
+    { label: "Admin Staff", value: staff.filter(s => ADMIN_STAFF_ROLES.has(normalizeStaffRole(listRole(s)))).length, color: "text-purple-600" },
+    { label: "Caregivers", value: staff.filter(s => normalizeStaffRole(listRole(s)) === "caregiver").length, color: "text-green-600" },
     { label: "Float/Roaming", value: staff.filter(isFloat).length, color: "text-amber-600" },
   ];
 
@@ -187,7 +204,7 @@ export default function StaffTab({ careHome, canManage }) {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-sm font-medium">{name}</p>
-                        <Badge className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(s.role)] || ""}`}>{staffRoleLabel(s.role)}</Badge>
+                        <Badge className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(listRole(s))] || ""}`}>{listRoleLabel(s)}</Badge>
                       </div>
                       <div className="flex gap-4 mt-1 text-xs text-muted-foreground flex-wrap">
                         {s.contact_email && <span className="flex items-center gap-1"><Mail className="w-3 h-3" />{s.contact_email}</span>}
@@ -253,7 +270,7 @@ export default function StaffTab({ careHome, canManage }) {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="text-sm font-medium">{s.full_name || `${s.first_name || ""} ${s.last_name || ""}`.trim()}</p>
-                    <Badge className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(s.role)] || ""}`}>{staffRoleLabel(s.role)}</Badge>
+                    <Badge className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(listRole(s))] || ""}`}>{listRoleLabel(s)}</Badge>
                     {isFloat(s) && <Badge className="text-xs bg-amber-50 text-amber-700">Float/Roaming</Badge>}
                   </div>
                   <div className="flex gap-4 mt-1 text-xs text-muted-foreground flex-wrap">
