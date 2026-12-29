@@ -283,6 +283,8 @@ export function canCloseFromAssigneeSeat({ task, userId, coveredIds }) {
   // from the queue — same reason as the two above: no reviewer, so "Mark done"
   // would self-close it with nothing recorded.
   if (isInsuranceVerification(task)) return false;
+  // Placement approval: closes only by Approve / Deny on the lead (the database closes every copy).
+  if (task.task_type === "placement_approval") return false;
   if (!["pending", "rework"].includes(task.status)) return false;
   const isAssignee = !!userId && userId === task.assigned_to;
   const isCovering = !!task.assigned_to && !!coveredIds?.has?.(task.assigned_to);

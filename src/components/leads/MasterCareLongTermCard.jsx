@@ -293,6 +293,9 @@ export function MasterCareLongTermTrackView({
   // ── (b) the track exists ──────────────────────────────────────────────────
   const advance = advanceOption(track, { preAssessmentDone, eligibilityProofDone });
   const decisions = decisionStates(track);
+  const wrapApprovedHere = track?.stage === "wrap_packet"
+    ? decisions.find((d) => d.kind === "wrap_approved" && !d.recordedAt) || null
+    : null;
   const turnaround = wrapTurnaround(track);
 
   return shell(
@@ -361,6 +364,16 @@ export function MasterCareLongTermTrackView({
       {/* one forward move, with a confirm step */}
       {advance && !confirmAdvance && (
         <div className="flex flex-wrap items-center gap-2">
+          {/* Owner 2026-12-28: "Wrap approved" can be pressed here as well as at the top, right where it is needed. */}
+          {wrapApprovedHere && (
+            <Button
+              size="sm" variant="outline"
+              disabled={!wrapApprovedHere.allowed || pending === "decision:wrap_approved"}
+              onClick={() => onDecision("wrap_approved")}
+            >
+              {pending === "decision:wrap_approved" ? "Recording..." : "Wrap approved"}
+            </Button>
+          )}
           <Button size="sm" disabled={!advance.allowed} onClick={onRequestAdvance}>
             {advance.label}<ChevronRight className="ml-1 h-3.5 w-3.5" />
           </Button>

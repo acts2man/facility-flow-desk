@@ -23,6 +23,25 @@ describe("stageMoveBlock", () => {
     expect(stageMoveBlock({ ...base, fromStage: "decision_pending", toStage: "placed", approved: false })).toMatch(/approved/);
   });
 });
+describe("stageMoveBlock: MasterCare Long-Term (SBA and Wrap approval before Placed)", () => {
+  const to = { ...base, fromStage: "decision", toStage: "placed" };
+  it("blocks Placed until the Wrap is approved", () => {
+    expect(stageMoveBlock({ ...to, mcLt: { wrapApproved: false, sbaUploaded: true } })).toMatch(/Wrap approved/);
+  });
+  it("blocks Placed until the approved SBA is uploaded", () => {
+    expect(stageMoveBlock({ ...to, mcLt: { wrapApproved: true, sbaUploaded: false } })).toMatch(/approved SBA/);
+  });
+  it("allows Placed with both", () => {
+    expect(stageMoveBlock({ ...to, mcLt: { wrapApproved: true, sbaUploaded: true } })).toBeNull();
+  });
+  it("leaves every other payer alone", () => {
+    expect(stageMoveBlock({ ...to, mcLt: null })).toBeNull();
+  });
+  it("approval is still checked first", () => {
+    expect(stageMoveBlock({ ...to, approved: false, mcLt: { wrapApproved: false, sbaUploaded: false } })).toMatch(/not been approved/);
+  });
+});
+
 describe("isDone", () => {
   it("needs a complete, non-deleted record", () => {
     expect(isDone([])).toBe(false);

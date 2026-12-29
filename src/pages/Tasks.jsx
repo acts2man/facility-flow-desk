@@ -252,6 +252,7 @@ import WalkthroughTaskPhotos from "@/components/tasks/WalkthroughTaskPhotos";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
+import PlacementApprovalTaskPanel from "@/components/tasks/PlacementApprovalTaskPanel";
 import {
   CORRECTION_NEEDED_LABEL,
   ALREADY_DECIDED_MESSAGE,
@@ -4469,7 +4470,12 @@ function StandardQueueCard({
             <AttachmentsRow task={task} />
           </div>
           <div className="flex flex-col gap-2 flex-shrink-0 items-end max-md:w-full max-md:flex-row max-md:flex-wrap max-md:items-stretch max-md:[&>*]:flex-1">
-            {!approval && !errorReport && !verification && (
+            {task.task_type === "placement_approval" && (
+              <Button size="sm" onClick={onOpen} className="gap-1.5">
+                <CheckCircle2 className="w-4 h-4" /> Review &amp; decide
+              </Button>
+            )}
+            {!approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>
@@ -7274,6 +7280,10 @@ function TaskDetailDialog({
           )}
           {approval && task.approval_day_rate != null && <DayPayStatus taskId={task.id} />}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
+          {/* Placement approval: the assessments, Approve / Deny and Ask a question, right in the task. */}
+          {task.task_type === "placement_approval" && (
+            <PlacementApprovalTaskPanel task={task} onPostUpdate={onPostUpdate} busy={busy} />
+          )}
           {/* Maintenance repair from a walkthrough: proof photos + approval. Draws nothing unless the server's switch is on and this is a repair. */}
           {task.task_type === "walkthrough_item" && (
             <MaintenanceProofPanel

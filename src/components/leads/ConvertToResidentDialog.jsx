@@ -218,6 +218,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
     },
     onSuccess: (resident) => {
       qc.invalidateQueries({ queryKey: ["leads"] });
+      if (lead?.id) qc.invalidateQueries({ queryKey: ["lead", lead.id] });
       qc.invalidateQueries({ queryKey: ["active-assignments"] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
       qc.invalidateQueries({ queryKey: ["residents"] });
