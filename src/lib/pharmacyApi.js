@@ -1,4 +1,4 @@
-// The overseer's way to save a resident's pharmacy (migration 20261229190700_overseer_resident_pharmacy.sql).
+// The overseer's way to save a resident's pharmacy (migration 20261229202300_overseer_resident_pharmacy.sql).
 // An Administrator Overseer cannot write the resident row directly (row security), so her save goes through
 // overseer_set_resident_pharmacy(), which writes only the six pharmacy columns for a resident in her own homes.
 import { supabase } from "@/lib/supabaseClient";

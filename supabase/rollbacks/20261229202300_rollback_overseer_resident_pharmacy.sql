@@ -1,4 +1,4 @@
--- Rollback for 20261229190700_overseer_resident_pharmacy.sql. Run by hand only, on the owner's OK.
+-- Rollback for 20261229202300_overseer_resident_pharmacy.sql. Run by hand only, on the owner's OK.
 -- Tasks already created stay (task rows are never deleted); they just stop updating.
 do $$
 begin

@@ -1,4 +1,4 @@
--- Checks for 20261229190700 on the local fixture. Each check prints PASS or FAIL; the script ends with a count.
+-- Checks for 20261229202300 on the local fixture. Each check prints PASS or FAIL; the script ends with a count.
 create temp table r (name text, ok boolean);
 create function pg_temp.try_as(p_uid uuid, p_role text, p_sql text) returns text language plpgsql as $$
 begin

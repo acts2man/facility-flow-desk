@@ -1386,7 +1386,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `docs/RESIDENT_NOTES.md`), MAR and pharmacy, appointments
   (`resident_transportation`), documents (some PIN-locked; `sensitive-doc-access`), insurance (`insurance_policy`,
   weekly check).
-- **Overseers pick each resident's pharmacy (2026-12-29, migration `20261229190700`, owner decision).** On the Pharmacy card at the
+- **Overseers pick each resident's pharmacy (2026-12-29, migration `20261229202300`, owner decision).** On the Pharmacy card at the
   top of the MAR tab an Administrator Overseer can now pick a listed pharmacy or write in "Other" for residents in her own homes.
   Her save goes through `overseer_set_resident_pharmacy()` (SECURITY DEFINER, `overseer__is_overseer()` + `overseer_can_access_resident()`),
   which writes only the six pharmacy columns of that resident; she still cannot edit the shared pharmacy list or anything else on the

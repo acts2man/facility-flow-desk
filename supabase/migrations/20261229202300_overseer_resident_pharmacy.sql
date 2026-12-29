@@ -24,7 +24,7 @@
 --      today. The first run is wrapped so a failure can never fail this migration.
 -- GRANTS: the setter is executable by authenticated only (PUBLIC and anon revoked). The generator is revoked from PUBLIC, anon
 --   and authenticated: only the job (postgres) and the owner run it.
--- ROLLBACK: supabase/rollbacks/20261229190700_rollback_overseer_resident_pharmacy.sql
+-- ROLLBACK: supabase/rollbacks/20261229202300_rollback_overseer_resident_pharmacy.sql
 
 create or replace function public.overseer_set_resident_pharmacy(
   p_resident_id   uuid,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261229190700_overseer_resident_pharmacy.sql on a throwaway PostgreSQL cluster (stub tables). Nothing touches live.
+# Prove 20261229202300_overseer_resident_pharmacy.sql on a throwaway PostgreSQL cluster (stub tables). Nothing touches live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ] && command -v runuser >/dev/null; then
   SCRATCH="$(mktemp -d)"; chown nobody "$SCRATCH"
@@ -9,7 +9,7 @@ fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done; export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/overseer_resident_pharmacy"
-M="$REPO/supabase/migrations/20261229190700_overseer_resident_pharmacy.sql"
+M="$REPO/supabase/migrations/20261229202300_overseer_resident_pharmacy.sql"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55474}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 initdb -U postgres -A trust -E UTF8 --locale=C -D "$WORK/data" >/dev/null

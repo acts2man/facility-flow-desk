@@ -13,7 +13,7 @@ export const NO_CHOICE = "";
 /**
  * The Administrator Overseer may pick each resident's pharmacy for her own homes (owner decision 2026-12-29). This is the
  * pharmacy only: medications on her MAR tab stay view-only (src/lib/marPhase.js). The database enforces her homes
- * (overseer_set_resident_pharmacy, migration 20261229190700).
+ * (overseer_set_resident_pharmacy, migration 20261229202300).
  */
 export const OVERSEER_PHARMACY_PICK_ENABLED = true;
 
