@@ -56,6 +56,38 @@ const isBlank = (v) => v == null || String(v).trim() === "";
 // never be used as a From identity.
 const isPlaceholderAddress = (v) => /pending/i.test(String(v || ""));
 
+const GENERAL_LOCAL_PART = /^[a-z0-9._-]{1,40}$/;
+
+/**
+ * General company addresses (office@, admin@) this LLC may send from: each listed local part
+ * (`llc_sender.general_local_parts`) at the domain of the time report address. Send only: replies
+ * still go to `reply_to`, the time report address, which lands in the company's inbox.
+ * Empty for a placeholder or missing address.
+ */
+export function llcGeneralAddresses(sender) {
+  const base = String(sender?.from_address || "").trim();
+  const at = base.lastIndexOf("@");
+  if (at < 1 || isPlaceholderAddress(base)) return [];
+  const domain = base.slice(at + 1).toLowerCase();
+  const own = base.toLowerCase();
+  const parts = Array.isArray(sender?.general_local_parts) ? sender.general_local_parts : [];
+  const out = [];
+  for (const p of parts) {
+    const lp = String(p || "").trim().toLowerCase();
+    if (!GENERAL_LOCAL_PART.test(lp)) continue;
+    const addr = `${lp}@${domain}`;
+    if (addr !== own && !out.includes(addr)) out.push(addr);
+  }
+  return out;
+}
+
+/** The From choices for an LLC inbox: the time report address first, then the general ones. */
+export function llcFromOptions(sender) {
+  const id = resolveLlcSenderIdentity(sender);
+  if (!id.ready) return [{ email: id.fromEmail || "", name: id.fromName || "This LLC" }];
+  return [id.fromEmail, ...llcGeneralAddresses(sender)].map((email) => ({ email, name: id.fromName }));
+}
+
 /**
  * Resolve the outbound identity for an LLC inbox and whether it is safe to
  * send. Any missing or placeholder field disables sending with an explicit
@@ -63,7 +95,7 @@ const isPlaceholderAddress = (v) => /pending/i.test(String(v || ""));
  *
  * @returns {{ ready: boolean, reason: string|null, fromEmail: string, fromName: string, replyTo: string }}
  */
-export function resolveLlcSenderIdentity(sender) {
+export function resolveLlcSenderIdentity(sender, chosenFrom = "") {
   if (!sender) {
     return {
       ready: false,
@@ -73,7 +105,13 @@ export function resolveLlcSenderIdentity(sender) {
       replyTo: "",
     };
   }
-  const fromEmail = (sender.from_address || "").trim();
+  const timeReportEmail = (sender.from_address || "").trim();
+  // A general address (office@, admin@) is accepted only if it is one this LLC lists:
+  // the address is built from the LLC's own domain, so no other company's address can pass.
+  const general = (chosenFrom && !isPlaceholderAddress(timeReportEmail))
+    ? llcGeneralAddresses(sender).find((a) => a.toLowerCase() === String(chosenFrom).trim().toLowerCase())
+    : null;
+  const fromEmail = general || timeReportEmail;
   const fromName = (sender.display_name || "").trim();
   const replyTo = (sender.reply_to || "").trim();
 

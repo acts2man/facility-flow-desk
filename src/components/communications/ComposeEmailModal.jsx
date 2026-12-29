@@ -6,7 +6,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
-import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { resolveLlcSenderIdentity, llcFromOptions, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { readComposeExpanded, writeComposeExpanded } from "@/lib/composeWindowSize";
@@ -76,7 +76,9 @@ export default function ComposeEmailModal({
 
   const deptConfig = effectiveDepartmentKey ? getDepartmentEmailConfig(effectiveDepartmentKey) : null;
   const isLlcInbox = effectiveInboxType === "llc";
-  const llcIdentity = isLlcInbox ? resolveLlcSenderIdentity(activeLlcSender) : null;
+  const [llcFrom, setLlcFrom] = useState("");
+  const llcIdentity = isLlcInbox ? resolveLlcSenderIdentity(activeLlcSender, llcFrom) : null;
+  const llcFromChoices = isLlcInbox ? llcFromOptions(activeLlcSender) : [];
   const userPersonalFrom = user?.inbox_email || "";
   const userDisplayName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email || "Sacramento Senior Care";
 
@@ -94,7 +96,7 @@ export default function ComposeEmailModal({
     // LLC inbox: identity is locked to the LLC sender — a single, non-switchable
     // option. Empty email when the sender isn't ready (send stays disabled).
     if (isLlcInbox) {
-      return [{ email: llcIdentity?.fromEmail || "", name: llcIdentity?.fromName || "This LLC" }];
+      return llcFromChoices;
     }
 
     const opts = [];
@@ -152,7 +154,7 @@ export default function ComposeEmailModal({
     effectiveInboxType, deptConfig?.public_email, deptConfig?.display_name, deptConfig?.department_name,
     activeUserFrom, activeUserName,
     userPersonalFrom, userDisplayName,
-    isLlcInbox, llcIdentity?.fromEmail, llcIdentity?.fromName,
+    isLlcInbox, llcFromChoices.map((o) => o.email).join(","), llcIdentity?.fromName,
     // Stringify so identical arrays don't churn the memo.
     extraDepartmentKeys.join(","),
   ]);
@@ -596,13 +598,13 @@ export default function ComposeEmailModal({
             <span style={labelStyle}>From:</span>
             <select
               value={fromEmail}
-              onChange={e => setFromEmail(e.target.value)}
-              disabled={isLlcInbox}
-              title={isLlcInbox ? "Locked to this LLC's sender" : undefined}
+              onChange={e => { setFromEmail(e.target.value); if (isLlcInbox) setLlcFrom(e.target.value); }}
+              disabled={isLlcInbox && fromOptions.length <= 1}
+              title={isLlcInbox && fromOptions.length <= 1 ? "Locked to this LLC's sender" : undefined}
               style={{
                 ...inputStyle,
                 background: "transparent",
-                cursor: isLlcInbox ? "not-allowed" : "pointer",
+                cursor: isLlcInbox && fromOptions.length <= 1 ? "not-allowed" : "pointer",
                 appearance: "none",
               }}
             >
