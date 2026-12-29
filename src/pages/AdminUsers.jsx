@@ -18,6 +18,7 @@ import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, KeyRound, Pe
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { roleDisplayName } from "@/lib/permissions";
 import TaskRoutingConfigCard from "@/components/tasks/TaskRoutingConfigCard";
+import OverseerTrainingCard from "@/components/admin/OverseerTrainingCard";
 
 // Roles that require facility assignment
 // home_director / care_home_director removed: they are all-facility back-office
@@ -561,6 +562,8 @@ export default function AdminUsers() {
       {/* Department default assignees + the insurance verification default —
           the app_config seats task routing reads (src/lib/taskDepartments.js). */}
       <TaskRoutingConfigCard />
+
+      {isExec && <OverseerTrainingCard users={users} assignments={assignments} />}
     </>
   );
 }

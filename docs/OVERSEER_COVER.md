@@ -31,3 +31,6 @@ repo body, so it is changed in place and refuses unless the one expression occur
 - The linked `user_coverage` row can be edited or deleted separately in the Tasks Coverage tab, so the task window and the home window can disagree.
 - `can_see_task()` compares with the UTC date: the task side can start or end up to a day early around 4-5 pm Pacific.
 - The covered login must be active and still hold a `home_overseer` role row, or the cover gives nothing (fail closed).
+
+## Training pair screen (added 2026-12-29)
+User Access Control (Admin Users) has an "Overseer training pair" card, shown only to `is_exec()` seats (platform admin). It calls the same two RPCs: trainer = the covered overseer, trainee = the covering login, so the trainee sees the trainer's homes, residents, schedule and Today list while reminders and weekly duties stay with the trainer (nothing doubles). Preview (dry run) first, then Turn on; "End now" calls `overseer_cover_end`. No migration, no new access rule. The trainee needs an active login with an overseer, Team Lead, Home Director or executive role; it does not create logins.
