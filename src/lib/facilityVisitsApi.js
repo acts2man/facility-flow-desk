@@ -2,6 +2,7 @@
 // uses; every write goes through the one database function facility_visit_save().
 import { supabase } from "@/lib/supabaseClient";
 import { buildStoragePath, FACILITY_DOCUMENTS_BUCKET } from "@/lib/facilityDocumentsData";
+import { shrinkImage } from "@/lib/photoShrink";
 
 const LIMIT = 500;
 
@@ -92,6 +93,72 @@ export async function attachVisitFiles({ facilityId, visitId, files }) {
     } catch (e) {
       out.failed.push({ name: file.name || "file", message: e?.message || String(e) });
     }
+  }
+  return out;
+}
+
+// The edge function refuses anything over 4.5 MB (supabase/functions/_shared/visitReportRead.ts MAX_REPORT_BYTES).
+const MAX_SCAN_BYTES = Math.floor(4.5 * 1024 * 1024);
+const SCAN_REASONS = {
+  not_a_visit_report: "That file does not look like a licensing or ombudsman visit report.",
+  rate_limited: "Too many scans in the last hour. Try again later, or type it in.",
+  file_too_large: "That file is too large to read. Use a smaller scan or a photo of each page.",
+  unsupported_file: "Use a photo (JPG or PNG) or a PDF.",
+  not_allowed: "You cannot use visits for this home.",
+  timeout: "The scan took too long to read. Try again, or type it in.",
+};
+
+/**
+ * Upload a scanned visit report to <home>/licensing_visit/ and ask the AI to read it (edge function read-visit-report).
+ * Returns { ok: true, read, path, file } or { ok: false, message, path? }. Never throws. The uploaded file is attached to
+ * the visit after Save, like any other file picked on the form.
+ */
+export async function scanVisitReport({ facilityId, file }, timeoutMs = 90000) {
+  let toSend = file;
+  try {
+    const isImage = /^image\//.test(file?.type || "");
+    if (isImage && file.size > MAX_SCAN_BYTES) toSend = await shrinkImage(file);
+    if (!isImage && file?.type !== "application/pdf" && !/\.pdf$/i.test(file?.name || "")) {
+      return { ok: false, message: SCAN_REASONS.unsupported_file };
+    }
+    if (toSend.size > MAX_SCAN_BYTES) return { ok: false, message: SCAN_REASONS.file_too_large };
+  } catch (e) {
+    return { ok: false, message: e?.message || "That photo could not be read." };
+  }
+  const name = toSend.name && /\.(png|jpe?g|webp|pdf)$/i.test(toSend.name) ? toSend.name : (isPdf(toSend) ? "report.pdf" : "report.jpg");
+  const path = buildStoragePath(facilityId, "licensing_visit", name);
+  const { error: upErr } = await supabase.storage.from(FACILITY_DOCUMENTS_BUCKET)
+    .upload(path, toSend, { upsert: false, contentType: toSend.type || "application/octet-stream" });
+  if (upErr) return { ok: false, message: upErr.message || "The scan did not upload." };
+  let timer;
+  try {
+    const call = supabase.functions.invoke("read-visit-report", { body: { facility_id: facilityId, file_path: path } });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ data: { ok: false, reason: "timeout" }, error: null }), timeoutMs); });
+    const { data, error } = await Promise.race([call, timeout]);
+    if (!error && data?.ok && data.read) return { ok: true, read: data.read, path, file: toSend };
+    const reason = data?.reason || (error?.context?.status === 429 ? "rate_limited" : error?.context?.status === 403 ? "not_allowed" : "");
+    return { ok: false, path, file: toSend, message: SCAN_REASONS[reason] || "The scan could not be read. You can still type the visit in." };
+  } catch {
+    return { ok: false, path, file: toSend, message: "The scan could not be read. You can still type the visit in." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isPdf(f) {
+  return f?.type === "application/pdf" || /\.pdf$/i.test(f?.name || "");
+}
+
+/** Record files that are ALREADY uploaded to <home>/licensing_visit/ (a scanned report) as documents on the visit. */
+export async function attachUploadedVisitFiles({ visitId, uploads }) {
+  const out = { added: 0, failed: [] };
+  for (const u of uploads || []) {
+    const { error } = await supabase.rpc("facility_visit_attach_document", {
+      p_visit: visitId, p_storage_path: u.path, p_file_name: u.name || "report",
+      p_mime_type: u.type || null, p_file_size: Number.isFinite(u.size) ? u.size : null, p_document_type: null,
+    });
+    if (error) out.failed.push({ name: u.name || "report", message: error.message });
+    else out.added += 1;
   }
   return out;
 }
