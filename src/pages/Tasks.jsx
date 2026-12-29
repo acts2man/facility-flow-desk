@@ -125,6 +125,7 @@ import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
 import { filterTasksByHome, homeFilterOptions, HOME_FILTER_ALL } from "@/lib/taskHomeFilter";
+import { isFilterTask, filterOutcomeArg, filterOutcomeLabel, FILTER_OUTCOMES } from "@/lib/filterTask";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
 import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
@@ -1125,7 +1126,14 @@ export default function Tasks() {
   });
 
   const submitMutation = useMutation({
-    mutationFn: async (task) => {
+    // Called with a task, or with { task, filterOutcome } from the monthly filter check's two buttons.
+    mutationFn: async (arg) => {
+      const task = arg && arg.task && arg.filterOutcome !== undefined ? arg.task : arg;
+      const filterNote = filterOutcomeLabel(arg?.filterOutcome);
+      // The monthly filter check closes only with an answer (Filters replaced / Not needed this month).
+      if (isFilterTask(task) && !filterNote) {
+        throw new Error('Choose "Filters replaced" or "Not needed this month" to close the monthly filter check.');
+      }
       // DEFENCE IN DEPTH. An approval request has no reviewer, so the else-branch
       // below would "self-close" it straight to status='approved' with no exec
       // involved — forging the approval. The submit control is already hidden for
@@ -1176,10 +1184,11 @@ export default function Tasks() {
           reviewed_at: nowIso,
           closed_at: nowIso,
           last_activity_at: nowIso,
+          ...(filterNote ? { review_note: filterNote } : {}),
           ...firstSubmit,
           ...CLEAR_SNOOZE,
         });
-        const who = `self-closed (assignee is the reviewer) by ${displayName(user)}`;
+        const who = `${filterNote ? `${filterNote} - ` : ""}self-closed (assignee is the reviewer) by ${displayName(user)}`;
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
           fromStatus: task.status, toStatus: "approved", actorId: user?.id,
@@ -3027,7 +3036,7 @@ export default function Tasks() {
                   })}
                   onAcknowledge={() => acknowledgeMutation.mutate(t)}
                   onRequestReassignment={(reason) => requestReassignMutation.mutate({ task: t, reason })}
-                  onSubmit={() => submitMutation.mutate(t)}
+                  onSubmit={(o) => submitMutation.mutate(filterOutcomeArg(o) ? { task: t, filterOutcome: filterOutcomeArg(o) } : t)}
                   onAttach={(file) => attachMutation.mutate({ task: t, file })}
                   onSnooze={(until) => snoozeMutation.mutate({ task: t, until })}
                   onOpen={() => setDetailTaskId(t.id)}
@@ -3327,7 +3336,10 @@ export default function Tasks() {
         onEditComment={(comment, body) =>
           editCommentMutation.mutateAsync({ comment, body, taskId: detailTaskId })
         }
-        onSubmit={() => submitMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onSubmit={(o) => {
+          const t = tasks.find((x) => x.id === detailTaskId);
+          submitMutation.mutate(filterOutcomeArg(o) ? { task: t, filterOutcome: filterOutcomeArg(o) } : t);
+        }}
         onApprove={() => approveMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSendBack={(note) =>
           sendBackMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), note })
@@ -4446,6 +4458,9 @@ function StandardQueueCard({
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
             <WalkthroughTaskPhotos task={task} />
+            {isFilterTask(task) && task.status === "approved" && task.review_note && (
+              <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
+            )}
             {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
               <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
             )}
@@ -4475,7 +4490,17 @@ function StandardQueueCard({
                 <CheckCircle2 className="w-4 h-4" /> Review &amp; decide
               </Button>
             )}
-            {!approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
+            {isFilterTask(task) && !approval && !errorReport && !verification && (
+              <>
+                <Button size="sm" onClick={() => onSubmit("replaced")} disabled={busy} className="gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> {FILTER_OUTCOMES.replaced}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => onSubmit("not_needed")} disabled={busy} className="gap-1.5">
+                  {FILTER_OUTCOMES.not_needed}
+                </Button>
+              </>
+            )}
+            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>
@@ -7501,6 +7526,7 @@ function TaskDetailDialog({
           canAskExtension={mayAskExtensionBase}
           extensionTask={task}
           hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
+          filterTask={isFilterTask(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
           onApprove={onApprove}
@@ -7647,7 +7673,7 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
 // "submit with a comment attached" works in one click.
 function TaskComposer({
   taskId, canSubmit, canReview, canRequestChange, canAskExtension = false, extensionTask = null, hasReviewer,
-  onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
+  filterTask = false, onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
   onAttachToTask, uploadedBy, busy,
 }) {
   const { toast } = useToast();
@@ -7714,12 +7740,13 @@ function TaskComposer({
 
   // Submit for review / mark done. Posts the composer text as a comment first if
   // present (Step 2: "optionally with a comment attached").
-  const submit = async () => {
+  // outcome: the monthly filter check's answer ("replaced" / "not_needed"); undefined for every other task.
+  const submit = async (outcome) => {
     if (body.trim() || attachments.length > 0) {
       await onPostUpdate(body.trim(), attachments);
       reset();
     }
-    onSubmit();
+    onSubmit(outcome);
   };
 
   return (
@@ -7765,8 +7792,18 @@ function TaskComposer({
 
         <div className="flex-1" />
 
-        {canSubmit && (
-          <Button size="sm" disabled={busy || uploading} onClick={submit} className="gap-1.5">
+        {canSubmit && filterTask && (
+          <>
+            <Button size="sm" disabled={busy || uploading} onClick={() => submit("replaced")} className="gap-1.5">
+              <CheckCircle2 className="w-4 h-4" /> {FILTER_OUTCOMES.replaced}
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy || uploading} onClick={() => submit("not_needed")} className="gap-1.5">
+              {FILTER_OUTCOMES.not_needed}
+            </Button>
+          </>
+        )}
+        {canSubmit && !filterTask && (
+          <Button size="sm" disabled={busy || uploading} onClick={() => submit()} className="gap-1.5">
             {hasReviewer ? <><Send className="w-4 h-4" /> Submit for review</> : <><CheckCircle2 className="w-4 h-4" /> Mark done</>}
           </Button>
         )}
