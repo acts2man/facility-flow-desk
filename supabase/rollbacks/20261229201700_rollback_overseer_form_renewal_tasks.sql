@@ -1,4 +1,4 @@
--- Rollback of 20261229181300_overseer_form_renewal_tasks.sql. Puts refresh_compliance_alerts() back to its 20261224000500 text and
+-- Rollback of 20261229201700_overseer_form_renewal_tasks.sql. Puts refresh_compliance_alerts() back to its 20261224000500 text and
 -- removes the task maker. Tasks it already created stay as history (close them by hand if wanted).
 CREATE OR REPLACE FUNCTION public.refresh_compliance_alerts()
  RETURNS text

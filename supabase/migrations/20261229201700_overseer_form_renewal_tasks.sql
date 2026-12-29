@@ -24,7 +24,7 @@
 --   Volume measured on live 2026-12-29 (read-only): 9 tasks in all on the first run (Diana 3, Jackee 3, Kristine 1, Lyenna 2);
 --   66 of the 126 reminders are already covered by walkthrough tasks.
 -- GRANTS: revoked from PUBLIC, anon and authenticated. Only the daily job (postgres) and the owner run it.
--- ROLLBACK: supabase/rollbacks/20261229181300_rollback_overseer_form_renewal_tasks.sql
+-- ROLLBACK: supabase/rollbacks/20261229201700_rollback_overseer_form_renewal_tasks.sql
 
 create unique index if not exists uq_task_overseer_form_renewals_once
   on public.task (source_entity_id, assigned_to)

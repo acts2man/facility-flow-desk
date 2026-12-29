@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261229181300_overseer_form_renewal_tasks.sql on a throwaway PostgreSQL cluster (stub tables). Nothing touches live.
+# Prove 20261229201700_overseer_form_renewal_tasks.sql on a throwaway PostgreSQL cluster (stub tables). Nothing touches live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ] && command -v runuser >/dev/null; then
   SCRATCH="$(mktemp -d)"; chown nobody "$SCRATCH"
@@ -16,6 +16,6 @@ mkdir -p "$WORK/run"
 pg_ctl -D "$WORK/data" -o "-k $WORK/run -p $PORT -c listen_addresses=''" -l "$WORK/data/log" start >/dev/null; sleep 2
 run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
 run -q -f "$T/00_local_fixture.sql" >/dev/null
-run -q -f "$REPO/supabase/migrations/20261229181300_overseer_form_renewal_tasks.sql" >/dev/null
-run -q -f "$REPO/supabase/migrations/20261229181300_overseer_form_renewal_tasks.sql" >/dev/null   # re-apply is safe
+run -q -f "$REPO/supabase/migrations/20261229201700_overseer_form_renewal_tasks.sql" >/dev/null
+run -q -f "$REPO/supabase/migrations/20261229201700_overseer_form_renewal_tasks.sql" >/dev/null   # re-apply is safe
 run -q -f "$T/01_local_checks.sql" 2>&1 | sed 's/^psql:[^ ]* //'
