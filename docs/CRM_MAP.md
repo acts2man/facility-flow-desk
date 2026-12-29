@@ -1394,6 +1394,17 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   "Link worker" action, and the same file is listed on that worker's profile (`StaffLinkedDocuments`). The migration linked the
   2026-12-21 Golden Legacy upload and the Trello-imported confirmations whose notes name a worker, only where exactly one staff
   record has that full name. Reads fall back to the old column list until the column exists. No policy or grant changed.
+- **Scheduled here in the last 4 weeks, and the LIC 500 printout (2026-12-29, front end only).** The top of the care-home
+  Staff Association tab (`ScheduledStaffCard`) lists everyone with a non-cancelled shift at that home on the scheduling board
+  in the last 28 days (Pacific): role, shift count, weekdays, usual hours, last shift. Rules in `src/lib/homeScheduledStaff.js`,
+  reads in `src/lib/homeScheduledStaffApi.js` (an overseer reads `schedule_assignment_overseer`, everyone else
+  `schedule_assignment`; names from `readTableFor('staff')`). "Schedule board" opens `/scheduling?home=<facility_id>`, which
+  now pre-selects that home for every seat (it was view-only seats before). "Print LIC 500 roster" opens a printable page laid
+  out like the CDSS LIC 500 Personnel Report (facility name without `#NN`, facility number = `care_home_license_number`,
+  prepared by, date; name, job title, first shift here, days and hours on duty, license number left blank; signature line).
+  "First shift here" is the earliest shift on the board at that home, not a hire date (staff has no hire-date column). For an
+  overseer a worker outside her staff directory scope shows as "Name not available". Not built (owner, 2026-12-29): a staff
+  pool per LLC that becomes the LIC 500 for every home in that LLC.
 - **Fire Extinguishers (added 2026-12-15, migration `20261215185000`).** Care-home page -> Operations -> Fire
   Extinguishers (`FireExtinguishersTab`, rules in `src/lib/fireExtinguisher.js`). One row per service visit in
   `facility_fire_extinguisher_service` (service date, expiration, vendor, notes; receipts are `facility_document` rows with

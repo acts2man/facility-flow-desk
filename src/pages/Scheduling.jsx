@@ -216,8 +216,8 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
   const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }
   // Grid filters.
   const [llcFilter, setLlcFilter] = useState("all");
-  // View only: /scheduling?home=<facility_id> (the care-home Schedule tab's link) opens on that home.
-  const [homeFilter, setHomeFilter] = useState(() => (readOnly && searchParams.get("home")) || "all");
+  // /scheduling?home=<facility_id> (the care-home Schedule tab and Staff Association links) opens on that home, for every seat.
+  const [homeFilter, setHomeFilter] = useState(() => searchParams.get("home") || "all");
   const [search, setSearch] = useState("");
   // Issue board filter: null | 'uncovered' | 'issues' | 'available' | <issueType>.
   const [boardFilter, setBoardFilter] = useState(null);
