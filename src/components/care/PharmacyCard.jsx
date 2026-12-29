@@ -4,7 +4,7 @@ import { Store } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageSensitiveResidentData } from "@/lib/permissions";
-import { canOverseerEditMar } from "@/lib/marPhase";
+import { overseerSetResidentPharmacy } from "@/lib/pharmacyApi";
 import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,7 @@ import {
   choiceForResident, otherDraftFromResident, contactDraftFromPharmacy,
   validateChoice, residentPayloadForChoice, pharmacyContactPayload,
   contactDraftDiffers, otherDraftDiffers, pharmacyOptions, pharmacyCardAccess, isPlausibleEmail,
+  OVERSEER_PHARMACY_PICK_ENABLED,
 } from "@/lib/pharmacy";
 
 // "Pharmacy" card at the top of a resident's MAR tab, desktop and phone (variant="mobile").
@@ -23,7 +24,8 @@ import {
 //  - A listed pharmacy: its address / phone / fax / email show as editable boxes (empty ones included). Saving writes the
 //    PHARMACY row, so the new value shows on every resident who uses it.
 //  - "Other": a name line plus the same four boxes, saved on the resident.
-//  - Read-only for anyone who may not edit (and for the overseer while canOverseerEditMar() is false).
+//  - Read-only for anyone who may not edit. The Administrator Overseer may pick her residents' pharmacy (owner decision
+//    2026-12-29; the rest of her MAR tab stays view-only) through overseer_set_resident_pharmacy(); she never edits the shared list.
 //
 // Gates use the REAL identity (actualUser / actualFunctionalRole), never the impersonated one, like the rest of the MAR tab.
 
@@ -37,10 +39,11 @@ export default function PharmacyCard({ residentId, variant = "desktop" }) {
   const mobile = variant === "mobile";
 
   const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
+  const isOverseerSeat = actualFunctionalRole === "home_overseer";
   const access = pharmacyCardAccess({
     canManage,
-    isOverseer: actualFunctionalRole === "home_overseer",
-    overseerEditEnabled: canOverseerEditMar(),
+    isOverseer: isOverseerSeat,
+    overseerEditEnabled: OVERSEER_PHARMACY_PICK_ENABLED,
   });
 
   const residentKey = ["resident-pharmacy", residentId];
@@ -91,7 +94,11 @@ export default function PharmacyCard({ residentId, variant = "desktop" }) {
       }
       // 2. The resident's own choice (only if it, or the write-in values, changed).
       if (access.canPick && (choiceChanged || (isOther && otherDraftDiffers(other, resident)))) {
-        await base44.entities.Resident.update(residentId, residentPayloadForChoice(choice, other));
+        if (!canManage && isOverseerSeat) {
+          await overseerSetResidentPharmacy(residentId, choice, other);
+        } else {
+          await base44.entities.Resident.update(residentId, residentPayloadForChoice(choice, other));
+        }
       }
     },
     onSuccess: () => {
