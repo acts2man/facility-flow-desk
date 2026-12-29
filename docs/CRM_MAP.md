@@ -485,6 +485,13 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the resident was fully activated). Still-open ones mean the wizard was never finished (no billing profile).
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
+   **Report (added 2026-12-29):** Placement Reports > "Placements & Payouts" (`PlacementMoneyReport`, rules in
+   `public.placement_report_summary(from, to)`, read-only). Placed leads by move-in date (first assignment start, else
+   expected move-in, else converted date), counted per agent (`lead.assigned_agent`, else the payout snapshot, else
+   "Not assigned"), plus Closed - Lost per agent. Money (payout seats only, `can_run_payout()`; others get counts):
+   placement fees earned/collected from `placement_fee_item`, agent payouts owed/paid from `placement_payout_line`
+   (paid = has a check or contractor payment link), outside-company payouts from `placement_company_item`, and
+   Outside Placements fees/collections. Move-ins before Nov 1, 2026 have no payout record and add no money.
    **Who is paid (Troy, 2026-12-15; migration `20261216075000`):** move-in through 2026-12-31, every placement is a
    50/50 pair of lines for Mike Her and Jose Aranda. Move-in from 2027-01-01 (`placement_payout_individual_start()`),
    ONE line for the full amount ($500, or $300 with an outside company) to the Senior Advisor on the lead
