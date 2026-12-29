@@ -17,6 +17,7 @@ describe("global search lookup rules", () => {
     expect(phoneMatches("916.555.1234", "555-1234")).toBe(true);
     expect(phoneMatches("916-555-9999", "555-1234")).toBe(false);
     expect(phoneMatches(null, "5551234")).toBe(false);
+    expect(phoneMatches("916-555-0142", "+1 916.555.0142")).toBe(true);
   });
   it("builds an in-order digit pattern", () => {
     expect(phonePattern("916-5")).toBe("%9%1%6%5%");

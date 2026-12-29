@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { moneyTotals, placementExport } from "@/lib/placementMoneyReport";
 
-const sql = readFileSync("supabase/migrations/20261229140400_placement_report_summary.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261229155200_placement_report_summary.sql", "utf8");
 
 describe("placement_report_summary migration", () => {
   it("is read-only, gated, and hides money from non-payout seats", () => {
