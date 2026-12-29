@@ -447,7 +447,8 @@
    "description": "Shared library code not claimed by a domain above (dates, formatting, exporters, fetch helpers).",
    "globs": [
     "src/lib/**",
-    "src/utils/**"
+    "src/utils/**",
+    "src/test/**"
    ],
    "docs": [
     "src/ARCHITECTURE.md",
