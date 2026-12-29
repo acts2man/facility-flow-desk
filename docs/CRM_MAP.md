@@ -1427,7 +1427,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   and the 40 training hours are per LLC (`staff_home_association`, `staff_llc_onboarding`, `staff_training_entry`, `staff_hiring_record`,
   `training_module`; RLS on, no client grant, every read and write is a SECURITY DEFINER function). A person with no earlier shift at a home
   before the 30-day window gets an association task for the Team Leads; with no earlier shift in the LLC the overseer of the home gets TWO tasks
-  (`staff_health_screen_tb`, `staff_training_first20`). 20 hours recorded closes the first and opens `staff_training_next20` due hire date + 28
+  (`staff_health_screen_tb`, `staff_training_first20`). Hours can be recorded in short timed sessions (`staff_training_session_start` / `_stop`, 8-hour cap, one open session per person per LLC); Stop writes an ordinary training entry, so renewal hours can accumulate in small pieces through the year. 20 hours recorded closes the first and opens `staff_training_next20` due hire date + 28
   days; 40 hours starts the yearly 20-hour renewal per LLC. Existing staff are NOT given tasks (only new pairs). Trainer is a certified
   administrator or a LIC 308 authorized representative. The overseer Staff list (`staff_directory`) now also shows anyone scheduled within 30 days
   back / 30 forward or with a completed association. Home Directors and Team Leads never show on a home's staff list unless licensee, caregiver

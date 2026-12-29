@@ -95,8 +95,10 @@ drop function if exists public.staff_onboarding_task_satisfied(text, uuid);
 drop function if exists public.staff_training_add(uuid, text, text, text, date, numeric, text, text, uuid, text);
 drop function if exists public.staff_training_rule(text);
 drop function if exists public.staff_training_void(uuid, text);
+drop function if exists public.staff_training_session_start(uuid, text, text, text, text, text, uuid);
+drop function if exists public.staff_training_session_stop(uuid, text);
 drop function if exists public.task_staff_onboarding_guard();
-drop table if exists public.staff_training_entry, public.staff_llc_onboarding, public.staff_home_association,
+drop table if exists public.staff_training_session, public.staff_training_entry, public.staff_llc_onboarding, public.staff_home_association,
   public.staff_hiring_record, public.training_module cascade;
 delete from public.overseer_rule where key = 'staff_onboarding_enabled';
 commit;

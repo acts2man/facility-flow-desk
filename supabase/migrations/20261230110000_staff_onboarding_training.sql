@@ -923,6 +923,98 @@ grant execute on function public.staff_lic501_report() to authenticated, service
 
 -- ── 8. the Staff directory: overseer window is 30 days back / 30 forward, plus completed associations ──────────────
 -- Same 31 columns, order, types, owner, grants as 20261218134500; only rule 3 and one new rule change.
+-- ── Timed training sessions (owner 2026-12-29: hours add up in short sessions, like a walkthrough) ───────────────────
+-- The overseer starts a session, the CRM times it, and Stop turns the elapsed minutes into one ordinary training entry
+-- (so every total, due date and renewal rule above applies unchanged). One open session per person per company.
+create table if not exists public.staff_training_session (
+  id            uuid primary key default gen_random_uuid(),
+  staff_id      uuid not null references public.staff(id) on delete cascade,
+  llc_id        text not null,
+  kind          text not null check (kind in ('initial_40', 'renewal_20')),
+  module_key    text,
+  trainer_name  text not null,
+  trainer_basis text not null default 'certified_administrator'
+                check (trainer_basis in ('certified_administrator', 'lic308_authorized_rep')),
+  facility_id   uuid references public.facility(id) on delete set null,
+  started_at    timestamptz not null default now(),
+  ended_at      timestamptz,
+  entry_id      uuid references public.staff_training_entry(id) on delete set null,
+  started_by    uuid
+);
+create unique index if not exists uq_staff_training_session_open on public.staff_training_session (staff_id, llc_id) where ended_at is null;
+alter table public.staff_training_session enable row level security;
+revoke all on public.staff_training_session from public, anon, authenticated;
+
+create or replace function public.staff_training_session_start(
+  p_staff uuid, p_llc text, p_kind text, p_module text, p_trainer text,
+  p_basis text default 'certified_administrator', p_facility uuid default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_id uuid;
+begin
+  if not public.staff_onboarding_can_see(p_staff) or not public.staff_onboarding_llc_ok(p_llc) then
+    raise exception 'Not allowed.' using errcode = '42501';
+  end if;
+  if p_kind not in ('initial_40', 'renewal_20') then
+    raise exception 'Training kind must be initial_40 or renewal_20.' using errcode = '22023';
+  end if;
+  if nullif(btrim(p_trainer), '') is null then
+    raise exception 'Enter the trainer''s name (a certified administrator).' using errcode = '22023';
+  end if;
+  if p_basis not in ('certified_administrator', 'lic308_authorized_rep') then
+    raise exception 'Trainer basis must be certified_administrator or lic308_authorized_rep.' using errcode = '22023';
+  end if;
+  if p_module is not null and not exists (select 1 from public.training_module m where m.module_key = p_module and m.kind = p_kind) then
+    raise exception 'Unknown training module.' using errcode = '22023';
+  end if;
+  insert into public.staff_training_session (staff_id, llc_id, kind, module_key, trainer_name, trainer_basis, facility_id, started_by)
+  values (p_staff, p_llc, p_kind, p_module, btrim(p_trainer), p_basis, p_facility, public.effective_actor_uuid(auth.uid()))
+  returning id into v_id;
+  return v_id;
+exception when unique_violation then
+  raise exception 'A training session is already running for this person in this company. Stop it first.' using errcode = '23505';
+end;
+$$;
+revoke all on function public.staff_training_session_start(uuid, text, text, text, text, text, uuid) from public, anon;
+grant execute on function public.staff_training_session_start(uuid, text, text, text, text, text, uuid) to authenticated, service_role;
+
+-- Stop: minutes between start and now (at most 8 hours; a forgotten session is cut at 8 hours and flagged in the notes),
+-- recorded as hours rounded to two decimals through staff_training_add.
+create or replace function public.staff_training_session_stop(p_session uuid, p_notes text default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare ss public.staff_training_session%rowtype; v_min numeric; v_cut boolean := false; v_entry uuid;
+begin
+  select * into ss from public.staff_training_session where id = p_session for update;
+  if not found or ss.ended_at is not null then
+    raise exception 'That session is not running.' using errcode = '22023';
+  end if;
+  if not public.staff_onboarding_can_see(ss.staff_id) or not public.staff_onboarding_llc_ok(ss.llc_id) then
+    raise exception 'Not allowed.' using errcode = '42501';
+  end if;
+  v_min := extract(epoch from (now() - ss.started_at)) / 60.0;
+  if v_min > 480 then v_min := 480; v_cut := true; end if;
+  if v_min < 1 then
+    update public.staff_training_session set ended_at = now() where id = p_session;
+    return null;
+  end if;
+  v_entry := public.staff_training_add(ss.staff_id, ss.llc_id, ss.kind, ss.module_key,
+               (now() at time zone 'America/Los_Angeles')::date, round(v_min / 60.0, 2), ss.trainer_name, ss.trainer_basis, ss.facility_id,
+               concat_ws(' ', 'Timed session, ' || round(v_min)::text || ' minutes.',
+                         case when v_cut then 'Session was left running and counted as 8 hours at most.' end, nullif(btrim(p_notes), '')));
+  update public.staff_training_session set ended_at = now(), entry_id = v_entry where id = p_session;
+  return v_entry;
+end;
+$$;
+revoke all on function public.staff_training_session_stop(uuid, text) from public, anon;
+grant execute on function public.staff_training_session_stop(uuid, text) to authenticated, service_role;
+
 create or replace view public.staff_directory as
 select s.id, s.first_name, s.last_name, s.role,
        case when (select public.overseer_lock_applies())
