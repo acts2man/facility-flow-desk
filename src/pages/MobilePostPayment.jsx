@@ -13,6 +13,7 @@ import { logBillingAudit, displayActor } from "@/lib/billingAudit";
 import { creditInvoiceForPostedPayment } from "@/lib/postedPaymentBump";
 import CameraCapture from "@/components/billing/CameraCapture";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
+import { residentSearchText } from "@/lib/residentName";
 
 // Mobile post-payment full-screen page. Mirrors the desktop
 // `PostPaymentDialog` field-for-field — same AccountingPayment write, same
@@ -106,7 +107,7 @@ export default function MobilePostPayment() {
     const q = residentSearch.trim().toLowerCase();
     if (!q) return [];
     return residents
-      .filter(r => `${r.first_name || ""} ${r.last_name || ""} ${r.full_name || ""}`.toLowerCase().includes(q))
+      .filter(r => residentSearchText(r).includes(q))
       .slice(0, 8);
   }, [residents, residentSearch]);
 

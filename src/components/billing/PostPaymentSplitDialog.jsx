@@ -34,6 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import AttachImageButtons from "./AttachImageButtons";
 import { format } from "date-fns";
+import { residentFullName } from "@/lib/residentName";
 
 const METHOD_OPTIONS = [
   { value: "check", label: "Check" },
@@ -58,7 +59,7 @@ const GL_CODE_SUGGESTIONS = {
 };
 
 const residentName = (r) =>
-  `${r?.first_name || ""} ${r?.last_name || ""}`.trim() || r?.full_name || "Resident";
+  residentFullName(r) || r?.full_name || "Resident";
 
 // Short label for the bank account a section's deposit will hit, e.g.
 // "Golden Heritage Senior Care LLC ••7959".

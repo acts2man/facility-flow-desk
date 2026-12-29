@@ -14,6 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import PageHeader from "@/components/PageHeader";
 import { buildFacilitySummaries, scoreResident, scoreBadge } from "@/lib/matchingEngine";
 import { toast } from "@/components/ui/use-toast";
+import { residentSearchText } from "@/lib/residentName";
 
 // ─── Score Badge Component ─────────────────────────────────────────────────────
 function ScoreBadge({ result }) {
@@ -181,7 +182,7 @@ export default function FacilityMatching() {
     if (!residentSearch.trim()) return [];
     const q = residentSearch.toLowerCase();
     return residents
-      .filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q))
+      .filter(r => residentSearchText(r).includes(q))
       .slice(0, 8);
   }, [residents, residentSearch]);
 

@@ -1,6 +1,7 @@
 // Sorting and date-range filtering for the Resident Roster (/roster).
 // Pure functions so the page stays thin and the rules are testable.
 import { parseISO, isValid, format } from "date-fns";
+import { residentSearchText } from "@/lib/residentName";
 
 export const ROSTER_DATE_FIELDS = [
   { key: "since", label: "Since (current bed)" },
@@ -29,7 +30,7 @@ export function formatRosterDate(iso) {
 export function filterRosterRows(rows, { search = "", facilityId = "", dateField = "since", from = "", to = "" } = {}) {
   const q = search.trim().toLowerCase();
   return rows.filter((r) => {
-    if (q && !`${r.resident?.first_name || ""} ${r.resident?.last_name || ""}`.toLowerCase().includes(q)) return false;
+    if (q && !residentSearchText(r.resident?).includes(q)) return false;
     if (facilityId && r.facility?.id !== facilityId) return false;
     if (from || to) {
       const v = rosterDateValue(r, dateField);

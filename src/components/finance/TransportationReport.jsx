@@ -11,6 +11,7 @@ import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import { apptDaysNotice, preschedulingRecorded } from "@/lib/transportationPrescheduling";
 import { isMotiveCareAppointment } from "@/lib/transportationType";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
+import { residentSearchText } from "@/lib/residentName";
 
 // Transport-mode labels (mirror the ResidentTransportation schema / tab).
 const TRANSPORT_MODE_LABEL = {
@@ -149,7 +150,7 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
     if (search) {
       const q = search.toLowerCase();
       result = result.filter(r => {
-        const name = `${r.first_name || ""} ${r.last_name || ""}`.toLowerCase();
+        const name = residentSearchText(r);
         const fac = (facilityMap[r.assigned_facility_id]?.name || "").toLowerCase();
         return name.includes(q) || fac.includes(q);
       });

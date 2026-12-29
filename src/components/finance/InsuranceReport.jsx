@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { buildCarrierOptions, residentMatchesCarriers } from "@/lib/insuranceCarrierFilter";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
+import { residentSearchText } from "@/lib/residentName";
 
 function getExpiryBadge(expirationDate, asOf) {
   if (!expirationDate) return { label: "Missing Expiry", className: "bg-gray-100 text-gray-600 border-gray-200" };
@@ -111,7 +112,7 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
     });
     if (search) {
       const q = search.toLowerCase();
-      result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
+      result = result.filter(r => residentSearchText(r).includes(q));
     }
     return result;
   }, [residents, scopedLLCCodes, facilityId, residentId, search]);

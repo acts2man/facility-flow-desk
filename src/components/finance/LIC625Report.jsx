@@ -20,6 +20,7 @@ import {
   excludeResidentsByFacilityType,
   NON_LICENSED_FACILITY_TYPES,
 } from "@/lib/reportScope";
+import { residentSearchText } from "@/lib/residentName";
 
 // LIC625Record uses `expiration_date` (confirmed from schema)
 const STATUS_BADGE = {
@@ -90,7 +91,7 @@ export default function LIC625Report({
       });
     if (search) {
       const q = search.toLowerCase();
-      result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
+      result = result.filter(r => residentSearchText(r).includes(q));
     }
     return result;
   }, [residents, facilityMap, scopedLLCCodes, facilityId, residentId, search, includeInactive]);
