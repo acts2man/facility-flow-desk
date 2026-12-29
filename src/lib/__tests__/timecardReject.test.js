@@ -49,7 +49,7 @@ const future = (h) => new Date(Date.now() + h * HOUR).toISOString();
 const past = (h) => new Date(Date.now() - h * HOUR).toISOString();
 // The live portal_base_url for every LLC is its own bare domain (LLC-0010 is
 // exactly this), so the URL never smuggles the word "timesheet" into an email.
-const PORTAL = 'https://sacramentoseniorliving.org';
+const PORTAL = 'https://example-ten.test';
 const baseRow = {
   tc: TC,
   caregiverName: 'Dana Lopez',
@@ -66,13 +66,13 @@ beforeEach(() => {
   mock.taskCreate.mockImplementation(async (payload) => ({ id: 'task1', ...payload }));
   mock.staffFilter.mockResolvedValue([]);
   // Facility f1 belongs to an LLC whose caregiver-facing doc_noun is "Time Log"
-  // and whose own verified sending identity is timelogs@sacramentoseniorliving.org.
+  // and whose own verified sending identity is timelogs@example-ten.test.
   mock.facilityFilter.mockResolvedValue([{ id: 'f1', llc_id: 'LLC-0010' }]);
   mock.llcSenderFilter.mockResolvedValue([{
     llc_id: 'LLC-0010',
     display_name: 'Sacramento Senior Living',
-    from_address: 'timelogs@sacramentoseniorliving.org',
-    reply_to: 'timelogs@sacramentoseniorliving.org',
+    from_address: 'timelogs@example-ten.test',
+    reply_to: 'timelogs@example-ten.test',
     doc_noun: 'Time Log',
     is_active: true,
     portal_base_url: PORTAL,
@@ -122,9 +122,9 @@ describe('rejectTimecard — caregiver WITH email', () => {
     // Subject + body use the LLC's own doc_noun, never the word "timesheet".
     expect(body.subject).toBe('Time Log returned — Jul 15, 2026');
     // The sender is the LLC itself — the parent company must never appear.
-    expect(body.from_email).toBe('timelogs@sacramentoseniorliving.org');
+    expect(body.from_email).toBe('timelogs@example-ten.test');
     expect(body.from_display_name).toBe('Sacramento Senior Living');
-    expect(body.reply_to_email).toBe('timelogs@sacramentoseniorliving.org');
+    expect(body.reply_to_email).toBe('timelogs@example-ten.test');
     expect(body.from_display_name).not.toMatch(/sacramento senior care/i);
     // The doc_noun is NOT appended to the from-name — the LLC's other caregiver
     // emails (link, receipt, reminder) don't append it either.
@@ -304,7 +304,7 @@ describe('rejectTimecard — when no link can be produced', () => {
   it('sends without a button when the LLC has no portal_base_url', async () => {
     mock.llcSenderFilter.mockResolvedValue([{
       llc_id: 'LLC-0010', display_name: 'Sacramento Senior Living',
-      from_address: 'timelogs@sacramentoseniorliving.org', reply_to: 'timelogs@sacramentoseniorliving.org',
+      from_address: 'timelogs@example-ten.test', reply_to: 'timelogs@example-ten.test',
       doc_noun: 'Time Log', is_active: true, portal_base_url: null,
     }]);
     const row = { ...baseRow, caregiverEmail: 'dana@example.com' };
@@ -348,18 +348,18 @@ describe('rejectTimecard — doc_noun is per-LLC', () => {
     mock.llcSenderFilter.mockResolvedValue([{
       llc_id: 'LLC-0003',
       display_name: 'Golden Heritage Senior Care',
-      from_address: 'worksummaryreport@goldenheritagellc.com',
-      reply_to: 'worksummaryreport@goldenheritagellc.com',
+      from_address: 'worksummaryreport@example-three.test',
+      reply_to: 'worksummaryreport@example-three.test',
       doc_noun: 'Work Summary Report',
       is_active: true,
-      portal_base_url: 'https://goldenheritagellc.com',
+      portal_base_url: 'https://example-three.test',
     }]);
     const row = { ...baseRow, caregiverEmail: 'dana@example.com' };
     await rejectTimecard({ tc: TC, row, comment: 'Wrong home.', user: USER });
 
     const body = mock.invoke.mock.calls[0][1];
     expect(body.subject).toBe('Work Summary Report returned — Jul 15, 2026');
-    expect(body.from_email).toBe('worksummaryreport@goldenheritagellc.com');
+    expect(body.from_email).toBe('worksummaryreport@example-three.test');
     expect(body.from_display_name).toBe('Golden Heritage Senior Care');
     expect(body.text).not.toMatch(/timesheet/i);
     const task = mock.taskCreate.mock.calls[0][0];
@@ -388,8 +388,8 @@ describe('rejectTimecard — sender identity is the LLC, never the parent', () =
     mock.llcSenderFilter.mockResolvedValue([{
       llc_id: 'LLC-0005',
       display_name: 'Golden Residence Senior Care',
-      from_address: 'activitylogs@goldenresidenceseniorcarellc.com',
-      reply_to: 'activitylogs@goldenresidenceseniorcarellc.com',
+      from_address: 'activitylogs@example-five.test',
+      reply_to: 'activitylogs@example-five.test',
       doc_noun: 'Activity Log',
       is_active: true,
     }]);
@@ -397,9 +397,9 @@ describe('rejectTimecard — sender identity is the LLC, never the parent', () =
     await rejectTimecard({ tc: TC, row, comment: 'Please add your breaks.', user: USER });
 
     const body = mock.invoke.mock.calls[0][1];
-    expect(body.from_email).toBe('activitylogs@goldenresidenceseniorcarellc.com');
+    expect(body.from_email).toBe('activitylogs@example-five.test');
     expect(body.from_display_name).toBe('Golden Residence Senior Care');
-    expect(body.reply_to_email).toBe('activitylogs@goldenresidenceseniorcarellc.com');
+    expect(body.reply_to_email).toBe('activitylogs@example-five.test');
     expect(body.subject).toBe('Activity Log returned — Jul 15, 2026');
     expect(JSON.stringify(body)).not.toMatch(/sacseniorcarecrm\.com/i);
     expect(JSON.stringify(body)).not.toMatch(/sacramento senior care/i);
@@ -424,7 +424,7 @@ describe('rejectTimecard — sender identity is the LLC, never the parent', () =
       llc_id: 'LLC-0015',
       display_name: 'Peaceful Living Senior Care',
       from_address: 'timesheets@PENDING.com',
-      reply_to: 'peacefullivingseniorcarellc@gmail.com',
+      reply_to: 'example-thirteen@example.test',
       doc_noun: 'Timesheet',
       is_active: true,
     }]);
