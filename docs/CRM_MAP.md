@@ -98,7 +98,14 @@ token is not aal2 (42501), tables and RPCs alike; restrictive `mfa_aal2_required
 `storage.objects` and on the two realtime tables (`communication_message`, `ticket_message`). anon (sign-in page, AI
 developer worker scripts) and service_role (edge functions, cron) are not gated. So a new table, view or function is
 covered automatically; a NEW table added to the realtime publication needs its own `mfa_aal2_required` policy.
-Removing the last authenticator on Account Security signs the device out.
+Removing the last authenticator on Account Security signs the device out. **Lost authenticator (new phone):** an account
+administrator (`can_administer_user_accounts()`) opens the person on User Management and presses "Reset sign-in code"
+(`ResetSignInCode.jsx`, owner decision 2026-12-29). It calls `set-user-lock` with `action: "reset_mfa"`, which deletes
+every MFA factor of that login through the Auth admin API, ends its sessions (`auth_lock_revoke_sessions`), reads the
+factors back and answers ok only when none are left, and writes one `audit_log` row (`event_category 'security'`,
+`action 'mfa_reset'`). Refused for your own login (use Account Security) and for the owner's login by anyone but the
+owner. Nothing else on the login changes; at the next sign-in `ForceMfaEnroll` asks for a new authenticator. Rules:
+`supabase/functions/_shared/mfaReset.ts`.
 
 **Where authorization lives.** Mostly in the database, in SECURITY DEFINER functions and RPC gates, not in row security:
 about 112 tables still carry an open `authenticated_all` policy (any signed-in login can read and write). Never justify a
