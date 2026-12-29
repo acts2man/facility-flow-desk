@@ -56,6 +56,7 @@ import {
   UNAMBIGUOUS_NEAR_DAYS,
   UNAMBIGUOUS_CLEAR_DAYS,
 } from "@/lib/reconcileGrouping";
+import { residentFullName } from "@/lib/residentName";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -551,7 +552,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   const residentName = (rid) => {
     const r = residentById?.[rid];
     if (!r) return "Unknown resident";
-    return `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unnamed resident";
+    return residentFullName(r) || "Unnamed resident";
   };
   const contextLabel = (p) => {
     const fac = facilityMap?.[p.facility_id];
@@ -2028,7 +2029,7 @@ export default function DepositMatching() {
                   <SelectContent>
                     {sortedResidents.map(r => (
                       <SelectItem key={r.id} value={r.id}>
-                        {r.last_name}, {r.first_name}
+                        {r.last_name}, {[r.first_name, r.middle_name].filter(Boolean).join(" ")}
                       </SelectItem>
                     ))}
                   </SelectContent>

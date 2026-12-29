@@ -19,6 +19,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { toast } from "@/components/ui/use-toast";
 import { pickableFacilities } from "@/lib/facilityPicker";
+import { residentSearchText } from "@/lib/residentName";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -368,7 +369,7 @@ export default function BackfillPlanning() {
   const q = search.toLowerCase().trim();
 
   const filteredVacancies = useMemo(() => vacancies.filter(v => {
-    const nameMatch = !q || `${v.first_name} ${v.last_name}`.toLowerCase().includes(q);
+    const nameMatch = !q || residentSearchText(v).includes(q);
     const facilityMatch = facilityFilter === "all" || v.llc_id === facilityFilter;
     const unassignedMatch = !unassignedOnly || !v.backfill_potential_resident_id;
     return nameMatch && facilityMatch && unassignedMatch;
@@ -376,7 +377,7 @@ export default function BackfillPlanning() {
 
   const filteredPotentials = useMemo(() => potentials.filter(p => {
     if (p.status === "converted" || p.status === "closed") return false;
-    const nameMatch = !q || `${p.first_name} ${p.last_name}`.toLowerCase().includes(q);
+    const nameMatch = !q || residentSearchText(p).includes(q);
     const facilityMatch = facilityFilter === "all" || p.facility_target_id === facilityFilter;
     return nameMatch && facilityMatch;
   }), [potentials, q, facilityFilter]);

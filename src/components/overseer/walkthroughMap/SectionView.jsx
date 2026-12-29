@@ -137,7 +137,7 @@ export default function SectionView({ section, number, answers, walkthroughId, a
                 type="button"
                 data-testid="section-all-met"
                 aria-pressed={sectionDone}
-                onClick={() => { if (!sectionDone) api.markSectionMet(items); }}
+                onClick={() => { if (!sectionDone) api.markSectionMet(items); else if (typeof api.clearSectionMet === "function") api.clearSectionMet(items); }}
                 className={`flex items-center gap-3 w-full min-h-[58px] px-3 py-2 text-left text-[17px] font-extrabold ${nudge === "section" && !sectionDone ? NUDGE_CLASS : ""}`}
                 style={{ background: C.greenBg, color: C.greenDark }}
               >
@@ -145,7 +145,7 @@ export default function SectionView({ section, number, answers, walkthroughId, a
                 <span className="flex-1 flex flex-col gap-0.5">
                   <span>{p.done > 0 ? "Everything else is met" : "All met"}</span>
                   <span className="text-[13px] font-semibold" style={{ color: nudge === "section" && !sectionDone ? "#92400E" : "#166534" }}>
-                    {nudge === "section" && !sectionDone ? "Still needed: tick this if the rest is fine" : sectionDone ? "Every question here is answered" : "Answers every open question below as Met"}
+                    {nudge === "section" && !sectionDone ? "Still needed: tick this if the rest is fine" : sectionDone ? "Every question here is answered. Tap again to undo." : "Answers every open question below as Met"}
                   </span>
                 </span>
               </button>

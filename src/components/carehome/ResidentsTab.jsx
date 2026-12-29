@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { format, parseISO } from "date-fns";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
+import { residentSearchText } from "@/lib/residentName";
 
 function safeDate(d) {
   try { return d ? format(parseISO(d), "MMM d, yyyy") : null; } catch { return null; }
@@ -125,7 +126,7 @@ export default function ResidentsTab({ careHome, residents = [], beds = [], room
   const filtered = useMemo(() => {
     if (!search) return displayedResidents;
     const q = search.toLowerCase();
-    return displayedResidents.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
+    return displayedResidents.filter(r => residentSearchText(r).includes(q));
   }, [displayedResidents, search]);
 
   return (

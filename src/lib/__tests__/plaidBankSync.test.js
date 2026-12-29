@@ -42,6 +42,18 @@ describe("Plaid feed: database", () => {
   });
 });
 
+describe("Plaid feed: midday sync and 12-hour refresh", () => {
+  const MID = read("supabase/migrations/20261229231700_plaid_bank_sync_midday.sql");
+  const cmd = (src, sched) => src.split(`'${sched}', $cmd$`)[1].split("$cmd$")[0];
+  it("the midday job runs the exact same command as the morning job", () => {
+    expect(MID).toMatch(/cron\.schedule\('plaid-bank-sync-midday', '17 18 \* \* \*'/);
+    expect(cmd(MID, "17 18 * * *")).toBe(cmd(MIG, "17 14 * * *"));
+  });
+  it("a login whose last bank update is over 12 hours old asks for a refresh", () => {
+    expect(FN).toContain("const staleMs = 12 * 60 * 60 * 1000;");
+  });
+});
+
 describe("Plaid feed: edge function", () => {
   it("is declared with verify_jwt on", () => {
     expect(read("supabase/config.toml")).toMatch(/\[functions\.plaid-bank\]\nverify_jwt = true/);

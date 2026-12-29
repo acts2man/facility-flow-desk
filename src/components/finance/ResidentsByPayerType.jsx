@@ -12,6 +12,7 @@ import { Download, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { safeFormat } from "@/lib/financeUtils";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
+import { residentSearchText } from "@/lib/residentName";
 
 // ── Canonical payer-alias IDs (stable across environments) ───────────────────
 // Charity subsidy alias, MasterCare Recuperative alias, MasterCare Long-Term alias.
@@ -160,7 +161,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     });
     if (search) {
       const q = search.toLowerCase();
-      result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
+      result = result.filter(r => residentSearchText(r).includes(q));
     }
     return Object.fromEntries(result.map(r => [r.id, r]));
   }, [residents, scopedLLCCodes, facilityId, residentId, search]);

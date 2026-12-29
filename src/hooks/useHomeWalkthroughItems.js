@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
-import { bedroomCount, itemsForHome, setupCount } from "@/lib/walkthroughSections";
+import { bedroomCount, fireExtinguisherOnFile, itemsForHome, setupCount } from "@/lib/walkthroughSections";
+import { todayLA } from "@/lib/dateLA";
 
 /**
  * The walkthrough items for ONE home, shared by the plain walkthrough (WalkthroughForm) and the guided visit (GuidedVisit) so both
  * show the same list (owner decisions 2026-12-18):
  *   - bedroom sections follow the home's own room list (the Vacancy Tracker's rooms);
  *   - Home Setup: two or more living rooms draw the second one from the start; the caregiver-room count gives the caregiver-room rows;
- *   - "+ Add a second living room" draws it later (setLivingRoom2), and a restored draft that answered it draws it too.
+ *   - "+ Add a second living room" draws it later (setLivingRoom2), and a restored draft that answered it draws it too;
+ *   - the fire extinguisher service-date item (KD07) is left out while the CRM has a current expiration date for the home (2026-12-29).
  * rawItems: walkthrough_items_list's items (null while loading). Practice and "no home" read nothing and use the defaults.
  * Returns { items, knownItems, setup, bedrooms, livingRoom2, setLivingRoom2 }.
  *   items      null until the room list has answered; the list never waits for Home Setup (only the room rows do: useSeedSetupRows).
@@ -61,7 +63,9 @@ export default function useHomeWalkthroughItems({ rawItems, facilityId, isPracti
   );
   const items = useMemo(
     () => (rawItems && bedrooms !== undefined
-      ? itemsForHome(rawItems, { bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms) })
+      ? itemsForHome(rawItems, {
+        bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms), fireExtinguisherOnFile: fireExtinguisherOnFile(setup, todayLA()),
+      })
       : null),
     [rawItems, bedrooms, livingRoom2, setup],
   );

@@ -116,7 +116,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // The answers and the save queue (the hook has no screen of its own). The draft stays THIS form's record (one per person + home + week, with
   // the request key, the walkthrough id and the stamp photos in it), so the hook is given the restored answers and a callback instead of its own key.
   const {
-    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet, reset: resetAnswers,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet, loadServerAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: knownItems ? knownItems.map((i) => i.id) : undefined,
@@ -310,7 +310,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const showBar = isMobile && !!wt && ((step === "items" && !mapMode) || step === "departure" || step === "review");
   const padBottom = showBar || (isMobile && !!wt && step === "items" && mapMode) || (isMobile && (step === "summary" || step === "carelist"));
   const mapApi = {
-    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
+    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
   };
   const rowsForMap = useMemo(() => mapRows(sections, answers), [sections, answers]);

@@ -4,6 +4,7 @@ import { Phone, Mail, Tag, X, ChevronDown, ChevronRight, User, MessageSquare, Ca
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { format } from "date-fns";
+import { residentSearchText } from "@/lib/residentName";
 
 const STATUSES = [
   { value: "new_lead",  label: "New Lead",  color: "bg-blue-100 text-blue-700 border-blue-200" },
@@ -73,12 +74,12 @@ export default function ContactSidebar({ conversation, onUpdateContact }) {
       if (linkedType === "resident") {
         const results = await base44.entities.Resident.list("-created_date", 200);
         setLinkResults(results.filter(r =>
-          `${r.first_name} ${r.last_name}`.toLowerCase().includes(q)
+          residentSearchText(r).includes(q)
         ).slice(0, 6));
       } else {
         const results = await base44.entities.Lead.list("-created_date", 200);
         setLinkResults(results.filter(r =>
-          `${r.first_name} ${r.last_name}`.toLowerCase().includes(q)
+          residentSearchText(r).includes(q)
         ).slice(0, 6));
       }
       setLinkSearching(false);

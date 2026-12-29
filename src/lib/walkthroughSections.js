@@ -21,15 +21,31 @@ const bedroomNo = (section) => {
  * answer; the caregiver-room rows (SR02) only when the home has a caregiver room (Home Setup says 0 = no Caregiver Room section;
  * not set = keep it).
  */
-export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRooms = null } = {}) {
+export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRooms = null, fireExtinguisherOnFile = false } = {}) {
   const max = bedrooms == null ? DEFAULT_BEDROOMS : bedrooms;
   return (items || []).filter((it) => {
     const n = bedroomNo(it.section);
     if (n != null) return n <= max;
     if (it.section === "living_room_2") return !!livingRoom2;
     if (it.code === "SR02" && caregiverRooms === 0) return false;
+    if (it.code === FIRE_EXTINGUISHER_DATE_ITEM && fireExtinguisherOnFile) return false;
     return true;
   });
+}
+
+/**
+ * The walkthrough item that checks the fire extinguisher's service date (owner decision 2026-12-29: when the CRM has the home's
+ * expiration date, that check comes off the walkthrough). P29, the in-person check (charged, easy to reach), always stays.
+ */
+export const FIRE_EXTINGUISHER_DATE_ITEM = "KD07";
+/**
+ * True when Home Setup's read says the home's latest fire extinguisher expiration (Operations > Fire Extinguishers) is today or
+ * later, Pacific. No date, an unreadable setup, or an expired date = false (the item is asked).
+ */
+export function fireExtinguisherOnFile(setup, todayYmd) {
+  const d = setup && typeof setup === "object" ? String(setup.fire_extinguisher_expires || "").slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !todayYmd) return false;
+  return d >= String(todayYmd).slice(0, 10);
 }
 
 /** A Home Setup count as a whole number 0..20, or null when it is not set or not a number. */

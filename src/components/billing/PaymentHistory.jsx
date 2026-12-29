@@ -599,12 +599,13 @@ function EditVoidActions({ payment, onEdit, onVoid, onReturned }) {
       {onReturned && isCarePayment(payment) && (
         <Button
           variant="ghost"
-          size="icon"
-          className="h-7 w-7 text-muted-foreground hover:text-amber-700"
+          size="sm"
+          className="h-7 px-2 mx-1 gap-1 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50"
           title="Payment returned (bounced check)"
           onClick={() => onReturned(payment)}
         >
           <Undo2 className="w-3.5 h-3.5" />
+          Returned
         </Button>
       )}
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
