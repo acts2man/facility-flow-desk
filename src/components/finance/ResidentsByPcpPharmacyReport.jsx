@@ -5,9 +5,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Download } from "lucide-react";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
 import { STATUS_FILTERS, DEFAULT_STATUS_FILTER } from "@/lib/residentsByLlc";
@@ -44,6 +46,16 @@ export default function ResidentsByPcpPharmacyReport({
   const rows = useMemo(() => buildPcpPharmacyRows({ ...args, pcpFilter, pharmacyFilter }), // eslint-disable-line react-hooks/exhaustive-deps
     [residents, facilities, pharmacies, statusFilter, scopedLLCCodes, facilityId, residentId, search, pcpFilter, pharmacyFilter]);
 
+  const sortCols = {
+    resident: { get: r => r.name },
+    home: { get: r => r.home },
+    pcp: { get: r => r.pcpLabel },
+    doctor: { get: r => r.doctor },
+    pharmacy: { get: r => r.pharmacy },
+  };
+  const tbl = useTableSort(rows, sortCols);
+  const shownRows = tbl.sorted;
+
   const pcpSummary = useMemo(() => summarizePcp(baseRows), [baseRows]);
   const pharmacySummary = useMemo(() => summarizePharmacy(baseRows), [baseRows]);
   const pharmacyOptions = useMemo(() => pharmacySummary.map(s => s.label), [pharmacySummary]);
@@ -54,7 +66,7 @@ export default function ResidentsByPcpPharmacyReport({
     asOf,
   });
   const statusLabelForCaption = STATUS_FILTERS.find(s => s.value === statusFilter)?.label || "";
-  const buildExport = () => buildPcpPharmacyExport(rows);
+  const buildExport = () => buildPcpPharmacyExport(shownRows);
 
   return (
     <div className="p-4">
@@ -128,15 +140,15 @@ export default function ResidentsByPcpPharmacyReport({
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Resident</TableHead>
-            <TableHead>Home</TableHead>
-            <TableHead>PCP</TableHead>
-            <TableHead>Doctor / clinic</TableHead>
-            <TableHead>Pharmacy</TableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="home" {...tbl}>Home</SortableHead>
+            <SortableHead id="pcp" {...tbl}>PCP</SortableHead>
+            <SortableHead id="doctor" {...tbl}>Doctor / clinic</SortableHead>
+            <SortableHead id="pharmacy" {...tbl}>Pharmacy</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.length === 0 ? (
+          {shownRows.length === 0 ? (
             <TableRow>
               <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">
                 No residents found for the selected filters.
@@ -144,7 +156,7 @@ export default function ResidentsByPcpPharmacyReport({
             </TableRow>
           ) : (
             <>
-              {rows.map(r => (
+              {shownRows.map(r => (
                 <TableRow key={r.residentId}>
                   <TableCell className="font-medium text-xs text-primary">
                     <a href={`/residents/${r.residentId}`}>{r.name}</a>
@@ -159,7 +171,7 @@ export default function ResidentsByPcpPharmacyReport({
               ))}
               <TableRow className="bg-foreground text-background font-bold hover:bg-foreground">
                 <TableCell colSpan={5} className="text-sm pl-4">
-                  Total — {rows.length} resident{rows.length === 1 ? "" : "s"}
+                  Total — {shownRows.length} resident{shownRows.length === 1 ? "" : "s"}
                 </TableCell>
               </TableRow>
             </>

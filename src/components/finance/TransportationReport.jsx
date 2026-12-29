@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import { apptDaysNotice, preschedulingRecorded } from "@/lib/transportationPrescheduling";
 import { isMotiveCareAppointment } from "@/lib/transportationType";
@@ -222,6 +224,19 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
     return notPrescheduledOnly ? base.filter(row => row.rep && preschedulingRecorded(row.rep) && !row.rep.prescheduled_6_days) : base;
   }, [allRows, showAll, notPrescheduledOnly]);
 
+  const sortColumns = useMemo(() => ({
+    resident: { get: x => `${x.resident.last_name || ""} ${x.resident.first_name || ""}`.trim() },
+    facility: { get: x => facilityMap[x.resident.assigned_facility_id]?.name },
+    plan: { get: x => x.planLabel },
+    appt: { get: x => x.rep?.appointment_date, filter: false },
+    mode: { get: x => x.rep && (TRANSPORT_MODE_LABEL[x.rep.transport_mode] || x.rep.transport_mode) },
+    pcs: { get: x => pcsStatusLabel(x.rep, today) },
+    pre: { get: x => (x.rep && preschedulingRecorded(x.rep) ? (x.rep.prescheduled_6_days ? 1 : 0) : null), filterText: x => (x.rep.prescheduled_6_days ? "Yes" : "No") },
+    status: { get: x => x.status.key },
+  }), [facilityMap, today]);
+  const tbl = useTableSort(visibleRows, sortColumns);
+  const sortedRows = tbl.sorted;
+
   const upcomingCount = allRows.filter(r => r.status.key === STATUS.UPCOMING.key).length;
   const pendingCount  = allRows.filter(r => r.status.key === STATUS.PENDING.key).length;
   const expiredCount  = allRows.filter(r => r.status.key === STATUS.EXPIRED.key).length;
@@ -265,7 +280,7 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
           <Button size="sm" variant={showAll ? "default" : "outline"} onClick={() => setShowAll(v => !v)}>
             {showAll ? "Showing all residents" : "Show all residents"}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => exportToCSV(visibleRows.map((row) => ({
+          <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedRows.map((row) => ({
             resident: `${row.resident.first_name || ""} ${row.resident.last_name || ""}`.trim(),
             facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
             motivcare_plan: row.planLabel,
@@ -289,14 +304,14 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Resident</TableHead>
-            <TableHead>Facility</TableHead>
-            <TableHead>MotiveCare Plan</TableHead>
-            <TableHead>Next / Relevant Appointment</TableHead>
-            <TableHead>Transport Mode</TableHead>
-            <TableHead>PCS Status</TableHead>
-            <TableHead>Pre-scheduled</TableHead>
-            <TableHead>Status</TableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="facility" {...tbl}>Facility</SortableHead>
+            <SortableHead id="plan" {...tbl}>MotiveCare Plan</SortableHead>
+            <SortableHead id="appt" {...tbl}>Next / Relevant Appointment</SortableHead>
+            <SortableHead id="mode" {...tbl}>Transport Mode</SortableHead>
+            <SortableHead id="pcs" {...tbl}>PCS Status</SortableHead>
+            <SortableHead id="pre" {...tbl}>Pre-scheduled</SortableHead>
+            <SortableHead id="status" {...tbl}>Status</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -310,7 +325,7 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
                     : "No actionable transportation items. Use “Show all residents” to see everyone."}
               </TableCell>
             </TableRow>
-          ) : visibleRows.map((row, i) => {
+          ) : sortedRows.map((row, i) => {
             const r = row.resident;
             const facilityName = facilityMap[r.assigned_facility_id]?.name;
             const moreCount = row.appts.length > 1 ? row.appts.length - 1 : 0;

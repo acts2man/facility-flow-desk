@@ -9,6 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import StorageLink from "@/components/ui/StorageLink";
 import { documentCell } from "@/lib/licReportExport";
 import {
@@ -137,6 +139,17 @@ export default function LIC625Report({
     return c;
   }, [rows]);
 
+  const columns = useMemo(() => ({
+    resident: { get: x => `${x.resident.last_name || ""} ${x.resident.first_name || ""}`.trim() },
+    facility: { get: x => facilityMap[x.resident.assigned_facility_id]?.name },
+    onFile: { get: x => (x.record ? 1 : 0), filterText: x => (x.record ? "Yes" : "No") },
+    expiry: { get: x => x.record?.expiration_date, filter: false },
+    status: { get: x => badgeFor(x.statusKey, x.record, asOfDate).label },
+    document: { get: x => x.record?.document_url, filterText: x => (x.record?.document_url ? "Has document" : "None") },
+  }), [facilityMap, asOfDate]);
+  const tbl = useTableSort(visibleRows, columns);
+  const sortedRows = tbl.sorted;
+
   const chipClass = (active) =>
     `border rounded-lg px-4 py-2 bg-card text-center transition-colors ${
       active ? "ring-2 ring-primary border-primary" : "hover:bg-accent"
@@ -144,7 +157,7 @@ export default function LIC625Report({
   const selectStatus = (key) => onComplianceStatusChange?.(complianceStatus === key ? "all" : key);
 
   const handleExport = () => exportToCSV(
-    visibleRows.map(({ resident: r, record: rec, statusKey }) => ({
+    sortedRows.map(({ resident: r, record: rec, statusKey }) => ({
       resident: `${r.first_name} ${r.last_name}`,
       facility: facilityMap[r.assigned_facility_id]?.name || "—",
       resident_status: r.status || "—",
@@ -193,12 +206,12 @@ export default function LIC625Report({
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Resident</TableHead>
-            <TableHead>Facility</TableHead>
-            <TableHead>625 on File</TableHead>
-            <TableHead>Expiration Date</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Document</TableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="facility" {...tbl}>Facility</SortableHead>
+            <SortableHead id="onFile" {...tbl}>625 on File</SortableHead>
+            <SortableHead id="expiry" {...tbl}>Expiration Date</SortableHead>
+            <SortableHead id="status" {...tbl}>Status</SortableHead>
+            <SortableHead id="document" {...tbl}>Document</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -210,7 +223,7 @@ export default function LIC625Report({
                   : "No residents match the selected status."}
               </TableCell>
             </TableRow>
-          ) : visibleRows.map(({ resident: r, record: rec, statusKey }) => {
+          ) : sortedRows.map(({ resident: r, record: rec, statusKey }) => {
             const badge = badgeFor(statusKey, rec, asOfDate);
             const facilityName = facilityMap[r.assigned_facility_id]?.name;
             return (
