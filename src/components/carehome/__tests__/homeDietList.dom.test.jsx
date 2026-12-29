@@ -32,6 +32,20 @@ describe("Home diet list", () => {
     await setSel(container.querySelector('select[aria-label="Ann diet"]'), "diabetic");
     await act(async () => { saveBtn().click(); });
     expect(calls.filter((c) => c.name === "home_diet_save")).toHaveLength(0);
+    expect(container.textContent).toContain("Pick why");
+    await setSel(container.querySelector('select[aria-label="Ann diet reason"]'), "doctor_ordered");
+    await act(async () => { saveBtn().click(); });
+    expect(calls.filter((c) => c.name === "home_diet_save")).toHaveLength(0);
     expect(container.textContent).toContain("date of the doctor's order");
+  });
+  it("saves a halal diet for a religious reason with no order date", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => { root.render(<QueryClientProvider client={qc}><HomeDietList facilityId="home-1" /></QueryClientProvider>); });
+    await flush();
+    await setSel(container.querySelector('select[aria-label="Ann diet"]'), "halal");
+    await setSel(container.querySelector('select[aria-label="Ann diet reason"]'), "religious");
+    await act(async () => { saveBtn().click(); });
+    const save = calls.find((c) => c.name === "home_diet_save");
+    expect(save.args).toMatchObject({ p_diet_type: "halal", p_diet_reason: "religious", p_order_date: null });
   });
 });

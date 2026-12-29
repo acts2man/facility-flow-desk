@@ -33,6 +33,7 @@ export const STANDARD_HEALTH_FLAGS = [
   { name: "Spanish",                             bg: "bg-green-600",   text: "text-white" },
   { name: "Wandering Behavior",                  bg: "bg-orange-700",  text: "text-white" },
   { name: "Sundowning Behavior",                 bg: "bg-purple-900",  text: "text-white" },
+  { name: "Self Neglect - Diet",                 bg: "bg-emerald-800", text: "text-white" },
 ];
 
 export const STANDARD_HEALTH_FLAG_NAMES = STANDARD_HEALTH_FLAGS.map(f => f.name);
