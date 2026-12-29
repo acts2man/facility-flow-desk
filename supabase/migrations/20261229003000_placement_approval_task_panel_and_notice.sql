@@ -15,7 +15,7 @@
 --      whose agent never got one (today: one test lead).
 --   6. Once a lead is Placed, Resident Services gets a task to convert it to a resident (placement agents can't
 --      open the conversion; owner report 2026-12-28: Jose placed a lead and saw no Convert button). One copy per
---      active primary resident_services_coordinator (by role); it closes for everyone when the lead is converted
+--      active primary resident_services_coordinator, plus a Team Lead who also holds that role (by role); it closes for everyone when the lead is converted
 --      (lead.converted_resident_id set), placed at an outside facility, or moved off Placed. Mark done closes one copy.
 -- Writes task / task_event only. Touches no billing table. lead is read, never written.
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -227,7 +227,10 @@ begin
       from public.user_profile up
       join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
      where up.is_active and not coalesce(up.exclude_from_task_assignment, false)
-       and public.normalize_role(fa.assigned_role) = 'resident_services_coordinator'
+       and (public.normalize_role(fa.assigned_role) = 'resident_services_coordinator'
+            -- A Team Lead who also holds Resident Services (owner 2026-12-18: moving into that seat, full function in both).
+            or (public.normalize_role(fa.assigned_role) = 'compliance_manager'
+                and coalesce(fa.additional_roles::jsonb, '[]'::jsonb) ? 'resident_services_coordinator'))
   loop
     insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
                              assigned_to, assigned_by, reviewer_id, status, source_entity_type, source_entity_id, last_activity_at)
