@@ -8,8 +8,8 @@ describe("canConvertToResident — aligned with /activation/:residentId access",
   const probe = (fnRole, platformRole, additionalRoles = [], tabAccess = []) =>
     canAccess(fnRole, platformRole, "/activation/probe-resident", additionalRoles, tabAccess);
 
-  it("EXCLUDES placement_agent (its terminal action is Record Decision, not convert)", () => {
-    expect(canConvertToResident("placement_agent", "user")).toBe(false);
+  it("INCLUDES placement_agent (owner decision 2026-12-28: agents convert and run activation)", () => {
+    expect(canConvertToResident("placement_agent", "user")).toBe(true);
   });
 
   it("EXCLUDES accounting_manager (not in the activation route allow-list)", () => {

@@ -102,7 +102,7 @@ describe("the role list", () => {
     expect(primaryRoleAllowed(["compliance_manager"])).toBe(false);
   });
   it("is the app's billing-write list minus compliance_manager", () => {
-    expect([...COLLECTIONS_REMINDER_ROLES].sort()).toEqual(BILLING_WRITE_ROLES.filter((r: string) => r !== "compliance_manager").sort());
+    expect([...COLLECTIONS_REMINDER_ROLES].sort()).toEqual(BILLING_WRITE_ROLES.filter((r: string) => r !== "compliance_manager" && r !== "placement_agent" /* in the write list since 2026-12-28 for activation; never sends reminders */).sort());
   });
 });
 
