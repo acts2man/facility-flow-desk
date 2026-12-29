@@ -6,6 +6,7 @@ import WalkthroughEntry from "./WalkthroughEntry";
 import PracticeBanner from "./PracticeBanner";
 import TodayRhythmSection from "./TodayRhythmSection";
 import UpcomingDutiesSection from "./UpcomingDutiesSection";
+import TodayAppointmentsSection from "./TodayAppointmentsSection";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, facilityArg, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
 import { walkthroughStatusLabel, walkthroughAction, carriedOverLabel, orderHomes, isCarriedOver } from "@/lib/overseerTodayList";
@@ -34,6 +35,8 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
   return (
     <div className="space-y-4 p-1">
       {isPractice && <PracticeBanner />}
+      {/* Today's resident appointments (that home only when one is open). A list, not a task; draws nothing when there are none. */}
+      {!isPractice && <TodayAppointmentsSection facilityId={facilityId} refreshKey={rhythmKey} />}
       {/* Tuesday / Wednesday ranking: all-homes view only (not a single home, not the practice home). Draws nothing unless the switch is on and the ranking answered; the plain list below is always drawn. */}
       {facilityId == null && !isPractice && <TodayRhythmSection refreshKey={rhythmKey} />}
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). All-homes view only; draws nothing on any failure. */}
