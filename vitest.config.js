@@ -11,6 +11,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Refuses any request to the live Supabase project from a test (see the file).
+    setupFiles: ["./src/test/blockLiveSupabase.js"],
     include: [
       "src/**/__tests__/**/*.{test,spec}.{js,jsx}",
       // Edge-function logic that is pure enough to test. The Deno functions
