@@ -695,8 +695,12 @@ Deno.serve(async (req) => {
             }
           }
           if (formProblem) {
-            // Resending one that already went out: it stays delivered.
-            if (inv.resend_id || inv.delivered_at) {
+            // Resending one that already went out: it stays delivered. One parked because an earlier email
+            // may have gone out keeps that warning, or the next Send now would skip the check for it.
+            const maySent = inv.delivery_status === "manual_delivery_required" && inv.last_delivery_error && !String(inv.last_delivery_error).startsWith(NOT_SENT);
+            if (maySent) {
+              await supa.from("accounting_invoice").update({ delivery_status: inv.delivery_status, last_delivery_error: inv.last_delivery_error }).eq("id", inv.id);
+            } else if (inv.resend_id || inv.delivered_at) {
               await supa.from("accounting_invoice").update({ delivery_status: inv.delivery_status, last_delivery_error: `${NOT_SENT}${formProblem}`.slice(0, 500) }).eq("id", inv.id);
             } else await parkForPerson(inv, `${NOT_SENT}${formProblem}`, formProblem);
             results.push({ number: inv.number, status: "payer_form_failed", error: formProblem });

@@ -367,6 +367,8 @@ end; $function$;
 
 delete from public.accounting_customer where id = 'c1c9d0de-6f0b-4b52-9d7d-3f1f6a2e5b72';
 delete from public.payer_alias where id = 'c1c9d0de-6f0b-4b52-9d7d-3f1f6a2e5b71';
+update public.system_alert set resolved_at = now(), resolved_by = 'System', resolved_notes = 'Check removed.', updated_at = now()
+ where alert_type = 'hospital_days_after_bill' and resolved_at is null;
 drop trigger if exists trg_hospital_hold_billed_period_alert on public.resident_hold_event;
 drop function if exists public.hospital_hold_billed_period_alert();
 drop function if exists public.payer_invoice_form_data(uuid);

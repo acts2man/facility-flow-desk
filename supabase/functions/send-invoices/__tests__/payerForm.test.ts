@@ -29,6 +29,7 @@ let h: Harness;
 let form: any;
 const inv = () => h.db.tables.accounting_invoice[0];
 const send = (body: any = {}) => h.callSendInvoices({ invoice_ids: ["inv-1"], ...body });
+const sendNow = (body: any = {}) => h.callSendInvoices({ invoice_id: "inv-1", ...body });
 const TO = "billing@payer.example", CC = ["one@payer.example", "two@payer.example"];
 
 beforeEach(async () => {
@@ -104,12 +105,22 @@ describe("send-invoices with a payer form", () => {
 
   it("Send now works again once the reason is cleared", async () => {
     inv().delivery_email = "other@example.com";
-    await send();
+    await sendNow();
     inv().delivery_email = null;
-    await send();
+    await sendNow();
     expect(h.resendCalls).toHaveLength(1);
     expect(h.resendCalls[0].to).toEqual([TO]);
     expect(inv().delivery_status).toBe("sent");
+  });
+
+  it("a refused resend keeps the warning that an earlier email may have gone out", async () => {
+    Object.assign(inv(), { delivery_status: "manual_delivery_required", last_delivery_error: "Accepted by Resend but not recorded. Do not resend." });
+    form = { ...month, total: 4500 };
+    await sendNow({ confirm_resend: true });
+    expect(inv().last_delivery_error).toContain("Do not resend");
+    form = month;
+    await sendNow();
+    expect(h.resendCalls).toHaveLength(0);
   });
 
   it("a refused resend leaves a delivered invoice delivered", async () => {

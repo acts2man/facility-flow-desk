@@ -516,6 +516,10 @@ begin
     return jsonb_build_object('ok', false, 'template', al.invoice_form_template,
       'error', 'the home is missing its address, phone or licensee name'); end if;
 
+  if res.status in ('discharged', 'deceased') and res.discharge_date < inv.period_end then
+    return jsonb_build_object('ok', false, 'template', al.invoice_form_template,
+      'error', format('the resident left on %s, before the end of the billed period; correct the invoice first', res.discharge_date)); end if;
+
   v_holds := public.resident_hold_days_json(inv.resident_id);
   v_days := (inv.period_end - inv.period_start) + 1;
   select count(*)::int into v_unpaid from public.hospital_unpaid_days(inv.period_start, inv.period_end, v_holds);
@@ -559,7 +563,8 @@ grant execute on function public.payer_invoice_form_data(uuid) to service_role;
 -- ---------- 5b. a hospital date entered or changed after the bill went out ----------
 -- The bill is made the morning of the last day of the month, so a stay can start, end or be typed in afterwards. The
 -- invoice is never changed here: accounting gets one alert per invoice with both amounts, and it closes itself if the
--- dates agree again. A fault here never stops a hold from saving.
+-- dates agree again. A fault here never stops a hold from saving. The alert carries no resident_id on purpose:
+-- discharge_resident() closes every open alert of the resident, and the wrong bill would still be wrong.
 create or replace function public.hospital_hold_billed_period_alert()
 returns trigger
 language plpgsql security definer
@@ -567,20 +572,25 @@ set search_path = public, pg_temp
 as $function$
 declare
   v_res uuid := coalesce(new.resident_id, old.resident_id); r record; v_key text; v_expect numeric; v_unpaid int; v_holds jsonb;
+  v_end date; v_name text; v_left date;
 begin
   begin
+    select btrim(concat_ws(' ', first_name, last_name)), case when status in ('discharged', 'deceased') then discharge_date end
+      into v_name, v_left from resident where id = v_res;
     for r in
       select i.id, i.number, i.total, i.period_start, i.period_end, i.facility_id, i.llc_id, a.alias, l.rate
         from accounting_invoice i
         join payer_alias a on a.id = i.payer_alias_id and a.hold_adjustment_type = 'hospitalization_only'
+        join billing_profile b on b.id = i.billing_profile_id and b.rate_type = 'daily'
         join lateral (select count(*) as n, max(unit_price) as rate from invoice_line_item where invoice_id = i.id) l on l.n = 1
        where i.resident_id = v_res and i.status is distinct from 'void' and i.is_soft_deleted is not true
          and coalesce(i.invoice_type, 'standard') = 'standard' and i.period_start is not null and i.period_end is not null
     loop
       v_holds := coalesce(v_holds, public.resident_hold_days_json(v_res));
       v_key := 'hospital_days_after_bill:' || r.id;
-      select count(*)::int into v_unpaid from public.hospital_unpaid_days(r.period_start, r.period_end, v_holds);
-      v_expect := round(r.rate * ((r.period_end - r.period_start) + 1 - v_unpaid), 2);
+      v_end := greatest(least(r.period_end, v_left), r.period_start - 1);
+      select count(*)::int into v_unpaid from public.hospital_unpaid_days(r.period_start, v_end, v_holds);
+      v_expect := round(r.rate * ((v_end - r.period_start) + 1 - v_unpaid), 2);
       if v_expect = r.total then
         update system_alert set resolved_at = now(), resolved_by = 'System', updated_at = now(),
                resolved_notes = 'The hospital dates agree with the invoice again.'
@@ -589,10 +599,10 @@ begin
         insert into system_alert (alert_type, alert_domain, severity, notify_roles, resident_id, facility_id, llc_id,
                                   triggered_by_action, context_key, title, description, action_url,
                                   source_entity_type, source_entity_id, promotable)
-        values ('hospital_days_after_bill', 'billing', 'warning', array['accounting_manager'], v_res, r.facility_id, r.llc_id,
+        values ('hospital_days_after_bill', 'billing', 'warning', array['accounting_manager'], null, r.facility_id, r.llc_id,
                 'hospital_hold_billed_period_alert', v_key,
-                format('Hospital dates changed after invoice %s was made', r.number),
-                format('%s was billed $%s for %s to %s. With the hospital dates now on file it should be $%s (%s hospital day(s) not billed). The invoice was not changed. Correct it, then send the corrected one.',
+                format('Hospital dates changed after invoice %s was made (%s)', r.number, coalesce(v_name, 'resident')),
+                format('%s was billed $%s for %s to %s. With the hospital dates now on file it should be $%s (%s hospital day(s) not billed). The invoice was not changed. Correct it, send the corrected one, then close this alert.',
                        r.alias, to_char(r.total, 'FM999999990.00'), r.period_start, r.period_end, to_char(v_expect, 'FM999999990.00'), v_unpaid),
                 '/residents/' || v_res || '?tab=billing', 'accounting_invoice', r.id::text, false)
         on conflict (context_key) where resolved_at is null

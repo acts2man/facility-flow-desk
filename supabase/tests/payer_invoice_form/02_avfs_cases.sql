@@ -85,5 +85,13 @@ do $$ declare v uuid; r uuid; n int; d text; begin
  if (select total from accounting_invoice where id=v)<>4650 then raise exception 'invoice changed'; end if;
  update resident_hold_event set hold_reason='signed_out_self' where resident_id=r;
  if exists (select 1 from system_alert where source_entity_id=v::text and resolved_at is null) then raise exception 'alert did not close'; end if;
+ -- a real alert outlives the discharge, and days after the resident left are never counted
+ update resident_hold_event set hold_reason='admitted_hospital' where resident_id=r;
+ perform discharge_resident(r,'2027-01-02');
+ if not exists (select 1 from system_alert where source_entity_id=v::text and resolved_at is null) then raise exception 'discharge closed the alert'; end if;
+ update resident set discharge_date='2026-12-20' where id=r; update resident_hold_event set hold_start='2026-12-10 09:00-08' where resident_id=r;
+ select max(description) into d from system_alert where source_entity_id=v::text and resolved_at is null;
+ if d not like '%$1500.00 (10 hospital%' then raise exception 'days after leaving counted: %', d; end if;
+ if payer_invoice_form_data(v)->>'error' not like '%left on 2026-12-20%' then raise exception 'form past discharge accepted'; end if;
 end $$;
 \echo a date changed after the bill raises one alert, never edits the invoice, and the alert closes when the dates agree
