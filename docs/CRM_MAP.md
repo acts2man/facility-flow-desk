@@ -615,6 +615,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   back-filled. A fault only raises a WARNING. Daily cron `proration-gap-daily` (15:48 UTC) runs `proration_gap_sweep()`, **warn-only**:
   an active, primary, billable profile (not Kaiser/Sutter/charity) whose authorization/start date is within the last 60 days but
   not covered by any invoice period gets ONE high-priority `proration_gap` task for the accountant naming the uncovered days.
+  A payer billed at the end of the period (A Voice for Seniors, MasterCare) is skipped while its upcoming bill still covers the start date.
   It never creates, changes or blocks an invoice or profile. Proof: `scripts/verify-activation-verify-proration-sql.sh`.
 - Each profile goes to `generate_invoices_for_profile(profile)`:
   - `kaiser` / `sutter`: LOA invoices via `generate_loa_invoice`, up to the profile's `max_invoices`.
@@ -1804,3 +1805,6 @@ Owner answer to Q40 (2026-12-26). Migration `20261227050000_lead_read_write_role
 - A role held as a backup (`additional_roles`) counts like the primary role. A "Placement" tab grant and a platform admin with no functional role keep access, as in `can_access_pipeline()`. One policy per command replaced the single open one; a change by a read-only seat matches no row and the screen shows an error. Home Admin and caregivers no longer see leads.
 - `can_manage_support_tickets()` (Q45, support tickets) now also counts a backup role for its four staff roles; nobody gains or loses access today.
 - Not changed: `lead_event` and `lead_document` (still `can_access_pipeline()`), every lead trigger, and which screens a role can open.
+
+### Financial Reports: click-to-sort headers (2026-12-29)
+Column headers on the Financial Reports tables sort the rows on screen: click once for ascending, again for descending, a third time to go back to the original order. Display only; no report number, filter or query changes. Dates and money sort by value, text sorts naturally (#9 before #10), blanks always go last, and the CSV button exports rows in the order shown. Shared pieces: `src/lib/tableSort.js` (`useTableSort`) and `src/components/finance/SortableHead.jsx`. Wired into the invoice / bad-debt tables, collections cases, payment summary, LIC 602 / 603 / 625 and Transportation. Insurance and the Payer Type conversion list already had their own sorting. A new report should use these two pieces for its headers. Not yet sortable: the grouped reports (Residents by LLC, by Billing Contact, Payer Type roster), which sort within groups.

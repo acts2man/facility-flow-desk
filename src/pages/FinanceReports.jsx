@@ -55,6 +55,8 @@ import ReportDateFilter, { getReportDateMode } from "@/components/finance/Report
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
 import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
 import { isCarePayment } from "@/lib/paymentKind";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 
 // ─── constants ────────────────────────────────────────────────────────────────
 
@@ -300,12 +302,21 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
     payments.filter(p => p.status === "completed" && scopeLLCIds.includes(p.llc_id) && (!startDate || p.payment_date >= startDate) && (!endDate || p.payment_date <= endDate)),
     [payments, startDate, endDate, scopeLLCIds]);
   const total = filtered.reduce((s, p) => s + (p.amount || 0), 0);
+  const sortCols = useMemo(() => ({
+    date: { get: p => p.payment_date },
+    resident: { get: p => { const r = residentMap[p.resident_id]; return r ? `${r.last_name || ""} ${r.first_name || ""}`.trim() : null; } },
+    payer: { get: p => aliasMap[p.payer_alias_id]?.alias },
+    method: { get: p => p.method },
+    reference: { get: p => p.reference_number },
+    amount: { get: p => p.amount },
+  }), [residentMap, aliasMap]);
+  const { sorted: sortedPayments, sort, toggle } = useTableSort(filtered, sortCols);
 
   return (
     <div className="p-4">
       <div className="flex items-center justify-between mb-3">
         <p className="text-sm text-muted-foreground">{filtered.length} payments · <span className="font-semibold text-emerald-700">{formatCurrency(total)}</span></p>
-        <Button size="sm" variant="outline" onClick={() => exportToCSV(filtered.map(p => {
+        <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedPayments.map(p => {
           const r = residentMap[p.resident_id]; const a = aliasMap[p.payer_alias_id];
           return { date: p.payment_date, resident: r ? `${r.first_name} ${r.last_name}` : "—", payer: a?.alias || "—", method: p.method, amount: p.amount, ref: p.reference_number };
         }), "payment_summary.csv")}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
@@ -313,12 +324,12 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Date</TableHead><TableHead>Resident</TableHead><TableHead>Payer</TableHead>
-            <TableHead>Method</TableHead><TableHead>Reference</TableHead><TableHead className="text-right">Amount</TableHead>
+            <SortableHead id="date" sort={sort} onSort={toggle}>Date</SortableHead><SortableHead id="resident" sort={sort} onSort={toggle}>Resident</SortableHead><SortableHead id="payer" sort={sort} onSort={toggle}>Payer</SortableHead>
+            <SortableHead id="method" sort={sort} onSort={toggle}>Method</SortableHead><SortableHead id="reference" sort={sort} onSort={toggle}>Reference</SortableHead><SortableHead id="amount" sort={sort} onSort={toggle} className="text-right">Amount</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {filtered.map(p => {
+          {sortedPayments.map(p => {
             const r = residentMap[p.resident_id]; const a = aliasMap[p.payer_alias_id];
             return (
               <TableRow key={p.id}>
@@ -871,6 +882,48 @@ function FinanceReportsInner() {
     return result.sort((a, b) => (b.balance_due || 0) - (a.balance_due || 0));
   }, [collectionCases, scopeLLCIds, reportType, ptpByCase, smartFilter, residentMap]);
 
+  // ── click-to-sort headers (display order only; no number changes) ──
+  const nameOf = (r) => (r ? `${r.last_name || ""} ${r.first_name || ""}`.trim() : null);
+  const BUCKET_ORDER = ["current", "0-30", "31-60", "61-90", "91-120", "120+"];
+  const invoiceSortCols = useMemo(() => ({
+    number: { get: i => i.number },
+    resident: { get: i => nameOf(residentMap[i.resident_id]) },
+    facility: { get: i => facilityMap[i.facility_id]?.name },
+    payer: { get: i => aliasMap[i.payer_alias_id]?.alias },
+    date: { get: i => i.date },
+    dueDate: { get: i => i.due_date },
+    balance: { get: i => i.balance || 0 },
+    writeOffDate: { get: i => (i.voided_at ? i.voided_at.slice(0, 10) : (i.updated_date ? i.updated_date.slice(0, 10) : i.date)) },
+    original: { get: i => Math.abs(i.total || 0) },
+    writeOff: { get: i => badDebtWriteOffAmount(i) },
+    aging: { get: i => BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf)) },
+    status: { get: i => getPaymentStatus(i) },
+    delivery: { get: i => i.delivery_status },
+    lastActivity: { get: i => {
+      const cc = caseByResident[i.resident_id];
+      return getLastActivity(i, paymentsByResident[i.resident_id] || [], cc ? (effortsByCase[cc.id] || []) : [])?.date;
+    } },
+    followUp: { get: i => caseByResident[i.resident_id]?.next_follow_up_date },
+    ptp: { get: i => {
+      const cc = caseByResident[i.resident_id];
+      const ptp = (cc ? ptpByCase[cc.id] : null) || ptpByResident[i.resident_id] || null;
+      return computePTPStatus(ptp, paymentsByResident[i.resident_id] || [], asOf);
+    } },
+  }), [residentMap, facilityMap, aliasMap, caseByResident, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
+  const { sorted: sortedInvoices, sort: invSort, toggle: invToggle } = useTableSort(filteredInvoices, invoiceSortCols);
+
+  const caseSortCols = useMemo(() => ({
+    resident: { get: c => nameOf(residentMap[c.resident_id]) },
+    facility: { get: c => facilityMap[c.facility_id]?.name },
+    payer: { get: c => aliasMap[c.payer_alias_id]?.alias || c.payer_name },
+    status: { get: c => c.status },
+    balance: { get: c => c.balance_due || 0 },
+    lastContact: { get: c => getLastActivity(null, paymentsByResident[c.resident_id] || [], effortsByCase[c.id] || [])?.date },
+    followUp: { get: c => c.next_follow_up_date },
+    ptp: { get: c => computePTPStatus(ptpByCase[c.id] || ptpByResident[c.resident_id] || null, paymentsByResident[c.resident_id] || [], asOf) },
+  }), [residentMap, facilityMap, aliasMap, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
+  const { sorted: sortedCases, sort: caseSort, toggle: caseToggle } = useTableSort(filteredCases, caseSortCols);
+
   // ── outstanding by payer groups ──
   const outstandingGroups = useMemo(() => {
     if (reportType !== "outstanding_by_payer") return [];
@@ -1050,7 +1103,7 @@ function FinanceReportsInner() {
                 <CardTitle className="text-base">{reportInfo?.label}</CardTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">{filteredInvoices.length} {isBadDebtReport ? "write-offs" : "invoices"} · {formatCurrency(totalBalance)} {isBadDebtReport ? "written off" : "balance"}</p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => exportToCSV(filteredInvoices.map(i => {
+              <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedInvoices.map(i => {
               const r = residentMap[i.resident_id]; const a = aliasMap[i.payer_alias_id]; const f = facilityMap[i.facility_id];
               return isBadDebtReport 
               ? { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", writeoff_date: i.voided_at ? i.voided_at.slice(0,10) : (i.updated_date ? i.updated_date.slice(0,10) : i.date), original_amount: i.total || 0, writeoff_amount: badDebtWriteOffAmount(i), status: i.status }
@@ -1080,16 +1133,16 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <TableHead>Invoice #</TableHead><TableHead>Resident</TableHead><TableHead>Facility</TableHead>
-                         <TableHead>Payer</TableHead>
-                         {isBadDebtReport ? <><TableHead>Invoice Date</TableHead><TableHead>Write-Off Date</TableHead><TableHead className="text-right">Original Amount</TableHead><TableHead className="text-right">Write-Off Amount</TableHead></> : <><TableHead>Invoice Date</TableHead><TableHead>Due Date</TableHead><TableHead className="text-right">Balance</TableHead><TableHead>Aging</TableHead><TableHead>Status</TableHead><TableHead>Delivery</TableHead><TableHead>Last Activity</TableHead><TableHead>Follow-Up</TableHead><TableHead>PTP Status</TableHead></>}
+                    <SortableHead id="number" sort={invSort} onSort={invToggle}>Invoice #</SortableHead><SortableHead id="resident" sort={invSort} onSort={invToggle}>Resident</SortableHead><SortableHead id="facility" sort={invSort} onSort={invToggle}>Facility</SortableHead>
+                         <SortableHead id="payer" sort={invSort} onSort={invToggle}>Payer</SortableHead>
+                         {isBadDebtReport ? <><SortableHead id="date" sort={invSort} onSort={invToggle}>Invoice Date</SortableHead><SortableHead id="writeOffDate" sort={invSort} onSort={invToggle}>Write-Off Date</SortableHead><SortableHead id="original" sort={invSort} onSort={invToggle} className="text-right">Original Amount</SortableHead><SortableHead id="writeOff" sort={invSort} onSort={invToggle} className="text-right">Write-Off Amount</SortableHead></> : <><SortableHead id="date" sort={invSort} onSort={invToggle}>Invoice Date</SortableHead><SortableHead id="dueDate" sort={invSort} onSort={invToggle}>Due Date</SortableHead><SortableHead id="balance" sort={invSort} onSort={invToggle} className="text-right">Balance</SortableHead><SortableHead id="aging" sort={invSort} onSort={invToggle}>Aging</SortableHead><SortableHead id="status" sort={invSort} onSort={invToggle}>Status</SortableHead><SortableHead id="delivery" sort={invSort} onSort={invToggle}>Delivery</SortableHead><SortableHead id="lastActivity" sort={invSort} onSort={invToggle}>Last Activity</SortableHead><SortableHead id="followUp" sort={invSort} onSort={invToggle}>Follow-Up</SortableHead><SortableHead id="ptp" sort={invSort} onSort={invToggle}>PTP Status</SortableHead></>}
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredInvoices.length === 0 ? (
                     <TableRow><TableCell colSpan={isBadDebtReport ? 9 : 14} className="text-center text-sm text-muted-foreground py-8">No results for the selected filters.</TableCell></TableRow>
-                  ) : filteredInvoices.map(inv => {
+                  ) : sortedInvoices.map(inv => {
                     if (isBadDebtReport) {
                       const r = residentMap[inv.resident_id];
                       const a = aliasMap[inv.payer_alias_id];
@@ -1269,7 +1322,7 @@ function FinanceReportsInner() {
                 <CardTitle className="text-base">{reportInfo?.label}</CardTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">{filteredCases.length} cases · {formatCurrency(totalCasesBalance)} outstanding</p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => exportToCSV(filteredCases.map(c => {
+              <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedCases.map(c => {
                 const r = residentMap[c.resident_id]; const a = aliasMap[c.payer_alias_id]; const ptp = ptpByCase[c.id];
                 return { resident: r ? `${r.first_name} ${r.last_name}` : "—", payer: a?.alias || c.payer_name, status: c.status, balance: c.balance_due, last_contact: c.last_attempt_date, next_followup: c.next_follow_up_date, ptp_status: ptp?.status || "—" };
               }), "collections.csv")}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
@@ -1286,16 +1339,16 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <TableHead>Resident</TableHead><TableHead>Facility</TableHead><TableHead>Payer</TableHead>
-                    <TableHead>Status</TableHead><TableHead className="text-right">Balance</TableHead>
-                    <TableHead>Last Contact</TableHead><TableHead>Next Follow-Up</TableHead><TableHead>PTP</TableHead>
+                    <SortableHead id="resident" sort={caseSort} onSort={caseToggle}>Resident</SortableHead><SortableHead id="facility" sort={caseSort} onSort={caseToggle}>Facility</SortableHead><SortableHead id="payer" sort={caseSort} onSort={caseToggle}>Payer</SortableHead>
+                    <SortableHead id="status" sort={caseSort} onSort={caseToggle}>Status</SortableHead><SortableHead id="balance" sort={caseSort} onSort={caseToggle} className="text-right">Balance</SortableHead>
+                    <SortableHead id="lastContact" sort={caseSort} onSort={caseToggle}>Last Contact</SortableHead><SortableHead id="followUp" sort={caseSort} onSort={caseToggle}>Next Follow-Up</SortableHead><SortableHead id="ptp" sort={caseSort} onSort={caseToggle}>PTP</SortableHead>
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredCases.length === 0 ? (
                     <TableRow><TableCell colSpan={10} className="text-center text-sm text-muted-foreground py-8">No cases match the current filters.</TableCell></TableRow>
-                  ) : filteredCases.map(c => (
+                  ) : sortedCases.map(c => (
                     <CollectionRow
                       key={c.id} c={c}
                       resident={residentMap[c.resident_id]}
