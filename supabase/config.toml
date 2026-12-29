@@ -211,3 +211,13 @@ verify_jwt = true
 # lives in Vault (push_vapid_get / push_vapid_init), never in the repo. Migration 20261224223500.
 [functions.calendar-push]
 verify_jwt = true
+
+# pandadoc-send: sends a generated admission form to PandaDoc for e-signature (caller check in the code, same seats as
+# submit-wrap-packet). Needs the secret PANDADOC_API_KEY. verify_jwt stays ON.
+[functions.pandadoc-send]
+verify_jwt = true
+
+# pandadoc-webhook: PandaDoc's status calls. verify_jwt is OFF because PandaDoc cannot send a login; every call must carry
+# PandaDoc's own signature (HMAC of the raw body, secret PANDADOC_WEBHOOK_KEY) or it gets 403 and nothing happens.
+[functions.pandadoc-webhook]
+verify_jwt = false

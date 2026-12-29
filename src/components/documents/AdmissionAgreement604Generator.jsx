@@ -135,6 +135,12 @@ export default function AdmissionAgreement604Generator({ onBack }) {
     room_type: roomChoice(roomType),
   }), [residents, selected, roomType]);
 
+  // Prefill for "Send for signature": the responsible party from the resident record (name + email when on file).
+  const signDefaults = useMemo(() => {
+    const rp = packetDefaults.responsible_party;
+    return rp?.name ? { responsible_party: { name: rp.name, email: rp.email || "" } } : {};
+  }, [packetDefaults]);
+
   // The resident's active billing profiles and payer names, read only while the rate form is open ("Use the rate on file").
   const { data: onFileData } = useQuery({
     queryKey: ["rate-on-file", selected?.id],
@@ -431,7 +437,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                   {packetWarnings(results, FORM_LABEL).map((w) => <p key={w}>{w}</p>)}
                 </div>
               )}
-              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} /></div>
+              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} source="resident" signDefaults={signDefaults} /></div>
               <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
           </Card>

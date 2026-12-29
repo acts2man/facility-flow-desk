@@ -205,7 +205,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
           </div>
         )}
         {results && results.length > 0 && (
-          <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} />
+          <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} source="lead" />
         )}
 
         {packetDocs.length > 0 && (

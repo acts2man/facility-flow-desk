@@ -1,0 +1,43 @@
+/**
+ * Send for signature (PandaDoc) - every call the screens make. The edge function pandadoc-send does the sending;
+ * esign_request is read only through the SECURITY DEFINER reader esign_request_list (the table has no client grant).
+ */
+import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+
+function must(resp) {
+  const data = resp?.data;
+  if (!data || data.success !== true) {
+    const err = new Error(data?.error || "Could not reach the signing service.");
+    err.alreadySent = data?.already_sent === true;
+    throw err;
+  }
+  return data;
+}
+
+/** Which signing spots a generated form has: { document_name, roles_present: [role], spots: {role: [kind]} }. */
+export async function previewSignature({ source, documentId }) {
+  return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_id: documentId }));
+}
+
+/** recipients: { resident?, responsible_party?, administrator? } each { name, email }. */
+export async function sendForSignature({ source, documentId, recipients, message, resend }) {
+  return must(await base44.functions.invoke("pandadocSend", {
+    action: "send", source, document_id: documentId, recipients, message: message || undefined, resend: !!resend,
+  }));
+}
+
+/** The signing requests of a resident or a lead, newest first. */
+export async function listSignatureRequests({ residentId, leadId }) {
+  const { data, error } = await supabase.rpc("esign_request_list", {
+    p_resident_id: residentId || null,
+    p_lead_id: leadId || null,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+export const STATUS_LABEL = {
+  sent: "Waiting for signatures", viewed: "Opened, not signed yet", waiting_approval: "Waiting for approval",
+  completed: "Signed", declined: "Declined", expired: "Expired", voided: "Canceled", error: "Problem",
+};

@@ -27,7 +27,7 @@ export const ROLE_COLORS: Record<SignerRole, string> = {
 };
 
 /** Signature lines that are a paragraph of their own ("Resident Signature: ____  Date: ____"). */
-function lineRole(text: string): SignerRole | null {
+export function lineRole(text: string): SignerRole | null {
   const t = normalize(text).trim();
   if (/^resident signature\b/.test(t)) return "resident";
   if (/^responsible party signature\b/.test(t)) return "responsible_party";
@@ -36,15 +36,15 @@ function lineRole(text: string): SignerRole | null {
 }
 
 /** Signature cells of the LIC 604 section 21 table. */
-function cellRole(text: string): SignerRole | null {
+export function cellRole(text: string): SignerRole | null {
   const t = normalize(text).trim();
   if (/^resident:/.test(t)) return "resident";
   if (/^resident's responsible person or conservator\b/.test(t)) return "responsible_party";
   if (/^licensee \/ facility representative:/.test(t)) return "administrator";
   return null;
 }
-const isDateCell = (text: string) => /^date:/.test(normalize(text).trim());
-const isInitials = (text: string) => /\(resident or responsible (person|party)'s initials\)/.test(normalize(text));
+export const isDateCell = (text: string) => /^date:/.test(normalize(text).trim());
+export const isInitials = (text: string) => /\(resident or responsible (person|party)'s initials\)/.test(normalize(text));
 
 /** Every signing spot, in reading order. */
 export function findSignerSpots(xml: string): SignerSpot[] {
