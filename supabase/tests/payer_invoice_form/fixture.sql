@@ -32,7 +32,10 @@ create table invoice_line_item (id uuid primary key default gen_random_uuid(), i
 create table coverage_lapse_event (id uuid primary key default gen_random_uuid(), resident_id text, billing_profile_id text, status text, paused_billing boolean,
   billing_paused_at timestamptz, created_date timestamptz default now());
 create table resident_hold_event (id uuid primary key default gen_random_uuid(), resident_id uuid, status text, hold_reason text, hold_start timestamptz, hold_end timestamptz, return_notes text, updated_at timestamptz);
-create table system_alert (id uuid primary key default gen_random_uuid(), resident_id uuid, resolved_at timestamptz, resolved_by text, resolved_notes text, updated_at timestamptz);
+create table system_alert (id uuid primary key default gen_random_uuid(), resident_id uuid, resolved_at timestamptz, resolved_by text, resolved_notes text, updated_at timestamptz,
+  alert_type text, alert_domain text, severity text, notify_roles text[], facility_id uuid, llc_id text, triggered_by_action text, context_key text, title text, description text,
+  action_url text, source_entity_type text, source_entity_id text, promotable boolean not null default true);
+create unique index system_alert_open_context_key_uidx on system_alert (context_key) where resolved_at is null;
 -- stubs for the parts that do no arithmetic here
 create sequence invno;
 create function claim_invoice_number(p_llc text, p_year int) returns text language sql as $$ select p_llc||'-INV-'||p_year||'-'||lpad(nextval('invno')::text,4,'0') $$;

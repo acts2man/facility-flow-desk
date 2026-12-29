@@ -289,6 +289,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    const NOT_SENT = "Not sent. ";
     const STALE_MS = 15 * 60 * 1000;
     const nowIso = new Date().toISOString();
     const staleIso = new Date(Date.now() - STALE_MS).toISOString();
@@ -363,7 +364,9 @@ Deno.serve(async (req) => {
         // 'failed' reminder also lands there (decided). The row never shows a
         // delivered send, so the old guard let Send Now through — after the
         // 24h idempotency key expires that could be a real duplicate. Ask first.
-        if (String(t?.delivery_status) === "manual_delivery_required" || latestIsUnknown) {
+        // Parked before any email was attempted (the payer's form): not a possible send.
+        const neverAttempted = String(t?.last_delivery_error ?? "").startsWith(NOT_SENT);
+        if ((String(t?.delivery_status) === "manual_delivery_required" && !neverAttempted) || latestIsUnknown) {
           const sentAt = latestReal?.sent_at ?? t?.last_delivery_attempted_at ?? null;
           return json({ ok: false, code: "possibly_sent", sent_at: sentAt,
             error: "A previous send may have gone out. Check Resend, then confirm to send again" }, 409);
@@ -671,8 +674,13 @@ Deno.serve(async (req) => {
         let payerForm: { filename: string; content: string } | null = null;
         let cc: string[] = [];
         if (pa?.invoice_form_template && !isReminder && !isPastDue) {
+          const same = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
           let formProblem: string | null = null;
-          if (!(Number(inv.total) > 0)) formProblem = `There is nothing to bill (total $${money(inv.total)}).`;
+          // The form carries the member's ID and hospital dates, so it goes to the
+          // payer's own address or to nobody.
+          if (!noRecipient && !(realTo.length === 1 && same(realTo[0], pa.invoice_email))) {
+            formProblem = "The payer's invoice form can only go to the payer's own email address, and this invoice is set to go to a different one. Clear the email on the invoice and the billing profile.";
+          } else if (!(Number(inv.total) > 0)) formProblem = `There is nothing to bill (total $${money(inv.total)}).`;
           else {
             const { data: form, error: formErr } = await supa.rpc("payer_invoice_form_data", { p_invoice_id: inv.id });
             // Not read at all: a failed attempt, retried like any other.
@@ -687,12 +695,14 @@ Deno.serve(async (req) => {
             }
           }
           if (formProblem) {
-            await parkForPerson(inv, `Not sent. ${formProblem}`, formProblem);
+            // Resending one that already went out: it stays delivered.
+            if (inv.resend_id || inv.delivered_at) {
+              await supa.from("accounting_invoice").update({ delivery_status: inv.delivery_status, last_delivery_error: `${NOT_SENT}${formProblem}`.slice(0, 500) }).eq("id", inv.id);
+            } else await parkForPerson(inv, `${NOT_SENT}${formProblem}`, formProblem);
             results.push({ number: inv.number, status: "payer_form_failed", error: formProblem });
             failed++; continue;
           }
-          const same = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
-          if (!effectiveSandbox && realTo.length === 1 && same(realTo[0], pa.invoice_email)) {
+          if (!effectiveSandbox) {
             cc = (pa.invoice_cc_emails ?? []).filter((a: unknown) => isSendableEmail(a as string) && !same(a, realTo[0]));
           }
         }

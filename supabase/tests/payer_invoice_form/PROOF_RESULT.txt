@@ -72,3 +72,4 @@ tag|s|e|units|rate|amt|hosp
 (42 rows)
 all cases match the hand totals and every form adds up to its invoice
 refusals hold; form data is service_role only
+a date changed after the bill raises one alert, never edits the invoice, and the alert closes when the dates agree

@@ -23,7 +23,7 @@ export function friendlyDeliveryError(err) {
 
   // send-invoices held the invoice because the payer's own form could not be
   // filled. Its message is written for people and says what to correct.
-  if (raw.startsWith("The payer's invoice form could not be filled") || raw.startsWith("There is nothing to bill")) {
+  if (raw.startsWith("The payer's invoice form ") || raw.startsWith("There is nothing to bill")) {
     return `Not sent. ${raw}`;
   }
 

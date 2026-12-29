@@ -91,12 +91,34 @@ describe("send-invoices with a payer form", () => {
     expect(inv().delivery_status).toBe("failed");
   });
 
-  it("their contacts are not copied when the invoice goes to someone else", async () => {
+  it.each([
+    ["the invoice", () => { inv().delivery_email = "other@example.com"; }],
+    ["the billing profile", () => { h.db.tables.billing_profile[0].payer_email = "old-payer@example.com"; }],
+  ])("a different address on %s: the form goes to nobody", async (_n, arrange) => {
+    arrange();
+    await send();
+    expect(h.resendCalls).toHaveLength(0);
+    expect(inv().delivery_status).toBe("manual_delivery_required");
+    expect(inv().last_delivery_error).toContain("a different one");
+  });
+
+  it("Send now works again once the reason is cleared", async () => {
     inv().delivery_email = "other@example.com";
     await send();
-    expect(h.resendCalls[0].to).toEqual(["other@example.com"]);
-    expect(h.resendCalls[0].cc).toBeUndefined();
-    expect(h.resendCalls[0].attachments).toHaveLength(2);
+    inv().delivery_email = null;
+    await send();
+    expect(h.resendCalls).toHaveLength(1);
+    expect(h.resendCalls[0].to).toEqual([TO]);
+    expect(inv().delivery_status).toBe("sent");
+  });
+
+  it("a refused resend leaves a delivered invoice delivered", async () => {
+    await send();
+    form = { ...month, total: 4500 };
+    await send({ force: true, confirm_resend: true, allow_resend: true });
+    expect(h.resendCalls).toHaveLength(1);
+    expect(inv().delivery_status).toBe("sent");
+    expect(inv().last_delivery_error).toContain("do not add up");
   });
 
   it("sandbox never reaches their contacts", async () => {

@@ -70,3 +70,20 @@ do $$ declare v uuid; f jsonb; begin
  if has_function_privilege('authenticated','payer_invoice_form_data(uuid)','execute') or has_function_privilege('anon','hospital_unpaid_days(date,date,jsonb)','execute') then raise exception 'too open'; end if;
 end $$;
 \echo refusals hold; form data is service_role only
+
+-- a hospital date entered after the bill: one alert with both amounts, the invoice untouched, and it closes itself
+do $$ declare v uuid; r uuid; n int; d text; begin
+ if exists (select 1 from system_alert where alert_type='hospital_days_after_bill') then raise exception 'alert raised for a bill that was right'; end if;
+ select g.inv, i.resident_id into v, r from got g join accounting_invoice i on i.id=g.inv where g.tag like '01%';
+ delete from invoice_line_item where invoice_id=v and unit_price=1;
+ insert into resident_hold_event (resident_id,status,hold_reason,hold_start) values (r,'active','admitted_hospital','2026-12-29 09:00-08');
+ select count(*), max(description) into n, d from system_alert where source_entity_id=v::text and resolved_at is null;
+ if n<>1 or d not like '%$4650.00%$4350.00 (2 hospital%' then raise exception 'wrong alert: % %', n, d; end if;
+ update resident_hold_event set hold_end='2026-12-31 14:00-08', status='returned' where resident_id=r;
+ select count(*), max(description) into n, d from system_alert where source_entity_id=v::text and resolved_at is null;
+ if n<>1 or d not like '%$4500.00 (1 hospital%' then raise exception 'alert not refreshed: % %', n, d; end if;
+ if (select total from accounting_invoice where id=v)<>4650 then raise exception 'invoice changed'; end if;
+ update resident_hold_event set hold_reason='signed_out_self' where resident_id=r;
+ if exists (select 1 from system_alert where source_entity_id=v::text and resolved_at is null) then raise exception 'alert did not close'; end if;
+end $$;
+\echo a date changed after the bill raises one alert, never edits the invoice, and the alert closes when the dates agree

@@ -627,8 +627,9 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
 - **Hospital pause (`hold_adjustment_type = 'hospitalization_only'`, same migration).** Only ER, hospital and SNF holds
   count. The day out and the day back are billed; full days between are $0; still out = unpaid from the day after they
   left. Dates are Pacific. One rule, `hospital_unpaid_days()`, is read by the monthly bill, the transfer final bill, the
-  discharge final bill and the payer form. It depends on staff placing the hold and marking the return: a return
-  entered after the invoice was made does not change that invoice. The MasterCare rules are unchanged, including that
+  discharge final bill and the payer form. It depends on staff placing the hold and marking the return: a date
+  entered or changed after the invoice was made (it is made the morning of the last day) does not change that invoice;
+  accounting gets one `hospital_days_after_bill` alert with both amounts, which closes itself when they agree. The MasterCare rules are unchanged, including that
   the discharge final bill does not apply MasterCare hold rules. Proof: `scripts/verify-payer-invoice-form-sql.sh`.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
@@ -639,7 +640,8 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
 - **The payer's own invoice form (added 2026-12-29).** When `payer_alias.invoice_form_template` is set, `send-invoices`
   fills that payer's blank form and attaches it beside our invoice PDF, and copies `payer_alias.invoice_cc_emails` when
   the email goes to the payer's `invoice_email`. The facts come from `payer_invoice_form_data(invoice)` (service_role
-  only), which refuses a form that does not add up to the invoice. If the form cannot be filled, or the total is $0, the
+  only), which refuses a form that does not add up to the invoice. It goes only to the payer's own `invoice_email`.
+  If another address is set, the form cannot be filled, or the total is $0, the
   invoice is not emailed: it goes to the manual delivery queue with the reason. Reminders and past-due notices do not
   carry the form. **To add another payer's form:** put its blank in `supabase/functions/_shared/payerForms/`, add its
   layout to `_shared/payerInvoiceForm.ts`, and set the template name on the payer in a migration.

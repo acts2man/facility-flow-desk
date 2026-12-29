@@ -15,6 +15,7 @@
 --    plain reason) rather than hand back a form that does not add up to the invoice.
 -- 4. New payer "A Voice for Seniors" and its accounting customer. No billing profile and no invoice is created here,
 --    so nothing is billed until a person adds a profile that uses it.
+-- 5. A hospital date entered or changed after the bill was made raises one accounting alert with both amounts.
 --
 -- Rollback: supabase/rollbacks/20261229151500_rollback_hospital_pause_and_payer_invoice_form.sql
 
@@ -554,6 +555,61 @@ end;
 $function$;
 revoke all on function public.payer_invoice_form_data(uuid) from public, anon, authenticated;
 grant execute on function public.payer_invoice_form_data(uuid) to service_role;
+
+-- ---------- 5b. a hospital date entered or changed after the bill went out ----------
+-- The bill is made the morning of the last day of the month, so a stay can start, end or be typed in afterwards. The
+-- invoice is never changed here: accounting gets one alert per invoice with both amounts, and it closes itself if the
+-- dates agree again. A fault here never stops a hold from saving.
+create or replace function public.hospital_hold_billed_period_alert()
+returns trigger
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_res uuid := coalesce(new.resident_id, old.resident_id); r record; v_key text; v_expect numeric; v_unpaid int; v_holds jsonb;
+begin
+  begin
+    for r in
+      select i.id, i.number, i.total, i.period_start, i.period_end, i.facility_id, i.llc_id, a.alias, l.rate
+        from accounting_invoice i
+        join payer_alias a on a.id = i.payer_alias_id and a.hold_adjustment_type = 'hospitalization_only'
+        join lateral (select count(*) as n, max(unit_price) as rate from invoice_line_item where invoice_id = i.id) l on l.n = 1
+       where i.resident_id = v_res and i.status is distinct from 'void' and i.is_soft_deleted is not true
+         and coalesce(i.invoice_type, 'standard') = 'standard' and i.period_start is not null and i.period_end is not null
+    loop
+      v_holds := coalesce(v_holds, public.resident_hold_days_json(v_res));
+      v_key := 'hospital_days_after_bill:' || r.id;
+      select count(*)::int into v_unpaid from public.hospital_unpaid_days(r.period_start, r.period_end, v_holds);
+      v_expect := round(r.rate * ((r.period_end - r.period_start) + 1 - v_unpaid), 2);
+      if v_expect = r.total then
+        update system_alert set resolved_at = now(), resolved_by = 'System', updated_at = now(),
+               resolved_notes = 'The hospital dates agree with the invoice again.'
+         where context_key = v_key and resolved_at is null;
+      else
+        insert into system_alert (alert_type, alert_domain, severity, notify_roles, resident_id, facility_id, llc_id,
+                                  triggered_by_action, context_key, title, description, action_url,
+                                  source_entity_type, source_entity_id, promotable)
+        values ('hospital_days_after_bill', 'billing', 'warning', array['accounting_manager'], v_res, r.facility_id, r.llc_id,
+                'hospital_hold_billed_period_alert', v_key,
+                format('Hospital dates changed after invoice %s was made', r.number),
+                format('%s was billed $%s for %s to %s. With the hospital dates now on file it should be $%s (%s hospital day(s) not billed). The invoice was not changed. Correct it, then send the corrected one.',
+                       r.alias, to_char(r.total, 'FM999999990.00'), r.period_start, r.period_end, to_char(v_expect, 'FM999999990.00'), v_unpaid),
+                '/residents/' || v_res || '?tab=billing', 'accounting_invoice', r.id::text, false)
+        on conflict (context_key) where resolved_at is null
+        do update set title = excluded.title, description = excluded.description, updated_at = now();
+      end if;
+    end loop;
+  exception when others then
+    raise warning 'hospital_hold_billed_period_alert: %', sqlerrm;
+  end;
+  return null;
+end;
+$function$;
+revoke all on function public.hospital_hold_billed_period_alert() from public, anon, authenticated;
+drop trigger if exists trg_hospital_hold_billed_period_alert on public.resident_hold_event;
+create trigger trg_hospital_hold_billed_period_alert
+  after insert or delete or update of resident_id, status, hold_reason, hold_start, hold_end on public.resident_hold_event
+  for each row execute function public.hospital_hold_billed_period_alert();
 
 -- ---------- 6. the payer ----------
 insert into public.payer_alias (id, alias, canonical, category, active, billing_type, prepaid, proration_allowed,
