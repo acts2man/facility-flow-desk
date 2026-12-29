@@ -32,7 +32,7 @@
 // in-app alert / task mutation that triggered it.
 
 import { format, parseISO } from "date-fns";
-import { approvalCategoryLabel, formatApprovalAmount } from "./taskApprovals";
+import { approvalCategoryLabel, formatApprovalAsk } from "./taskApprovals";
 
 // Alert type keys, mirrored locally to keep the dependency ONE-directional
 // (taskAlerts.js imports this module; this module must not import back, or Vite
@@ -124,7 +124,7 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
   const actor = actorName || "A teammate";
   // Approval-request context — unused by the ordinary task cases below.
   const approvalCategory = approvalCategoryLabel(task.approval_category);
-  const approvalAmount = formatApprovalAmount(task.approval_amount);
+  const approvalAmount = formatApprovalAsk({ ...task, approval_recurrence: null });
 
   switch (alertType) {
     case ALERT.COMMENT:

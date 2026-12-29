@@ -121,6 +121,7 @@ import PhoneCollapse from "@/components/mobile/PhoneCollapse";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
+import { listApproverOptions, mergeApproverOptions } from "@/lib/approverOptionsApi";
 import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
@@ -139,6 +140,11 @@ import {
   parseApprovalAmount,
   approvalAmountRequired,
   formatApprovalAmount,
+  formatApprovalAsk,
+  isRateIncrease,
+  RATE_UNITS,
+  DEFAULT_RATE_UNIT,
+  rateUnitLabel,
   approvalFormValid,
   approvalAgeDays,
   // Aliased: the page-level memo below is itself called `approverOptions`
@@ -630,10 +636,26 @@ export default function Tasks() {
   // the list approvalRecipients validates a named approver against — a Home
   // Director opted out of task assignment is still a valid approver. Computed
   // once here and threaded down so the picker and the routing can never drift.
+  // The same tier read on the server (task_approver_options): an overseer cannot read other logins' role rows, so without it
+  // her picker had nobody but "Any executive". Falls back to the page's own join while the function is not there yet.
+  const { data: approverTierRows = null } = useQuery({
+    queryKey: ["task-approver-options"],
+    queryFn: listApproverOptions,
+    staleTime: 5 * 60 * 1000,
+  });
   const approverOptions = useMemo(
-    () => approverTierOptions(activeUsers, vis.roleFor),
-    [activeUsers, vis],
+    () => mergeApproverOptions(activeUsers, approverTierRows, approverTierOptions(activeUsers, vis.roleFor)),
+    [activeUsers, vis, approverTierRows],
   );
+  // task.approval_rate_unit exists? (migration 20261230053500). Written only once it does.
+  const { data: rateUnitReady = false } = useQuery({
+    queryKey: ["task-has-approval-rate-unit"],
+    queryFn: async () => {
+      const { error } = await supabase.from("task").select("approval_rate_unit").limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
   // EVERY role a user holds — primary (vis.roleFor) plus
   // functional_assignment.additional_roles — for routing that keys on a role
   // TOKEN rather than a primary role. The Error Found flow routes to whoever
@@ -875,7 +897,13 @@ export default function Tasks() {
               task_type: TASK_TYPE_APPROVAL,
               approval_category: form.approval_category,
               approval_amount: parseApprovalAmount(form.approval_amount),
-              approval_recurrence: form.approval_recurrence || DEFAULT_RECURRENCE,
+              approval_recurrence: isRateIncrease(form.approval_category)
+                ? DEFAULT_RECURRENCE
+                : form.approval_recurrence || DEFAULT_RECURRENCE,
+              // Only once the column exists (rateUnitReady probe): PostgREST refuses a write naming an unknown column.
+              ...(rateUnitReady && isRateIncrease(form.approval_category)
+                ? { approval_rate_unit: form.approval_rate_unit || DEFAULT_RATE_UNIT }
+                : {}),
               // "" from the Approver select means "any executive" — store NULL,
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
@@ -1037,7 +1065,7 @@ export default function Tasks() {
           event: "created",
           toStatus: "pending",
           actorId: user?.id,
-          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount, created.approval_recurrence)}${targetedName ? ` → ${targetedName}` : ""} · ${notifyFailed ? "the alert to the executives could not be sent" : `${execCount} executive(s) notified`}`,
+          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAsk(created)}${targetedName ? ` → ${targetedName}` : ""} · ${notifyFailed ? "the alert to the executives could not be sent" : `${execCount} executive(s) notified`}`,
         });
         return { created, execCount, targetedName, isApproval, notifyFailed };
       }
@@ -2348,6 +2376,13 @@ export default function Tasks() {
             `amount ${formatApprovalAmount(task.approval_amount)} → ${formatApprovalAmount(nextAmount)}`,
           );
         }
+        if (rateUnitReady && isRateIncrease(nextCategory)) {
+          const nextUnit = form.approval_rate_unit || DEFAULT_RATE_UNIT;
+          if (nextUnit !== (task.approval_rate_unit || null)) {
+            patch.approval_rate_unit = nextUnit;
+            parts.push(`increase ${rateUnitLabel(task.approval_rate_unit) || "(no unit)"} → ${rateUnitLabel(nextUnit)}`);
+          }
+        }
         // Recurrence and the named approver are the TERMS the request was
         // routed on, so they freeze the moment it stops being pending: once a
         // decision is recorded, changing them would rewrite what was approved
@@ -3464,7 +3499,7 @@ function ApprovalBadge({ task }) {
       </Badge>
       <Badge className="border-0 bg-purple-50 text-purple-700">
         {approvalCategoryLabel(task.approval_category)} ·{" "}
-        {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+        {formatApprovalAsk(task)}
       </Badge>
     </>
   );
@@ -4118,7 +4153,7 @@ function RecentlyDecidedSection({ tasks, nameFor, commentCounts = {}, onOpen }) 
           const approved = t.status === "approved";
           const deciderName = approved && t.approved_by ? nameFor(t.approved_by) : null;
           const amount =
-            t.approval_amount == null ? null : formatApprovalAmount(t.approval_amount);
+            t.approval_amount == null ? null : formatApprovalAsk({ ...t, approval_recurrence: null });
           const decidedAt = fmtDecided(t.closed_at || t.reviewed_at);
           const count = commentCounts[t.id] || 0;
           return (
@@ -5360,7 +5395,7 @@ function ApprovalRequestCard({
             </div>
 
             <p className="text-2xl font-bold mt-2">
-              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+              {formatApprovalAsk(task)}
             </p>
 
             <p className="text-xs text-muted-foreground mt-1">
@@ -5778,6 +5813,7 @@ const EMPTY_TASK_FORM = {
   approval_category: "",
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
+  approval_rate_unit: DEFAULT_RATE_UNIT,
   requested_approver_id: "",
   // Approval requests only: who it is about, and holiday / special day pay.
   // "" / [] are stored as NULL (regardingPayload in src/lib/approvalHistory.js).
@@ -6000,6 +6036,7 @@ export function TaskFormFields({
   // blank is fine — but something typed and unparseable is still invalid, which
   // is why this checks a non-empty value rather than just the required flag.
   const amountRequired = approvalAmountRequired(form.approval_category);
+  const rateIncrease = isRateIncrease(form.approval_category);
   const amountTyped = String(form.approval_amount ?? "").trim() !== "";
   const amountUnusable = parseApprovalAmount(form.approval_amount) === null;
   const amountInvalid =
@@ -6177,7 +6214,7 @@ export function TaskFormFields({
                 figure at all, so the asterisk and the error follow the category
                 rather than being permanent. */}
             <Label>
-              Amount{amountRequired && <span className="text-red-500"> *</span>}
+              {rateIncrease ? "Increase by" : "Amount"}{amountRequired && <span className="text-red-500"> *</span>}
             </Label>
             <Input
               type="number"
@@ -6196,12 +6233,37 @@ export function TaskFormFields({
                   : "Enter a usable dollar amount, or leave this blank."}
               </p>
             ) : (
-              !amountRequired && (
-                <p className="text-xs text-muted-foreground mt-1">Optional for this category.</p>
+              rateIncrease ? (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Only how much more you are asking for, not the current rate.
+                </p>
+              ) : (
+                !amountRequired && (
+                  <p className="text-xs text-muted-foreground mt-1">Optional for this category.</p>
+                )
               )
             )}
           </div>
 
+          {rateIncrease ? (
+          <div>
+            <Label>Per</Label>
+            <Select
+              value={form.approval_rate_unit || DEFAULT_RATE_UNIT}
+              onValueChange={(v) => set("approval_rate_unit", v)}
+            >
+              <SelectTrigger aria-label="Increase per"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {RATE_UNITS.map((u) => (
+                  <SelectItem key={u.value} value={u.value}>{u.label.replace(/^per /, "Per ")}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground mt-1">
+              Approving this does not change anyone's pay by itself.
+            </p>
+          </div>
+          ) : (
           <div>
             <Label>Recurrence</Label>
             <Select
@@ -6219,6 +6281,7 @@ export function TaskFormFields({
               How often this cost repeats. A $98/year membership is Annual.
             </p>
           </div>
+          )}
 
           <div>
             {/* The PICKER tier (approverOptions in taskApprovals.js):
@@ -6237,7 +6300,7 @@ export function TaskFormFields({
                   <SelectItem key={u.id} value={u.id}>
                     <div className="flex flex-col">
                       <span>{displayName(u)}</span>
-                      <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                      <span className="text-xs text-muted-foreground">{u.approver_role || roleFor(u)}</span>
                     </div>
                   </SelectItem>
                 ))}
@@ -6607,6 +6670,7 @@ function EditTaskDialog({
       // A row written before these columns existed has null recurrence, which
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
+      approval_rate_unit: task.approval_rate_unit || DEFAULT_RATE_UNIT,
       requested_approver_id: task.requested_approver_id || "",
       regarding_kind: task.regarding_kind || "",
       regarding_staff_id: task.regarding_staff_id || "",
@@ -7262,7 +7326,7 @@ function TaskDetailDialog({
         <div className="text-sm space-y-1">
           {approval && (
             <p className="text-lg font-bold">
-              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+              {formatApprovalAsk(task)}
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
