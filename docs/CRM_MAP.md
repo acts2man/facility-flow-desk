@@ -1410,6 +1410,17 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   "Link worker" action, and the same file is listed on that worker's profile (`StaffLinkedDocuments`). The migration linked the
   2026-12-21 Golden Legacy upload and the Trello-imported confirmations whose notes name a worker, only where exactly one staff
   record has that full name. Reads fall back to the old column list until the column exists. No policy or grant changed.
+- **Home Directors and Team Leads are kept off home staff lists (owner rule 2026-12-29, migration `20261230101500`).** A staff
+  row is a "home leader" when its job title or any role row is `care_home_director` / `home_director` / `team_lead` /
+  `compliance_manager` (legacy `care_home_admin` / `manager`), or its login (by `contact_email`) holds primary role
+  `home_director` / `care_home_director` / `compliance_manager` (`staff_is_home_leader`). A leader shows on a home's list
+  ONLY when at that home she is the licensee (active `licensee` role row), the administrator on record
+  (`admin_cert_home.is_on_record` through her `admin_cert_person`), or a caregiver (active caregiver role row; a shift on the
+  board alone does not count), and is then labelled as that role, never as Director / Team Lead
+  (`staff_home_leader_exception`, `staff_shown_on_home_list`). The one place screens ask is `home_staff_leader_rows(home)`
+  (SECURITY DEFINER, signed-in only, returns staff ids, a yes/no and the role key; no names), applied by
+  `src/lib/homeStaffLeaderRule.js` on the care-home Staff tab, the Staff Association "Scheduled here" list and the LIC 500
+  print. Before the function exists it hides leader titles only.
 - **Scheduled here in the last 4 weeks, and the LIC 500 printout (2026-12-29, front end only).** The top of the care-home
   Staff Association tab (`ScheduledStaffCard`) lists everyone with a non-cancelled shift at that home on the scheduling board
   in the last 28 days (Pacific): role, shift count, weekdays, usual hours, last shift. Rules in `src/lib/homeScheduledStaff.js`,

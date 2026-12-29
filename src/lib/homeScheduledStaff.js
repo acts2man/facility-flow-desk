@@ -104,7 +104,7 @@ const esc = (v) =>
 export function buildRosterHtml({ homeName, licenseNumber, preparedBy, todayISO, window, people }) {
   const rows = (people || [])
     .map(
-      (p, i) => `<tr><td>${i + 1}</td><td>${esc(p.name)}</td><td>${esc(roleLabel(p.role))}</td><td>${esc(fmtDate(p.firstShift))}</td><td>${esc(p.days)}${p.hours ? `<br><span class="sub">${esc(p.hours)}</span>` : ""}</td><td></td></tr>`,
+      (p, i) => `<tr><td>${i + 1}</td><td>${esc(p.name)}</td><td>${esc(p.home_list_label || roleLabel(p.role))}</td><td>${esc(fmtDate(p.firstShift))}</td><td>${esc(p.days)}${p.hours ? `<br><span class="sub">${esc(p.hours)}</span>` : ""}</td><td></td></tr>`,
     )
     .join("");
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Personnel roster - ${esc(homeName)}</title>
