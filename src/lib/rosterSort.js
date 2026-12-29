@@ -30,7 +30,7 @@ export function formatRosterDate(iso) {
 export function filterRosterRows(rows, { search = "", facilityId = "", dateField = "since", from = "", to = "" } = {}) {
   const q = search.trim().toLowerCase();
   return rows.filter((r) => {
-    if (q && !residentSearchText(r.resident?).includes(q)) return false;
+    if (q && !residentSearchText(r.resident).includes(q)) return false;
     if (facilityId && r.facility?.id !== facilityId) return false;
     if (from || to) {
       const v = rosterDateValue(r, dateField);
