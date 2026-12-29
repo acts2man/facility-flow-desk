@@ -65,3 +65,9 @@ export function dietFromAssessment(a) {
 export function dietNeedsInRateAnswer(f) {
   return dietIsSpecial(f) || (Array.isArray(f.diet_extras) && f.diet_extras.length > 0);
 }
+
+/** Diet to copy at conversion from the lead's assessments: newest one wins; none or empty -> null (conversion goes on untouched). */
+export function dietFromAssessments(list) {
+  const newest = [...(Array.isArray(list) ? list : [])].sort((x, y) => String(y?.created_at || "").localeCompare(String(x?.created_at || "")))[0];
+  return dietFromAssessment(newest);
+}

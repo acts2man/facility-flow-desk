@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason, normalizeLegacyDiet, dietFromAssessment, DIET_EXTRAS, dietNeedsInRateAnswer } from "@/lib/residentDiet";
+import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason, normalizeLegacyDiet, dietFromAssessment, dietFromAssessments, DIET_EXTRAS, dietNeedsInRateAnswer } from "@/lib/residentDiet";
 
 const sql1 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261229140500_resident_diet.sql"), "utf8");
 const sql2 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020000_diet_options_reason_self_neglect.sql"), "utf8");
@@ -64,5 +64,15 @@ describe("resident diet", () => {
     expect(dietNeedsInRateAnswer({ diet_type: "regular", diet_extras: ["organic"] })).toBe(true);
     const m = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020100_in_person_assessment_diet_reason.sql"), "utf8");
     for (const [v] of DIET_EXTRAS) expect(m).toContain(`'${v}'`);
+  });
+  it("conversion: no assessment converts with nothing to copy; old label and full assessments copy the diet", () => {
+    expect(dietFromAssessments([])).toBeNull();
+    expect(dietFromAssessments(undefined)).toBeNull();
+    expect(dietFromAssessments([{ diet_type: "Mechanical soft", created_at: "2026-01-01" }])).toMatchObject({ diet_type: null, food_texture: "soft" });
+    const full = { created_at: "2026-02-01", diet_type: "low_sodium", diet_reason: "personal_choice", food_texture: "soft", diet_extras: ["organic", "other"],
+      diet_other_text: "no walmart food", diet_store_avoid: "Walmart", diet_in_rate: "no", food_allergies: "nuts" };
+    expect(dietFromAssessments([{ created_at: "2026-01-01", diet_type: "Diabetic" }, full])).toMatchObject({
+      diet_type: "low_sodium", diet_reason: "personal_choice", food_texture: "soft", diet_extras: ["organic", "other"],
+      diet_other_text: "no walmart food", diet_store_avoid: "Walmart", diet_in_rate: "no", food_allergies: ["nuts"] });
   });
 });

@@ -1,4 +1,4 @@
-import { dietFromAssessment } from "@/lib/residentDiet";
+import { dietFromAssessments } from "@/lib/residentDiet";
 import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -191,7 +191,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
             await base44.entities.InPersonAssessment.update(a.id, { resident_id: resident.id });
           }
           // Carry the diet answers onto the new resident so nobody types them twice (a new resident has none yet).
-          const diet = dietFromAssessment([...orphanedAssessments].sort((x, y) => String(y.created_at || "").localeCompare(String(x.created_at || "")))[0]);
+          const diet = dietFromAssessments(orphanedAssessments);
           if (diet) {
             await base44.entities.Resident.update(resident.id, { ...diet, diet_updated_at: new Date().toISOString() });
           }
