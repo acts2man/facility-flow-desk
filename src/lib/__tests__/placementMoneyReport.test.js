@@ -11,7 +11,7 @@ describe("placement_report_summary migration", () => {
     expect(sql).toMatch(/revoke all on function public\.placement_report_summary\(date, date\) from anon/);
     expect(sql).not.toMatch(/\b(insert into|update public\.|delete from)\b/i);
     // the agent table must not read the placement CTE from an earlier statement (42P01 on live)
-    expect(sql).not.toMatch(/from pl where move_in/);
+    expect(sql).not.toMatch(/0 as lost\s+from pl\b/);
   });
 });
 
