@@ -3,11 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
-import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason } from "@/lib/residentDiet";
+import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason } from "@/lib/residentDiet";
 
 function DietRow({ r, facilityId, onSaved }) {
   const [f, setF] = useState({
-    diet_type: r.diet_type || "", diet_reason: r.diet_reason || "", food_texture: r.food_texture || "",
+    diet_type: r.diet_type || "", diet_reason: r.diet_reason || "", extras: r.diet_extras || [], other_text: r.diet_other_text || "", store_avoid: r.diet_store_avoid || "", food_texture: r.food_texture || "",
     allergies: (r.food_allergies || []).join(", "), note: r.diet_note || "", order_date: r.diet_order_date || "",
   });
   const [busy, setBusy] = useState(false);
@@ -18,7 +18,7 @@ function DietRow({ r, facilityId, onSaved }) {
     if (needsDate && !f.order_date) { setMsg("Enter the date of the doctor's order first."); return; }
     setBusy(true); setMsg("");
     const { error } = await supabase.rpc("home_diet_save", {
-      p_facility_id: facilityId, p_resident_id: r.id, p_diet_type: f.diet_type, p_diet_reason: f.diet_reason, p_food_texture: f.food_texture,
+      p_facility_id: facilityId, p_resident_id: r.id, p_diet_type: f.diet_type, p_diet_reason: f.diet_reason, p_diet_extras: f.extras, p_diet_other_text: f.other_text, p_diet_store_avoid: f.store_avoid, p_food_texture: f.food_texture,
       p_food_allergies: parseAllergies(f.allergies), p_diet_note: f.note, p_order_date: f.order_date || null,
     });
     setBusy(false);
@@ -45,6 +45,16 @@ function DietRow({ r, facilityId, onSaved }) {
             <Input type="date" className="w-40 h-8" value={f.order_date} onChange={(e) => setF({ ...f, order_date: e.target.value })} />
           </label>
         )}
+      </div>
+      <div className="flex flex-wrap gap-4 items-center text-sm">
+        {DIET_EXTRAS.map(([v, l]) => (
+          <label key={v} className="flex items-center gap-1">
+            <input type="checkbox" aria-label={`${r.first_name} ${l}`} checked={f.extras.includes(v)}
+              onChange={(e) => setF({ ...f, extras: e.target.checked ? [...f.extras, v] : f.extras.filter((x) => x !== v) })} />{l}
+          </label>
+        ))}
+        {f.extras.includes("other") && <Input className="w-64 h-8" maxLength={300} placeholder="What is the other diet?" aria-label={`${r.first_name} other diet`} value={f.other_text} onChange={(e) => setF({ ...f, other_text: e.target.value })} />}
+        <Input className="w-64 h-8" maxLength={100} placeholder="Won't eat food from (store, optional)" aria-label={`${r.first_name} store to avoid`} value={f.store_avoid} onChange={(e) => setF({ ...f, store_avoid: e.target.value })} />
       </div>
       <Input placeholder="Food allergies, separated by commas (e.g. peanuts, shellfish)" aria-label={`${r.first_name} food allergies`} value={f.allergies} onChange={(e) => setF({ ...f, allergies: e.target.value })} />
       <Input placeholder="Short diet note (optional)" maxLength={500} aria-label={`${r.first_name} diet note`} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />

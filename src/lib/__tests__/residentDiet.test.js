@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason } from "@/lib/residentDiet";
+import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason, normalizeLegacyDiet, dietFromAssessment, DIET_EXTRAS, dietNeedsInRateAnswer } from "@/lib/residentDiet";
 
 const sql1 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261229140500_resident_diet.sql"), "utf8");
 const sql2 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020000_diet_options_reason_self_neglect.sql"), "utf8");
@@ -39,5 +39,30 @@ describe("resident diet", () => {
     expect(sql).toMatch(/drop function if exists public\.home_diet_save\(uuid, uuid, text, text, text\[\], text, date\)/);
     expect(sql).toMatch(/revoke all on function public\.home_diet_save[^;]*from public, anon/);
     expect(sql).toMatch(/effective_actor_uuid\(auth\.uid\(\)\)/);
+  });
+  it("old assessment labels map onto the shared codes", () => {
+    expect(normalizeLegacyDiet({ diet_type: "Mechanical soft" })).toEqual({ diet_type: "", food_texture: "soft" });
+    expect(normalizeLegacyDiet({ diet_type: "Diabetic" })).toEqual({ diet_type: "diabetic", food_texture: "" });
+    expect(normalizeLegacyDiet({ diet_type: "halal", food_texture: "pureed" })).toEqual({ diet_type: "halal", food_texture: "pureed" });
+  });
+  it("copies a placement assessment onto the resident, and nothing when it is empty", () => {
+    expect(dietFromAssessment({ diet_type: "vegan", diet_reason: "religious", food_allergies: "nuts, soy", dietary_preferences: "no onions" }))
+      .toEqual({ diet_type: "vegan", food_texture: null, diet_reason: "religious", diet_extras: [], diet_other_text: null, diet_store_avoid: null, diet_in_rate: null, food_allergies: ["nuts", "soy"], diet_note: "no onions" });
+    expect(dietFromAssessment({ diet_type: "low_sodium", diet_extras: ["organic", "other", "junk"], diet_other_text: "no walmart food", diet_store_avoid: " Walmart ", diet_in_rate: "no" }))
+      .toMatchObject({ diet_extras: ["organic", "other"], diet_other_text: "no walmart food", diet_store_avoid: "Walmart", diet_in_rate: "no" });
+    expect(dietFromAssessment({ diet_extras: ["organic"] })).not.toBeNull();
+    expect(dietFromAssessment({ diet_type: "", food_allergies: "" })).toBeNull();
+    expect(dietFromAssessment(null)).toBeNull();
+  });
+  it("assessment migration CHECKs match the shared lists", () => {
+    const m = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020100_in_person_assessment_diet_reason.sql"), "utf8");
+    for (const [v] of [...DIET_REASONS, ...FOOD_TEXTURES]) expect(m).toContain(`'${v}'`);
+  });
+  it("asks the in-rate question only for a special diet; extras are in the database CHECK", () => {
+    expect(dietNeedsInRateAnswer({ diet_type: "regular" })).toBe(false);
+    expect(dietNeedsInRateAnswer({ diet_type: "vegan" })).toBe(true);
+    expect(dietNeedsInRateAnswer({ diet_type: "regular", diet_extras: ["organic"] })).toBe(true);
+    const m = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020100_in_person_assessment_diet_reason.sql"), "utf8");
+    for (const [v] of DIET_EXTRAS) expect(m).toContain(`'${v}'`);
   });
 });

@@ -7,6 +7,9 @@ Status: DRAFT for the owner. Troy (2026-12-29): a diet that is not doctor ordere
 - `resident.diet_reason`: doctor_ordered / religious / personal_choice. A special diet or texture needs a reason; the doctor's order date is asked only for doctor_ordered.
 - Health flag `Self Neglect - Diet` (catalog + color), for a resident who does not follow their own diet.
 
+- Extras that combine with the main diet: organic foods, "other" (with text), plus a store the resident will not eat from (`diet_store_avoid`, for the shopping list step).
+- Placement answers "Is the special diet included in their rate?" (`diet_in_rate` yes/no) on the full assessment; it is copied to the resident. Yes = no separate diet fee. No = the fee rules below apply once set. Recording only.
+
 ## Proposed rule (to confirm with Troy)
 | Reason | Charge? |
 |---|---|
