@@ -33,6 +33,7 @@ import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
+import RecupCareCard from "@/components/leads/RecupCareCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
@@ -40,6 +41,7 @@ import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { isRecupLead, canUseRecupTrack } from "@/lib/recupTrack";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
@@ -226,6 +228,8 @@ export default function LeadDetail() {
   const mcLtEnabled =
     isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
   const mcLtReady = useMcLtTrack(lead?.id, mcLtEnabled);
+  // Anthem Recuperative Care (contracted directly with Anthem, not MasterCare): same pattern, its own card.
+  const recupEnabled = isRecupLead(lead, payerAliases) && canUseRecupTrack(authFunctionalRole);
 
   const preAssessment = preAssessments[0];
   const inPersonAssessment = inPersonAssessments[0];
@@ -329,6 +333,7 @@ export default function LeadDetail() {
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
       <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} preAssessmentDone={!!lead.pre_assessment_completed_at} />
+      <RecupCareCard leadId={id} enabled={recupEnabled} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">

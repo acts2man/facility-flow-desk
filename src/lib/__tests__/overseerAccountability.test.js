@@ -102,7 +102,7 @@ describe("the Care Home Reports list entry", () => {
     }
   });
   it("is gone from Placement Reports", () => {
-    expect(PLACEMENT_REPORT_TYPES.map((r) => r.id)).toEqual(["agent_performance", "former_residents"]);
+    expect(PLACEMENT_REPORT_TYPES.map((r) => r.id)).toEqual(["agent_performance", "former_residents", "placements_payouts"]);
     for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(1);
     expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).not.toEqual(allowedPlacementReports(exec).map((r) => r.id));
     for (const f of ["src/pages/PlacementReports.jsx", "src/lib/placementReports.js"]) {

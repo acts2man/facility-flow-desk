@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import AgentMetrics from "@/pages/AgentMetrics";
 import FormerResidentsReport from "@/components/placementReports/FormerResidentsReport";
+import PlacementMoneyReport from "@/components/placementReports/PlacementMoneyReport";
 import GroupedReportTypeSelector from "@/components/reports/GroupedReportTypeSelector";
 import { allowedPlacementReports, resolvePlacementReport, DEFAULT_PLACEMENT_REPORT } from "@/lib/placementReports";
 
@@ -38,6 +39,7 @@ export default function PlacementReports() {
       {!active && <p className="text-sm text-gray-500">You don't have access to any placement report.</p>}
       {active?.id === "agent_performance" && <AgentMetrics />}
       {active?.id === "former_residents" && <FormerResidentsReport />}
+      {active?.id === "placements_payouts" && <PlacementMoneyReport />}
     </div>
   );
 }
