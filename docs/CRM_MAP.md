@@ -1183,12 +1183,12 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   any other address uses the sender's saved signature. No signature says "Sacramento Senior Care" and none carries
   the old Resident Services cell number (owner rule 2026-10-20; checked live 2026-12-15: no saved signature or draft
   holds it). The MasterCare Outstanding Report email (sent from billing@) signs with the Accounting block too.
-- **General company addresses, send only (2026-12-29, migration `20261230131300`).** `llc_sender.general_local_parts`
-  (seeded `office`, `admin` for the 12 active companies) lists local parts; an address is `<part>@<domain of the company's
+- **General company addresses, send only (2026-12-29, migration `20261230131300`).** Owner rule (Troy): no two companies may share a name (`office@` everywhere would link the LLCs, as the time report addresses were kept apart). `llc_sender.general_local_parts`
+  (empty until set; each company gets its OWN different names, never shared across companies, and the list is deliberately kept out of the repo because it is public) lists local parts; an address is `<part>@<domain of the company's
   time report address>` (`llcGeneralAddresses()` in `src/lib/llcSenders.js`, pinned by `llcGeneralSender.test.js`), so it can
   never point at another company. In an LLC inbox the From shows a picker (reply box and Compose) when the company has any.
   Reply-To stays the time report address, so replies to a general address land in the company's inbox. **Receiving at
-  office@ / admin@ is not built**: `resend-inbound` files mail to an address it does not know in Support, and mail to
+  general addresses is not built**: `resend-inbound` files mail to an address it does not know in Support, and mail to
   info@ / care@ at company domains already arrives there, so those domains may already deliver the whole domain to the CRM
   (MX not checked; do not change a domain's mail settings without checking who reads mail there).
 - Who sees which inbox is an application rule (`src/lib/threadAccess.js`, `getAccessibleDepartments`), mirrored in SQL by

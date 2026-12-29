@@ -43,5 +43,8 @@ describe("LLC general sender addresses (send only)", () => {
     const sql = fs.readFileSync("supabase/migrations/20261230131300_llc_general_sender_addresses.sql", "utf8");
     expect(sql).toMatch(/lock_timeout/);
     expect(sql).not.toMatch(/create table|create policy|grant |drop table|delete from/i);
+    // The public repo must not list companies' addresses together (they would link the LLCs).
+    expect(sql).not.toMatch(/update\s+public\.llc_sender|insert\s+into/i);
+    expect(sql).not.toMatch(/office|admin/i);
   });
 });
