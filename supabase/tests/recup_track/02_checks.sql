@@ -1,4 +1,4 @@
--- Checks for 20261229153500_anthem_recup_track.sql, run by scripts/verify-recup-track-sql.sh on a throwaway local
+-- Checks for 20261229190500_anthem_recup_track.sql, run by scripts/verify-recup-track-sql.sh on a throwaway local
 -- cluster after the migration. The block always ends in RAISE EXCEPTION. Uses a throwaway lead with a made-up name.
 select set_config('recup.rsc_id', :'rsc_id', false);
 do $chk$

@@ -10,7 +10,7 @@ import { MC_LT_TRACK_ROLES } from "@/lib/mcLongTermTrack";
 import { PAYER_CANONICAL } from "@/lib/payerCanonical";
 
 const SQL = fs.readFileSync(
-  path.resolve(__dirname, "../../../supabase/migrations/20261229153500_anthem_recup_track.sql"), "utf8");
+  path.resolve(__dirname, "../../../supabase/migrations/20261229190500_anthem_recup_track.sql"), "utf8");
 const inList = (re) => {
   const m = re.exec(SQL);
   if (!m) throw new Error(`not found: ${re}`);

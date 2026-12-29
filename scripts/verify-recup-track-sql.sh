@@ -15,7 +15,7 @@ pg_ctl -D "$WORK/data" -o "-k $WORK/run -p $PORT -c listen_addresses=''" -l "$WO
 sleep 2
 run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q "$@"; }
 T="$REPO/supabase/tests/recup_track"
-M="$REPO/supabase/migrations/20261229153500_anthem_recup_track.sql"
+M="$REPO/supabase/migrations/20261229190500_anthem_recup_track.sql"
 run -f "$T/01_fixture.sql" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -f "$M" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -f "$M" >/dev/null

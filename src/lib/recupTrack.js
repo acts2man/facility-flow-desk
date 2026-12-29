@@ -1,7 +1,7 @@
 /**
  * Anthem Recuperative Care track: the gate, labels and pure rules the lead card and the outside-homes dialog use.
  *
- * Database twin: supabase/migrations/20261229153500_anthem_recup_track.sql. src/lib/__tests__/recupTrack.test.js reads
+ * Database twin: supabase/migrations/20261229190500_anthem_recup_track.sql. src/lib/__tests__/recupTrack.test.js reads
  * that migration and fails if a list here drifts from its CHECKs. Change both sides in the same PR.
  *
  * Recuperative Care is run by Sacramento Senior Care LLC directly with Anthem. It is NOT a MasterCare program and shares
