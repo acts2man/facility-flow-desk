@@ -1236,8 +1236,8 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
 - **Where an overseer is recorded (owner decision, 2026-12-16).** An Administrator Overseer is a worker, so she is a **Staff** record
   (`staff.role = 'administrator_overseer'`, role rows per home in `staff_role_assignment`, a linked `vendor` row when she is paid
   as a 1099 contractor, `status = 'inactive'` when she leaves). Her portal login is separate: a `functional_assignment` row with
-  `home_overseer` plus `user_facility_access` homes (Admin Users). The executive-only **Administrative Personnel** directory
-  (`admin_personnel`: executive / owner / administrator / consultant / other) is for owners and consultants and does not hold overseers.
+  `home_overseer` plus `user_facility_access` homes (Admin Users). The executive-only **Owners** directory (renamed from Administrative Personnel 2026-12-29;
+  `admin_personnel`, same route and gate) is for the owners and does not hold overseers. The Operations executive and the two office staff rows were set inactive (owner decision 2026-12-29).
 - **Guided visit check-out (2026-12-15, migration `20261215054500`).** A first departure needs at least one saved answer:
   `walkthrough_stamp_departure` and `visit_skip_departure` return `no_answers` ("Answer at least one item first.") while the
   walkthrough has no `walkthrough_answer` row, and the screen blocks Record departure and Finish the same way. "Back to items"

@@ -176,7 +176,7 @@ export const ALL_NAV_ITEMS = [
   //
   // Executive-only directory of non-caregiver personnel. Deliberately NOT under
   // Workforce — these people are not in the caregiver staff directory.
-  { group: "Executive", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
+  { group: "Executive", label: "Owners", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
   // Lawsuits — canViewLawsuits (primary role executive_director / app_manager),
   // the client twin of the database's is_legal_exec().
   { group: "Executive", label: "Lawsuits", path: LAWSUITS_PATH, icon: Scale },
