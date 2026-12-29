@@ -393,7 +393,7 @@ Hold Adjustment Types (from PayerAlias.hold_adjustment_type):
   - none — full charge regardless of hold
   - recuperative_rules — first 24h billed, remainder $0
   - long_term_rules — 100% days 0–15, 50% days 15–31, $0 after day 31
-  - hospitalization_only — pause only for admitted_hospital / discharged_snf
+  - hospitalization_only — ER, hospital or SNF only: day out and day back billed, full days between are $0
   - manual_override — flag for manual review, no automatic deduction
 
 Prohibited Patterns (never allowed):

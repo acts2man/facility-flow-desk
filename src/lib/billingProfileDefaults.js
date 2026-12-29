@@ -65,6 +65,7 @@ export const CANONICAL_TO_BILLING_TYPE = {
   private_pay_full_private_pay: "private_pay",
   private_pay: "private_pay",
   charity_subsidy: "supplemental",
+  a_voice_for_seniors: "long_term",
 };
 
 // Payer type → canonical alias key mapping

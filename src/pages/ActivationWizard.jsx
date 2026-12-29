@@ -412,7 +412,7 @@ function ActivationWizardBody() {
           || "standard",
         billing_contact_name: draft?.contact_name || selectedAlias?.alias || "MasterCare",
         billing_contact_phone: draft?.contact_phone,
-        // rate_type: only MC Recuperative is daily-rate. EVERY other payer
+        // rate_type: only MC Recuperative and A Voice for Seniors are daily-rate. EVERY other payer
         // (CalAIM, MC LT, Kaiser, Sutter, ILS, Alta, Private Pay, Charity) is
         // a flat MONTHLY rate. usage_based governs hold/absence adjustments,
         // not rate granularity. Delegates to the shared isDailyRateAlias so

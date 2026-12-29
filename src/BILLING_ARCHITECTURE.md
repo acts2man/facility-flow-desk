@@ -30,7 +30,7 @@
 - `none` — full charge regardless of hold
 - `recuperative_rules` — first 24h billed, remainder $0
 - `long_term_rules` — 100% days 0–15, 50% days 15–31, $0 after day 31
-- `hospitalization_only` — pause only for `admitted_hospital` / `discharged_snf`
+- `hospitalization_only` — ER, hospital or SNF only: the day out and the day back are billed, full days between are $0 (one rule: `hospital_unpaid_days()`; used by A Voice for Seniors)
 - `manual_override` — flag for manual review, no automatic deduction
 
 ### Segment Derivation Rules

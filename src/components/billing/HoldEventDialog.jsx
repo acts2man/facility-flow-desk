@@ -122,6 +122,7 @@ export default function HoldEventDialog({
     holdStart: activeHoldEvent?.hold_start || new Date().toISOString(),
     holdEnd: null,
     daysOut,
+    holdReason: mode === "place" ? holdReason : activeHoldEvent?.hold_reason,
   });
 
   function toLocalDateTimeInput(date) {
