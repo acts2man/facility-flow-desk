@@ -48,8 +48,8 @@ const CANONICAL_TO_PAYER_TYPE = {
   'sutter': 'Other',
 };
 
-const DAILY_RATE_CANONICALS = ['mastercare_recuperative'];
-const REQUIRES_SECONDARY_CANONICALS = ['mastercare_long_term', 'ils', 'asc', 'alta', 'kaiser'];
+const DAILY_RATE_CANONICALS = ['mastercare_recuperative', 'a_voice_for_seniors'];
+const REQUIRES_SECONDARY_CANONICALS = ['mastercare_long_term', 'ils', 'asc', 'alta', 'kaiser', 'a_voice_for_seniors'];
 const REQUIRES_AUTH_CANONICALS = ['mastercare_long_term', 'mastercare_recuperative'];
 
 export default function ChangePayerDialog({ open, onOpenChange, profile, payerAliases = [], residentId, activeProfiles = [] }) {

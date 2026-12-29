@@ -21,6 +21,12 @@ export function friendlyDeliveryError(err) {
   const raw = (err && (err.message || err.error || (typeof err === "string" ? err : ""))) || "";
   const msg = raw.toLowerCase();
 
+  // send-invoices held the invoice because the payer's own form could not be
+  // filled. Its message is written for people and says what to correct.
+  if (raw.startsWith("The payer's invoice form could not be filled") || raw.startsWith("There is nothing to bill")) {
+    return `Not sent. ${raw}`;
+  }
+
   // JS runtime / programming errors — never show raw stack to users
   if (
     msg.includes("before initialization") ||

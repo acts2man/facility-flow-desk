@@ -620,12 +620,29 @@ local proof `runuser -u postgres -- bash scripts/verify-outside-placements-sql.s
   days of service, with the LOA attached, so the payer has no invoice email and its invoices land in the manual
   delivery queue. **Not built yet:** the activation wizard has no PACE branch (a PACE canonical renders no payer
   fields), and the PACE paired Resident's Portion rule ($0 = recurring off) is not enforced.
+- **A Voice for Seniors (added 2026-12-29, migration `20261229151500`).** A CalAIM wrap company under Anthem, canonical
+  `a_voice_for_seniors`: daily rate, billed on the last day of the month for that month, ongoing approval (start date
+  only). The resident's room and board is a separate Private Pay (Resident's Portion) profile. It is a daily-rate payer
+  in `isDailyRateAlias` (`src/lib/payerCanonical.js`), and the activation wizard shows a Daily Rate box for it.
+- **Hospital pause (`hold_adjustment_type = 'hospitalization_only'`, same migration).** Only ER, hospital and SNF holds
+  count. The day out and the day back are billed; full days between are $0; still out = unpaid from the day after they
+  left. Dates are Pacific. One rule, `hospital_unpaid_days()`, is read by the monthly bill, the transfer final bill, the
+  discharge final bill and the payer form. It depends on staff placing the hold and marking the return: a return
+  entered after the invoice was made does not change that invoice. The MasterCare rules are unchanged, including that
+  the discharge final bill does not apply MasterCare hold rules. Proof: `scripts/verify-payer-invoice-form-sql.sh`.
 - Detail: CLAUDE.md §6 and §19, `src/BILLING_ARCHITECTURE.md`, `src/PRIVATE_PAY_BILLING_RULES.md`.
 
 ### 6.3 Invoice delivery
 - Edge function `send-invoices` is the only sender (Resend email with PDF from `render-invoice-pdf` and a Stripe pay link
   from `invoice_pay_link`). It claims queued invoices whose `scheduled_send_at` has passed, or sends one invoice on
   demand (`base44.functions.invoke("resendInvoice")` routes there).
+- **The payer's own invoice form (added 2026-12-29).** When `payer_alias.invoice_form_template` is set, `send-invoices`
+  fills that payer's blank form and attaches it beside our invoice PDF, and copies `payer_alias.invoice_cc_emails` when
+  the email goes to the payer's `invoice_email`. The facts come from `payer_invoice_form_data(invoice)` (service_role
+  only), which refuses a form that does not add up to the invoice. If the form cannot be filled, or the total is $0, the
+  invoice is not emailed: it goes to the manual delivery queue with the reason. Reminders and past-due notices do not
+  carry the form. **To add another payer's form:** put its blank in `supabase/functions/_shared/payerForms/`, add its
+  layout to `_shared/payerInvoiceForm.ts`, and set the template name on the payer in a migration.
 - Portal payers and manual invoices are worked from `/billing-portal-queue` and `/manual-delivery-queue`
   (`notify_delivery_queues` cron reminds the team three times a day).
 - The scheduled sweep cron `invoice-resend-sweep` (every 10 min, 10 invoices a run) is **active again since migration

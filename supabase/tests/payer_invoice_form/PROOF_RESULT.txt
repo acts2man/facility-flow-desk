@@ -1,0 +1,74 @@
+IDENTICAL: other payers, before vs after (100 lines)
+IDENTICAL: after rollback
+function bodies match production
+== every invoice ==
+tag|period|units|rate|total|terms|delivery_status|form_ok|err
+01 whole month home|2026-12-01 to 2026-12-31|31|150.00|4650.00|30|queued|true|
+02 out 10th, back 15th (4 full days)|2026-12-01 to 2026-12-31|27|150.00|4050.00|30|queued|true|
+03 ER, back same day|2026-12-01 to 2026-12-31|31|150.00|4650.00|30|queued|true|
+04 out overnight, back next day|2026-12-01 to 2026-12-31|31|150.00|4650.00|30|queued|true|
+05 out 28th, still out|2026-12-01 to 2026-12-31|28|150.00|4200.00|30|queued|true|
+06 out since Nov 20, back Dec 5|2026-12-01 to 2026-12-31|27|150.00|4050.00|30|queued|true|
+07 ER becomes SNF, two holds back to back|2026-12-01 to 2026-12-31|23|150.00|3450.00|30|queued|true|
+08 the same stay entered twice|2026-12-01 to 2026-12-31|27|150.00|4050.00|30|queued|true|
+09 AWOL and signed out do not pause|2026-12-01 to 2026-12-31|31|150.00|4650.00|30|queued|true|
+10 two separate stays|2026-12-01 to 2026-12-31|27|150.00|4050.00|30|queued|true|
+11 end typed before start is ignored|2026-12-01 to 2026-12-31|31|150.00|4650.00|30|queued|true|
+12 away the whole month|2026-12-01 to 2026-12-31|0|150.00|0.00|30|queued|true|
+13 late evening Pacific is that day|2026-12-01 to 2026-12-31|27|150.00|4050.00|30|queued|true|
+14 moves homes on the 18th, no stay|2026-12-01 to 2026-12-17|17|150.00|2550.00|30|queued|true|
+14 moves homes on the 18th, no stay|2026-12-18 to 2026-12-31|14|150.00|2100.00|30|queued|true|
+15 moves homes on the 18th while out 14th-20th|2026-12-01 to 2026-12-17|14|150.00|2100.00|30|queued|true|
+15 moves homes on the 18th while out 14th-20th|2026-12-18 to 2026-12-31|12|150.00|1800.00|30|queued|true|
+16 discharged the 20th, home until then|2026-12-01 to 2026-12-20|20|150.00|3000.00|30|not_sent|true|
+17 discharged the 20th from the hospital, out since 15th|2026-12-01 to 2026-12-20|15|150.00|2250.00|30|not_sent|true|
+18 discharged the 20th, stay 5th-9th|2026-12-01 to 2026-12-20|17|150.00|2550.00|30|not_sent|true|
+19 rate with cents, out 10th-15th|2026-12-01 to 2026-12-31|27|148.35|4005.45|30|queued|true|
+(21 rows)
+== form lines ==
+tag|s|e|units|rate|amt|hosp
+01 whole month home|2026-12-01|2026-12-31|31|150.00|4650.00|false
+02 out 10th, back 15th (4 full days)|2026-12-01|2026-12-10|10|150.00|1500.00|false
+02 out 10th, back 15th (4 full days)|2026-12-11|2026-12-14|4|0|0|true
+02 out 10th, back 15th (4 full days)|2026-12-15|2026-12-31|17|150.00|2550.00|false
+03 ER, back same day|2026-12-01|2026-12-31|31|150.00|4650.00|false
+04 out overnight, back next day|2026-12-01|2026-12-31|31|150.00|4650.00|false
+05 out 28th, still out|2026-12-01|2026-12-28|28|150.00|4200.00|false
+05 out 28th, still out|2026-12-29|2026-12-31|3|0|0|true
+06 out since Nov 20, back Dec 5|2026-12-01|2026-12-04|4|0|0|true
+06 out since Nov 20, back Dec 5|2026-12-05|2026-12-31|27|150.00|4050.00|false
+07 ER becomes SNF, two holds back to back|2026-12-01|2026-12-03|3|150.00|450.00|false
+07 ER becomes SNF, two holds back to back|2026-12-04|2026-12-11|8|0|0|true
+07 ER becomes SNF, two holds back to back|2026-12-12|2026-12-31|20|150.00|3000.00|false
+08 the same stay entered twice|2026-12-01|2026-12-10|10|150.00|1500.00|false
+08 the same stay entered twice|2026-12-11|2026-12-14|4|0|0|true
+08 the same stay entered twice|2026-12-15|2026-12-31|17|150.00|2550.00|false
+09 AWOL and signed out do not pause|2026-12-01|2026-12-31|31|150.00|4650.00|false
+10 two separate stays|2026-12-01|2026-12-03|3|150.00|450.00|false
+10 two separate stays|2026-12-04|2026-12-04|1|0|0|true
+10 two separate stays|2026-12-05|2026-12-20|16|150.00|2400.00|false
+10 two separate stays|2026-12-21|2026-12-23|3|0|0|true
+10 two separate stays|2026-12-24|2026-12-31|8|150.00|1200.00|false
+11 end typed before start is ignored|2026-12-01|2026-12-31|31|150.00|4650.00|false
+12 away the whole month|2026-12-01|2026-12-31|31|0|0|true
+13 late evening Pacific is that day|2026-12-01|2026-12-10|10|150.00|1500.00|false
+13 late evening Pacific is that day|2026-12-11|2026-12-14|4|0|0|true
+13 late evening Pacific is that day|2026-12-15|2026-12-31|17|150.00|2550.00|false
+14 moves homes on the 18th, no stay|2026-12-01|2026-12-17|17|150.00|2550.00|false
+14 moves homes on the 18th, no stay|2026-12-18|2026-12-31|14|150.00|2100.00|false
+15 moves homes on the 18th while out 14th-20th|2026-12-01|2026-12-14|14|150.00|2100.00|false
+15 moves homes on the 18th while out 14th-20th|2026-12-15|2026-12-17|3|0|0|true
+15 moves homes on the 18th while out 14th-20th|2026-12-18|2026-12-19|2|0|0|true
+15 moves homes on the 18th while out 14th-20th|2026-12-20|2026-12-31|12|150.00|1800.00|false
+16 discharged the 20th, home until then|2026-12-01|2026-12-20|20|150.00|3000.00|false
+17 discharged the 20th from the hospital, out since 15th|2026-12-01|2026-12-15|15|150.00|2250.00|false
+17 discharged the 20th from the hospital, out since 15th|2026-12-16|2026-12-20|5|0|0|true
+18 discharged the 20th, stay 5th-9th|2026-12-01|2026-12-05|5|150.00|750.00|false
+18 discharged the 20th, stay 5th-9th|2026-12-06|2026-12-08|3|0|0|true
+18 discharged the 20th, stay 5th-9th|2026-12-09|2026-12-20|12|150.00|1800.00|false
+19 rate with cents, out 10th-15th|2026-12-01|2026-12-10|10|148.35|1483.50|false
+19 rate with cents, out 10th-15th|2026-12-11|2026-12-14|4|0|0|true
+19 rate with cents, out 10th-15th|2026-12-15|2026-12-31|17|148.35|2521.95|false
+(42 rows)
+all cases match the hand totals and every form adds up to its invoice
+refusals hold; form data is service_role only

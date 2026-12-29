@@ -41,6 +41,14 @@
 // This also covers a 'sent' write that fails after Resend accepted the email
 // (now checked and logged as state_write_error).
 //
+// THE PAYER'S OWN FORM — a payer with payer_alias.invoice_form_template set
+// (A Voice for Seniors) gets its own invoice form, filled in, attached beside
+// our PDF, and its invoice_cc_emails copied when the email goes to that
+// payer's invoice_email. Only on the invoice itself, never on a reminder or a
+// past-due notice. If the form cannot be filled, would not add up to the
+// invoice, or there is nothing to bill, the invoice is NOT emailed: it goes to
+// a person with the reason. Every other payer skips all of this.
+//
 // A reminder checks the address it will really send to (bad_address if it is
 // not one plain address). The fake DB in the tests does NOT model
 // concurrency; none of this has been tested under concurrent requests.
@@ -50,6 +58,7 @@ import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts";
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
+import { fillPayerInvoiceForm } from "../_shared/payerInvoiceForm.ts";
 import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
 import { readAutoSendPause, deliveryKind, SWEEP_CALLER_SOURCE } from "../_shared/invoiceAutoSendPause.ts";
 import { bearerToken, decideInvoiceSendCaller, isBlanketSweepRequest, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
@@ -657,6 +666,37 @@ Deno.serve(async (req) => {
         const residentName = res ? `${res.first_name ?? ""} ${res.last_name ?? ""}`.trim() : "";
         const isPastDue = inv.pending_past_due_notice === true;
 
+        // The payer's own form (see the header). `pa` is read with select *, so
+        // before the column exists this is undefined and nothing changes.
+        let payerForm: { filename: string; content: string } | null = null;
+        let cc: string[] = [];
+        if (pa?.invoice_form_template && !isReminder && !isPastDue) {
+          let formProblem: string | null = null;
+          if (!(Number(inv.total) > 0)) formProblem = `There is nothing to bill (total $${money(inv.total)}).`;
+          else {
+            const { data: form, error: formErr } = await supa.rpc("payer_invoice_form_data", { p_invoice_id: inv.id });
+            // Not read at all: a failed attempt, retried like any other.
+            if (formErr) throw new Error(`payer form data could not be read: ${formErr.message} (before Resend; not sent)`);
+            if (form?.ok !== true) formProblem = `The payer's invoice form could not be filled: ${form?.error ?? "no reason given"}.`;
+            else {
+              try {
+                payerForm = { filename: `${String(pa.alias).replace(/[^A-Za-z0-9]+/g, "-")}-invoice-form-${inv.number}.pdf`, content: toBase64(await fillPayerInvoiceForm(form, FROM_ADDRESS)) };
+              } catch (fillErr) {
+                formProblem = `The payer's invoice form could not be filled: ${String((fillErr as any)?.message ?? fillErr).slice(0, 200)}.`;
+              }
+            }
+          }
+          if (formProblem) {
+            await parkForPerson(inv, `Not sent. ${formProblem}`, formProblem);
+            results.push({ number: inv.number, status: "payer_form_failed", error: formProblem });
+            failed++; continue;
+          }
+          const same = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+          if (!effectiveSandbox && realTo.length === 1 && same(realTo[0], pa.invoice_email)) {
+            cc = (pa.invoice_cc_emails ?? []).filter((a: unknown) => isSendableEmail(a as string) && !same(a, realTo[0]));
+          }
+        }
+
         const feeAmount = Number(prof?.late_fee_amount ?? 0);
         const graceDays = Number(prof?.grace_period_days ?? 5);
         const feeChargeable = Boolean(prof?.late_fee_enabled) && feeAmount > 0
@@ -764,8 +804,9 @@ Deno.serve(async (req) => {
 
         const payload: any = {
           from: fromHeader, to, subject, html,
-          attachments: [{ filename: `invoice-${inv.number}.pdf`, content: b64 }],
+          attachments: [{ filename: `invoice-${inv.number}.pdf`, content: b64 }, ...(payerForm ? [payerForm] : [])],
         };
+        if (cc.length > 0) payload.cc = cc;
         if (!effectiveSandbox) payload.bcc = BOOKKEEPING;
 
         // OUTCOME UNKNOWN = Resend may have accepted the email: a network
@@ -803,7 +844,7 @@ Deno.serve(async (req) => {
 
         const logged = await writeDeliveryLog({
           invoice_id: inv.id, invoice_number: inv.number, resend_id: resendId,
-          recipients: to, sandbox: effectiveSandbox, forced_real: forceReal,
+          recipients: cc.length > 0 ? [...to, ...cc] : to, sandbox: effectiveSandbox, forced_real: forceReal,
           sent_by_email: actorEmail, sent_by_id: actorId,
           // A blanket sweep is labelled 'sweep' (it used to be 'unresolved': its bearer is the public anon key, which resolves to no user).
           caller_source: isBlanketSweep ? SWEEP_CALLER_SOURCE : actorSource,
@@ -875,7 +916,7 @@ Deno.serve(async (req) => {
               if (manualErr) console.error(`[send-invoices] EMAIL SENT, NOTHING RECORDED, AND THE manual_delivery_required WRITE FAILED for ${inv.number} (resend ${resendId}): ${manualErr}. A later sweep may send it again; fix this row by hand.`);
             }
           }
-          results.push({ number: inv.number, status: "sent", past_due: isPastDue || undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId, state_write_error: sentErr?.message });
+          results.push({ number: inv.number, status: "sent", past_due: isPastDue || undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, cc: cc.length > 0 ? cc : undefined, payer_form: payerForm ? pa.invoice_form_template : undefined, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId, state_write_error: sentErr?.message });
         }
         sent++;
       } catch (err) {
