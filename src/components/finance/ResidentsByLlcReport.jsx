@@ -1,3 +1,5 @@
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listAll } from "@/lib/paginatedFetch";
@@ -81,9 +83,21 @@ export default function ResidentsByLlcReport({
     statusFilter, scopedLLCCodes, llcFilter: effectiveLlcFilter, facilityId, residentId, search,
   }), [residents, facilities, rooms, allLLCs, statusFilter, scopedLLCCodes, effectiveLlcFilter, facilityId, residentId, search]);
 
-  const groups = useMemo(() => groupRowsByLlc(rows, {
+  // Column sort / filter apply to the rows before grouping, so each LLC block is
+  // ordered and narrowed the same way; the LLC blocks themselves stay A to Z.
+  const sortCols = useMemo(() => ({
+    llc: { get: r => r.llcName },
+    resident: { get: r => r.name },
+    home: { get: r => r.home },
+    room: { get: r => r.room },
+    moveIn: { get: r => r.moveInDate, filter: false },
+    placement: { get: r => r.placementLabel },
+  }), []);
+  const tbl = useTableSort(rows, sortCols);
+
+  const groups = useMemo(() => groupRowsByLlc(tbl.sorted, {
     includeEmpty: showEmptyLlcs, llcs: allLLCs, scopedLLCCodes, llcFilter: effectiveLlcFilter,
-  }), [rows, showEmptyLlcs, allLLCs, scopedLLCCodes, effectiveLlcFilter]);
+  }), [tbl.sorted, showEmptyLlcs, allLLCs, scopedLLCCodes, effectiveLlcFilter]);
 
   const total = totalResidents(groups);
 
@@ -162,12 +176,12 @@ export default function ResidentsByLlcReport({
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>LLC</TableHead>
-            <TableHead>Resident</TableHead>
-            <TableHead>Home</TableHead>
-            <TableHead>Room</TableHead>
-            <TableHead>Move-In Date</TableHead>
-            <TableHead>Placement Type</TableHead>
+            <SortableHead id="llc" {...tbl}>LLC</SortableHead>
+            <SortableHead id="resident" {...tbl}>Resident</SortableHead>
+            <SortableHead id="home" {...tbl}>Home</SortableHead>
+            <SortableHead id="room" {...tbl}>Room</SortableHead>
+            <SortableHead id="moveIn" {...tbl}>Move-In Date</SortableHead>
+            <SortableHead id="placement" {...tbl}>Placement Type</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
