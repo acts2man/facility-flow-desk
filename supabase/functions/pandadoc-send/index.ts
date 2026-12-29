@@ -1,0 +1,149 @@
+/**
+ * pandadoc-send (Supabase Edge Function) - sends a generated admission form to PandaDoc for e-signature.
+ *
+ *   base44.functions.invoke("pandadocSend", { action, source, document_id, recipients?, message?, resend? })
+ *     action:  "preview" -> which signing spots the form has (per role), nothing sent
+ *              "send"    -> puts PandaDoc signing fields on the Word file, uploads it, sends it
+ *     source:  "resident" (resident_document row) | "lead" (lead_document row)
+ *     recipients: { resident?, responsible_party?, administrator? } each { name, email }. A role with nobody typed gets no
+ *                 fields: its spots stay blank lines.
+ *   Every answer is HTTP 200 { success, error?, ... } so the message reaches the toast.
+ *
+ * WHO MAY CALL: the caller check shared with submit-wrap-packet (primary role app_manager, executive_director,
+ * office_manager, accounting_manager or resident_services_coordinator), done before the body is read.
+ * SECRET: PANDADOC_API_KEY (Supabase function secret; never in the repo). Missing -> a plain "not set up" answer.
+ * The signed copy comes back through pandadoc-webhook. Status rows: public.esign_request (service role only).
+ */
+import { createClient } from "jsr:@supabase/supabase-js@2";
+import PizZip from "https://esm.sh/pizzip@3.1.7";
+import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
+import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
+import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
+import { buildCreateData, cleanRecipients } from "../_shared/pandadocSend.ts";
+import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
+import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
+
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
+const json = (b: Record<string, unknown>) => new Response(JSON.stringify(b), { status: 200, headers: { ...CORS, "Content-Type": "application/json" } });
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const API = "https://api.pandadoc.com/public/v1";
+const BUCKET = "resident-documents";
+
+async function pd(key: string, path: string, init: RequestInit = {}) {
+  const r = await fetch(`${API}${path}`, { ...init, headers: { Authorization: `API-Key ${key}`, ...(init.headers || {}) } });
+  const text = await r.text();
+  let body: any = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
+  return { ok: r.ok, status: r.status, body };
+}
+const pdError = (r: { status: number; body: any }) =>
+  r.status === 401 ? "PandaDoc did not accept the API key. Check the PANDADOC_API_KEY secret."
+  : r.status === 403 ? `PandaDoc refused: ${r.body?.detail || r.body?.info_message || "check the plan's usage limit, and that sandbox keys only send to your own email domain"}.`
+  : `PandaDoc error ${r.status}: ${String(r.body?.detail || r.body?.info_message || r.body?.raw || "").slice(0, 200)}`;
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const access = await authorizeWrapPacketCaller({
+    authHeader: req.headers.get("Authorization"),
+    userClientFor: (token) => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!,
+      { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false } }) as any,
+  });
+  if (!access.ok) {
+    console.warn(`[pandadoc-send] refused: ${access.reason}`);
+    return json({ ...NOT_ALLOWED_BODY, error: "Not allowed. Your login cannot send documents for signature." });
+  }
+  try {
+    const payload = await req.json().catch(() => ({}));
+    const action = String(payload?.action ?? "");
+    const source = String(payload?.source ?? "");
+    const docId = String(payload?.document_id ?? "");
+    if (action !== "preview" && action !== "send") return json({ success: false, error: "Unknown action." });
+    if (source !== "resident" && source !== "lead") return json({ success: false, error: "Unknown source." });
+    if (!UUID.test(docId)) return json({ success: false, error: "document_id is required." });
+
+    const url = Deno.env.get("SUPABASE_URL")!;
+    const supa = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+    // 1. The document row, and the Word file it points to (this project's own bucket only).
+    const table = source === "resident" ? "resident_document" : "lead_document";
+    const { data: row, error: rowErr } = await supa.from(table).select("*").eq("id", docId).maybeSingle();
+    if (rowErr || !row) return json({ success: false, error: "Document not found." });
+    const obj = parseOwnStorageObject(row.file_url, ownStorageHost(url));
+    if (!obj || obj.bucket !== BUCKET || !/\.docx$/i.test(obj.path)) {
+      return json({ success: false, error: "Only a generated Word form (.docx) can be sent for signature." });
+    }
+    const dl = await supa.storage.from(BUCKET).download(obj.path);
+    if (dl.error || !dl.data) return json({ success: false, error: "Could not read the document file." });
+    const zip = new PizZip(new Uint8Array(await dl.data.arrayBuffer()));
+    const xml = zip.file("word/document.xml")?.asText();
+    if (!xml) return json({ success: false, error: "The Word file looks damaged." });
+
+    // 2. Which roles have signing spots on this form.
+    const all = addSigningTags(xml, { resident: true, responsible_party: true, administrator: true });
+    const present = SIGN_ORDER.filter((r) => all.tags.some((t) => t.role === r));
+    const spots = Object.fromEntries(present.map((r) => [r, all.tags.filter((t) => t.role === r).map((t) => t.kind)]));
+    const docName = String(row.document_name || "Admission form");
+    if (action === "preview") return json({ success: true, document_name: docName, roles_present: present, spots });
+    if (present.length === 0) return json({ success: false, error: "This form has no signature spots to sign." });
+
+    // 3. Recipients, and the key.
+    const cleaned = cleanRecipients(payload?.recipients);
+    if (!cleaned.ok) return json({ success: false, error: cleaned.error });
+    const unused = cleaned.recipients.filter((r) => !present.includes(r.role));
+    if (unused.length) return json({ success: false, error: `This form has no signing spot for the ${unused[0].role.replace("_", " ")}.` });
+    const key = Deno.env.get("PANDADOC_API_KEY");
+    if (!key) return json({ success: false, error: "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+
+    // 4. One open request per document.
+    const ownerCol = source === "resident" ? "resident_id" : "lead_id";
+    const { data: open } = await supa.from("esign_request").select("id,status").eq("source_document_id", docId).in("status", ["sent", "viewed", "waiting_approval"]).limit(1);
+    if (open && open.length && payload?.resend !== true) {
+      return json({ success: false, error: "This document was already sent and is waiting for signatures.", already_sent: true });
+    }
+
+    // 5. Put the tags on the Word file for the people who sign, and upload to PandaDoc.
+    const assigned: Partial<Record<SignerRole, boolean>> = {};
+    for (const r of cleaned.recipients) assigned[r.role] = true;
+    const tagged = addSigningTags(xml, assigned);
+    zip.file("word/document.xml", tagged.xml);
+    const bytes = zip.generate({ type: "uint8array" }) as Uint8Array;
+    const data = buildCreateData(docName, cleaned.recipients, { crm_source: source, crm_document_id: docId });
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), `${docId}.docx`);
+    form.append("data", JSON.stringify(data));
+    const created = await pd(key, "/documents?upload", { method: "POST", body: form });
+    if (!created.ok || !created.body?.id) return json({ success: false, error: pdError(created) });
+    const pdId = String(created.body.id);
+
+    // 6. Wait for draft (PandaDoc builds the document first), then send.
+    let status = "";
+    for (let i = 0; i < 25; i++) {
+      const s = await pd(key, `/documents/${pdId}`);
+      if (!s.ok) return json({ success: false, error: pdError(s), provider_document_id: pdId });
+      status = String(s.body?.status || "");
+      if (status === "document.draft") break;
+      if (status === "document.error") return json({ success: false, error: "PandaDoc could not read this file.", provider_document_id: pdId });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (status !== "document.draft") return json({ success: false, error: "PandaDoc is still preparing the document. Try again in a minute.", provider_document_id: pdId });
+    const sendBody = { subject: `Please review and sign: ${docName}`.slice(0, 200), message: String(payload?.message || "Please review and sign this document. Thank you.").slice(0, 1000), silent: false };
+    const sent = await pd(key, `/documents/${pdId}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sendBody) });
+    if (!sent.ok) return json({ success: false, error: pdError(sent), provider_document_id: pdId });
+
+    // 7. Record it. If this fails the document IS out, so say so.
+    const ownerId = String(row[ownerCol] ?? "");
+    const rec = {
+      provider_document_id: pdId, source_kind: source, source_document_id: docId, document_name: docName,
+      status: "sent", recipients: cleaned.recipients, sent_by: access.userId, [ownerCol]: ownerId,
+    };
+    const { error: insErr } = await supa.from("esign_request").insert(rec);
+    if (insErr) {
+      console.error("[pandadoc-send] record failed", insErr.message);
+      return json({ success: true, sent: true, record_error: "Sent, but the CRM could not record it. Do not send it again.", provider_document_id: pdId, tags: tagged.tags.length });
+    }
+    return json({ success: true, sent: true, provider_document_id: pdId, tags: tagged.tags.length, roles: cleaned.recipients.map((r) => PANDADOC_ROLE[r.role]) });
+  } catch (e) {
+    console.error("[pandadoc-send]", (e as Error)?.message);
+    return json({ success: false, error: `Unexpected error: ${(e as Error)?.message || String(e)}` });
+  }
+});
