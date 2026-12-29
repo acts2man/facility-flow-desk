@@ -35,20 +35,36 @@ export function mediaTypeFor(path: string, blobType?: string | null): string | n
 
 export const READ_INSTRUCTIONS =
   "This file should be a California care home inspection or visit report: a Community Care Licensing (CCLD) report such as " +
-  "a LIC 809 Facility Evaluation Report, LIC 809D deficiency page or LIC 9099 Licensing Report, or a Long-Term Care " +
+  "a LIC 809 Facility Evaluation Report, LIC 809D deficiency page, LIC 9099 Complaint Investigation Report or Licensing " +
+  "Report, or a Long-Term Care " +
   "Ombudsman visit report. Read ONLY what is printed or written on it. Never guess and never fill in a value you cannot see.\n\n" +
-  "PRIVACY: never copy a resident's or a staff member's name. Where the report names a person, write the identifier the " +
-  "report uses (R1, Resident #1, Staff A), or 'a resident' / 'a staff member'.\n\n" +
+  "PRIVACY: never copy a resident's name. Where the report names a resident, write the identifier the report uses (R1, " +
+  "Resident #1) or 'a resident'. Staff names only in met_with (the person the evaluator met with, as printed).\n\n" +
   "RESPOND WITH ONLY a JSON object (no markdown, no other text) in exactly this shape:\n" +
   '{ "is_visit_report": boolean, "visit_date": "YYYY-MM-DD"|null, "agency": "licensing"|"ombudsman"|null, ' +
-  '"inspector_name": string|null, "cited": boolean|null, "confidence": "high"|"medium"|"low", ' +
+  '"inspector_name": string|null, "inspector_phone": string|null, "cited": boolean|null, ' +
+  '"visit_kind": "complaint"|"annual"|"case_management"|"follow_up"|"other"|null, "complaint_number": string|null, ' +
+  '"time_began": string|null, "time_completed": string|null, "met_with": string|null, ' +
+  '"allegations": [ { "text": string, "finding": "substantiated"|"unsubstantiated"|"inconclusive"|"needs_further_investigation"|null } ], ' +
+  '"overall_finding": string|null, "confidence": "high"|"medium"|"low", ' +
   '"citations": [ { "type": "type_a"|"type_b"|null, "section": string|null, "title": string|null, ' +
   '"what_it_said": string|null, "plan_of_correction": string|null, "correction_due_date": "YYYY-MM-DD"|null } ] }\n\n' +
   "RULES:\n" +
   "- visit_date: the date of the visit or inspection on the report. null if not shown. Do not use today's date.\n" +
   "- agency: licensing for CCLD / Community Care Licensing / LIC forms, ombudsman for an Ombudsman report. null if unclear.\n" +
   "- inspector_name: the Licensing Program Analyst (LPA), evaluator or ombudsman named on the report. null if not shown.\n" +
-  "- cited: true when the report lists one or more deficiencies or citations, false when it says none were cited, null if unclear.\n" +
+  "- inspector_phone: the evaluator's or ombudsman's own phone number as printed (not the facility's or the supervisor's). null if not shown.\n" +
+  "- cited: true when the report lists one or more deficiencies or citations, false when it lists none (for example a " +
+  "complaint report with only allegations and findings), null if unclear.\n" +
+  "- visit_kind: complaint for a complaint investigation, annual for an annual / required / random inspection, " +
+  "case_management for a case management visit, follow_up for a follow-up or plan of correction visit, other otherwise. null if unclear.\n" +
+  "- complaint_number: the complaint control number exactly as printed. null if none.\n" +
+  "- time_began / time_completed: the visit times as printed, for example 03:30 PM. null if not shown.\n" +
+  "- met_with: who the evaluator met with, name and title as printed (for example Jane Doe, Administrator). null if not shown.\n" +
+  "- allegations: one entry per numbered allegation, its text shortened to at most 300 characters (no resident names). " +
+  "finding is what the report concluded for it: substantiated, unsubstantiated, inconclusive, or " +
+  "needs_further_investigation; null if the report gives none. [] if there are no allegations.\n" +
+  "- overall_finding: the report's overall result in a few words as printed (for example Needs Further Investigation). null if none.\n" +
   "- citations: one entry per deficiency. type is type_a for 'Type A', type_b for 'Type B', null if not shown. section is the " +
   "regulation section exactly as printed (for example 87303(a) or 1569.312). title is a few words naming what it is about. " +
   "what_it_said is the deficiency text, shortened to at most 600 characters. plan_of_correction is the plan of correction " +
@@ -75,7 +91,22 @@ export type VisitReportRead = {
   cited: boolean | null;
   confidence: "high" | "medium" | "low";
   citations: ReportCitation[];
+  inspectorPhone?: string | null;
+  visitKind?: VisitKind | null;
+  complaintNumber?: string | null;
+  timeBegan?: string | null;
+  timeCompleted?: string | null;
+  metWith?: string | null;
+  allegations?: ReportAllegation[];
+  overallFinding?: string | null;
 };
+
+export type VisitKind = "complaint" | "annual" | "case_management" | "follow_up" | "other";
+export type AllegationFinding = "substantiated" | "unsubstantiated" | "inconclusive" | "needs_further_investigation";
+export type ReportAllegation = { text: string; finding: AllegationFinding | null };
+export const MAX_ALLEGATIONS = 20;
+const VISIT_KINDS = new Set(["complaint", "annual", "case_management", "follow_up", "other"]);
+const FINDINGS = new Set(["substantiated", "unsubstantiated", "inconclusive", "needs_further_investigation"]);
 
 function isRealDate(s: unknown): s is string {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -132,5 +163,20 @@ export function parseVisitReportRead(rawText: string): VisitReportRead | null {
     cited,
     confidence,
     citations,
+    inspectorPhone: text(p.inspector_phone, 40),
+    visitKind: typeof p.visit_kind === "string" && VISIT_KINDS.has(p.visit_kind) ? (p.visit_kind as VisitKind) : null,
+    complaintNumber: text(p.complaint_number, 60),
+    timeBegan: text(p.time_began, 20),
+    timeCompleted: text(p.time_completed, 20),
+    metWith: text(p.met_with, 120),
+    allegations: (Array.isArray(p.allegations) ? p.allegations : [])
+      .slice(0, MAX_ALLEGATIONS)
+      .filter((a): a is Record<string, unknown> => !!a && typeof a === "object" && !Array.isArray(a))
+      .map((a) => ({
+        text: text(a.text, 300) || "",
+        finding: typeof a.finding === "string" && FINDINGS.has(a.finding) ? (a.finding as AllegationFinding) : null,
+      }))
+      .filter((a) => a.text),
+    overallFinding: text(p.overall_finding, 120),
   };
 }

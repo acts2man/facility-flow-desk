@@ -221,12 +221,45 @@ export function reasonForSection(section) {
  * so nothing a person already typed is overwritten; each citation on the report is added as a new citation box (an empty
  * box opened by choosing "Cited" is replaced). Returns { form, cites, added }. The person still checks it and presses Save.
  */
+const VISIT_KIND_LABEL = {
+  complaint: "Complaint investigation", annual: "Annual / required inspection", case_management: "Case management visit",
+  follow_up: "Follow-up visit", other: "Visit",
+};
+const FINDING_LABEL = {
+  substantiated: "Substantiated", unsubstantiated: "Unsubstantiated", inconclusive: "Inconclusive",
+  needs_further_investigation: "Needs further investigation",
+};
+
+/**
+ * The short summary a scanned report puts in Notes (only when Notes is blank): what kind of visit, the complaint number,
+ * the times, who they met with, each allegation and its finding, the overall result and the evaluator's phone.
+ * Empty string when the read has none of these (an older read, or a plain inspection with only citations).
+ */
+export function reportNotesSummary(read) {
+  if (!read) return "";
+  const lines = [];
+  const head = [];
+  if (read.visitKind) head.push(VISIT_KIND_LABEL[read.visitKind] || "Visit");
+  if (read.complaintNumber) head.push(`complaint #${read.complaintNumber}`);
+  if (head.length) lines.push(head.join(", "));
+  if (read.timeBegan || read.timeCompleted) lines.push(`Time: ${read.timeBegan || "?"} to ${read.timeCompleted || "?"}`);
+  if (read.metWith) lines.push(`Met with: ${read.metWith}`);
+  (read.allegations || []).forEach((a, i) => {
+    lines.push(`Allegation ${i + 1}: ${a.text}${a.finding ? ` (${FINDING_LABEL[a.finding] || a.finding})` : ""}`);
+  });
+  if (read.overallFinding) lines.push(`Result: ${read.overallFinding}`);
+  if (read.inspectorPhone) lines.push(`Evaluator phone: ${read.inspectorPhone}`);
+  return lines.join("\n");
+}
+
 export function applyReportRead(form, cites, read) {
   if (!read || read.isReport === false) return { form, cites, added: 0 };
   const next = { ...form };
   if (!next.visit_date && read.visitDate) next.visit_date = read.visitDate;
   if (read.agency && !form.visit_date) next.visit_agency = read.agency; // "Who visited" always has a value; a new form takes the report's
   if (!next.lpa_name && read.inspector) next.lpa_name = read.inspector;
+  const summary = reportNotesSummary(read);
+  if (summary && !String(next.notes || "").trim()) next.notes = summary;
   const found = (read.citations || []).map(c => {
     const hit = reasonForSection(c.section);
     return {
