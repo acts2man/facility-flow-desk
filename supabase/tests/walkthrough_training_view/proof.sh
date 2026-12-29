@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Throwaway-PG proof for 20261230220000_walkthrough_training_view.sql. Uses stub tables (NOT the real schema): it proves the gate logic only.
+# Throwaway-PG proof for 20261230071500_walkthrough_training_view.sql. Uses stub tables (NOT the real schema): it proves the gate logic only.
 set -euo pipefail
 if [ "$(id -u)" = 0 ]; then exec su -s /bin/bash nobody -c "REPO='$(cd "$(dirname "$0")/../../.." && pwd)' bash '$0'"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -35,7 +35,7 @@ insert into public.walkthrough_answer(walkthrough_id,item_id,status) values ('10
 insert into public.overseer_cover(covered_user_id,covering_user_id,starts_on,ends_on,note) values
  ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001','2026-12-29','2026-12-31','Training pair');
 SQL
-$P -d postgres -f "$REPO/supabase/migrations/20261230220000_walkthrough_training_view.sql" 2>&1 | grep -v "^SET$" || true
+$P -d postgres -f "$REPO/supabase/migrations/20261230071500_walkthrough_training_view.sql" 2>&1 | grep -v "^SET$" || true
 pass=0; fail=0
 chk() { # name role uid owner expect(ok|deny)
   local out; out=$($P -d postgres -c "set role $2; select set_config('app.uid','$3',false); select public.walkthrough_training_view('$4')" 2>&1 || true)

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 
-const SQL = readFileSync("supabase/migrations/20261230220000_walkthrough_training_view.sql", "utf8");
+const SQL = readFileSync("supabase/migrations/20261230071500_walkthrough_training_view.sql", "utf8");
 const UI = readFileSync("src/components/overseer/TrainingLiveSection.jsx", "utf8");
 
 describe("walkthrough training view (read only)", () => {
