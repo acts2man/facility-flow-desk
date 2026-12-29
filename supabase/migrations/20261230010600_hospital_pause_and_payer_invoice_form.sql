@@ -17,7 +17,7 @@
 --    so nothing is billed until a person adds a profile that uses it.
 -- 5. A hospital date entered or changed after the bill was made raises one accounting alert with both amounts.
 --
--- Rollback: supabase/rollbacks/20261230020600_rollback_hospital_pause_and_payer_invoice_form.sql
+-- Rollback: supabase/rollbacks/20261230010600_rollback_hospital_pause_and_payer_invoice_form.sql
 
 -- ---------- 0. the live bodies are the ones this file was built from ----------
 do $guard$

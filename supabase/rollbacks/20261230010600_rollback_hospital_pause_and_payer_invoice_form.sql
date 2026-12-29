@@ -1,4 +1,4 @@
--- Rollback of 20261230020600_hospital_pause_and_payer_invoice_form.sql.
+-- Rollback of 20261230010600_hospital_pause_and_payer_invoice_form.sql.
 -- Puts back the four live function bodies read 2026-12-29 and removes the payer. Refuses while anything is billed to it.
 begin;
 do $$

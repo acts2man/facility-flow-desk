@@ -10,7 +10,7 @@ const avfs = {
   id: "a", alias: "A Voice for Seniors", canonical: "a_voice_for_seniors", payment_terms_days: 30,
   invoice_schedule: "last_day_of_month", authorization_required: true, pause_logic_type: "hospitalization_only",
 };
-const sql = readFileSync("supabase/migrations/20261230020600_hospital_pause_and_payer_invoice_form.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261230010600_hospital_pause_and_payer_invoice_form.sql", "utf8");
 
 describe("A Voice for Seniors payer", () => {
   it("bills a daily rate monthly, as the primary payer", () => {

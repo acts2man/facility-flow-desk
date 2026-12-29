@@ -668,7 +668,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   days of service, with the LOA attached, so the payer has no invoice email and its invoices land in the manual
   delivery queue. **Not built yet:** the activation wizard has no PACE branch (a PACE canonical renders no payer
   fields), and the PACE paired Resident's Portion rule ($0 = recurring off) is not enforced.
-- **A Voice for Seniors (added 2026-12-29, migration `20261230020600`).** A CalAIM wrap company under Anthem, canonical
+- **A Voice for Seniors (added 2026-12-29, migration `20261230010600`).** A CalAIM wrap company under Anthem, canonical
   `a_voice_for_seniors`: daily rate, billed on the last day of the month for that month, ongoing approval (start date
   only). The resident's room and board is a separate Private Pay (Resident's Portion) profile. It is a daily-rate payer
   in `isDailyRateAlias` (`src/lib/payerCanonical.js`), and the activation wizard shows a Daily Rate box for it.

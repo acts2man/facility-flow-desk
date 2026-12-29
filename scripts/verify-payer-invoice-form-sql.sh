@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hospital pause + payer invoice form proof (migration 20261230020600), throwaway PostgreSQL.
+# Hospital pause + payer invoice form proof (migration 20261230010600), throwaway PostgreSQL.
 #   1. the function bodies in live/ match production (md5 read 2026-12-29)
 #   2. every MasterCare / other-payer bill is identical before and after the migration (applied twice), and after rollback
 #   3. the hospital-pause cases match hand-worked totals and every form adds up to its invoice
@@ -7,8 +7,8 @@
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; t="$repo/supabase/tests/payer_invoice_form"
-m="$repo/supabase/migrations/20261230020600_hospital_pause_and_payer_invoice_form.sql"
-r="$repo/supabase/rollbacks/20261230020600_rollback_hospital_pause_and_payer_invoice_form.sql"
+m="$repo/supabase/migrations/20261230010600_hospital_pause_and_payer_invoice_form.sql"
+r="$repo/supabase/rollbacks/20261230010600_rollback_hospital_pause_and_payer_invoice_form.sql"
 run() {
   local work; work="$(mktemp -d)"; local port="${PGPORT:-55497}"; local rc=0
   initdb -U postgres -A trust -E UTF8 --locale=C -D "$work/data" >/dev/null
