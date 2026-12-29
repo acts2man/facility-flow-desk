@@ -100,7 +100,7 @@ describe("the seat list: five roles, compliance_manager is not one of them", () 
     expect([...real.INVOICE_SEND_ROLES].sort()).toEqual([...ALLOWED].sort());
   });
   it("is the app's billing-write list MINUS compliance_manager (drift in permissions.js fails here)", () => {
-    expect([...real.INVOICE_SEND_ROLES].sort()).toEqual([...BILLING_WRITE_ROLES].filter((r: string) => r !== "compliance_manager").sort());
+    expect([...real.INVOICE_SEND_ROLES].sort()).toEqual([...BILLING_WRITE_ROLES].filter((r: string) => r !== "compliance_manager" && r !== "placement_agent" /* in the write list since 2026-12-28 for activation; never sends invoices */).sort());
   });
   it("never includes compliance_manager, placement_agent or it_department", () => {
     for (const r of ["compliance_manager", "placement_agent", "it_department"]) {

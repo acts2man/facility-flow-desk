@@ -84,10 +84,10 @@ describe("role rule mirrors the real canAccess(.., /activation/:residentId, ..)"
       ["accounting_manager + additional RSC", "user", "accounting_manager", ["resident_services_coordinator", "placement_agent"], ["Facilities:care-homes", "Facilities:bed-lease", "Facilities:partner-facilities"], true],
       ["app_manager", "admin", "app_manager", [], [], true],
       ["office_manager", "user", "office_manager", ["resident_services_coordinator", "placement_agent", "accounting_manager"], ["Workforce"], true],
-      ["placement_agent #1", "user", "placement_agent", [], [], false],
+      ["placement_agent #1", "user", "placement_agent", [], [], true],
       ["executive_director", "admin", "executive_director", ["operations", "resident_services_coordinator"], [], true],
       ["compliance_manager #2", "user", "compliance_manager", [], ["Communications"], true],
-      ["placement_agent #2", "user", "placement_agent", [], [], false],
+      ["placement_agent #2", "user", "placement_agent", [], [], true],
     ];
     for (const [label, platform, role, add, tabs, expected] of logins) {
       expect(mine(role, platform, false, add, tabs), label).toBe(expected);
@@ -186,7 +186,7 @@ describe("allowedAttachmentUrl", () => {
 // ── the handler, with every dependency stubbed ────────────────────────────────────────────────────────────────────────
 
 const RSC: RoleInputs = { assignedRole: "resident_services_coordinator", additionalRoles: [], platformRole: "user", isAdminFlag: false, tabAccess: [] };
-const PLACEMENT: RoleInputs = { assignedRole: "placement_agent", additionalRoles: [], platformRole: "user", isAdminFlag: false, tabAccess: [] };
+const CAREGIVER: RoleInputs = { assignedRole: "caregiver", additionalRoles: [], platformRole: "user", isAdminFlag: false, tabAccess: [] };
 const ACCT_PLUS_RSC: RoleInputs = { assignedRole: "accounting_manager", additionalRoles: ["resident_services_coordinator", "placement_agent"], platformRole: "user", isAdminFlag: false, tabAccess: [] };
 
 type Calls = { url: string; init?: RequestInit }[];
@@ -264,8 +264,8 @@ describe("handler: callers that are refused (no download, no email, no database 
     const { deps, calls } = makeDeps({ lookupUser: vi.fn(async () => { throw new Error("auth down"); }) });
     await expectNothingHappened(await handleMcNotification(post(good(), asUser), deps), 401, calls);
   });
-  it("a signed-in placement_agent (cannot open the wizard) -> 403", async () => {
-    const { deps, calls, log } = makeDeps({ users: { "user-pa": { id: "u-pa", active: true, bannedUntil: null } }, roles: { "u-pa": PLACEMENT } });
+  it("a signed-in caregiver (cannot open the wizard) -> 403", async () => {
+    const { deps, calls, log } = makeDeps({ users: { "user-pa": { id: "u-pa", active: true, bannedUntil: null } }, roles: { "u-pa": CAREGIVER } });
     await expectNothingHappened(await handleMcNotification(post(good(), { Authorization: "Bearer user-pa" }), deps), 403, calls);
     expect(log.some(([e, f]) => e === "MC_NOTIFY_REFUSED" && f.reason === "role_not_allowed")).toBe(true);
   });
