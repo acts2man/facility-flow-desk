@@ -18,6 +18,7 @@ import ChecklistTab from "@/components/carehome/ChecklistTab";
 import AppointmentsTab from "@/components/carehome/AppointmentsTab";
 import ComplianceDocsTab from "@/components/carehome/ComplianceDocsTab";
 import HomeSetupTab from "@/components/carehome/HomeSetupTab";
+import SuppliesTab from "@/components/carehome/SuppliesTab";
 import { residentsInHome } from "@/lib/careHomeAppointments";
 import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
 import TrainingTab from "@/components/carehome/TrainingTab";
@@ -95,6 +96,7 @@ const TABS = [
   { id: "checklist",   label: "Checklist" },
   { id: "reports",     label: "Reports" },
   { id: "home-setup",  label: "Home Setup" },
+  { id: "supplies",    label: "Supplies" },
   { id: "documents",   label: "Documents" },
   { id: "taxes",       label: "Taxes" },
   { id: "company-filings", label: "Company Filings" },
@@ -520,6 +522,7 @@ export default function CareHomeDetail() {
         {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} residents={homeResidents} />}
         {currentTab === "compliance-docs"     && <ComplianceDocsTab residents={homeResidents} />}
         {currentTab === "home-setup"          && <HomeSetupTab facilityId={facilityId} />}
+        {currentTab === "supplies"            && <SuppliesTab facilityId={facilityId} />}
         {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} onOpenOperationsLicensing={showLicensingChips ? openLicensing : undefined} />}
         {currentTab === "training"            && <TrainingTab careHome={resolved} />}
         {currentTab === "meals"               && <MealsTab careHome={resolved} />}

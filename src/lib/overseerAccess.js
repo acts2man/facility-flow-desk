@@ -84,7 +84,7 @@ export function pageOpen(rules, page) {
  */
 export const OVERSEER_EXISTING_TAB_IDS = [
   "overview", "residents", "staff", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
-  "appointments", "meals", "blank-forms", "reports", "maintenance", "compliance-docs", "home-setup", "visits",
+  "appointments", "meals", "blank-forms", "reports", "maintenance", "compliance-docs", "home-setup", "supplies", "visits",
 ];
 
 /** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
