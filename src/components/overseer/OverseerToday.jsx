@@ -6,6 +6,7 @@ import WalkthroughEntry from "./WalkthroughEntry";
 import PracticeBanner from "./PracticeBanner";
 import TodayRhythmSection from "./TodayRhythmSection";
 import UpcomingDutiesSection from "./UpcomingDutiesSection";
+import TrainingLiveSection from "./TrainingLiveSection";
 import TodayAppointmentsSection from "./TodayAppointmentsSection";
 import { overseerToday } from "@/lib/overseerPortalApi";
 import { categoryLabel, facilityArg, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
@@ -41,6 +42,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
       {facilityId == null && !isPractice && <TodayRhythmSection refreshKey={rhythmKey} />}
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). All-homes view only; draws nothing on any failure. */}
       {facilityId == null && !isPractice && <UpcomingDutiesSection refreshKey={rhythmKey} />}
+      {facilityId == null && !isPractice && <TrainingLiveSection />}
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
       {orderHomes(homes).map((h) => (

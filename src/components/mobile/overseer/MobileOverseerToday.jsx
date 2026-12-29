@@ -18,6 +18,7 @@ import { walkthroughStatusLabel, walkthroughAction, carriedOverLabel, orderHomes
 import WalkthroughEntry from "@/components/overseer/WalkthroughEntry";
 import TodayRhythmSection from "@/components/overseer/TodayRhythmSection";
 import UpcomingDutiesSection from "@/components/overseer/UpcomingDutiesSection";
+import TrainingLiveSection from "@/components/overseer/TrainingLiveSection";
 import TodayAppointmentsSection from "@/components/overseer/TodayAppointmentsSection";
 import OverseerLinkCard from "./OverseerLinkCard";
 
@@ -79,6 +80,7 @@ function OpenToday({ access }) {
       <TodayRhythmSection refreshKey={rhythmKey} />
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). Draws nothing on any failure. */}
       <UpcomingDutiesSection refreshKey={rhythmKey} />
+      <TrainingLiveSection />
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
 
