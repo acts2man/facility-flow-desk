@@ -829,7 +829,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   pending draft and is refused once it is in transit. One live transfer per deposit (unique index). The Check Deposits
   screen shows the transfer on the card (`check_deposit_transfers()`). Existing problem items were backfilled once.
 - **AI reads the deposit receipt photo (2026-12-22, migration `20261222093700`, edge function `read-deposit-receipt`).**
-  On the To deposit tab the photo uploads as soon as it is picked and the function reads it (account last 4, amount, date,
+  On the To deposit tab (Dec 29: a screenshot can also be pasted with Ctrl+V into the "Paste" box; same upload and read path) the photo uploads as soon as it is picked and the function reads it (account last 4, amount, date,
   confirmation number). It fills only the boxes that are still empty (a date only if within the last 60 days) and shows "Read from the photo: ..."; if what she
   then types differs from the photo the form says so (amber). A blurry or non-receipt photo (confidence low) fills and
   flags nothing; a failed read changes nothing (she types by hand as before). Who may ask, which photo (same path rule
