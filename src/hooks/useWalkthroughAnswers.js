@@ -170,6 +170,9 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     if (map !== answersRef.current) apply(map, touch);
   }
   // "All met": every item of a section not yet answered becomes Met (person rows too). An answer she already gave is left alone.
+  // The keys it filled are remembered per section, so the untick (clearSectionMet) takes back exactly those.
+  const bulkMet = useRef({});
+  const sectionKey = (sectionItems) => String(sectionItems?.[0]?.section || "");
   function markSectionMet(sectionItems) {
     let map = answersRef.current;
     const touch = [];
@@ -184,7 +187,31 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
         map = mergeAnswer(map, it.id, { status: "met" }); touch.push(it.id);
       }
     }
-    if (touch.length) apply(map, touch);
+    if (touch.length) {
+      const k = sectionKey(sectionItems);
+      bulkMet.current = { ...bulkMet.current, [k]: [...new Set([...(bulkMet.current[k] || []), ...touch])] };
+      apply(map, touch);
+    }
+  }
+  // Untick "All met" / "Everything else is met" (owner ask 2026-12-29: she ticked it on the practice home and could not untick it).
+  // Takes back the Met answers that button filled in this sitting; when it has no record (the screen was reopened), every Met answer
+  // in the section with no note, no photo and no urgent flag. A taken-back answer is blank again and is sent once as a clear.
+  function clearSectionMet(sectionItems) {
+    const map0 = answersRef.current;
+    const plainMet = (a) => a && a.status === "met" && !String(a.note || "").trim() && !(a.photo_paths || []).length && !a.urgent;
+    const ids = new Set((sectionItems || []).map((it) => it.id));
+    const remembered = (bulkMet.current[sectionKey(sectionItems)] || []).filter((k) => plainMet(map0[k]));
+    const keys = remembered.length
+      ? remembered
+      : Object.keys(map0).filter((k) => ids.has(map0[k]?.item_id) && !map0[k]?.removed && plainMet(map0[k]));
+    if (!keys.length) return;
+    let map = map0;
+    for (const k of keys) {
+      const { maintenance_route: _r, form_issue: _f, ...rest } = map[k];
+      map = { ...map, [k]: { ...rest, status: null, cleared: true } };
+    }
+    bulkMet.current = { ...bulkMet.current, [sectionKey(sectionItems)]: [] };
+    apply(map, keys);
   }
   // ── Resident sections, grouped by person (Option B, 2026-12-18). Each still writes one person row per item. ──
   // One item for one resident (the tick sheet). The row is made when this person has none on that item yet.
@@ -243,7 +270,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   function discardDraft() { if (!callerOwnsDraft && draftOn.current) clearDraft(storage(), clientKey); }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
-  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, discardDraft, reset, loadServerAnswers, residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet };
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet, discardDraft, reset, loadServerAnswers, residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet };
 }
 
 export default useWalkthroughAnswers;

@@ -137,6 +137,23 @@ describe("one section at a time", () => {
     expect(text(mapRow("kitchen_dining"))).toContain("1 problem");
   });
 
+  it("ticking 'All met' a second time undoes it: the filled answers go blank and are sent as clears (owner ask 2026-12-29)", async () => {
+    await openSection("kitchen_dining");
+    await click(button("Needs attention", q('[data-item-id="p1"]')));
+    await click(q('[data-testid="section-all-met"]'));
+    await autosave();
+    expect(q('[data-testid="section-all-met"]').getAttribute("aria-pressed")).toBe("true");
+    await click(q('[data-testid="section-all-met"]'));
+    expect(q('[data-testid="section-all-met"]').getAttribute("aria-pressed")).toBe("false");
+    await autosave();
+    expect(sent()["p2|"]).toEqual({ item_id: "p2", clear: true });
+    expect(sent()["p1|"].status).toBe("needs_attention"); // her own answer is never taken back
+    expect(text(q('[data-testid="wt-section"]'))).toContain("1 of 2 answered");
+    await click(q('[data-testid="section-all-met"]'));
+    await autosave();
+    expect(sent()["p2|"].status).toBe("met"); // and it can be ticked again
+  });
+
   it("a problem answer opens 'What did you see?' and 'Unsafe right now?'", async () => {
     await openSection("kitchen_dining");
     const card = q('[data-item-id="p2"]');

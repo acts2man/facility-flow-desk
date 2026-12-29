@@ -154,11 +154,13 @@ export function removeRow(map, key) {
 }
 
 const hasName = (a) => !!cleanLabel(a.resident_label);
-/** [key, answer] pairs that can be sent: answered, and a person row must have a name. */
+/** A Met answer taken back with the section's untick (2026-12-29): no status, sent once as a "clear" so the server forgets it. */
+export const isCleared = (a) => !!a && !a.status && a.cleared === true;
+/** [key, answer] pairs that can be sent: answered (or cleared), and a person row must have a name. */
 function sendable(map) {
   const out = [];
   for (const [key, a] of Object.entries(map || {})) {
-    if (!a || !a.item_id || !a.status) continue;
+    if (!a || !a.item_id || !(a.status || isCleared(a))) continue;
     if (isRow(a) && !(hasName(a) && (a.named || a.saved))) continue;
     out.push([key, a]);
   }
@@ -168,6 +170,7 @@ function sendable(map) {
   return out.filter(([key, a]) => !isRow(a) || seen.get(`${a.item_id}|${normLabel(a.resident_label)}`) === key);
 }
 const toWire = (a) => {
+  if (isCleared(a)) return isRow(a) ? { item_id: a.item_id, clear: true, resident_label: cleanLabel(a.resident_label) } : { item_id: a.item_id, clear: true };
   const w = { item_id: a.item_id, status: a.status, note: a.note, urgent: !!a.urgent, photo_paths: a.photo_paths || [] };
   if (isRow(a)) w.resident_label = cleanLabel(a.resident_label);
   // The maintenance choice (null is sent on purpose: it clears a stale pick on the server).

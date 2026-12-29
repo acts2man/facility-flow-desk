@@ -158,7 +158,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const home = useHomeWalkthroughItems({ rawItems, facilityId, isPractice, answers: restored?.answers });
   const items = home.items;
   const {
-    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet, reset: resetAnswers,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet, loadServerAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: home.knownItems ? home.knownItems.map((i) => i.id) : undefined,
@@ -190,7 +190,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
   const noAnswers = answeredCount(counts) === 0;
   const mapApi = {
-    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
+    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
   };
   const rowsForMap = useMemo(() => mapRows(sections, answers), [sections, answers]);
