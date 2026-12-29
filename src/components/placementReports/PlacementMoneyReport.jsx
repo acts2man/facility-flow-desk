@@ -118,7 +118,7 @@ export default function PlacementMoneyReport() {
                     <td>{r.agent}</td><td>{r.move_in}</td><td>{r.outside_company || ""}</td>
                     {showMoney && <>
                       <td>{r.fee_not_priced ? "Not priced yet" : money(r.fee_earned)}</td>
-                      <td>{money(r.agent_owed)}{r.agent_owed > 0 && ` (${money(r.agent_paid)} paid)`}</td>
+                      <td>{r.agent_not_priced ? "Needs review" : <>{money(r.agent_owed)}{r.agent_owed > 0 && ` (${money(r.agent_paid)} paid)`}</>}</td>
                       <td>{r.company_not_priced ? "Needs terms" : money(r.company_owed)}</td>
                     </>}
                   </tr>

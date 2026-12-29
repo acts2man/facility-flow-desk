@@ -60,13 +60,14 @@ begin
     select w.lead_id,
            (select sum(f.fee_amount) from public.placement_fee_item f where f.payout_id = w.payout_id and f.state in ('owed', 'paid')) as fee_earned,
            (select sum(f.fee_amount) from public.placement_fee_item f where f.payout_id = w.payout_id and f.state = 'paid') as fee_collected,
-           (select count(*) from public.placement_fee_item f where f.payout_id = w.payout_id and f.state not in ('owed', 'paid')) as fee_unpriced,
+           (select count(*) from public.placement_fee_item f where f.payout_id = w.payout_id and f.state in ('waiting_for_rate', 'needs_terms', 'needs_review')) as fee_unpriced,
            (select sum(x.amount) from public.placement_payout_line x where x.payout_id = w.payout_id) as agent_owed,
            (select sum(x.amount) from public.placement_payout_line x where x.payout_id = w.payout_id
                and (x.check_register_id is not null or x.contractor_payment_id is not null)) as agent_paid,
            (select sum(c.amount) from public.placement_company_item c where c.payout_id = w.payout_id) as company_owed,
            (select sum(c.amount) from public.placement_company_item c where c.payout_id = w.payout_id and c.state = 'paid') as company_paid,
-           (select count(*) from public.placement_company_item c where c.payout_id = w.payout_id and c.amount is null) as company_unpriced
+           (select count(*) from public.placement_company_item c where c.payout_id = w.payout_id and c.amount is null) as company_unpriced,
+           (w.payout_id is not null and not exists (select 1 from public.placement_payout_line x where x.payout_id = w.payout_id)) as agent_unpriced
       from win w
   )
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -78,6 +79,7 @@ begin
            'fee_not_priced', case when v_money then m.fee_unpriced > 0 end,
            'agent_owed', case when v_money then coalesce(m.agent_owed, 0) end,
            'agent_paid', case when v_money then coalesce(m.agent_paid, 0) end,
+           'agent_not_priced', case when v_money then m.agent_unpriced end,
            'company_owed', case when v_money then coalesce(m.company_owed, 0) end,
            'company_paid', case when v_money then coalesce(m.company_paid, 0) end,
            'company_not_priced', case when v_money then m.company_unpriced > 0 end)

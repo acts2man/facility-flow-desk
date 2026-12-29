@@ -25,7 +25,7 @@ export function moneyTotals(summary) {
     payoutsOwed: round(payoutsOwed),
     payoutsPaid: round(payoutsPaid),
     net: round(feeEarned - payoutsOwed),
-    notPriced: rows.filter((r) => r.fee_not_priced || r.company_not_priced).length,
+    notPriced: rows.filter((r) => r.fee_not_priced || r.company_not_priced || r.agent_not_priced).length,
     noPayoutRecord: rows.filter((r) => !r.has_payout_record).length,
   };
 }
