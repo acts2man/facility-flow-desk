@@ -1,3 +1,4 @@
+import { normalizeLegacyDiet } from "@/lib/residentDiet";
 // Lead-card facts shown read-only on the assessment forms.
 //
 // RULE (owner, 2026-11-15): a lead-card fact is edited ONLY on the lead card.
@@ -142,5 +143,6 @@ export function inPersonFormFromRow(existing, defaults) {
   if (!existing) return defaults;
   const merged = { ...defaults, ...existing };
   if (typeof existing.fall_history === "boolean") merged.fall_history = existing.fall_history ? "Yes" : "No";
+  Object.assign(merged, normalizeLegacyDiet(existing)); // old label values -> shared diet codes
   return merged;
 }
