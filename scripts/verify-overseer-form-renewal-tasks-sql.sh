@@ -18,4 +18,5 @@ run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
 run -q -f "$T/00_local_fixture.sql" >/dev/null
 run -q -f "$REPO/supabase/migrations/20261229201700_overseer_form_renewal_tasks.sql" >/dev/null
 run -q -f "$REPO/supabase/migrations/20261229201700_overseer_form_renewal_tasks.sql" >/dev/null   # re-apply is safe
+run -q -f "$REPO/supabase/migrations/20261229203100_overseer_form_renewal_tasks_type_fix.sql" >/dev/null
 run -q -f "$T/01_local_checks.sql" 2>&1 | sed 's/^psql:[^ ]* //'

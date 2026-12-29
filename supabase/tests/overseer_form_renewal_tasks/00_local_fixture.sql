@@ -9,7 +9,7 @@ create table public.lic603_record (id uuid primary key, expiration_date date);
 create table public.lic625_record (id uuid primary key, expiration_date date);
 create table public.tb_test_record (id uuid primary key, expiration_date date);
 create table public.system_alert (id uuid primary key default gen_random_uuid(), alert_domain text, context_key text, resident_id uuid,
-  source_entity_type text, source_entity_id uuid, resolved_at timestamptz);
+  source_entity_type text, source_entity_id text, resolved_at timestamptz);
 create table public.task (id uuid primary key default gen_random_uuid(), title text, description text, acceptance_criteria text, due_date date,
   priority text, source text, task_type text, assigned_to uuid, assigned_by uuid, reviewer_id uuid, status text, source_entity_type text,
   source_entity_id uuid, facility_id uuid, last_activity_at timestamptz, closed_at timestamptz, review_note text, created_at timestamptz default clock_timestamp());
