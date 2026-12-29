@@ -1469,7 +1469,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   "First shift here" is the earliest shift on the board at that home, not a hire date (staff has no hire-date column). For an
   overseer a worker outside her staff directory scope shows as "Name not available". Not built (owner, 2026-12-29): a staff
   pool per LLC that becomes the LIC 500 for every home in that LLC.
-- **Caregiver onboarding and training, database part (2026-12-29, migrations `20261230124000`, `20261230124500`, `20261230125000`, rollback
+- **Caregiver onboarding and training, database part (2026-12-29, migrations `20261230124000`, `20261230124500`, `20261230125000`, rollback Overseer-kind tasks skip logins set to "Don't assign tasks" and go to the Home Director, then Team Leads, then the app manager (migration `20261230134500`). Screen: the "Onboarding and training" card on the staff profile (`StaffOnboardingCard`, calls only the onboarding functions through `src/lib/staffOnboardingApi.js`): hiring steps, associations, per-company health/TB and hours, a timed session start/stop, and a print button; it draws nothing for a seat the database refuses.
   `supabase/rollbacks/20261230125000_rollback_staff_onboarding_training.sql`; OFF until `overseer_rule staff_onboarding_enabled` is `true`
   and cron `staff-onboarding-sync-daily` is activated; the daily job is registered INACTIVE).** Association is per HOME, health screen / TB test
   and the 40 training hours are per LLC (`staff_home_association`, `staff_llc_onboarding`, `staff_training_entry`, `staff_hiring_record`,
