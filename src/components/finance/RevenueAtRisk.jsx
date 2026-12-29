@@ -6,6 +6,7 @@ import { Download } from "lucide-react";
 import { safeFormat, exportToCSV, formatCurrency } from "@/lib/financeUtils";
 import { useRevenueAtRisk, summarizeBuckets } from "@/hooks/useRevenueAtRisk";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
+import { residentSearchText } from "@/lib/residentName";
 
 const REASON_LABELS = {
   expired: "Expired",
@@ -48,7 +49,7 @@ export default function RevenueAtRisk({ residents, scopeLLCIds, allLLCs = [], as
     });
     if (search) {
       const q = search.toLowerCase();
-      result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
+      result = result.filter(r => residentSearchText(r).includes(q));
     }
     return new Set(result.map(r => r.id));
   }, [residents, scopedLLCCodes, facilityId, residentId, search]);

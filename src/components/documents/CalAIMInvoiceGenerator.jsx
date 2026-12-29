@@ -15,6 +15,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   CALAIM_SUBMIT, emptyLine, lineCharge, invoiceTotal, money, usDate, suggestInvoiceNumber, invoiceProblems, calaimText,
 } from "@/lib/calaimInvoice";
+import { residentSearchText } from "@/lib/residentName";
 
 const FONT = "Arial, Helvetica, sans-serif";
 const cell = { border: "1px solid #444", padding: "3px 5px", fontSize: 11, verticalAlign: "top" };
@@ -103,7 +104,7 @@ export default function CalAIMInvoiceGenerator({ onBack, editingDocument, onSave
     const q = query.trim().toLowerCase();
     if (!q) return [];
     return residents
-      .filter((r) => `${r.first_name || ""} ${r.last_name || ""}`.toLowerCase().includes(q))
+      .filter((r) => residentSearchText(r).includes(q))
       .slice(0, 8);
   }, [residents, query]);
 

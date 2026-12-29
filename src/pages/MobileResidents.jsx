@@ -1,3 +1,4 @@
+import { residentSearchText } from "@/lib/residentName";
 import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -111,7 +112,7 @@ export default function MobileResidents() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return residents.filter(r => {
-      const name = (r.full_name || `${r.first_name || ""} ${r.last_name || ""}`).trim().toLowerCase();
+      const name = `${(r.full_name || "").toLowerCase()} ${residentSearchText(r)}`;
       if (q && !name.includes(q)) return false;
       if (statusFilter !== "all" && (r.status || "active") !== statusFilter) return false;
       if (facilityFilter !== "all") {

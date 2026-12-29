@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { AlertCircle, CheckCircle2, Bug } from "lucide-react";
 import { formatCurrency } from "@/lib/financeUtils";
+import { residentSearchText } from "@/lib/residentName";
 
 export default function TestBillingRun() {
   const [searchText, setSearchText] = useState("");
@@ -28,7 +29,7 @@ export default function TestBillingRun() {
     if (!searchText) return residents.slice(0, 10);
     const lower = searchText.toLowerCase();
     return residents.filter(r =>
-      `${r.first_name} ${r.last_name}`.toLowerCase().includes(lower) ||
+      residentSearchText(r).includes(lower) ||
       r.id.includes(lower)
     ).slice(0, 10);
   }, [residents, searchText]);

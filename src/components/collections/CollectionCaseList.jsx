@@ -12,6 +12,7 @@ import {
   isCurrentBucket,
 } from "@/lib/collectionsAging";
 import { buildPayerOptions, makePayerMatcher } from "@/lib/collectionsPayer";
+import { residentSearchText } from "@/lib/residentName";
 
 const STATUS_OPTIONS = [
   { value: "all",                  label: "All statuses" },
@@ -120,7 +121,7 @@ export default function CollectionCaseList({
 
       if (q) {
         const r = residentMap[c.resident_id];
-        const residentName = r ? `${r.first_name || ""} ${r.last_name || ""}`.toLowerCase() : "";
+        const residentName = r ? residentSearchText(r) : "";
         if (!residentName.includes(q) && !(c.payer_name || "").toLowerCase().includes(q)) return false;
       }
       return true;

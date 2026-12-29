@@ -7,6 +7,7 @@ import { canAccess } from "@/lib/permissions";
 import { navHardGate } from "@/lib/navConfig";
 import { listAll } from "@/lib/paginatedFetch";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
+import { residentFullName, residentNameCandidates } from "@/lib/residentName";
 import { SEARCHABLE_PAGES, fuzzyScore, bestScore } from "@/lib/searchablePages";
 import { isPhoneQuery, phoneMatches, lookupWanted, mergeById } from "@/lib/globalSearchLookup";
 import {
@@ -317,7 +318,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
       const matched = rankAndCap(
         visible,
         q,
-        (r) => [`${r.first_name || ""} ${r.last_name || ""}`.trim(), r.first_name, r.last_name, r.preferred_name],
+        residentNameCandidates,
         (r) => r.id,
       );
       if (matched.length) {
@@ -329,7 +330,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
             const parts = [cleanFacilityName(facility), room?.room_number || room?.name].filter(Boolean);
             return {
               id: `resident-${r.id}`,
-              label: `${r.first_name || ""} ${r.last_name || ""}`.trim() || "(unnamed resident)",
+              label: residentFullName(r) || "(unnamed resident)",
               sublabel: parts.length ? parts.join(" · ") : "No active placement",
               path: `/residents/${r.id}`,
             };
@@ -515,7 +516,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     if (wantBillingProfiles) {
       const residentNameById = {};
       for (const r of residentsQ.data || []) {
-        residentNameById[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+        residentNameById[r.id] = residentFullName(r);
       }
       const visible = (billingProfilesQ.data || []).filter((p) => {
         if (!allowedSet) return true;
@@ -554,7 +555,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     if (wantInvoices) {
       const residentNameById = {};
       for (const r of residentsQ.data || []) {
-        residentNameById[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+        residentNameById[r.id] = residentFullName(r);
       }
       const amountQuery = q.replace(/^\$/, "").replace(/,/g, "");
       // Defensive filter: skip soft-deleted invoices and any whose resident_id
@@ -614,7 +615,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     if (wantPayments) {
       const residentNameById = {};
       for (const r of residentsQ.data || []) {
-        residentNameById[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+        residentNameById[r.id] = residentFullName(r);
       }
       const amountQuery = q.replace(/^\$/, "").replace(/,/g, "");
       // Defensive filter: skip soft-deleted payments and any whose resident_id
