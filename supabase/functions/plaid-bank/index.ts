@@ -124,7 +124,10 @@ async function bankHealth(svc: SupabaseClient, itemId: string, env: PlaidEnv, to
     last_successful_update: lastOk,
     last_failed_update: tx?.last_failed_update ?? null,
   };
-  const staleMs = 24 * 60 * 60 * 1000;
+  // 12 hours, not 24: a refresh we ask for at 14:17 makes Plaid's last update ~14:17, so the next day's run sees it a few
+  // seconds UNDER 24 hours and never asked again (Wells Fargo stalled Dec 28-29 that way). The midday run reads what the
+  // morning refresh fetched and, with an update under 12 hours old, does not ask again.
+  const staleMs = 12 * 60 * 60 * 1000;
   const { data: prevRow } = await svc.from("plaid_item").select("last_sync_summary").eq("id", itemId).maybeSingle();
   const prev = ((prevRow as { last_sync_summary?: { bank_status?: Record<string, unknown> } } | null)?.last_sync_summary?.bank_status) ?? null;
   const askedForThisPeriod = !!prev?.refresh_requested && (prev.last_successful_update ?? null) === lastOk;
@@ -166,8 +169,8 @@ async function syncItem(svc: SupabaseClient, item: ItemRow, opts: { dryRun: bool
   const receipts = opts.dryRun ? null : await openPlaidCardReceipts(
     svc, [...rows, ...changed].map((r) => String((r as { plaid_transaction_id?: string }).plaid_transaction_id ?? "")),
   ).catch(() => null);
-  // Real runs only: when Plaid last heard from the bank (read-only /item/get), and, if that is over a day old,
-  // a best-effort /transactions/refresh so new days are fetched for the next run. Never fails the sync.
+  // Real runs only: when Plaid last heard from the bank (read-only /item/get), and, if that is over 12 hours old,
+  // a best-effort /transactions/refresh so new days are fetched for the next run (the midday run). Never fails the sync.
   const bankStatus = opts.dryRun || opts.keepCursor ? null : await bankHealth(svc, item.id, item.environment, token).catch(() => null);
   const summary = {
     ...(ing.data as Record<string, unknown>), other_accounts_skipped: unmapped, update_status: pulled.updateStatus,
