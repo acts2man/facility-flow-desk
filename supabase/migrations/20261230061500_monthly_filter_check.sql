@@ -14,6 +14,9 @@
 --      does. Exact-sentence replacements only; an article whose text was edited since is left alone.
 -- Touches no billing, payment, payroll or resident table.
 
+-- walkthrough_item / kb_article / the generator are read all day: fail fast instead of queueing behind a lock during the deploy.
+set local lock_timeout = '3s';
+
 -- ── 1. monthly filter check ────────────────────────────────────────────────────────────────────────────────────────
 create or replace function public.generate_overseer_filter_tasks(
   p_dry_run boolean default true,

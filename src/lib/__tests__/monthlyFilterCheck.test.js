@@ -4,7 +4,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import { isFilterTask, filterOutcomeArg, filterOutcomeLabel, FILTER_OUTCOMES, FILTER_TASK_TYPE } from "@/lib/filterTask";
 
-const SQL = fs.readFileSync("supabase/migrations/20261230051300_monthly_filter_check.sql", "utf8");
+const SQL = fs.readFileSync("supabase/migrations/20261230061500_monthly_filter_check.sql", "utf8");
 const TASKS = fs.readFileSync("src/pages/Tasks.jsx", "utf8");
 
 describe("filter task helpers", () => {
