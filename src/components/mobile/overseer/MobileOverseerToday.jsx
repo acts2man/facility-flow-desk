@@ -18,6 +18,7 @@ import { walkthroughStatusLabel, walkthroughAction, carriedOverLabel, orderHomes
 import WalkthroughEntry from "@/components/overseer/WalkthroughEntry";
 import TodayRhythmSection from "@/components/overseer/TodayRhythmSection";
 import UpcomingDutiesSection from "@/components/overseer/UpcomingDutiesSection";
+import TodayAppointmentsSection from "@/components/overseer/TodayAppointmentsSection";
 import OverseerLinkCard from "./OverseerLinkCard";
 
 export const OVERSEER_TODAY_PHONE_KEY = ["overseer-today-phone"];
@@ -73,6 +74,8 @@ function OpenToday({ access }) {
   return (
     <div className="space-y-4">
       {/* Tuesday / Wednesday ranking. An ADDITION: draws nothing unless page_open.today_rhythm is "true" AND the ranking answered. The plain list below is always drawn. */}
+      {/* Today's resident appointments at her homes. A list, not a task; draws nothing when there are none or the call fails. */}
+      <TodayAppointmentsSection refreshKey={rhythmKey} />
       <TodayRhythmSection refreshKey={rhythmKey} />
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). Draws nothing on any failure. */}
       <UpcomingDutiesSection refreshKey={rhythmKey} />

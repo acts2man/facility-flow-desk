@@ -1349,6 +1349,12 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   (`UpcomingDutiesSection`, wording in `src/lib/overseerUpcomingDuties.js`); a failed call draws nothing. The duty engine is
   unchanged: its due-day reminder and the Team Lead / Home Director late alerts still count from the DUE date. Note: the engine's
   alerts are `system_alert` rows, and the overseer's route list has no Alert Center, so she does not see those alerts herself.
+- **"Appointments today" on her Today tab (2026-12-29, owner request; front end only, no migration).** On the day of a resident
+  appointment at her homes, her My Today list (phone, and desktop all-homes or single-home view; not the practice home) shows it at the
+  top under "Appointments today": time (or "Time not set"), resident, home, where and why, linking to the resident's PCP &
+  Transportation tab. It is a day list, NOT a task: the day-before / day-after appointment tasks are made as before. Rows come from the
+  existing `calendar_read(today, today, [me])` (`source = 'appointment'`, cancelled left out, timed first); nothing is stored.
+  `TodayAppointmentsSection`, rules `src/lib/todayAppointments.js`; a failed call or no appointments draws nothing.
 - **Today tab day sections (`TodayRhythmSection`, switch `page_open.today_rhythm`).** Above the plain home list it draws the
   order `overseer_tuesday_ranking()` computed. Which day it is comes from `todayLA()` (Pacific), rules in
   `src/lib/overseerTodayRhythm.js` (`rhythmDay`): on Monday a "Today - Monday" block comes first and lists the homes whose
