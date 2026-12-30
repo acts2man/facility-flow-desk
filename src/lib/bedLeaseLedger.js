@@ -1,3 +1,4 @@
+import { NO_BROWSER_HEADER_CSS } from "@/lib/printChrome";
 // Bed-lease payout ledger — pure builders for the "Download ledger" CSV and the
 // printable view on BedLeaseDetail. READ-ONLY: nothing here fetches or mutates.
 // Callers assemble `rows` from already-loaded data (obligations joined to their
@@ -97,7 +98,7 @@ export function ledgerPrintHtml(rows, totals, homeName, dateStr) {
 
   return `<!doctype html><html><head><meta charset="utf-8">
 <title>${esc(homeName)} — Bed Lease Ledger</title>
-<style>
+<style>${NO_BROWSER_HEADER_CSS}
   body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:24px;}
   h1{font-size:18px;margin:0 0 2px;}
   .sub{color:#555;font-size:12px;margin:0 0 16px;}
