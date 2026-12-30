@@ -13,6 +13,7 @@ import ResidentsTab from "@/components/carehome/ResidentsTab";
 import StaffTab from "@/components/carehome/StaffTab";
 import ScheduleTab from "@/components/carehome/ScheduleTab";
 import DailyOpsTab from "@/components/carehome/DailyOpsTab";
+import SuppliesCountTab from "@/components/carehome/SuppliesCountTab";
 import IncidentsTab from "@/components/carehome/IncidentsTab";
 import PhotosTab from "@/components/carehome/PhotosTab";
 import ToDoTab from "@/components/carehome/ToDoTab";
@@ -162,6 +163,7 @@ export default function CaregiverPortal() {
     case "photos":       return <PhotosTab {...sharedProps} />;
     case "phone":        return <p className="text-muted-foreground text-sm">Phone Cards coming soon.</p>;
     case "todo":         return <ToDoTab {...sharedProps} />;
+    case "supplies":     return <SuppliesCountTab {...sharedProps} />;
     case "maintenance":  return <MaintenanceTab {...sharedProps} />;
     case "appointments": return <AppointmentsTab {...sharedProps} />;
     case "training":     return <TrainingTab {...sharedProps} />;
