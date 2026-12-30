@@ -1813,6 +1813,7 @@ The Payout Runs "Send the checks-to-cut list" button calls the same function (si
 scheduled run is not empty); signed-in callers are still gated by `can_run_payout()`.
 Active since 2026-12-16: `recurring-tasks-daily` 14:07 Mon-Fri, with all 16 office recurring task templates unpaused
 (migration `20261216101700`; list and first dates in `docs/RECURRING_TASKS.md`).
+Added 2026-12-30 (migration `20261231191500`, both PAUSED until an executive types the limits into the instructions): two accounting_manager templates (backups on, shared, no reviewer, first copy Jan 2027): "Check LLC bank balances and move extra funds to SSC Main" (every other Tuesday from 2027-01-05) and "Check Sac Senior Placement bank account can cover staff pay" (every Monday from 2027-01-04). Limits and staff amounts are kept out of the public repo. Existing monthly "Check the placement bank account" (Nina, 14th) left as is.
 Added 2026-12-21 (migration `20261221160300`): template "Pay the Florin County Water District bills (both homes)" (accounting_manager role, backups on, shared, monthly on the 5th, due 5 work days later, first copy 2027-01-05) and two `facility_utility_account` water rows (#15 Abounding Peace acct 158905-0, #30 Loving Legacy acct 194102-1, manual payment, due the 20th). Login and password are entered in the Utilities tab, never in the repo.
 
 Active since 2026-12-18: `llc-annual-fee-tasks-daily` 14:12 UTC Mon-Fri (migration `20261218052200`,
