@@ -2166,6 +2166,15 @@ export function canDeleteTask(functionalRole) {
 }
 
 /**
+ * Who may REOPEN an approved task: the executive tier, plus the Home Director (owner decision 2026-12-30) on anything but a money
+ * approval request. Delete stays executive-only. The database still refuses reopening a recurring copy for non-executives.
+ */
+export function canReopenTask(task, functionalRole) {
+  if (isTaskAdminRole(functionalRole)) return true;
+  return isTaskEditAllRole(functionalRole) && task?.task_type !== "approval_request";
+}
+
+/**
  * Who may CHANGE A TASK'S ASSIGNEE — the executive_director / app_manager
  * tier, or the holder of the operations routing token (OPERATIONS_ROLE, held
  * as an ADDITIONAL role on functional_assignment — see
@@ -2188,6 +2197,7 @@ export function canDeleteTask(functionalRole) {
  */
 export function canReassignTask(functionalRole, additionalRoles = []) {
   if (isTaskAdminRole(functionalRole)) return true;
+  if (isTaskEditAllRole(functionalRole)) return true; // Home Director (owner decision 2026-12-30)
   const held = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
     .map((r) => (typeof r === "string" ? r.trim().toLowerCase() : ""))
     .filter(Boolean);

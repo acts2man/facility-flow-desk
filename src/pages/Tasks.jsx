@@ -47,7 +47,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canReopenTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
   canAccessAchSetup, ACH_SETUP_PATH, canReassignTask, canViewLawsuits,
 } from "@/lib/permissions";
@@ -7232,7 +7232,7 @@ function TaskDetailDialog({
   //
   // 'approved' ONLY. A cancelled task stays closed — cancellation is a decision
   // that the work is not happening, and restarting it is a NEW task.
-  const mayReopen = !legal && canDeleteTask(functionalRole) && task.status === "approved";
+  const mayReopen = !legal && canReopenTask(task, functionalRole) && task.status === "approved";
 
   // Manual escalation: the creator, the reviewer, or the task-admin tier, on
   // live work only. Once escalated, the button stays visible but disabled — the

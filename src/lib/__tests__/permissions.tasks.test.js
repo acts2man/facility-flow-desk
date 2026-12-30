@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  canEditTask, canCancelTask, canDeleteTask, canEscalateTask, canReopenTask,
 } from "@/lib/permissions";
 
 // Who may edit / cancel / delete an assigned task (Tasks module).
@@ -61,6 +61,13 @@ describe("canEditTask — edit an assigned task", () => {
     expect(canEditTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
     expect(canCancelTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
     expect(canDeleteTask("home_director")).toBe(false);
+  });
+
+  it("home_director may reopen an ordinary task but not a money approval; delete stays executive-only", () => {
+    expect(canReopenTask(task, "home_director")).toBe(true);
+    expect(canReopenTask({ ...task, task_type: "approval_request" }, "home_director")).toBe(false);
+    expect(canReopenTask(task, "executive_director")).toBe(true);
+    expect(canReopenTask(task, "home_admin")).toBe(false);
   });
 
   it("EXCLUDES home_director on a money approval request", () => {
