@@ -1257,7 +1257,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
 - **What it knows:** step-by-step how-tos (`docs/assistant/HOW_TO_GUIDES.md`), this map (§4, 5, 6, 8) and the screen list, compiled into
   `supabase/functions/_shared/helpKnowledge.generated.ts` by `src/lib/__tests__/helpAssistantKnowledge.test.js`. **The generated file is checked
   in and a test fails when it is stale:** after changing a nav list, `ROLE_PERMISSIONS`, `canAccess`, this map or the how-to file, run
-  `UPDATE_HELP_KNOWLEDGE=1 npx vitest run src/lib/__tests__/helpAssistantKnowledge.test.js`. It also searches Team Hub articles (`kb_article`) and
+  `UPDATE_HELP_KNOWLEDGE=1 npx vitest run src/lib/__tests__/helpAssistantKnowledge.test.js`. The file is written one entry per line and one source line per line of each guide (2026-12-30), so two pull requests that change different parts of this map merge without a conflict in it; if one still conflicts, take either side and regenerate. It also searches Team Hub articles (`kb_article`) and
   `security_policy` live, **through the caller's own client**, so those tables' row security decides what comes back.
 - **Role limits are enforced on the server.** The caller's role is read from `functional_assignment` (exactly one row; none, several or an unknown role =
   only the screens every login has; a platform admin with no row = the administrator set). The screens a role can open are the app's own `canAccess()`
