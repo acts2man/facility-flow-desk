@@ -158,6 +158,8 @@ function tableFor(name) {
 
 // Tables that actually exist in Supabase today. Keep table names (snake_case).
 const KNOWN_TABLES = new Set([
+  // Recurring task templates (Setup > Recurring Tasks screen). Row security: can_manage_recurring_tasks() only.
+  "recurring_task_template",
   "accounting_customer",
   "accounting_invoice",
   "accounting_payment",
