@@ -5,7 +5,7 @@
 -- An SBA = document type 'sba', or a file whose name says SBA (the SBA report's "mislabeled" rule: not "End of SBA", not "Notice").
 -- Skipped on purpose: copies a lead conversion makes ("From lead: ..."), imported legacy rows, rows uploaded
 -- more than 2 days ago (bulk imports), and anything while app.suppress_sba_task is on.
--- One OPEN task per resident / lead: a second upload while one is open adds nothing.
+-- One OPEN task per resident / lead: a second upload while one is open adds a "Newer SBA uploaded" line to that task instead.
 -- Writes task rows only. No email, no alert. A failure only raises a WARNING, so an upload always saves.
 set local lock_timeout = '3s';
 
@@ -46,6 +46,15 @@ begin
   end if;
   if v_assignee is null then return; end if;
 
+  -- A task is already open: do not make a second one, but say a newer SBA came in so she does not work from the old file.
+  update public.task t
+     set description = t.description || E'\n\nNewer SBA uploaded ' || to_char(now() at time zone 'America/Los_Angeles', 'Mon DD, HH12:MI AM')
+                       || ' PT (file: ' || coalesce(nullif(btrim(p_doc_name), ''), 'SBA') || '). Use the newest one.',
+         last_activity_at = now()
+   where t.task_type = 'sba_upload_billing' and t.source_entity_type = p_kind and t.source_entity_id = p_entity
+     and t.status in ('pending', 'rework', 'submitted');
+  if found then return; end if;
+
   if p_kind = 'resident' then
     select btrim(r.first_name || ' ' || r.last_name),
            (select f.home_number::text || ' ' || f.name
@@ -62,7 +71,7 @@ begin
     select btrim(l.first_name || ' ' || l.last_name) into v_name from public.lead l where l.id = p_entity;
     v_title := 'Update billing: new SBA uploaded for lead ' || coalesce(v_name, '');
     v_desc := 'An SBA was uploaded on the lead ' || coalesce(v_name, '') || ' (file: ' || coalesce(nullif(btrim(p_doc_name), ''), 'SBA')
-           || '). Read it and note the rate and dates for billing set-up. Lead: /leads/' || p_entity;
+           || '). Read it (signed or not) and note the rate and dates for billing set-up. Lead: /leads/' || p_entity;
   end if;
 
   insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,

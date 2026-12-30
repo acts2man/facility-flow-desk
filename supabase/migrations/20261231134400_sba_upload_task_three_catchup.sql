@@ -38,7 +38,7 @@ begin
       case x.state
         when 'uploaded' then 'A new SBA was uploaded on the resident record on Dec 29. Read it and update the billing profile (rate, dates, home) if it changed. Resident: /residents/' || x.id
         when 'not_uploaded' then 'An updated, signed SBA was sent to accounting on Dec 29 but is NOT on the resident record yet (the newest one there is from September). Upload it on the Documents tab as type SBA, then update the billing profile (rate, dates, home). Resident: /residents/' || x.id
-        else 'An SBA for this lead was sent to accounting on Dec 29. Only an "SBA - unsigned" file is on the lead so far. Upload the signed copy on the lead, then note the rate and dates for billing set-up. Lead: /leads/' || x.id
+        else 'An SBA for this lead was sent to accounting on Dec 29. The "SBA - unsigned" file already on the lead is enough to work from (a signed copy is not required). Read it, then note the rate and dates for billing set-up. Lead: /leads/' || x.id
       end,
       'Mark done once the billing profile matches the SBA (or you checked it already does).',
       v_today, 'normal', 'auto', 'sba_upload_billing', v_assignee, v_assignee, 'pending', x.kind, x.id, now());
