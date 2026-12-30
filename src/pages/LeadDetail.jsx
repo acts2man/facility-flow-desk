@@ -31,6 +31,7 @@ import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard"
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
+import LeadCareRateWarning from "@/components/leads/LeadCareRateWarning";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import RecupCareCard from "@/components/leads/RecupCareCard";
@@ -329,6 +330,7 @@ export default function LeadDetail() {
 
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
       <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
+      <LeadCareRateWarning lead={lead} preAssessment={preAssessment} inPersonAssessment={inPersonAssessment} />
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
