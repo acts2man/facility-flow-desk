@@ -1,7 +1,7 @@
 -- Home Director may edit, cancel, reopen and reassign a recurring task copy (owner decision 2026-12-30).
 -- The only change to task_recurring_task_guard() is one extra condition on its manager bypass; every other line is live's
 -- (md5 of the body read from live 2026-12-30 = aad1ec06a271c5af34cff703a98f18b8, identical to 20261117180100).
--- Insert / delete / re-type of a copy, templates and holidays stay executive-only. Rollback: supabase/rollbacks/20261230201300_rollback_home_director_recurring_copies.sql
+-- Insert / delete / re-type of a copy, templates and holidays stay executive-only. Rollback: supabase/rollbacks/20261230234500_rollback_home_director_recurring_copies.sql
 set local lock_timeout = '3s';
 
 create or replace function public.is_home_director_for_recurring_copies()

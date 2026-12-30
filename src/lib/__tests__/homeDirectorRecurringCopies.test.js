@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 
-const mig = fs.readFileSync("supabase/migrations/20261230201300_home_director_recurring_copies.sql", "utf8");
+const mig = fs.readFileSync("supabase/migrations/20261230234500_home_director_recurring_copies.sql", "utf8");
 const orig = fs.readFileSync("supabase/migrations/20261117180100_recurring_tasks.sql", "utf8");
 const fnOf = (s) => {
   const i = s.lastIndexOf("create or replace function public.task_recurring_task_guard()");
