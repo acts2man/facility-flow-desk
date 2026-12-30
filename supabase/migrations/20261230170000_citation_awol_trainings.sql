@@ -107,11 +107,14 @@ begin
   begin
     select * into v from public.facility_licensing_visit where id = new.visit_id;
     if found then
-      v_topic := coalesce(nullif(btrim(new.regulation_title), ''), nullif(btrim(new.section_cited), ''), 'a licensing citation');
+      -- never the citation's free text (a typed note can hold a resident's name): only a regulation number, else a plain placeholder
+      -- the overseer replaces with a title she confirms at launch
+      v_topic := case when btrim(coalesce(new.section_cited, '')) ~ '^[0-9][0-9A-Za-z.()/ -]{0,30}$'
+                      then 'Title 22 section ' || btrim(new.section_cited) else 'a licensing citation' end;
       perform public.training_assignment_make('citation', new.id, v.facility_id, v_topic,
         'Train the team on: ' || v_topic,
         case when v.visit_agency = 'ombudsman' then 'Ombudsman' else 'Licensing' end || ' visit on ' || to_char(v.visit_date, 'Mon DD, YYYY')
-          || ' cited: ' || v_topic || '. Whatever the citation reason, the team is trained on it.');
+          || ' cited: ' || v_topic || '. Whatever the citation reason, the team is trained on it. Confirm the training title when you launch.');
     end if;
   exception when others then
     raise warning 'training_from_citation: %', sqlerrm;  -- never stop a citation from saving
@@ -129,7 +132,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_fac uuid;
 begin
   begin
-    if new.hold_reason = 'awol_elopement' then
+    if new.hold_reason in ('awol_elopement', 'signed_out_self') then
       -- the home she is in NOW: the latest assignment (placement_resident_home returns the first ever, which is wrong after a transfer)
       select rm.facility_id into v_fac from public.assignment a
         join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
@@ -282,7 +285,7 @@ revoke all on function public.training_grade(jsonb, int[]) from public, anon;
 -- 5. Launch ---------------------------------------------------------------------------------------------------------------------
 create or replace function public.training_assignment_launch(
   p_id uuid, p_delivery text, p_video_url text, p_doc_urls text[], p_instructions text, p_session_date date, p_staff uuid[],
-  p_questions jsonb default null)
+  p_questions jsonb default null, p_topic text default null)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -321,9 +324,22 @@ begin
     raise exception 'Document links must start with https://.' using errcode = '22023';
   end if;
 
+  p_topic := nullif(btrim(coalesce(p_topic, a.topic)), '');
+  if p_topic is null or length(p_topic) > 150 then raise exception 'Enter a training title (150 characters or fewer).' using errcode = '22023'; end if;
+  -- the title and the notes go to people outside the CRM: refuse one that names a resident of this home
+  if exists (
+    select 1 from public.assignment x join public.bed b on b.id = x.bed_id join public.room rm on rm.id = b.room_id
+      join public.resident r on r.id = x.resident_id
+     where rm.facility_id = a.facility_id and x.end_date is null
+       and ((length(btrim(coalesce(r.last_name, ''))) >= 3 and (p_topic || ' ' || coalesce(p_instructions, '')) ~* ('\m' || regexp_replace(btrim(r.last_name), '([^[:alnum:] ])', '\\\1', 'g') || '\M'))
+         or (length(btrim(coalesce(r.first_name, ''))) >= 3 and (p_topic || ' ' || coalesce(p_instructions, '')) ~* ('\m' || regexp_replace(btrim(r.first_name), '([^[:alnum:] ])', '\\\1', 'g') || '\M')))
+  ) then
+    raise exception 'The title or notes seem to name a resident. Take resident names out; this goes to staff and emails.' using errcode = '22023';
+  end if;
+
   v_due := public.add_work_days(v_today, 7);
   update public.training_assignment
-     set status = 'launched', delivery = p_delivery,
+     set status = 'launched', delivery = p_delivery, topic = p_topic,
          video_url = case when p_delivery = 'video' then p_video_url end,
          doc_urls = case when p_delivery = 'documents' then p_doc_urls else '{}' end,
          instructions = nullif(btrim(coalesce(p_instructions, '')), ''),
@@ -363,8 +379,8 @@ begin
   return jsonb_build_object('people', v_n, 'to_email', v_mail, 'complete_due', v_due);
 end;
 $$;
-revoke all on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb) from public, anon;
-grant execute on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb) to authenticated;
+revoke all on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb, text) from public, anon;
+grant execute on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb, text) to authenticated;
 
 -- 6. Finishing -----------------------------------------------------------------------------------------------------------------
 create or replace function public.training_person_finish(p_person uuid, p_method text, p_name text)

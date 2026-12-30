@@ -67,6 +67,7 @@ function LaunchCard({ t, onChanged }) {
   const [sessionDate, setSessionDate] = useState("");
   const [instructions, setInstructions] = useState("");
   const [quizText, setQuizText] = useState("");
+  const [topic, setTopic] = useState(t.topic || "");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -83,7 +84,7 @@ function LaunchCard({ t, onChanged }) {
     if (quiz.error) { setMsg(quiz.error); return; }
     setBusy(true); setMsg("");
     const staff = Object.keys(picked).filter((k) => picked[k]);
-    const r = await launchTraining(t.id, { delivery, videoUrl, docUrls: parseDocLinks(docText), instructions, sessionDate, staff, questions: quiz.questions });
+    const r = await launchTraining(t.id, { delivery, videoUrl, docUrls: parseDocLinks(docText), instructions, sessionDate, staff, questions: quiz.questions, topic });
     if (!r.ok) { setBusy(false); setMsg(r.error); return; }
     let note = `Launched to ${r.data.people} people.`;
     if (r.data.to_email > 0) {
@@ -141,6 +142,9 @@ function LaunchCard({ t, onChanged }) {
               placeholder="One https:// document link per line" />
           )}
           {delivery === "in_person" && <Input type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} />}
+          <div className="text-sm font-medium">Training title (staff see this)</div>
+          <Input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={150} />
+          <div className="text-xs text-slate-500">No resident names in the title or notes. It goes to staff and, for people with no login, to email.</div>
           <textarea className="w-full border rounded p-2 text-sm" rows={2} value={instructions} onChange={(e) => setInstructions(e.target.value)}
             placeholder="Notes for the team (optional)" />
           {delivery !== "in_person" && (

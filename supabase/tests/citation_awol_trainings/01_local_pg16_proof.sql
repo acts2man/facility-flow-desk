@@ -16,6 +16,8 @@ create function public.facility_visit_home_label(f uuid) returns text language s
 create function public.facility_visit_staff_login_any(s uuid) returns uuid language sql as $$ select case when s = '00000000-0000-0000-0000-0000000000b1' then '00000000-0000-0000-0000-0000000000c1'::uuid end $$;
 create function public.can_use_facility_visits(f uuid) returns boolean language sql as $$ select true $$;
 create function public.effective_actor_uuid(u uuid) returns uuid language sql as $$ select u $$;
+create table public.resident(id uuid primary key, first_name text, last_name text);
+insert into public.resident values ('00000000-0000-0000-0000-0000000000a1','Jane','Doe-Smith');
 create table public.room(id uuid primary key default gen_random_uuid(), facility_id uuid);
 create table public.bed(id uuid primary key default gen_random_uuid(), room_id uuid);
 create table public.assignment(id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, start_date date, end_date date);
@@ -38,9 +40,9 @@ begin
     ('00000000-0000-0000-0000-0000000000b2','00000000-0000-0000-0000-0000000000f1',current_date+10),
     ('00000000-0000-0000-0000-0000000000b3','00000000-0000-0000-0000-0000000000f1',current_date),
     ('00000000-0000-0000-0000-0000000000b4','00000000-0000-0000-0000-0000000000f1',current_date-90);
-  insert into facility_licensing_deficiency(visit_id,regulation_title,deficiency_text) values (v,'Medication storage','Jane Doe was harmed') returning id into d;
+  insert into facility_licensing_deficiency(visit_id,regulation_title,section_cited,deficiency_text) values (v,'Medication storage Jane','87411(a)','Jane Doe was harmed') returning id into d;
   select count(*) into n from training_assignment where source_kind='citation'; assert n=1, 'citation makes one training';
-  select * into p from training_assignment; assert p.topic='Medication storage', 'topic only regulation'; assert p.topic not ilike '%Jane%';
+  select * into p from training_assignment; assert p.topic='Title 22 section 87411(a)', 'topic only the regulation number: '||p.topic; assert p.topic not ilike '%Jane%';
   assert p.launch_due = add_work_days((now() at time zone 'America/Los_Angeles')::date,3), 'launch due 3 bd';
   select count(*) into n from task where task_type='training_launch'; assert n=1, 'overseer task';
   assert not exists(select 1 from task where description ilike '%Jane%'), 'no resident in task';
@@ -48,15 +50,20 @@ begin
   select count(*) into n from training_assignment where source_kind='awol_hold'; assert n=0, 'ER hold no training';
   insert into resident_hold_event(resident_id,hold_reason) values ('00000000-0000-0000-0000-0000000000a1','awol_elopement');
   select count(*) into n from training_assignment where source_kind='awol_hold'; assert n=1, 'awol training';
+  insert into resident_hold_event(resident_id,hold_reason) values ('00000000-0000-0000-0000-0000000000a1','signed_out_self');
+  select count(*) into n from training_assignment where source_kind='awol_hold'; assert n=2, 'signed out by self also trains';
   -- roster
   select id into a from training_assignment where source_kind='citation';
   perform set_config('test.uid','00000000-0000-0000-0000-0000000000aa',true);
   j := training_assignment_roster(a);
   assert jsonb_array_length(j)=2, 'roster: window staff only, no team lead, got '||jsonb_array_length(j)::text;
-  -- launch
+  -- launch: a title that names a resident of the home is refused
+  begin perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1']::uuid[],null,'Medication storage after Jane'); assert false,'name in title'; exception when others then assert sqlerrm like 'The title or notes seem to name%', sqlerrm; end;
+  begin perform training_assignment_launch(a,'video','https://v.test/x',null,'Doe-Smith fell',null,array['00000000-0000-0000-0000-0000000000b1']::uuid[],null,'Medication storage'); assert false,'name in notes'; exception when others then assert sqlerrm like 'The title or notes seem to name%', sqlerrm; end;
   begin perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1']::uuid[],'[{"q":"x","options":["a"],"answer":0}]'::jsonb); assert false,'bad quiz'; exception when others then assert sqlerrm like 'The test questions%', sqlerrm; end;
   perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1','00000000-0000-0000-0000-0000000000b2']::uuid[],
-    '[{"q":"First step?","options":["Call 911","Wait"],"answer":0},{"q":"Who?","options":["Nurse","Nobody","Cook"],"answer":2},{"q":"Where?","options":["Door","Roof"],"answer":0}]'::jsonb);
+    '[{"q":"First step?","options":["Call 911","Wait"],"answer":0},{"q":"Who?","options":["Nurse","Nobody","Cook"],"answer":2},{"q":"Where?","options":["Door","Roof"],"answer":0}]'::jsonb,'Medication storage and counts');
+  assert (select topic from training_assignment where id=a)='Medication storage and counts', 'confirmed title saved';
   select count(*) into n from training_assignment_person where assignment_id=a; assert n=2;
   assert (select status from task where task_type='training_launch' and source_entity_id=a)='approved', 'launch task closed';
   select count(*) into n from task where task_type='training_complete'; assert n=1, 'only login person gets a task';
@@ -106,6 +113,6 @@ begin
   -- delete cancels unlaunched
   insert into facility_licensing_deficiency(visit_id,regulation_title) values (v,'Other') returning id into d;
   delete from facility_licensing_deficiency where id=d;
-  assert exists(select 1 from training_assignment where topic='Other' and status='cancelled'), 'delete cancels';
+  assert exists(select 1 from training_assignment where topic='a licensing citation' and status='cancelled'), 'delete cancels';
   raise notice 'ALL PROOF CHECKS PASSED';
 end $$;

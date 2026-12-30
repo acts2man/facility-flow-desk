@@ -42,6 +42,7 @@ export const launchTraining = (id, f) =>
     p_session_date: f.delivery === "in_person" ? f.sessionDate : null,
     p_staff: f.staff,
     p_questions: f.delivery === "in_person" ? null : f.questions || null,
+    p_topic: f.topic || null,
   });
 export const markInPerson = (personId) => call("training_mark_in_person", { p_person: personId });
 export const myTrainings = () => call("training_my_list", undefined);

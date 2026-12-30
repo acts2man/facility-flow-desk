@@ -31,12 +31,15 @@ describe("citation / AWOL trainings: migration", () => {
     }
   });
   it("only AWOL / elopement holds trigger, and the topic never carries a resident", () => {
-    expect(sql).toContain("new.hold_reason = 'awol_elopement'");
-    expect(lower).not.toMatch(/first_name[^;]*resident|resident_name|deficiency_text/);
-    // the citation topic uses only the regulation title or section
-    expect(sql).toContain("new.regulation_title");
+    expect(sql).toContain("new.hold_reason in ('awol_elopement', 'signed_out_self')");
+    expect(sql).not.toMatch(/new\.hold_reason in \([^)]*'(emergency_room|admitted_hospital|other)'/);
+    expect(lower).not.toMatch(/resident_name|deficiency_text/);
+    // the citation topic uses only a regulation NUMBER, never the typed title or the finding text
     expect(sql).toContain("new.section_cited");
+    expect(sql).not.toContain("new.regulation_title");
     expect(sql).not.toContain("new.deficiency_text");
+    // the launch step takes a confirmed title and refuses one that names a resident of the home
+    expect(sql).toContain("The title or notes seem to name a resident");
   });
   it("3 business days to launch, 7 to complete, both counted in work days", () => {
     expect(sql).toContain("add_work_days((now() at time zone 'America/Los_Angeles')::date, 3)");
