@@ -1724,6 +1724,9 @@ await base44.entities.EntityName.update(id, { field: value });
 
 Supabase returns at most 1,000 rows per request, silently. Any fetch that can exceed that must use the paginated helper (`listAll`/`filterAll`/`paginate` in `src/lib/paginatedFetch.js`), never a raw `.list()`/`.filter()` call with a limit >= 1000 or a bespoke offset-loop — see that file's header comment and `scripts/lint-fetch-limits.mjs`.
 
+### Printing: no company name
+Every printout goes without the browser's header / footer and without the company name (owner rule 2026-12-29). `src/lib/printChrome.js` (installed in `main.jsx`) does it for in-app printouts; a document printed in its own window must include `NO_BROWSER_HEADER_CSS` in its `<style>`. Give a printout a plain title with `data-print-title`.
+
 ### Timestamp normalization
 ```javascript
 const normalized = ts.endsWith('Z') ? ts : ts + 'Z';
