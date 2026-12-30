@@ -1112,6 +1112,9 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    be deleted, un-voided, voided after it cleared, or have its amount / payee / company / bank / number changed. A check
    coded to 320 on a non-worker payee is refused on the screen. `labor_check_log` links the check to the payment (RLS
    on, no client grant). Proof: `bash scripts/verify-labor-check-register-sql.sh`.
+   Refusal messages say what to do (migration `20261231233100`, messages only): no payment method set (payroll sets
+   Payment Method: Live Check on the staff profile), another method (named), the company whose list does owe the check
+   (switch the bank account), or the company a payout for that period was already recorded from. No amount in any of them.
 5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
    by `can_manage_ach_enrollment()`). A worker has one bank account, so the account last 4 and the bank name are set
    for ALL of the worker's companies at once, only through `save_ach_account_last4` / `save_ach_bank_name`
