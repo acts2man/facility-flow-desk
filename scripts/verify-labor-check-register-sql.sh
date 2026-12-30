@@ -21,7 +21,7 @@ export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/labor_check_register"
 MIGRATION="$REPO/supabase/migrations/20261231183100_labor_check_from_check_register.sql"
-MIGRATION2="$REPO/supabase/migrations/20261231233100_labor_check_clearer_refusals.sql"
+MIGRATION2="$REPO/supabase/migrations/20270101001700_labor_check_clearer_refusals.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55447}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
