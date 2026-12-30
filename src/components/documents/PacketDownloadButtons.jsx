@@ -7,13 +7,14 @@ import { useToast } from "@/components/ui/use-toast";
 import { Download, FileDown, Loader2, PenLine } from "lucide-react";
 import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
 import SendForSignatureDialog from "@/components/documents/SendForSignatureDialog";
+import { checkSignedCopies } from "@/lib/esignApi";
 import { downloadCombinedPdf, downloadDocx } from "@/lib/packetPdf";
 
 /**
  * results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names.
  * source ("resident" | "lead") + signDefaults ({ responsible_party?: {name,email}, ... }) turn on "Send for signature".
  */
-export default function PacketDownloadButtons({ results, labels = {}, name, source, signDefaults }) {
+export default function PacketDownloadButtons({ results, labels = {}, name, source, signDefaults, ownerId }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(null);
   const [signing, setSigning] = useState(null);
@@ -63,6 +64,14 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
           </Button>
         ) : null;
       })}
+      {canSign && ownerId && (
+        <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run("check-signed", async () => {
+          const res = await checkSignedCopies(source === "lead" ? { leadId: ownerId } : { residentId: ownerId });
+          toast({ title: res.filed ? `Signed copy filed (${res.filed})` : "Nothing signed yet", description: res.note || (res.checked ? "Checked PandaDoc." : "No documents are waiting for signatures.") });
+        })}>
+          {busy === "check-signed" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <PenLine className="w-3 h-3 mr-1" />} Check for signed copy
+        </Button>
+      )}
       {signing && (
         <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
       )}

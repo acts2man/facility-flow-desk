@@ -437,7 +437,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                   {packetWarnings(results, FORM_LABEL).map((w) => <p key={w}>{w}</p>)}
                 </div>
               )}
-              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} source="resident" signDefaults={signDefaults} /></div>
+              <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} source="resident" signDefaults={signDefaults} ownerId={selected?.id} /></div>
               <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
           </Card>
