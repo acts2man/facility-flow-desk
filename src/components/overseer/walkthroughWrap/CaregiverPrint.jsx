@@ -16,7 +16,7 @@ const PRINT_CSS = `
 
 export default function CaregiverPrint({ homeLabel, walkDateText, groups }) {
   return (
-    <div {...{ [PRINT_ROOT_ATTR]: "" }} data-testid="wt-caregiver-print" className="bg-white text-slate-900 border rounded-xl p-5 space-y-4">
+    <div {...{ [PRINT_ROOT_ATTR]: "" }} data-print-title={`Caregiver tasks - ${homeLabel || ""}`.replace(/ - $/, "")} data-testid="wt-caregiver-print" className="bg-white text-slate-900 border rounded-xl p-5 space-y-4">
       <style>{PRINT_CSS}</style>
       <div className="flex justify-between items-end border-b-[3px] border-slate-900 pb-3 gap-3">
         <div className="flex flex-col gap-1">
