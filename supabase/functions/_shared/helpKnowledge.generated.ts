@@ -1423,6 +1423,7 @@ export const GUIDES: Guide[] = [
 "   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`.",
 ].join("\n")},
 {"id":"m:6-6-tasks-and-alerts:1","title":"6.6 Tasks and alerts","gate":"any","keywords":"","source":"crm-map","body":[
+"- **New-task pop-ups (2026-12-30).** `NewTaskPopups` (mounted in Layout, rules in `src/lib/newTaskPopups.js`) toasts a task once per person when it is assigned to their REAL login (pending / rework, not snoozed, created in the last 3 days, not made by them). It reads the shared `[\"tasks\"]` query (re-read every minute and on focus), so it fires on opening the CRM and through the day. More than 3 new at once collapse into one summary pop-up (the morning recurring job). Already-shown ids are remembered per person in the browser (`crm-task-popups-seen:<uid>`), so a different browser may show them once more. No database change.",
 "- `task` holds every kind of task (manual, approval requests, walkthrough items, recurring, legal / permit / licensing,",
 "  insurance follow-ups, ...). `task type` decides the row security branch and which guard triggers apply (about 28",
 "  triggers on `task`). Read `docs/TASK_ROUTING_AND_VERIFICATION.md` and `docs/TASK_ERROR_FOUND_ROUTING.md` before changing",
