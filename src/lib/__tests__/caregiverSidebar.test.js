@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { CAREGIVER_NAV, CAREGIVER_SECTION_IDS, CARE_HOME_ROLES } from "@/lib/navConfig";
 
 describe("caregiver sidebar (owner decision 2026-11-25)", () => {
-  it("offers exactly eight sections (the seventh decided 2026-11-25; "supplies" added 2026-12-30 for caregiver counts, owner request 2026-12-23)", () => {
+  it("offers exactly eight sections (supplies added 2026-12-30 for caregiver counts, owner request 2026-12-23)", () => {
     expect(CAREGIVER_NAV.map(n => n.id)).toEqual(["overview", "residents", "schedule", "daily", "photos", "todo", "supplies", "training"]);
     expect(CAREGIVER_SECTION_IDS).toEqual(CAREGIVER_NAV.map(n => n.id));
   });
