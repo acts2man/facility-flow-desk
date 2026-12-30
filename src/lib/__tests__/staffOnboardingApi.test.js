@@ -21,6 +21,26 @@ describe("staffOnboardingApi", () => {
   });
 });
 
+import { buildTrainingLogModel } from "../trainingLogPdf";
+describe("buildTrainingLogModel", () => {
+  it("fills dates and hours per topic from live entries and ignores voided ones", () => {
+    const m = buildTrainingLogModel({
+      staffName: "A B", llc: { llc_id: "L1", llc_name: "Co", initial_completed_on: "2026-12-20" },
+      modules: [{ kind: "initial_40", module_key: "x", title: "Welcome", hours: 1 }, { kind: "renewal_20", module_key: "r", title: "R" }],
+      entries: [
+        { module_key: "x", entry_date: "2026-12-02", hours: 0.5, llc_id: "L1" },
+        { module_key: "x", entry_date: "2026-12-05", hours: 0.5, llc_id: "L1" },
+        { module_key: "x", entry_date: "2026-12-09", hours: 9, llc_id: "L1", voided_at: "2026-12-10" },
+      ],
+    });
+    expect(m.rows).toHaveLength(1);
+    expect(m.rows[0].dates).toBe("2026-12-02 - 2026-12-05");
+    expect(m.totalHours).toBe(1);
+    expect(m.start).toBe("2026-12-02");
+    expect(m.completion).toBe("2026-12-20");
+  });
+});
+
 import { shouldAskIsTraining } from "../staffOnboardingApi";
 describe("shouldAskIsTraining", () => {
   it("asks only for a known person who never worked here and has not finished", () => {
