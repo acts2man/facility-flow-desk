@@ -44,7 +44,7 @@ const PAGE_H = 1056;
 const SCALE = 2;
 // Room kept above the footer on a long page: the picture of the words can sit a few pixels lower than where they were
 // measured, which showed the last line of a page half hidden behind the footer (Troy, 2026-12-30). Cutting earlier moves that line whole to the next page.
-const CUT_MARGIN = 18;
+const CUT_MARGIN = 28;
 
 /**
  * Where to cut a long page. `boxes` are the things that must stay whole (text lines, table rows): [{ top, bottom }].
@@ -243,7 +243,7 @@ export async function renderDocxPages(blob, onPage) {
           ...base,
           bands: [
             { y: s.top, h: head, at: 0 },
-            { y: a.top + from, h: to - from, at: head },
+            { y: a.top + from, h: to - from + 2, at: head }, // +2: a table row's bottom rule sits just under its measured box
             { y: a.bottom, h: foot, at: PAGE_H - foot },
           ],
         });
