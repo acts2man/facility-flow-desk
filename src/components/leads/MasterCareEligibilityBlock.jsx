@@ -1,5 +1,5 @@
 import React, { useRef } from "react";
-import { FileText, ImagePlus, Loader2, ShieldCheck, Upload } from "lucide-react";
+import { FileText, ImagePlus, Loader2, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import StorageLink from "@/components/ui/StorageLink";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
@@ -12,7 +12,7 @@ import { ELIGIBILITY_PROOF_CHECKS, ELIGIBILITY_PROOF_DOC_TYPE, eligibilityProofD
 // moved on it shows the saved proof read-only. Each upload is a lead_document row, so it carries
 // to the resident at conversion like every other lead document.
 export default function MasterCareEligibilityBlock({ leadId, track }) {
-  const { documents, uploadMutation } = useLeadDocuments(leadId);
+  const { documents, uploadMutation, deleteMutation } = useLeadDocuments(leadId);
   const fileRef = useRef(null);
   const proofs = eligibilityProofDocs(documents);
   const atStep = track?.stage === "verify_eligibility";
@@ -33,6 +33,12 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
     if (!images.length) return;
     e.preventDefault();
     save(images[0]);
+  };
+
+  // Only while the track is still at this step: once it has moved on, the proof it relied on stays.
+  const remove = (d) => {
+    if (deleteMutation.isPending) return;
+    if (window.confirm(`Delete ${d.document_name || "this screenshot"}?`)) deleteMutation.mutate(d.id);
   };
 
   return (
@@ -61,6 +67,18 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
               <span className="text-xs text-muted-foreground">
                 uploaded {formatPacificStamp(d.uploaded_at) || ""}{d.uploaded_by ? ` by ${d.uploaded_by}` : ""}
               </span>
+              {atStep && (
+                <button
+                  type="button"
+                  aria-label={`Delete ${d.document_name || "screenshot"}`}
+                  title="Delete this screenshot"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => remove(d)}
+                  className="ml-auto rounded p-1 text-muted-foreground hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </li>
           ))}
         </ul>
