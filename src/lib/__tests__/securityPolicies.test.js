@@ -266,10 +266,10 @@ describe("audit trail: who really made the change", () => {
   });
   it("writes a plain sentence: real login first, then who it is recorded as, then view-as", () => {
     const T = "41e48971-5109-4b7f-b81c-02177f6cf06a", N = "7c46209b-2489-4f63-a2eb-8dacb8e0f1a0", M = "d3010beb-6d93-410c-a540-d596848d8e50";
-    const names = { [T]: "Troy Johnson", [N]: "Nina Johnson", [M]: "Mark Labella" };
-    expect(auditLine({ real: T, effective: N }, names)).toBe("Saved by Troy Johnson, recorded as Nina Johnson");
+    const names = { [T]: "the owner", [N]: "Nina Johnson", [M]: "Mark Labella" };
+    expect(auditLine({ real: T, effective: N }, names)).toBe("Saved by the owner, recorded as Nina Johnson");
     expect(auditLine({ real: N, effective: N }, names)).toBe("Saved by Nina Johnson");
-    expect(auditLine({ real: T, effective: N, viewAs: M }, names)).toBe("Saved by Troy Johnson, recorded as Nina Johnson, while viewing as Mark Labella");
+    expect(auditLine({ real: T, effective: N, viewAs: M }, names)).toBe("Saved by the owner, recorded as Nina Johnson, while viewing as Mark Labella");
     expect(auditLine({ real: null, effective: null }, names)).toBe("Loaded directly in the database");
     expect(auditLine({ real: "x", effective: "x" }, {})).toBe("Saved by unknown user");
   });
@@ -336,11 +336,11 @@ vi.mock("jspdf", async (importOriginal) => {
 
 describe("security policy PDF", async () => {
   const { renderSecurityPolicyPdf, downloadSecurityPolicyPdf } = await import("@/lib/securityPolicyPdf");
-  const base = { title: "Acceptable Use Policy", body: "1. Purpose\n2. Scope\n\n   a) indented line", effectiveDate: "2026-11-01", version: 2, ownerName: "Troy Johnson" };
+  const base = { title: "Acceptable Use Policy", body: "1. Purpose\n2. Scope\n\n   a) indented line", effectiveDate: "2026-11-01", version: 2, ownerName: "the owner" };
   const text = (doc) => doc.output();
   it("prints title, company, effective date, version and owner", () => {
     const out = text(renderSecurityPolicyPdf(base));
-    for (const s of ["Acceptable Use Policy", "Sacramento Senior Care", "Nov 1, 2026", "Version:", "Troy Johnson", "1. Purpose", "2. Scope"]) {
+    for (const s of ["Acceptable Use Policy", "Sacramento Senior Care", "Nov 1, 2026", "Version:", "the owner", "1. Purpose", "2. Scope"]) {
       expect(out).toContain(s);
     }
   });

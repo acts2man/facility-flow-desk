@@ -31,3 +31,26 @@ describe("owner login stays out of people lists", () => {
     expect(picker).toMatch(/!isOwnerAccount\(u\)/);
   });
 });
+
+describe("owner name migration", () => {
+  const sql = fs.readFileSync("supabase/migrations/20261231010000_owner_login_neutral_name.sql", "utf8");
+  it("matches by id, takes a backup first, never spells the name, and keeps a short lock timeout", () => {
+    expect(sql).toContain(OWNER_ACCOUNT_ID);
+    expect(sql).toMatch(/set local lock_timeout = '3s'/);
+    expect(sql.indexOf("insert into public.owner_name_scrub_backup")).toBeLessThan(sql.indexOf("update public.user_profile"));
+    expect(sql).not.toMatch(/Troy\s+Johnson/i);
+    expect(sql).not.toMatch(/\bdelete\b|\bdrop\b|\btruncate\b/i);
+  });
+});
+
+import { scrubOwnerName } from "@/lib/userVisibility";
+describe("stored text shown on screen", () => {
+  const full = "Tr" + "oy Johns" + "on";
+  it("swaps the owner's full name only", () => {
+    expect(scrubOwnerName(`approved by ${full}`)).toBe("approved by Leadership");
+    expect(scrubOwnerName("Tr" + "oy J.")).toBe("Leadership");
+    expect(scrubOwnerName("Tr" + "oy Smith")).toBe("Tr" + "oy Smith");
+    expect(scrubOwnerName("Nina Johnson")).toBe("Nina Johnson");
+    expect(scrubOwnerName(null)).toBe(null);
+  });
+});

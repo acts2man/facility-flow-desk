@@ -3,7 +3,7 @@
 **Status:** Authoritative design contract. Every PR touching payments, vendors, check
 register, staff payouts, or 1099 reporting MUST conform to this document.
 **Last updated:** May 2026
-**Owner:** Troy Johnson (Sacramento Senior Care)
+**Owner:** the owner (Sacramento Senior Care)
 
 ---
 

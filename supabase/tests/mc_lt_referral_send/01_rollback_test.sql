@@ -24,7 +24,7 @@
 --                  for the "second person who resends" and the reader; the RSC role itself is the same list as Nina's)
 --   Una Waqalala   56e8c703-491b-4d22-98b5-cb982d92dd1a  home_director  (NOT allowed)
 --   Nina Johnson   7c46209b-2489-4f63-a2eb-8dacb8e0f1a0  executive_director
---   Troy Johnson   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
+--   the owner   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
 -- ─────────────────────────────────────────────────────────────────────────────
 
 create temp table zz_r(seq serial, test text, expected text, actual text) on commit drop;

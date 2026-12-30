@@ -187,18 +187,18 @@ describe("summarizeReviewLines", () => {
 
 describe("update payloads", () => {
   it("stamps a manual match at high confidence with the user's name", () => {
-    expect(buildManualMatchUpdate({ invoiceId: "inv-9", userLabel: "Troy Johnson" })).toEqual({
+    expect(buildManualMatchUpdate({ invoiceId: "inv-9", userLabel: "the owner" })).toEqual({
       matched_invoice_id: "inv-9",
       match_status: "manual",
       match_confidence: "high",
-      match_notes: "manually matched by Troy Johnson",
+      match_notes: "manually matched by the owner",
     });
   });
 
   it("writes the dismissal reason and the user, and touches nothing else", () => {
-    expect(buildDismissUpdate({ reason: "Duplicate payment", userLabel: "Troy Johnson" })).toEqual({
+    expect(buildDismissUpdate({ reason: "Duplicate payment", userLabel: "the owner" })).toEqual({
       match_status: "none",
-      match_notes: "Duplicate payment — Troy Johnson",
+      match_notes: "Duplicate payment — the owner",
     });
   });
 

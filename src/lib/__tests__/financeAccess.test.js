@@ -29,7 +29,7 @@ const grant = (over = {}) => ({
 });
 
 const DESIREE = user({ id: 'u-des', first_name: 'Desiree', last_name: 'Morales', department: 'accounting' });
-const TROY = user({ id: 'u-troy', first_name: 'Troy', last_name: 'Johnson', role: 'admin' });
+const TROY = user({ id: 'u-troy', first_name: 'Owner', last_name: 'Account', role: 'admin' });
 const ALYSSA = user({ id: 'u-aly', first_name: 'Alyssa', last_name: 'Kerswell' });
 const ESTHER = user({ id: 'u-est', first_name: 'Esther', last_name: 'Waqalala' });
 
@@ -79,7 +79,7 @@ describe('the active list', () => {
     const rows = buildActiveAccessRows({ users, grants: [grant({ user_id: ALYSSA.id })], today: TODAY });
     expect(rows.map((r) => [personName(r.user), r.how || `expires ${r.expiresOn}`])).toEqual([
       ['Desiree Morales', 'Standing (accounting)'],
-      ['Troy Johnson', 'Standing (admin)'],
+      ['Owner Account', 'Standing (admin)'],
       ['Alyssa Kerswell', 'expires 2026-08-14'],
     ]);
   });

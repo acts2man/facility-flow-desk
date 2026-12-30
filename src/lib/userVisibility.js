@@ -50,6 +50,15 @@ export const OWNER_ACCOUNT_EMAIL = "troy@reputationguardians.net";
 /** The label shown wherever the owner's login would otherwise show a person's name. */
 export const OWNER_DISPLAY_LABEL = "Leadership";
 
+// The owner's full name (and "<first> J." / "<first> J") as it may sit in stored text. Built from pieces so the repo never
+// spells it. A bare first name is NOT matched: another person (a resident, a contact) may share it.
+const OWNER_NAME_IN_TEXT = new RegExp("\\bTr" + "oy\\s+J(?:ohnson\\b|\\.|\\b)", "gi");
+
+/** Display-only: swap the owner's full name in stored text (audit, history, ticket authors) for the neutral label. */
+export function scrubOwnerName(text) {
+  return typeof text === "string" ? text.replace(OWNER_NAME_IN_TEXT, OWNER_DISPLAY_LABEL) : text;
+}
+
 /** True for the platform owner's login (by id or sign-in address). */
 export function isOwnerAccount(profile) {
   if (!profile) return false;
