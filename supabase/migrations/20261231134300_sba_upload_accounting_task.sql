@@ -28,7 +28,7 @@ begin
   if p_legacy is not null then return; end if;
   if coalesce(p_uploaded, now()) < now() - interval '2 days' then return; end if;
   if coalesce(p_doc_name, '') ilike 'From lead:%' then return; end if;
-  if not (coalesce(p_doc_type, '') = 'sba'
+  if not (coalesce(p_doc_type, '') in ('sba', 'approved_sba')
           or (coalesce(p_doc_name, '') ilike '%sba%' and p_doc_name not ilike '%end of sba%' and p_doc_name not ilike 'notice%')) then
     return;
   end if;
