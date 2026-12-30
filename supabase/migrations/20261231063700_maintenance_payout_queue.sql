@@ -110,7 +110,7 @@ begin
         'maint_vendor_id', m.maint_vendor_id,
         'category', nullif(btrim(m.category), ''), 'what', coalesce(nullif(btrim(m.item_equipment), ''), nullif(btrim(m.problem_reported), '')),
         'invoice_number', nullif(btrim(m.invoice_number), ''), 'amount', m.invoice_amount,
-        'date', coalesce(m.date_completed, m.date_reported, m.created_at::date),
+        'date', coalesce(m.date_completed, m.date_reported, (m.created_at at time zone 'America/Los_Angeles')::date),
         'pay_method', coalesce(case when m.paid then m.payment_method end, mv.pay_method,
                                case when lower(btrim(coalesce(m.payment_method, ''))) in ('zelle','check','ach','card','cash','other')
                                     then lower(btrim(m.payment_method)) end),
@@ -132,7 +132,7 @@ begin
                             from jsonb_array_elements(b.lines) l left join public.facility f2 on f2.id = nullif(l->>'facility_id', '')::uuid), ''),
         'vendor', coalesce(mv.name, w.vendor_other_name, 'Vendor not named'), 'maint_vendor_id', w.maint_vendor_id,
         'category', 'Work order #' || w.order_no, 'what', nullif(btrim(b.note), ''),
-        'invoice_number', null, 'amount', b.total, 'date', b.created_at::date,
+        'invoice_number', null, 'amount', b.total, 'date', (b.created_at at time zone 'America/Los_Angeles')::date,
         'pay_method', coalesce(b.pay_method, mv.pay_method), 'pay_method_typed', null,
         'payment_note', mv.payment_note, 'task_id', b.task_id,
         'paid', b.paid_at is not null, 'pay_date', b.pay_date, 'pay_reference', b.pay_reference, 'paid_at', b.paid_at)
@@ -145,20 +145,27 @@ end $fn$;
 revoke all on function public.maintenance_payout_queue(integer) from public, anon;
 grant execute on function public.maintenance_payout_queue(integer) to authenticated, service_role;
 
--- Close the linked "Pay vendor" task, if it is still open. Internal.
-create or replace function public.maintenance__close_pay_task(p_task uuid, p_note text) returns void
+-- Close the linked "Pay vendor" task, if it is still open. Internal. It closes ONLY a task that is that record's own
+-- "Pay vendor" task (made by maintenance_log_request_payment or maintenance_vendor_bill_record): same source entity,
+-- plain auto task, title "Pay vendor: ...". A pay_task_id pointing anywhere else is ignored, so a hand-edited link can
+-- never close an unrelated task (independent review finding).
+create or replace function public.maintenance__close_pay_task(p_task uuid, p_entity_type text, p_entity_id uuid, p_note text)
+returns void
 language plpgsql security definer set search_path = public, pg_temp as $fn$
 declare v_from text;
 begin
-  if p_task is null then return; end if;
-  select status into v_from from public.task where id = p_task for update;
+  if p_task is null or p_entity_id is null then return; end if;
+  select status into v_from from public.task
+   where id = p_task and task_type = 'task' and source = 'auto' and title like 'Pay vendor: %'
+     and source_entity_type = p_entity_type and source_entity_id = p_entity_id
+   for update;
   if v_from is null or v_from in ('approved', 'cancelled') then return; end if;
   update public.task set status = 'approved', closed_at = now(), reviewed_at = now(), review_note = p_note, updated_at = now()
    where id = p_task;
   insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
   values (p_task, 'approved', v_from, 'approved', public.effective_actor_uuid(auth.uid()), p_note);
 end $fn$;
-revoke all on function public.maintenance__close_pay_task(uuid, text) from public, anon, authenticated;
+revoke all on function public.maintenance__close_pay_task(uuid, text, uuid, text) from public, anon, authenticated;
 
 create or replace function public.maintenance_payout_mark_paid(p_kind text, p_id uuid, p_method text, p_pay_date date,
   p_reference text default null, p_dry_run boolean default true) returns jsonb
@@ -190,15 +197,21 @@ begin
     select * into m from public.facility_maintenance where id = p_id for update;
     if not found then return jsonb_build_object('ok', false, 'error', 'That maintenance record was not found.'); end if;
     if coalesce(m.paid, false) then return jsonb_build_object('ok', false, 'error', 'This one is already marked paid.'); end if;
+    if m.status = 'cancelled' then return jsonb_build_object('ok', false, 'error', 'This record is cancelled.'); end if;
     if m.invoice_amount is null or m.invoice_amount <= 0 then
       return jsonb_build_object('ok', false, 'error', 'This record has no amount owed.');
     end if;
     if coalesce(p_dry_run, true) then return jsonb_build_object('ok', true, 'dry_run', true, 'amount', m.invoice_amount, 'note', v_note); end if;
     update public.facility_maintenance
        set paid = true, payment_date = p_pay_date, payment_method = v_m, pay_reference = v_ref, paid_at = now(), paid_by = v_actor,
+           -- An old typed "how to pay" text (e.g. "Zelle to ..., SSC Main account") is kept in the notes, never lost.
+           notes = case when nullif(btrim(coalesce(m.payment_method, '')), '') is not null
+                         and lower(btrim(m.payment_method)) not in ('zelle', 'check', 'ach', 'card', 'cash', 'other')
+                        then concat_ws(E'\n', nullif(m.notes, ''), 'How to pay (typed before Mark paid): ' || btrim(m.payment_method))
+                        else m.notes end,
            updated_at = now()
      where id = m.id;
-    perform public.maintenance__close_pay_task(m.pay_task_id, v_note);
+    perform public.maintenance__close_pay_task(m.pay_task_id, 'facility_maintenance', m.id, v_note);
     return jsonb_build_object('ok', true, 'amount', m.invoice_amount);
   elsif p_kind = 'bill' then
     select * into b from public.maintenance_vendor_bill where id = p_id for update;
@@ -208,7 +221,7 @@ begin
     update public.maintenance_vendor_bill
        set paid_at = now(), paid_by = v_actor, pay_method = v_m, pay_date = p_pay_date, pay_reference = v_ref
      where id = b.id;
-    perform public.maintenance__close_pay_task(b.task_id, v_note);
+    perform public.maintenance__close_pay_task(b.task_id, 'maintenance_work_order', b.work_order_id, v_note);
     return jsonb_build_object('ok', true, 'amount', b.total);
   end if;
   return jsonb_build_object('ok', false, 'error', 'Unknown item.');
@@ -216,7 +229,8 @@ end $fn$;
 revoke all on function public.maintenance_payout_mark_paid(text, uuid, text, date, text, boolean) from public, anon;
 grant execute on function public.maintenance_payout_mark_paid(text, uuid, text, date, text, boolean) to authenticated, service_role;
 
--- Undo a "paid" marked by mistake. A reason is required; it is kept in the record's notes. The closed task stays closed.
+-- Undo a "paid" marked by mistake. A reason is required; it is kept in the record's notes. The closed task stays closed
+-- (on a log row it is unlinked, so Send to accounting can raise a new one).
 create or replace function public.maintenance_payout_reopen(p_kind text, p_id uuid, p_reason text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $fn$
 declare v_r text := nullif(btrim(coalesce(p_reason, '')), ''); v_line text;
@@ -229,12 +243,14 @@ begin
   if p_kind = 'log' then
     update public.facility_maintenance
        set paid = false, payment_date = null, pay_reference = null, paid_at = null, paid_by = null,
+           -- The closed Pay vendor task stays closed as history; unlinking it lets "Send to accounting to pay" make a new one.
+           pay_task_id = null,
            notes = concat_ws(E'\n', nullif(notes, ''), v_line), updated_at = now()
      where id = p_id and paid;
   elsif p_kind = 'bill' then
     update public.maintenance_vendor_bill
        set paid_at = null, paid_by = null, pay_date = null, pay_reference = null,
-           note = right(concat_ws(E'\n', nullif(note, ''), v_line), 500)
+           note = left(concat_ws(E'\n', nullif(note, ''), v_line), 500)
      where id = p_id and paid_at is not null;
   else
     return jsonb_build_object('ok', false, 'error', 'Unknown item.');

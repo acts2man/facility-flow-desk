@@ -18,6 +18,12 @@ export function payMethodLabel(value) {
   return hit ? hit.label : String(value);
 }
 
+/** "Zelle" typed by hand -> "zelle", so the select shows it. Other typed text is kept as it is. */
+export function normalizePayMethod(value) {
+  const v = String(value ?? "").trim();
+  return PAY_METHOD_VALUES.includes(v.toLowerCase()) ? v.toLowerCase() : (value ?? "");
+}
+
 /** Pay-method options, plus an old free-text value so editing an old row never loses it. */
 export function payMethodOptions(current) {
   const v = String(current || "").trim();

@@ -28,7 +28,7 @@ import {
   recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 import { listMaintenanceVendors } from "@/lib/maintenancePayoutsApi";
-import { applyVendorPick, categoryOptions, payMethodLabel, payMethodOptions } from "@/lib/maintenancePayouts";
+import { applyVendorPick, categoryOptions, normalizePayMethod, payMethodLabel, payMethodOptions } from "@/lib/maintenancePayouts";
 
 // Prescribed status colours.
 const STATUS_TONE = {
@@ -67,9 +67,13 @@ function computeWarrantyExpiration(dateCompleted, months) {
  * The record is saved first, so a failed upload never loses it. The two columns added by migration 20261231063700
  * are sent only when filled in, so this keeps working if the screen is live before the migration.
  */
-export async function saveMaintenanceRecord({ facilityId, id, values, invoiceFiles = [], proofFiles = [] }) {
+export async function saveMaintenanceRecord({ facilityId, id, values, original = null, invoiceFiles = [], proofFiles = [] }) {
   const clean = { ...values };
-  for (const k of ["maint_vendor_id", "pay_reference"]) if (!String(clean[k] || "").trim()) delete clean[k];
+  // Blank = left out, unless the saved row had a value: then it is cleared to null (so "None" really clears it).
+  for (const k of ["maint_vendor_id", "pay_reference"]) {
+    if (String(clean[k] || "").trim()) continue;
+    if (id && original && original[k]) clean[k] = null; else delete clean[k];
+  }
   let rowId = id;
   if (id) await updateRow("facility_maintenance", id, clean);
   else rowId = (await createRow("facility_maintenance", { ...clean, facility_id: facilityId })).id;
@@ -116,8 +120,8 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
   const maintVendorById = useMemo(() => new Map(maintVendors.map(v => [v.id, v])), [maintVendors]);
 
   const saveMutation = useMutation({
-    mutationFn: ({ id, values, invoiceFiles = [], proofFiles = [] }) =>
-      saveMaintenanceRecord({ facilityId, id, values, invoiceFiles, proofFiles }),
+    mutationFn: ({ id, original, values, invoiceFiles = [], proofFiles = [] }) =>
+      saveMaintenanceRecord({ facilityId, id, original, values, invoiceFiles, proofFiles }),
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey });
       qc.invalidateQueries({ queryKey: documentsQueryKey(facilityId) });
@@ -322,7 +326,7 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
         vendors={vendors}
         maintVendors={maintVendors}
         onClose={() => setEditing(null)}
-        onSave={(values, invoiceFiles, proofFiles) => saveMutation.mutate({ id: editing?.id, values, invoiceFiles, proofFiles })}
+        onSave={(values, invoiceFiles, proofFiles) => saveMutation.mutate({ id: editing?.id, original: editing, values, invoiceFiles, proofFiles })}
         saving={saveMutation.isPending}
       />
     </div>
@@ -340,7 +344,7 @@ export function MaintenanceDialog({ row, vendors, maintVendors = [], onClose, on
 
   useEffect(() => {
     if (!open) return;
-    setForm({ ...BLANK, ...row });
+    setForm({ ...BLANK, ...row, payment_method: normalizePayMethod(row?.payment_method) });
     setInvoiceFiles([]);
     setProofFiles([]);
     expirationTouched.current = !!row?.warranty_expiration;

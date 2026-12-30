@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  PAY_METHOD_VALUES, payMethodLabel, payMethodOptions, categoryOptions, applyVendorPick, groupQueue, markPaidBlocker,
+  PAY_METHOD_VALUES, normalizePayMethod, payMethodLabel, payMethodOptions, categoryOptions, applyVendorPick, groupQueue, markPaidBlocker,
 } from "@/lib/maintenancePayouts";
 import { canAccess } from "@/lib/permissions";
 
@@ -19,6 +19,9 @@ describe("maintenance payout rules", () => {
 
   it("labels and keeps old typed values", () => {
     expect(payMethodLabel("zelle")).toBe("Zelle");
+    expect(normalizePayMethod(" Zelle ")).toBe("zelle");
+    expect(normalizePayMethod("Zelle to SSC Main")).toBe("Zelle to SSC Main");
+    expect(normalizePayMethod(null)).toBe("");
     expect(payMethodLabel("Venmo")).toBe("Venmo");
     expect(payMethodOptions("Venmo").at(-1).value).toBe("Venmo");
     expect(payMethodOptions("check")).toHaveLength(PAY_METHOD_VALUES.length);
