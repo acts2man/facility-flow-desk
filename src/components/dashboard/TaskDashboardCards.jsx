@@ -200,7 +200,8 @@ export default function TaskDashboardCards({ className = "" }) {
 
   const { data: rawMetrics = [], isLoading } = useQuery({
     queryKey: ["task-metrics"],
-    queryFn: () => base44.entities.VTaskMetrics.list(),
+    // Paginated: a bare list() stops silently at 1,000 of ~2,400 rows (same query key as the Tasks page).
+    queryFn: () => listAll("VTaskMetrics", "task_id"),
     staleTime: 60_000,
     enabled: !!userId,
   });
