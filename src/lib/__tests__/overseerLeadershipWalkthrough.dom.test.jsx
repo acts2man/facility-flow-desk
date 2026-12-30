@@ -45,6 +45,7 @@ vi.mock("@/lib/overseerLeadershipWalkthroughApi", () => ({
 }));
 
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
+import { filterAnswers, nextAnswerFilter } from "@/lib/overseerLeadershipWalkthroughLogic";
 
 function setWidth(px) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: px });
@@ -146,6 +147,33 @@ describe("leadership branch", () => {
     expect(container.querySelector('[data-testid="lw-detail"]')).toBeNull();
   });
 
+  it("count chips are buttons: a tap shows only those answers, the same tap again shows all", async () => {
+    await mount(tabEl());
+    await click(byText(/Dec 4, 2026/));
+    const answers = () => [...container.querySelectorAll('[data-testid="lw-answer"]')].map((n) => n.textContent);
+    const chip = (k) => container.querySelector(`[data-testid="lw-chip-${k}"]`);
+    expect(answers()).toHaveLength(3);
+    await click(chip("urgent"));
+    expect(chip("urgent").getAttribute("aria-pressed")).toBe("true");
+    expect(answers()).toHaveLength(1); expect(answers()[0]).toContain("Leaking tap");
+    expect(container.querySelector('[data-testid="lw-filter-note"]').textContent).toContain("Showing 1 of 3 answers.");
+    await click(chip("urgent"));
+    expect(answers()).toHaveLength(3);
+    expect(container.querySelector('[data-testid="lw-filter-note"]')).toBeNull();
+    await click(chip("needs_attention"));
+    expect(answers()).toHaveLength(1); expect(answers()[0]).toContain("Pantry stocked");
+    await click(chip("met"));
+    expect(answers()).toHaveLength(1); expect(answers()[0]).toContain("Floors clean");
+    await click(chip("tasks"));
+    expect(answers()).toHaveLength(2);
+    await click(byText(/^Show all$/));
+    expect(answers()).toHaveLength(3);
+    await click(chip("not_met"));
+    expect(answers()).toHaveLength(1);
+    await click(chip("all"));
+    expect(answers()).toHaveLength(3);
+  });
+
   it("the Today tab and practice mode are untouched", async () => {
     await mount(<OverseerHomeTabs facilityId={FA} isPractice={false} careHome={{}} tab="today" />);
     expect(container.querySelector('[data-testid="today"]')).not.toBeNull();
@@ -175,5 +203,31 @@ describe("overseer branch is unchanged", () => {
     state.access = null;
     await mount(tabEl());
     expect(container.querySelector('[data-testid="wt-form"]')).not.toBeNull();
+  });
+});
+
+describe("answer filter rules", () => {
+  const list = [
+    { id: 1, status: "met", urgent: false, task: { kind: "none" } },
+    { id: 2, status: "not_met", urgent: true, task: { kind: "open" } },
+    { id: 3, status: "needs_attention", urgent: false, task: { kind: "closed" } },
+    { id: 4, status: "na", urgent: false, task: { kind: "none" } },
+  ];
+  it("filters by status, urgent and task", () => {
+    expect(filterAnswers(list, "all").map((a) => a.id)).toEqual([1, 2, 3, 4]);
+    expect(filterAnswers(list, "met").map((a) => a.id)).toEqual([1]);
+    expect(filterAnswers(list, "not_met").map((a) => a.id)).toEqual([2]);
+    expect(filterAnswers(list, "needs_attention").map((a) => a.id)).toEqual([3]);
+    expect(filterAnswers(list, "urgent").map((a) => a.id)).toEqual([2]);
+    expect(filterAnswers(list, "tasks").map((a) => a.id)).toEqual([2, 3]);
+    expect(filterAnswers(list, "bogus")).toHaveLength(4);
+    expect(filterAnswers(null, "met")).toEqual([]);
+  });
+  it("the same chip twice goes back to all; an unknown chip means all", () => {
+    expect(nextAnswerFilter("all", "urgent")).toBe("urgent");
+    expect(nextAnswerFilter("urgent", "urgent")).toBe("all");
+    expect(nextAnswerFilter("urgent", "met")).toBe("met");
+    expect(nextAnswerFilter("met", "all")).toBe("all");
+    expect(nextAnswerFilter("met", "nope")).toBe("all");
   });
 });
