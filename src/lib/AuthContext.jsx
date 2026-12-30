@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 // Imported from permissions.js (NOT facilityAccess.js) on purpose:
 // facilityAccess.js imports useAuth from this module, so importing from it here
 // would create a circular dependency. permissions.js has no such back-edge.
-import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
+import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment, payoutPageToken } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
 import { setDualRoles } from '@/lib/dualRoles';
 import { setAdminInboxMember } from '@/lib/adminInboxGrant';
@@ -118,6 +118,9 @@ export const AuthProvider = ({ children }) => {
   const [viewAsAdditionalRoles, setViewAsAdditionalRoles] = useState([]);
   const [viewAsAllowedFacilityIds, setViewAsAllowedFacilityIds] = useState(null);
   const [viewAsTabAccess, setViewAsTabAccess] = useState([]);
+  // Side payout pages (Transportation / Placement / Maintenance Payouts) granted to this login in
+  // public.payout_page_grant. Empty when the call fails or the function is not deployed yet.
+  const [payoutPageGrants, setPayoutPageGrants] = useState([]);
   const [impersonationLogId, setImpersonationLogId] = useState(null);
 
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -135,6 +138,17 @@ export const AuthProvider = ({ children }) => {
   // getSession() and the onAuthStateChange INITIAL_SESSION event don't run the
   // bootstrap twice for the same session.
   const lastBootstrappedUserId = useRef(null);
+
+  useEffect(() => {
+    const uid = actualUser?.id;
+    if (!uid) { setPayoutPageGrants([]); return undefined; }
+    let cancelled = false;
+    supabase.rpc("my_payout_pages").then(({ data, error }) => {
+      if (cancelled) return;
+      setPayoutPageGrants(!error && Array.isArray(data) ? data.filter((p) => typeof p === "string") : []);
+    }, () => { if (!cancelled) setPayoutPageGrants([]); });
+    return () => { cancelled = true; };
+  }, [actualUser?.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -490,7 +504,10 @@ export const AuthProvider = ({ children }) => {
   const effectiveFunctionalRole = isImpersonating ? viewAsFunctionalRole : actualFunctionalRole;
   const effectiveAdditionalRoles = isImpersonating ? viewAsAdditionalRoles : actualAdditionalRoles;
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
-  const effectiveTabAccess = isImpersonating ? viewAsTabAccess : (actualUser?.tab_access || []);
+  // Side payout pages granted in the database to the REAL login (never while viewing as someone else).
+  const effectiveTabAccess = isImpersonating
+    ? viewAsTabAccess
+    : [...(actualUser?.tab_access || []), ...payoutPageGrants.map(payoutPageToken)];
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
 
   // Keep the shared data-layer pay-rate guard in lockstep with the EFFECTIVE
