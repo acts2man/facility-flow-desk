@@ -17,7 +17,7 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 /** Actions the browser may run on Confirm. Anything else in a proposal is refused by the panel. */
-export const ASK_AI_ACTIONS = ["calendar_event_add"] as const;
+export const ASK_AI_ACTIONS = ["calendar_event_add", "resident_appointment_add"] as const;
 
 export const isDateString = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + "T00:00:00Z"));
 export const isTimeString = (s: unknown): s is string => typeof s === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(s);
