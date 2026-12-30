@@ -26,7 +26,9 @@ const migrationText = () => {
 // walkthrough_submit's photo condition, verbatim in meaning:
 //   a.status <> 'na' and cardinality(a.photo_paths) = 0
 //   and (i.photo_requirement = 'required' or (i.photo_requirement = 'required_if_problem' and a.status in ('needs_attention','not_met')))
+// plus (20261230190500) every active 'always' item needs an answer with a photo, whatever the status, N/A included.
 function serverVerdict(req, status, hasPhoto) {
+  if (req === "always") return hasPhoto ? "ALLOWED" : "BLOCKED";
   const blocked = status !== "na" && !hasPhoto
     && (req === "required" || (req === "required_if_problem" && ["needs_attention", "not_met"].includes(status)));
   return blocked ? "BLOCKED" : "ALLOWED";
@@ -49,10 +51,28 @@ describe("the server oracle is the one #1462 proved", () => {
   });
 });
 
-describe("the client equals the server for all 24 cases", () => {
+describe("the 'always' setting (front / back main photo) is the one 20261230190500 proved", () => {
+  it("serverVerdict() reproduces every 'always' line in that proof", () => {
+    const txt = readFileSync(join(ROOT, "supabase/tests/walkthrough_photos_food_monthly/PROOF_RESULT.txt"), "utf8");
+    const lines = [...txt.matchAll(/^PASS\|always \+ (met|needs_attention|not_met|na) \+ (photo|no photo) -> (ALLOWED|BLOCKED)$/gm)];
+    expect(lines.length).toBe(8);
+    for (const m of lines) expect(serverVerdict("always", m[1], m[2] === "photo"), m[0]).toBe(m[3]);
+    expect(txt).toMatch(/PASS\|the 24 old cases give the same verdict and message/);
+    expect(txt).toMatch(/ALL CHECKS PASSED/);
+  });
+  it("the migration's SQL refuses an 'always' item with no photo, any status", () => {
+    const dir = join(ROOT, "supabase", "migrations");
+    const f = readdirSync(dir).filter((n) => n.includes("walkthrough_photos_food_monthly"));
+    expect(f.length).toBe(1);
+    const sql = readFileSync(join(dir, f[0]), "utf8");
+    expect(sql).toMatch(/i\.active and i\.photo_requirement = 'always'\s*\n\s*and not exists \(select 1 from public\.walkthrough_answer a\s*\n\s*where a\.walkthrough_id = w\.id and a\.item_id = i\.id and coalesce\(cardinality\(a\.photo_paths\), 0\) > 0\)/);
+  });
+});
+
+describe("the client equals the server for all 32 cases", () => {
   const rows = [];
   for (const req of PHOTO_REQUIREMENTS) for (const status of STATUSES) for (const hasPhoto of [false, true]) rows.push([req, status, hasPhoto]);
-  it("covers exactly 24 combinations", () => expect(rows.length).toBe(24));
+  it("covers exactly 32 combinations", () => expect(rows.length).toBe(32));
   for (const [req, status, hasPhoto] of rows) {
     it(`${req} + ${status} + ${hasPhoto ? "photo" : "nophoto"}`, () => {
       const item = { id: "i1", photo_requirement: req };
