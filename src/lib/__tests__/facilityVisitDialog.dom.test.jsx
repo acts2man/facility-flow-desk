@@ -7,11 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import fs from "node:fs";
 
-const calls = { save: [], attach: [], onsite: [], scanAttach: [] };
+const calls = { save: [], attach: [], onsite: [], scanAttach: [], penalty: [] };
 vi.mock("@/lib/facilityVisitsApi", () => ({
   listVisitsForHome: vi.fn(async () => []),
   listResponsibleCandidates: vi.fn(async () => []),
-  saveVisit: vi.fn(async (args) => { calls.save.push(args); return { ok: true, visit_id: "v-new", citations_saved: 0 }; }),
+  saveVisit: vi.fn(async (args) => { calls.save.push(args); return { ok: true, visit_id: "v-new", citations_saved: 0, civil_penalty_id: args.visit?.civil_penalty?.imposed ? "p-new" : null }; }),
   attachVisitFiles: vi.fn(async (args) => { calls.attach.push(args); return { added: args.files.length, failed: [] }; }),
   listOnsiteCandidates: vi.fn(async () => []),
   listVisitOnsite: vi.fn(async () => []),
@@ -21,9 +21,13 @@ vi.mock("@/lib/facilityVisitsApi", () => ({
       citations: [{ type: "type_b", section: "87202", title: "Fire", whatItSaid: "No clearance", plan: "Get it", dueDate: "2026-12-20" }] },
   })),
   attachUploadedVisitFiles: vi.fn(async (args) => { calls.scanAttach.push(args); return { added: args.uploads.length, failed: [] }; }),
+  listPenaltiesForHome: vi.fn(async () => []),
+  attachPenaltyFiles: vi.fn(async (args) => { calls.penalty.push(args); return { added: args.files.length, failed: [] }; }),
   setVisitOnsite: vi.fn(async (visitId, ids) => { calls.onsite.push({ visitId, ids }); return ids.length; }),
 }));
 
+const toasts = [];
+vi.mock("@/components/ui/use-toast", () => ({ useToast: () => ({ toast: (t) => toasts.push(t.title) }) }));
 const { VisitDialog } = await import("@/components/carehome/FacilityVisitsTab");
 
 async function mount(ui) {
@@ -39,6 +43,13 @@ function setValue(el, value) {
   const proto = el.tagName === "SELECT" ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
   el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+}
+
+
+// Licensing visits must answer the civil penalty question before Save (owner request 2026-12-29).
+async function answerPenaltyNo() {
+  const sel = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.text === "Yes") && [...s.options].some(o => o.text === "No"));
+  if (sel) await act(async () => { setValue(sel, "no"); });
 }
 
 describe("licensing / ombudsman visit form", () => {
@@ -62,6 +73,7 @@ describe("licensing / ombudsman visit form", () => {
     await act(async () => { setValue(citedSelect, "no"); });
     const date = document.querySelector('input[type="date"]');
     await act(async () => { setValue(date, "2026-12-29"); });
+    await answerPenaltyNo();
     const save = [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
     await act(async () => { save.click(); await new Promise(r => setTimeout(r, 10)); });
     expect(calls.save).toHaveLength(1);
@@ -88,7 +100,7 @@ describe("licensing / ombudsman visit form", () => {
     const cited = selects().find(s => [...s.options].some(o => o.value === "yes"));
     await act(async () => { setValue(cited, "yes"); });
     const resp = selects().find(s => [...s.options].some(o => o.value === "u:u-ov"));
-    expect([...resp.options].map(o => o.text)).toEqual(["Nobody chosen", "Ov One (Overseer)", "Ann Admin (Administrator)"]);
+    expect([...resp.options].map(o => o.text)).toEqual(["Nobody chosen", "Ov One (Overseer)", "Ann Admin (Administrator, no CRM login)"]);
     expect([...resp.options].some(o => o.value === "__typed__")).toBe(false);
 
     const reason = selects().find(s => [...s.options].some(o => o.text === "Choose a reason..."));
@@ -107,6 +119,7 @@ describe("licensing / ombudsman visit form", () => {
     expect(document.body.textContent).toContain("Who was on site during the visit");
     const box = [...document.querySelectorAll('input[type="checkbox"]')][0];
     await act(async () => { box.click(); });
+    await answerPenaltyNo();
     const save = [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
     await act(async () => { save.click(); await new Promise(r => setTimeout(r, 10)); });
     expect(calls.save).toHaveLength(1);
@@ -132,6 +145,7 @@ describe("licensing / ombudsman visit form", () => {
     expect(document.body.textContent).toContain("Will be attached: report.pdf");
     const resp = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "u:u-ov"));
     await act(async () => { setValue(resp, "u:u-ov"); });
+    await answerPenaltyNo();
     const save = [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
     await act(async () => { save.click(); await new Promise(r => setTimeout(r, 10)); });
     expect(calls.save).toHaveLength(1);
@@ -142,9 +156,45 @@ describe("licensing / ombudsman visit form", () => {
 
   it("a citation without Type A or B is refused before saving", async () => {
     const { citationPayload, citationTaskDue } = await import("@/lib/facilityVisits");
-    expect(citationPayload({ choice: "__other__", other: "x", deficiency_type: "" }).error).toMatch(/Type A or Type B/);
+    expect(citationPayload({ choice: "__other__", other: "x", deficiency_type: "" }).error).toMatch(/Type A, Type B or Technical violation/);
     expect(citationTaskDue("type_a", "2027-01-04")).toBe("2027-01-04");
     expect(citationTaskDue("type_b", "2027-01-04")).toBe("2027-01-03");
+  });
+
+  it("civil penalty Yes needs an amount, a due date and the notice photo, then saves and attaches it", async () => {
+    document.body.innerHTML = "";
+    calls.save.length = 0; calls.penalty.length = 0;
+    await mount(<VisitDialog open onClose={() => {}} facilityId="f1" visit={null} candidates={[]} canRemove canDocs={false} onSaved={() => {}} />);
+    expect(document.body.textContent).toContain("Was a civil penalty imposed?");
+    const date = document.querySelector('input[type="date"]');
+    await act(async () => { setValue(date, "2026-12-29"); });
+    const citedSel = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.text === "Cited"));
+    await act(async () => { setValue(citedSel, "no"); });
+    const save = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
+    await act(async () => { save().click(); await new Promise(r => setTimeout(r, 10)); });
+    expect(calls.save).toHaveLength(0); // the question was not answered
+    expect(toasts).toContain("Say whether a civil penalty was imposed.");
+    const pen = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.text === "Yes"));
+    await act(async () => { setValue(pen, "yes"); });
+    const amount = [...document.querySelectorAll("input")].find(i => i.inputMode === "decimal");
+    await act(async () => { setValue(amount, "500"); });
+    const dates = [...document.querySelectorAll('input[type="date"]')];
+    await act(async () => { setValue(dates[dates.length - 1], "2027-01-30"); });
+    await act(async () => { save().click(); await new Promise(r => setTimeout(r, 10)); });
+    expect(calls.save).toHaveLength(0); // no notice photo yet
+    expect(toasts).toContain("Take a photo of the civil penalty notice (or add the file).");
+    const notice = [...document.querySelectorAll("label")].find(l => l.textContent.includes("Photo of notice")).querySelector('input[type="file"]');
+    expect(notice.multiple).toBe(true);
+    const f1 = new File(["a"], "notice1.jpg", { type: "image/jpeg" });
+    const f2 = new File(["b"], "notice2.jpg", { type: "image/jpeg" });
+    Object.defineProperty(notice, "files", { value: [f1, f2], configurable: true });
+    await act(async () => { notice.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { save().click(); await new Promise(r => setTimeout(r, 10)); });
+    expect(calls.save).toHaveLength(1);
+    expect(calls.save[0].visit.civil_penalty).toEqual({ imposed: true, amount: "500", due_date: "2027-01-30", notes: "" });
+    expect(calls.penalty).toHaveLength(1);
+    expect(calls.penalty[0]).toMatchObject({ penaltyId: "p-new", kind: "notice" });
+    expect(calls.penalty[0].files.map(f => f.name)).toEqual(["notice1.jpg", "notice2.jpg"]);
   });
 
   it("the attach call goes through the database function, never a direct table write", () => {

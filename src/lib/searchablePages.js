@@ -100,6 +100,7 @@ export const CURATED_PAGES = [
   { label: "Billing Flags", path: "/settings/billing-flags", section: "Setup", keywords: ["billing flags", "flags", "chips", "payment method", "who pays"] },
   { label: "Income Pathways", path: "/settings/income-pathways", section: "Setup", keywords: ["income pathways", "income establishment", "ceps", "ssi", "rep payee"] },
   { label: "Check Deposits", path: "/check-deposits", section: "Billing", keywords: ["check deposit", "deposit checks", "mobile deposit", "deposit receipt", "wrong account", "check audit", "checks to deposit"] },
+  { label: "Civil Penalties", path: "/civil-penalties", section: "Payroll", keywords: ["civil penalty", "licensing fine", "ccld fine", "penalty invoice", "pay civil penalty", "citation fine"] },
   { label: "Outside Placements", path: "/outside-placements", section: "Placement", keywords: ["outside placement", "placement fee", "placement fees", "facility fee", "one-time fee"] },
   { label: "Collections Cadence", path: "/settings/collections-cadence", section: "Billing", keywords: ["collections cadence", "cadence", "dunning schedule", "pre-due", "post-due", "reminder ladder", "chase schedule", "auto-send"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Setup", keywords: ["vendors", "rules"] },

@@ -1067,6 +1067,26 @@ export function isCheckDepositsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
+// Civil Penalties (/civil-penalties): civil penalties from licensing visits, paid by accounting once the invoice comes in
+// the mail (owner request 2026-12-29). By PRIMARY or backup role, the same seats as Check Deposits. Client twin of
+// public.can_pay_civil_penalties() (migration 20261230161500), which civil_penalty_list() / civil_penalty_mark_paid() and the
+// <home>/civil_penalty/ storage folder enforce; civilPenalties.test.js checks this list matches the migration's array.
+export const CIVIL_PENALTIES_PATH = "/civil-penalties";
+export const CIVIL_PENALTY_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Civil Penalties. */
+export function canPayCivilPenalties(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => CIVIL_PENALTY_ROLES.has(r));
+}
+
+/** True when `path` is the Civil Penalties route (case-insensitive, trailing slash ignored). */
+export function isCivilPenaltiesPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CIVIL_PENALTIES_PATH;
+}
+
 // Office Files (/office-files): office-wide documents that belong to no home and no one person (imported Trello office
 // boards). By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do not widen
 // it. Client twin of public.can_use_office_files() (migration 20261222144500), which the table and the private
@@ -2330,6 +2350,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
   if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  // Civil Penalties — same shape, its own rule (canPayCivilPenalties).
+  if (isCivilPenaltiesPath(path)) return canPayCivilPenalties(functionalRole, additionalRoles);
   // Office Files — same shape, its own rule (canUseOfficeFiles).
   if (isOfficeFilesPath(path)) return canUseOfficeFiles(functionalRole, additionalRoles);
   // Outside Placements — same shape, its own rule (canViewOutsidePlacements).

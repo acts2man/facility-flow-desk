@@ -59,7 +59,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
-import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
 import { markDatedTaskDone } from "@/lib/licensingItemsData";
@@ -3665,6 +3665,11 @@ function sourceEntityRoute(type, _id, task) {
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
   if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
+  // A civil penalty: accounting seats open it on Civil Penalties, everyone else on the home's visits tab.
+  if (type === "facility_visit_civil_penalty") {
+    if (task?.__canPayPenalties) return _id ? `${CIVIL_PENALTIES_PATH}?id=${_id}` : CIVIL_PENALTIES_PATH;
+    return task?.facility_id ? `/care-home?facility_id=${task.facility_id}&tab=visits` : null;
+  }
   return null;
 }
 
@@ -3688,6 +3693,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this check in Check Deposits",
     plain: "Mobile deposit a posted check",
   },
+  facility_visit_civil_penalty: {
+    label: "Civil penalty",
+    linked: "Open this civil penalty",
+    plain: "Civil penalty from a licensing visit",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3698,7 +3708,8 @@ function SourceChip({ task }) {
   const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
     || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
-    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id,
+      { ...task, __canPayPenalties: canPayCivilPenalties(functionalRole, additionalRoles) });
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
