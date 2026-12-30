@@ -207,6 +207,7 @@ import CheckDeposits from '@/pages/CheckDeposits';
 import CivilPenalties from '@/pages/CivilPenalties';
 import OfficeFiles from '@/pages/OfficeFiles';
 import DropboxImport from '@/pages/DropboxImport';
+import RecurringTaskSettings from '@/pages/RecurringTaskSettings';
 import OutsidePlacements from '@/pages/OutsidePlacements';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
@@ -595,6 +596,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/civil-penalties" element={<CivilPenalties />} />
         <Route path="/office-files" element={<OfficeFiles />} />
         <Route path="/dropbox-import" element={<DropboxImport />} />
+        <Route path="/settings/recurring-tasks" element={<RecurringTaskSettings />} />
         <Route path="/outside-placements" element={<OutsidePlacements />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
