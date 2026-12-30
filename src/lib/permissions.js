@@ -1129,6 +1129,15 @@ export function canUseOfficeFiles(functionalRole, additionalRoles = []) {
 // PRIMARY functional role executive_director or app_manager only; tab_access, backup roles and platform 'admin' do not
 // widen it. Client twin of public.can_use_dropbox_import() (migration 20261224171500); dropboxImport.test.js compares them.
 export const DROPBOX_IMPORT_PATH = "/dropbox-import";
+
+// Recurring Tasks settings (/settings/recurring-tasks, Executive group): edit a recurring task template's instructions and
+// pause or unpause it. PRIMARY functional role executive_director or app_manager only, the client twin of
+// public.can_manage_recurring_tasks() (the table's own policies). tab_access, backup roles and platform 'admin' never widen it.
+export const RECURRING_TASKS_PATH = "/settings/recurring-tasks";
+export const RECURRING_TASKS_ROLES = new Set(["executive_director", "app_manager"]);
+export function canManageRecurringTasks(functionalRole) {
+  return RECURRING_TASKS_ROLES.has(functionalRole);
+}
 export const DROPBOX_IMPORT_ROLES = new Set(["executive_director", "app_manager"]);
 
 /** Whether this seat may open the Dropbox import page (and delete its files). */
@@ -2378,6 +2387,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
   // Dropbox import — same shape, its own rule (canUseDropboxImport).
   if (isDropboxImportPath(path)) return canUseDropboxImport(functionalRole);
+  // Recurring Tasks settings — same shape (canManageRecurringTasks).
+  if (String(path || "").toLowerCase().replace(/\/+$/, "") === RECURRING_TASKS_PATH) return canManageRecurringTasks(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
