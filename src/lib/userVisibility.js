@@ -155,3 +155,30 @@ export function makeUserVisibility(roleSource) {
     assignableUsers: (profiles) => (profiles || []).filter((p) => isAssignable(p, map)),
   };
 }
+
+/**
+ * Tables whose stored text can carry the owner's name (history, notes, messages, audit). Rows are masked on read in the
+ * entity adapter, so every screen, export and printout built from them shows the neutral label. People tables (residents,
+ * leads, staff, contacts) are NOT here: someone else may share the name, and those rows must read exactly as stored.
+ */
+export const OWNER_NAME_SCRUB_TABLES = new Set([
+  "audit_log", "legal_audit", "activity_log", "accounting_payment", "communication_message", "communication_thread",
+  "communication_draft", "ai_developer_project_intake", "task", "task_event", "task_comment", "ticket_message",
+  "system_alert", "resident_note", "pre_assessment",
+]);
+
+const OWNER_FIRST_NAME_PIECE = "Tr" + "oy";
+
+/** Display-only: copy of `value` with the owner's full name replaced inside every string (objects / arrays walked). */
+export function scrubOwnerNameDeep(value) {
+  if (typeof value === "string") {
+    return value.includes(OWNER_FIRST_NAME_PIECE) || value.includes(OWNER_FIRST_NAME_PIECE.toLowerCase()) ? scrubOwnerName(value) : value;
+  }
+  if (Array.isArray(value)) return value.map(scrubOwnerNameDeep);
+  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    const out = {};
+    for (const k of Object.keys(value)) out[k] = scrubOwnerNameDeep(value[k]);
+    return out;
+  }
+  return value;
+}

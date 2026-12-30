@@ -54,3 +54,19 @@ describe("stored text shown on screen", () => {
     expect(scrubOwnerName(null)).toBe(null);
   });
 });
+
+import { scrubOwnerNameDeep, OWNER_NAME_SCRUB_TABLES } from "@/lib/userVisibility";
+describe("history and message tables are masked on read", () => {
+  const full = "Tr" + "oy Johns" + "on";
+  it("walks nested change details", () => {
+    const row = { actor_name: full, field_changes: { notes: { old: `by ${full}`, new: "x" }, list: [full] }, n: 3 };
+    const out = scrubOwnerNameDeep(row);
+    expect(JSON.stringify(out)).not.toContain(full);
+    expect(out.n).toBe(3);
+    expect(mapEntityRead("audit_log", row).field_changes.list[0]).toBe("Leadership");
+  });
+  it("leaves people tables exactly as stored (someone else may share the name)", () => {
+    for (const t of ["resident", "lead", "staff", "communication_contact"]) expect(OWNER_NAME_SCRUB_TABLES.has(t)).toBe(false);
+    expect(mapEntityRead("resident", { first_name: "Tr" + "oy", last_name: "Johns" + "on" }).last_name).toBe("Johns" + "on");
+  });
+});

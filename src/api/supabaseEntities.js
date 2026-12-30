@@ -16,7 +16,7 @@
 // is not yet migrated reads as empty ([] / null) and throws on write, so the
 // boundary of the migration is explicit and loud rather than silent.
 
-import { isOwnerAccount, OWNER_DISPLAY_LABEL } from "@/lib/userVisibility";
+import { isOwnerAccount, OWNER_DISPLAY_LABEL, OWNER_NAME_SCRUB_TABLES, scrubOwnerNameDeep } from "@/lib/userVisibility";
 import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
 import { readTableFor, writeTableFor, sanitizeWritePayload } from "@/lib/staffTables";
 
@@ -738,14 +738,15 @@ export function mapEntityWrite(table, data) {
 export function mapEntityRead(table, row) {
   const m = ENTITY_FIELD_MAP[table];
   const mapped = m && m.mapRead ? m.mapRead(row) : row;
-  return stripPayFields(table, mapped);
+  return stripPayFields(table, OWNER_NAME_SCRUB_TABLES.has(table) ? scrubOwnerNameDeep(mapped) : mapped);
 }
 
 // Apply a table's inbound read mapping across an array of rows, then strip
 // pay-rate / payout columns for unauthorized viewers (see mapEntityRead).
 function mapReadList(table, rows) {
   const m = ENTITY_FIELD_MAP[table];
-  const mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  let mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  if (OWNER_NAME_SCRUB_TABLES.has(table)) mapped = mapped.map(scrubOwnerNameDeep);
   return stripPayList(table, mapped);
 }
 
