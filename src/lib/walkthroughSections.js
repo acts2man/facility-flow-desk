@@ -11,6 +11,36 @@ export function bedroomCount(rooms) {
   return Math.min(n, MAX_BEDROOMS);
 }
 
+/**
+ * Beds in the home, for the food supply hint (owner rule 2026-12-29: 3 meals a day x days x beds). Counts the bed rows (the Vacancy
+ * Tracker's beds) in the resident bedrooms (same rooms as bedroomCount), not inactive; when the beds could not be read, falls back to
+ * the rooms' capacity. null when nothing can be counted.
+ */
+export function bedCount(rooms, beds = null) {
+  if (!Array.isArray(rooms)) return null;
+  const bedrooms = rooms.filter((r) => RESIDENT_ROOM_TYPES.includes(r?.room_type) && r?.status !== "inactive");
+  let n = 0;
+  if (Array.isArray(beds)) {
+    const ids = new Set(bedrooms.map((r) => r.id));
+    n = beds.filter((b) => ids.has(b?.room_id) && b?.status !== "inactive").length;
+  } else {
+    for (const r of bedrooms) {
+      const c = Number(r?.capacity);
+      if (Number.isInteger(c) && c > 0) n += c;
+    }
+  }
+  return n > 0 ? n : null;
+}
+
+/** The food supply item (P25) and the meals it asks for: 3 meals a day x beds x 2 days (perishable) and x 7 days (non-perishable). */
+export const FOOD_SUPPLY_ITEM = "P25";
+export const MEALS_PER_DAY = 3;
+export function foodSupplyLine(beds) {
+  if (!Number.isInteger(beds) || beds <= 0) return null;
+  return `This home has ${beds} beds: 2 days = ${MEALS_PER_DAY} x ${beds} x 2 = ${MEALS_PER_DAY * beds * 2} meals of perishable food; `
+    + `7 days = ${MEALS_PER_DAY} x ${beds} x 7 = ${MEALS_PER_DAY * beds * 7} meals of non-perishable food.`;
+}
+
 const bedroomNo = (section) => {
   const m = /^bedroom_(\d+)$/.exec(section || "");
   return m ? Number(m[1]) : null;
@@ -21,9 +51,12 @@ const bedroomNo = (section) => {
  * answer; the caregiver-room rows (SR02) only when the home has a caregiver room (Home Setup says 0 = no Caregiver Room section;
  * not set = keep it).
  */
-export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRooms = null, fireExtinguisherOnFile = false } = {}) {
+export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRooms = null, fireExtinguisherOnFile = false, beds = null } = {}) {
   const max = bedrooms == null ? DEFAULT_BEDROOMS : bedrooms;
-  return (items || []).filter((it) => {
+  const food = foodSupplyLine(beds);
+  return (items || []).map((it) => (food && it.code === FOOD_SUPPLY_ITEM
+    ? { ...it, check_text: `${it.check_text ? `${it.check_text} ` : ""}${food}` }
+    : it)).filter((it) => {
     const n = bedroomNo(it.section);
     if (n != null) return n <= max;
     if (it.section === "living_room_2") return !!livingRoom2;
