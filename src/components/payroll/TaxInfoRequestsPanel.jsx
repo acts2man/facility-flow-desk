@@ -224,7 +224,7 @@ function ReviewDialog({ submission, onClose, onDone }) {
           <DialogTitle>Review tax info from {submission?.payee_name}</DialogTitle>
           <DialogDescription>
             {submission?.review_reason}. Apply replaces the tax ID, legal name and address on file with the ones on this form.
-            Call the person on a number the office already has (not one from this form) and read back the last 4 before applying.
+            Call the person on a number the office already has (not one from this form). Ask them to say the last 4 digits of their tax ID and check they match ••{submission?.new_last4}. Never read the digits out to them.
           </DialogDescription>
         </DialogHeader>
         <Input type="password" inputMode="numeric" maxLength={6} placeholder="Your 6-digit PIN" value={pin} onChange={(e) => setPin(e.target.value)} />
