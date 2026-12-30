@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { buildCreateData, cleanRecipients } from "../_shared/pandadocSend.ts";
+import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
 
@@ -41,6 +41,52 @@ const pdError = (r: { status: number; body: any }) =>
   : r.status === 403 ? `PandaDoc refused: ${r.body?.detail || r.body?.info_message || "check the plan's usage limit, and that sandbox keys only send to your own email domain"}.`
   : `PandaDoc error ${r.status}: ${String(r.body?.detail || r.body?.info_message || r.body?.raw || "").slice(0, 200)}`;
 
+// "Check for signed copy": no webhook needed. Asks PandaDoc for the status of this person's requests, and for each one
+// that is completed and not yet filed, downloads the signed PDF and files it as "Signed - <name>" on the resident / lead.
+async function syncRequests(payload: any) {
+  const residentId = String(payload?.resident_id ?? "");
+  const leadId = String(payload?.lead_id ?? "");
+  const ownerCol = UUID.test(residentId) ? "resident_id" : UUID.test(leadId) ? "lead_id" : "";
+  if (!ownerCol) return json({ success: false, error: "resident_id or lead_id is required." });
+  const key = Deno.env.get("PANDADOC_API_KEY");
+  if (!key) return json({ success: false, error: "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+  const supa = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const { data: rows } = await supa.from("esign_request").select("*").eq(ownerCol, ownerCol === "resident_id" ? residentId : leadId).is("signed_document_id", null).limit(20);
+  let filed = 0, updated = 0;
+  const notes: string[] = [];
+  for (const r of rows || []) {
+    if (["declined", "expired", "voided"].includes(r.status)) continue;
+    const s = await pd(key, `/documents/${r.provider_document_id}`);
+    if (!s.ok) { notes.push(pdError(s)); continue; }
+    const next = nextStatus(r.status, mapStatus(s.body?.status));
+    const now = new Date().toISOString();
+    if (next !== r.status) { await supa.from("esign_request").update({ status: next, last_event_at: now, ...(next === "completed" ? { completed_at: now } : {}) }).eq("id", r.id); updated++; }
+    if (next !== "completed") continue;
+    let pdf: Uint8Array | null = null;
+    for (const path of [`/documents/${r.provider_document_id}/download-protected`, `/documents/${r.provider_document_id}/download`]) {
+      const d = await fetch(`${API}${path}`, { headers: { Authorization: `API-Key ${key}` } });
+      if (d.ok && (d.headers.get("content-type") || "").includes("pdf")) { pdf = new Uint8Array(await d.arrayBuffer()); break; }
+    }
+    if (!pdf) { notes.push("The signed copy is not ready to download yet. Try again in a minute."); continue; }
+    const owner = r.resident_id || r.lead_id;
+    const objPath = `${owner}/esign-signed-${Date.now()}-${String(r.document_name).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80)}.pdf`;
+    const up = await supa.storage.from(BUCKET).upload(objPath, pdf, { contentType: "application/pdf", upsert: false });
+    if (up.error) { notes.push(`Could not store the signed copy: ${up.error.message}`); continue; }
+    const fileUrl = supa.storage.from(BUCKET).getPublicUrl(objPath).data.publicUrl;
+    const table = r.source_kind === "resident" ? "resident_document" : "lead_document";
+    const { data: src } = await supa.from(table).select("document_type").eq("id", r.source_document_id).maybeSingle();
+    const docRow: Record<string, unknown> = {
+      document_type: src?.document_type || "other", document_name: `Signed - ${r.document_name}`, file_url: fileUrl, uploaded_at: now,
+      ...(r.resident_id ? { resident_id: r.resident_id } : { lead_id: r.lead_id, storage_path: objPath }),
+    };
+    const ins = await supa.from(table).insert(docRow).select("id").single();
+    if (ins.error) { notes.push(`Could not record the signed copy: ${ins.error.message}`); continue; }
+    await supa.from("esign_request").update({ status: "completed", completed_at: r.completed_at || now, last_event_at: now, signed_document_id: ins.data.id, signed_file_url: fileUrl, error: null }).eq("id", r.id);
+    filed++;
+  }
+  return json({ success: true, filed, updated, checked: (rows || []).length, note: notes[0] || null });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const access = await authorizeWrapPacketCaller({
@@ -57,6 +103,7 @@ Deno.serve(async (req) => {
     const action = String(payload?.action ?? "");
     const source = String(payload?.source ?? "");
     const docId = String(payload?.document_id ?? "");
+    if (action === "sync") return await syncRequests(payload);
     if (action !== "preview" && action !== "send") return json({ success: false, error: "Unknown action." });
     if (source !== "resident" && source !== "lead") return json({ success: false, error: "Unknown source." });
     if (!UUID.test(docId)) return json({ success: false, error: "document_id is required." });

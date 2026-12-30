@@ -39,4 +39,10 @@ describe("send for signature wiring", () => {
     expect(mig).toMatch(/revoke all on function public\.esign_request_list\(uuid, uuid\) from public, anon/i);
     expect(mig).toMatch(/search_path = public, pg_temp/);
   });
+  it("signed copies can be fetched without a webhook (sync action in the send function)", () => {
+    const src = read("supabase/functions/pandadoc-send/index.ts");
+    expect(src).toMatch(/action === "sync"/);
+    expect(src).toMatch(/download-protected/);
+    expect(read("src/lib/esignApi.js")).toMatch(/action: "sync"/);
+  });
 });
