@@ -10,6 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import VisitPocSection from "@/components/carehome/VisitPocSection";
+import CorrectionEmailPanel from "@/components/carehome/CorrectionEmailPanel";
+import { visitTakesCorrectionEmail } from "@/lib/visitCorrectionEmail";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import { useAuth } from "@/lib/AuthContext";
 import { todayLA } from "@/lib/dateLA";
@@ -565,6 +567,7 @@ export function VisitRow({ v, facilityId, today, penalty, nameById, earlier, can
                         ? <> · <Link className="underline" to={`/tasks?task=${c.task_id}`} target="_blank">Open task</Link></>
                         : <> · No task yet</>}
                     </p>
+                    {visitTakesCorrectionEmail(v) && <CorrectionEmailPanel visit={v} citation={c} facilityId={facilityId} />}
                   </div>
                 );
               })}
