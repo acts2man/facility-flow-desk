@@ -150,11 +150,60 @@ export function emptyCitation() {
 }
 
 /** Citation types (the existing deficiency_type column). Type A tasks are due ON the correction date (Type A is
- * usually due the next business day); Type B tasks the day before (owner rule 2026-12-29). */
+ * usually due the next business day); Type B and technical violation tasks the day before (owner rules 2026-12-29). */
 export const CITATION_TYPES = [
   { value: "type_a", label: "Type A" },
   { value: "type_b", label: "Type B" },
+  { value: "technical", label: "Technical violation" },
 ];
+const CITATION_TYPE_VALUES = CITATION_TYPES.map(t => t.value);
+export const isCitationType = (v) => CITATION_TYPE_VALUES.includes(v);
+
+/** Label for a saved deficiency_type ("other" and blank were allowed before these three). */
+export function citationTypeLabel(v) {
+  return CITATION_TYPES.find(t => t.value === v)?.label || "";
+}
+
+/** Repeat violations (owner rule 2026-12-29): the same "cited for" at the same home on an earlier visit within 6 months,
+ * whatever code section it was under, brings an immediate civil penalty. Mirrors the check in facility_visit_save().
+ * `earlier` = [{ visit_id, visit_date, regulation_title }]. Returns the newest earlier match, or null. */
+export function findRepeatCitation(title, visitDate, visitId, earlier) {
+  const key = String(title || "").trim().toLowerCase();
+  if (!key || !visitDate) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(visitDate));
+  if (!m) return null;
+  // Six months back, the day clamped to the month's end (Aug 31 -> Feb 28), as Postgres' "- interval '6 months'" does.
+  const back = new Date(Date.UTC(+m[1], +m[2] - 1 - 6, 1));
+  const last = new Date(Date.UTC(back.getUTCFullYear(), back.getUTCMonth() + 1, 0)).getUTCDate();
+  back.setUTCDate(Math.min(+m[3], last));
+  const fromIso = back.toISOString().slice(0, 10);
+  const hits = (earlier || []).filter(c => c.visit_id !== visitId && c.visit_date
+    && String(c.regulation_title || "").trim().toLowerCase() === key
+    && c.visit_date <= visitDate && c.visit_date >= fromIso);
+  hits.sort((a, b) => (a.visit_date < b.visit_date ? 1 : -1));
+  return hits[0] || null;
+}
+
+/** The civil penalty part of the visit form. Returns { value } for facility_visit_save, or { error }. */
+export function penaltyPayload(p, agency) {
+  if (!p || p.imposed === "") return { value: undefined };
+  if (p.imposed === "no") return { value: { imposed: false } };
+  if (agency !== "licensing") return { error: "Only a licensing visit can carry a civil penalty." };
+  // Commas only as thousands separators ("1,250.00"); "12,50" is refused rather than read as 1250.
+  const raw = String(p.amount || "").replace(/[$\s]/g, "");
+  if (!/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(raw)) return { error: "Enter the civil penalty amount, for example 500 or 1,250.00." };
+  const amt = raw.replace(/,/g, "");
+  if (Number(amt) <= 0 || Number(amt) >= 1000000) return { error: "Enter the civil penalty amount (more than $0 and under $1,000,000)." };
+  if (!p.due_date) return { error: "Enter the civil penalty due date." };
+  return { value: { imposed: true, amount: amt, due_date: p.due_date, notes: p.notes || "" } };
+}
+
+export const PENALTY_STATUS_LABEL = {
+  awaiting_invoice: "Waiting for the invoice in the mail",
+  ready_to_pay: "Invoice delivered, waiting for accounting to pay",
+  paid: "Paid",
+  cancelled: "Taken off",
+};
 
 /** The day a citation's correction task is due, or "" when there is no correction date. */
 export function citationTaskDue(deficiencyType, pocDueDate) {
@@ -180,7 +229,7 @@ export function citationToForm(c) {
       : c.responsible_staff_id ? `s:${c.responsible_staff_id}`
       : (c.responsible_name ? "__typed__" : ""),
     responsible_name: c.responsible_name || "", status: c.status || "open",
-    deficiency_type: c.deficiency_type === "type_a" || c.deficiency_type === "type_b" ? c.deficiency_type : "",
+    deficiency_type: isCitationType(c.deficiency_type) ? c.deficiency_type : "",
   };
 }
 
@@ -188,7 +237,7 @@ export function citationToForm(c) {
 export function citationPayload(f) {
   const reason = resolveReason(f.choice, f.other, f.section_cited);
   if (!reason) return { error: "Choose what the home was cited for (or write it in under Other)." };
-  if (f.deficiency_type !== "type_a" && f.deficiency_type !== "type_b") return { error: "Choose Type A or Type B for each citation." };
+  if (!isCitationType(f.deficiency_type)) return { error: "Choose Type A, Type B or Technical violation for each citation." };
   const typed = f.responsible === "__typed__";
   const r = String(f.responsible || "");
   return {
@@ -237,7 +286,7 @@ export function applyReportRead(form, cites, read) {
       deficiency_text: c.whatItSaid || "",
       poc_text: c.plan || "",
       poc_due_date: c.dueDate || "",
-      deficiency_type: c.type === "type_a" || c.type === "type_b" ? c.type : "",
+      deficiency_type: isCitationType(c.type) ? c.type : "",
     };
   });
   if (!next.cited) {
