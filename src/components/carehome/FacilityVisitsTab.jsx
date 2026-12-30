@@ -23,7 +23,7 @@ import {
   VISIT_AGENCIES, CITATION_STATUSES, CITATION_REASON_GROUPS, OTHER_REASON, agencyLabel, citationState,
   visitSummary, emptyCitation, citationToForm, citationPayload, canAttachVisitDocuments, canRemoveCitation,
   CITATION_TYPES, citationTaskDue, responsibleKey, applyReportRead, citationTypeLabel, findRepeatCitation,
-  penaltyPayload, PENALTY_STATUS_LABEL, CLOSED_CITATION_STATUSES,
+  penaltyPayload, penaltyFromReport, PENALTY_STATUS_LABEL, CLOSED_CITATION_STATUSES,
 } from "@/lib/facilityVisits";
 
 const selectCls = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm";
@@ -105,6 +105,7 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
     imposed: penalty && penalty.status !== "cancelled" ? "yes" : (visit?.civil_penalty_imposed === false ? "no" : ""),
     amount: penalty?.amount != null ? String(penalty.amount) : "", due_date: penalty?.due_date || "", notes: penalty?.notes || "",
   }));
+  const [penFromScan, setPenFromScan] = useState(false); // "Yes" was filled from a scanned report; the person checks it
   const [noticeFiles, setNoticeFiles] = useState([]);
   const [invoiceFiles, setInvoiceFiles] = useState([]);
   const penaltyPaid = penalty?.status === "paid";
@@ -130,6 +131,8 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
       const out = applyReportRead(form, cites, r.read);
       setForm(out.form);
       setCites(out.cites);
+      const penOut = penaltyFromReport(pen, r.read, out.form.visit_agency);
+      if (penOut) { setPen(penOut); setPenFromScan(true); }
       toast({
         title: out.added ? `Filled in ${out.added} citation${out.added === 1 ? "" : "s"} from the report.` : "Filled in what the report shows.",
         description: `Check every box against the report before you save${r.read.confidence === "low" ? " (the scan was hard to read)" : ""}. Pick who is responsible yourself.`,
@@ -385,12 +388,17 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Was a civil penalty imposed?">
                 <select className={selectCls} value={pen.imposed} disabled={penaltyPaid}
-                  onChange={(e) => { const value = e.target.value; setPen(p => ({ ...p, imposed: value })); }}>
+                  onChange={(e) => { const value = e.target.value; setPenFromScan(false); setPen(p => ({ ...p, imposed: value })); }}>
                   <option value="">Choose...</option>
                   <option value="no" disabled={Boolean(penaltyLive) && !canRemove}>No</option>
                   <option value="yes">Yes</option>
                 </select>
               </Field>
+              {penFromScan && pen.imposed === "yes" && (
+                <p className="sm:col-span-2 text-xs rounded border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900">
+                  Filled from the scanned report: it says a civil penalty was imposed. Check the answer, the amount and the due date against the report. Nothing is saved until you press Save.
+                </p>
+              )}
               {pen.imposed === "yes" && (
                 <>
                   <Field label="Amount ($)">

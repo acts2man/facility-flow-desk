@@ -301,6 +301,23 @@ export function reportNotesSummary(read) {
   return lines.join("\n");
 }
 
+/**
+ * The civil penalty part of a scanned report (owner decision 2026-12-30). It fills "Yes" ONLY when the report itself states a
+ * penalty (the reader returns civilPenalty only then; it never guesses "No"), only on a licensing visit, and only when the
+ * question is still unanswered, so a person's own answer is never changed. Blank amount / due date boxes take the report's.
+ * Returns the new penalty state, or null when nothing changes. Nothing is saved until the person presses Save.
+ */
+export function penaltyFromReport(pen, read, agency) {
+  const cp = read && read.isReport !== false ? read.civilPenalty : null;
+  if (!cp || agency !== "licensing" || !pen || pen.imposed !== "") return null;
+  return {
+    ...pen,
+    imposed: "yes",
+    amount: pen.amount || (cp.amount ? String(cp.amount).replace(/,/g, "") : ""),
+    due_date: pen.due_date || cp.dueDate || "",
+  };
+}
+
 export function applyReportRead(form, cites, read) {
   if (!read || read.isReport === false) return { form, cites, added: 0 };
   const next = { ...form };
