@@ -397,6 +397,11 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    like `mc_referral`; hidden from the deletable Other Documents list). `mc_lt_track_advance` refuses to leave the step
    until one exists ("Upload the Availity screenshot showing Anthem is active first."); the card's Move button says the
    same. It carries to the resident at conversion like every lead document.
+   **Anthem result (migration `20261231203700`, owner request 2026-12-30):** the proof block also has **Active** / **Not active**
+   buttons (`mc_lt_record_anthem_result`; columns `anthem_result`, `_at`, `_by` on `mc_lt_track`; one `anthem_result` event each time).
+   Active needs the screenshot and stamps `eligibility_checked_at/by`; `mc_lt_track_advance` now also refuses to leave the step
+   unless the result is Active. Not active keeps the lead where it is (no close, no hold) and can be changed after a new check.
+   Screenshots can be deleted (trash icon) while the track is at this step; once it moves on the proof is read-only.
    **Referral and Wrap packet emails (edge function `mc-referral-send`, declared in `config.toml` so a merge deploys it):**
    the card's Referral block sends the `mc_referral` upload at Submit Referral Packet; the Wrap packet block (migration
    `20261215210000`) takes the lead's Wrap uploads at Submit Wrap Packet (LIC 602A, Rate Justification and proof of
