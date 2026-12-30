@@ -75,3 +75,11 @@ describe("memo line", () => {
     expect(sql).toMatch(/Pay period MM\/DD\/YY-MM\/DD\/YY/);
   });
 });
+
+describe("a second list replaces the first", () => {
+  it("says so in the email and subject", () => {
+    expect(fn).toContain("This list REPLACES the one sent");
+    expect(fn).toContain('subject = "[UPDATED] " + subject;');
+    expect(fn).toMatch(/eq\("sent_to_self", false\)\.eq\("sandbox", false\)/);
+  });
+});
