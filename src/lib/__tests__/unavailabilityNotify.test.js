@@ -58,8 +58,8 @@ const LOVING_LEGACY = {
 const SAC_SENIOR_LIVING = {
   llc_id: 'LLC-0010',
   display_name: 'Sacramento Senior Living',
-  from_address: 'hello@sacramentoseniorliving.org',
-  reply_to: 'hello@sacramentoseniorliving.org',
+  from_address: 'hello@example-ten.test',
+  reply_to: 'hello@example-ten.test',
   email_variant: 'receipt',
   brand_color: '#3B2A6B',
   is_active: true,
@@ -139,7 +139,7 @@ describe('caregiver WITH a working email', () => {
     });
 
     const body = mock.invoke.mock.calls[0][1];
-    expect(body.from_email).toBe('hello@sacramentoseniorliving.org');
+    expect(body.from_email).toBe('hello@example-ten.test');
     expect(body.from_display_name).toBe('Sacramento Senior Living');
     expect(body.body_html).toContain('#3B2A6B');
     expect(body.body_html).not.toContain('Loving Legacy Care');

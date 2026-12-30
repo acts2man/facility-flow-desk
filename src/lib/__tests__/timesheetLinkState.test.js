@@ -237,7 +237,7 @@ describe('rowsToCsv link columns', () => {
     workDate: '2026-08-06',
     statusLabel: 'Not submitted',
     docNoun: 'Task Completion',
-    senderAddress: 'taskcompletion@loveandserenityllc.com',
+    senderAddress: 'taskcompletion@example-eight.test',
     tc: null,
     link: { status: 'issued', sent_at: '2026-08-05T23:00:00Z', valid_until: '2026-08-08T13:59:00Z', token: 'SECRET-TOKEN' },
   };
@@ -247,7 +247,7 @@ describe('rowsToCsv link columns', () => {
     const csv = rowsToCsv([row]);
     expect(csv).toContain('Link');
     expect(csv).toContain('Sent');
-    expect(csv).toContain('taskcompletion@loveandserenityllc.com');
+    expect(csv).toContain('taskcompletion@example-eight.test');
     expect(csv).toContain('Task Completion');
   });
 
