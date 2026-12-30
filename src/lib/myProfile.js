@@ -20,6 +20,8 @@ const ERRORS = Object.freeze({
   staff_mismatch: "That payee record belongs to a different staff record.",
   staff_inactive: "That person's staff record is inactive.",
   already_linked: "That payee record is already linked to another login.",
+  needs_second_admin: "A different administrator has to approve a link you asked for.",
+  nothing_pending: "There is no waiting link for that login any more.",
   no_payee_record: "The office has not set you up for payouts yet, so there is no tax record to update. Please ask the office.",
   phone_invalid: "Enter a 10-digit US phone number.",
   email_invalid: "Enter a valid email address.",

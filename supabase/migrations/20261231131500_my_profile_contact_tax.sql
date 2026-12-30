@@ -10,7 +10,9 @@
 -- linked by matching emails or names: a wrong match would show someone another
 -- person's tax info. Matching emails are only offered as suggestions on the
 -- linking screen. An administrator cannot link their OWN login (another one
--- must), so nobody can point themselves at someone else's tax record. No link
+-- must), and every link (new or changed) waits for a SECOND administrator to
+-- approve it, so no single person can point a login at someone else's tax
+-- record. No link
 -- = the page says to ask the office; nothing else is shown.
 --
 -- Access: every function is SECURITY DEFINER and reads the REAL auth.uid().
@@ -32,10 +34,23 @@ create table if not exists public.my_profile_event (
   target_user_id uuid,
   staff_id       uuid,
   vendor_id      uuid,
-  action         text not null check (action in ('view','save_contact','open_w9_form','link_set','link_clear')),
+  action         text not null check (action in ('view','save_contact','open_w9_form','link_request',
+                                                  'link_set','link_decline','link_clear')),
   fields         text[] not null default '{}',
   created_at     timestamptz not null default now()
 );
+-- A link waits here until a SECOND account administrator approves it.
+create table if not exists public.my_profile_link_pending (
+  user_id      uuid primary key references public.user_profile(id),
+  vendor_id    uuid not null references public.vendor(id),
+  staff_id     uuid references public.staff(id),
+  requested_by uuid not null,
+  requested_at timestamptz not null default now()
+);
+alter table public.my_profile_link_pending enable row level security;
+revoke all on public.my_profile_link_pending from public, anon, authenticated;
+revoke truncate, references, trigger on public.my_profile_link_pending from authenticated;
+
 create index if not exists ix_my_profile_event_user on public.my_profile_event (user_id, created_at desc);
 
 alter table public.my_profile_link  enable row level security;
@@ -234,6 +249,18 @@ begin
            address_state = v_state, address_zip = v_zip
      where id = m.vendor_id;
     v_fields := array_append(v_fields, 'address');
+    -- Tell accounting (in-app only; no address or tax detail in the alert). One open alert per payee.
+    insert into public.system_alert (alert_type, alert_domain, severity, assigned_role, notify_roles,
+      context_key, title, description, action_url, source_entity_type, source_entity_id,
+      triggered_at, triggered_by_action, promotable)
+    values ('my_profile_address_changed', 'accounting', 'info', 'accounting_manager', array['accounting_manager'],
+      'my_profile_address:' || m.vendor_id,
+      'A payee changed their own 1099 mailing address',
+      coalesce((select coalesce(display_name, name) from public.vendor where id = m.vendor_id), 'A payee')
+        || ' changed their mailing address on My Profile. Check it on 1099 Filing before their 1099 is sent.',
+      '/form-1099-filing', 'vendor', m.vendor_id::text, now(), 'my_profile_save_contact', false)
+    on conflict (context_key) where resolved_at is null
+    do update set triggered_at = now(), updated_at = now();
   end if;
   perform public.my_profile__log(m.staff_id, m.vendor_id, 'save_contact', v_fields);
   return jsonb_build_object('ok', true, 'saved', to_jsonb(v_fields));
@@ -319,6 +346,14 @@ begin
                    from public.my_profile_link l join public.vendor v on v.id = l.vendor_id
                    left join public.staff s on s.id = l.staff_id
                   where l.user_id = u.id),
+        'pending', (select jsonb_build_object('vendor_id', p.vendor_id, 'vendor_name', coalesce(v.display_name, v.name),
+                        'staff_name', nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+                        'requested_at', p.requested_at, 'requested_by_me', p.requested_by = auth.uid(),
+                        'requested_by', (select nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), '')
+                                           from public.user_profile r where r.id = p.requested_by))
+                   from public.my_profile_link_pending p join public.vendor v on v.id = p.vendor_id
+                   left join public.staff s on s.id = p.staff_id
+                  where p.user_id = u.id),
         'suggestion', public.my_profile__suggest(u.id))
         order by lower(coalesce(u.last_name, u.email)), lower(u.first_name))
       from public.user_profile u where u.is_active), '[]'::jsonb),
@@ -378,7 +413,9 @@ end;
 $$;
 revoke all on function public.my_profile__suggest(uuid) from public, anon, authenticated;
 
--- Set or change a login's link. The payee must be active and not linked to
+-- Ask for a login's link (new or changed). It is NOT applied here: it waits in
+-- my_profile_link_pending until a different administrator approves it with
+-- my_profile_link_approve. The payee must be active and not linked to
 -- another login. The staff record is always the payee's own (vendor.staff_id);
 -- no other staff record can be paired with it.
 create or replace function public.my_profile_link_set(p_user_id uuid, p_vendor_id uuid, p_staff_id uuid default null)
@@ -416,21 +453,77 @@ begin
               and (l.vendor_id = p_vendor_id or l.staff_id = v_staff)) then
     return jsonb_build_object('ok', false, 'error', 'already_linked');
   end if;
-  begin
-    insert into public.my_profile_link (user_id, vendor_id, staff_id, linked_by, linked_at)
-    values (p_user_id, p_vendor_id, v_staff, auth.uid(), now())
-    on conflict (user_id) do update
-       set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
-           linked_by = excluded.linked_by, linked_at = excluded.linked_at;
-  exception when unique_violation then
-    return jsonb_build_object('ok', false, 'error', 'already_linked');  -- another administrator, same moment
-  end;
-  perform public.my_profile__log(v_staff, p_vendor_id, 'link_set', '{}', p_user_id);
-  return jsonb_build_object('ok', true);
+  if exists (select 1 from public.my_profile_link l where l.user_id = p_user_id and l.vendor_id = p_vendor_id) then
+    return jsonb_build_object('ok', false, 'error', 'already_linked');
+  end if;
+  insert into public.my_profile_link_pending (user_id, vendor_id, staff_id, requested_by, requested_at)
+  values (p_user_id, p_vendor_id, v_staff, auth.uid(), now())
+  on conflict (user_id) do update
+     set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
+         requested_by = excluded.requested_by, requested_at = excluded.requested_at;
+  perform public.my_profile__log(v_staff, p_vendor_id, 'link_request', '{}', p_user_id);
+  return jsonb_build_object('ok', true, 'pending', true);
 end;
 $$;
 revoke all on function public.my_profile_link_set(uuid, uuid, uuid) from public, anon;
 grant execute on function public.my_profile_link_set(uuid, uuid, uuid) to authenticated;
+
+-- Approve (or decline) a waiting link. The approver must be a different
+-- administrator from the one who asked, and not the login being linked. All
+-- the checks are run again at approval.
+create or replace function public.my_profile_link_approve(p_user_id uuid, p_approve boolean default true)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.my_profile_link_pending%rowtype;
+begin
+  if auth.uid() is null or not public.can_administer_user_accounts() then
+    raise exception 'Only an account administrator can link logins' using errcode = '42501';
+  end if;
+  select * into p from public.my_profile_link_pending where user_id = p_user_id for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'nothing_pending');
+  end if;
+  if p_user_id = auth.uid() then
+    return jsonb_build_object('ok', false, 'error', 'own_login');
+  end if;
+  if not p_approve then
+    delete from public.my_profile_link_pending where user_id = p_user_id;
+    perform public.my_profile__log(p.staff_id, p.vendor_id, 'link_decline', '{}', p_user_id);
+    return jsonb_build_object('ok', true, 'declined', true);
+  end if;
+  if p.requested_by = auth.uid() then
+    return jsonb_build_object('ok', false, 'error', 'needs_second_admin');
+  end if;
+  if not exists (select 1 from public.user_profile where id = p_user_id and is_active) then
+    return jsonb_build_object('ok', false, 'error', 'login_inactive');
+  end if;
+  if not exists (select 1 from public.vendor v where v.id = p.vendor_id and coalesce(v.is_active, true)
+                  and v.staff_id is not distinct from p.staff_id) then
+    return jsonb_build_object('ok', false, 'error', 'payee_not_found');
+  end if;
+  if p.staff_id is not null and not exists (select 1 from public.staff where id = p.staff_id and status = 'active') then
+    return jsonb_build_object('ok', false, 'error', 'staff_inactive');
+  end if;
+  begin
+    insert into public.my_profile_link (user_id, vendor_id, staff_id, linked_by, linked_at)
+    values (p_user_id, p.vendor_id, p.staff_id, auth.uid(), now())
+    on conflict (user_id) do update
+       set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
+           linked_by = excluded.linked_by, linked_at = excluded.linked_at;
+  exception when unique_violation then
+    return jsonb_build_object('ok', false, 'error', 'already_linked');
+  end;
+  delete from public.my_profile_link_pending where user_id = p_user_id;
+  perform public.my_profile__log(p.staff_id, p.vendor_id, 'link_set', '{}', p_user_id);
+  return jsonb_build_object('ok', true);
+end;
+$$;
+revoke all on function public.my_profile_link_approve(uuid, boolean) from public, anon;
+grant execute on function public.my_profile_link_approve(uuid, boolean) to authenticated;
 
 create or replace function public.my_profile_link_clear(p_user_id uuid)
 returns jsonb
@@ -444,6 +537,7 @@ begin
   if auth.uid() is null or not public.can_administer_user_accounts() then
     raise exception 'Only an account administrator can link logins' using errcode = '42501';
   end if;
+  delete from public.my_profile_link_pending where user_id = p_user_id;
   delete from public.my_profile_link where user_id = p_user_id returning * into l;
   if l.user_id is not null then
     perform public.my_profile__log(l.staff_id, l.vendor_id, 'link_clear', '{}', p_user_id);

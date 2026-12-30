@@ -41,3 +41,10 @@ export async function clearLoginLink(userId) {
   if (error) throw error;
   return data;
 }
+
+/** A different administrator approves (or anyone declines) a waiting link. */
+export async function approveLoginLink(userId, approve = true) {
+  const { data, error } = await supabase.rpc("my_profile_link_approve", { p_user_id: userId, p_approve: approve });
+  if (error) throw error;
+  return data;
+}

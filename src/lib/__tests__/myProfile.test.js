@@ -69,9 +69,16 @@ describe("My Profile access", () => {
     expect(SQL).toMatch(/revoke all on function public\.my_profile__me\(\) from public, anon, authenticated/);
     expect(SQL).toMatch(/revoke all on function public\.my_profile__suggest\(uuid\) from public, anon, authenticated/);
     // Nobody is linked by matching emails: the only insert into the link table is the office function.
-    expect((SQL.match(/insert into public\.my_profile_link/g) || []).length).toBe(1);
+    expect((SQL.match(/insert into public\.my_profile_link /g) || []).length).toBe(1);
     expect(SQL).toMatch(/if p_user_id = auth\.uid\(\) then\s+return jsonb_build_object\('ok', false, 'error', 'own_login'\)/);
-    for (const fn of ["my_profile_link_admin_list", "my_profile_link_set", "my_profile_link_clear"]) {
+    // The only link insert is in the approve function, behind the second-administrator check.
+    const approve = SQL.slice(SQL.indexOf("function public.my_profile_link_approve("));
+    expect(approve.indexOf("needs_second_admin")).toBeGreaterThan(0);
+    expect(approve.indexOf("insert into public.my_profile_link ")).toBeGreaterThan(approve.indexOf("needs_second_admin"));
+    // The address alert carries no address.
+    const alert = SQL.slice(SQL.indexOf("'my_profile_address_changed'"), SQL.indexOf("on conflict (context_key)"));
+    expect(alert).not.toMatch(/address_street|address_zip|p_street|p_zip|tax_id/);
+    for (const fn of ["my_profile_link_admin_list", "my_profile_link_set", "my_profile_link_clear", "my_profile_link_approve"]) {
       const body = SQL.slice(SQL.indexOf(`function public.${fn}(`));
       expect(body.slice(0, 900), fn).toMatch(/can_administer_user_accounts\(\)/);
     }

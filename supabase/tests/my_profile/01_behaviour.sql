@@ -88,18 +88,39 @@ do $$ declare r jsonb; s jsonb; begin
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000007');
   assert r->>'error' = 'staff_inactive', 'inactive staff';
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000001');
-  assert r->>'ok' = 'true', 'link ann ' || r::text;
+  assert r->>'ok' = 'true' and r->>'pending' = 'true', 'request ann ' || r::text;
+  r := public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a1');
+  assert r->>'error' = 'needs_second_admin', 'self-approved ' || r::text;
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a3','40000000-0000-0000-0000-000000000003');
+  assert r->>'ok' = 'true', 'request pat';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000006');
+  assert r->>'ok' = 'true', 'request dee (to decline)';
+end $$;
+-- Still nothing linked: a request alone gives no access.
+do $$ declare r jsonb; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1'); r := public.my_profile_get();
+  assert r->>'linked' = 'false', 'linked before approval';
+  -- the second administrator approves two and declines one
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000ae');
+  r := public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a1'); assert r->>'ok' = 'true', 'approve ann ' || r::text;
+  r := public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a3'); assert r->>'ok' = 'true', 'approve pat';
+  r := public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a2', false); assert r->>'declined' = 'true', 'decline';
+  r := public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a2'); assert r->>'error' = 'nothing_pending', 'declined still pending';
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000001');
   assert r->>'error' = 'already_linked', 'payee linked twice';
-  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a3','40000000-0000-0000-0000-000000000003');
-  assert r->>'ok' = 'true', 'link pat';
-  raise notice 'PASS 3 office linking';
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+  begin perform public.my_profile_link_approve('00000000-0000-0000-0000-0000000000a2'); assert false, 'non-admin approve';
+  exception when insufficient_privilege then null; end;
+  raise notice 'PASS 3 office linking needs two administrators';
 end $$;
 reset role;
 do $$ begin
   assert (select staff_id from public.my_profile_link where user_id='00000000-0000-0000-0000-0000000000a1') = '30000000-0000-0000-0000-000000000001', 'staff taken from payee';
-  assert (select linked_by from public.my_profile_link where user_id='00000000-0000-0000-0000-0000000000a1') = '00000000-0000-0000-0000-0000000000ad', 'linked_by';
+  assert (select linked_by from public.my_profile_link where user_id='00000000-0000-0000-0000-0000000000a1') = '00000000-0000-0000-0000-0000000000ae', 'linked_by = approver';
   assert (select count(*) from public.my_profile_event where action='link_set') = 2, 'link log';
+  assert (select count(*) from public.my_profile_event where action='link_request') = 3, 'request log';
+  assert (select count(*) from public.my_profile_event where action='link_decline') = 1, 'decline log';
+  assert (select count(*) from public.my_profile_link_pending) = 0, 'pending left';
   raise notice 'PASS 3b links stored and logged';
 end $$;
 
@@ -142,6 +163,10 @@ do $$ begin
   assert (select contact_email from public.vendor where id='40000000-0000-0000-0000-000000000001') = 'ann.new@x.test', 'payee email';
   assert (select contact_phone from public.vendor where id='40000000-0000-0000-0000-000000000003') = '(916) 555-0123', 'pat payee phone';
   assert (select count(*) from public.my_profile_event where user_id='00000000-0000-0000-0000-0000000000a1' and action='save_contact') = 2, 'save log count';
+  assert (select count(*) from public.system_alert where alert_type='my_profile_address_changed' and resolved_at is null) = 1, 'one address alert';
+  assert (select assigned_role from public.system_alert where alert_type='my_profile_address_changed') = 'accounting_manager', 'alert role';
+  assert (select description from public.system_alert where alert_type='my_profile_address_changed') not like '%Oak%'
+     and (select description || title from public.system_alert where alert_type='my_profile_address_changed') !~ '[0-9]{5}', 'alert leaks address';
   raise notice 'PASS 4b nobody else touched, saves logged';
 end $$;
 

@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Loader2, Link2 } from "lucide-react";
-import { fetchLoginLinks, setLoginLink, clearLoginLink } from "@/lib/myProfileApi";
+import { fetchLoginLinks, setLoginLink, clearLoginLink, approveLoginLink } from "@/lib/myProfileApi";
 import { describeProfileError } from "@/lib/myProfile";
 
 export default function LoginLinksAdmin({ disabled }) {
@@ -50,7 +50,7 @@ export default function LoginLinksAdmin({ disabled }) {
         <p className="text-muted-foreground">
           A person sees their own My Profile only after their login is linked here to their payee record. Check the name
           before you link: the person will see that record&apos;s tax status and address. A suggestion only means the email
-          matches. You cannot link your own login; ask another administrator.
+          matches. Every link waits until a second administrator approves it, and nobody can link their own login.
         </p>
         {message && <p className="text-red-700">{message}</p>}
         <div className="divide-y">
@@ -61,13 +61,20 @@ export default function LoginLinksAdmin({ disabled }) {
                 <div>
                   <div className="font-medium">{l.name || l.email}</div>
                   <div className="text-xs text-muted-foreground">{l.email}</div>
+                  {l.pending && (
+                    <div className="text-xs text-blue-700">
+                      Waiting for approval: {l.pending.vendor_name}
+                      {l.pending.requested_by ? ` (asked by ${l.pending.requested_by})` : ""}
+                      {l.pending.requested_by_me ? ". A different administrator must approve it." : "."}
+                    </div>
+                  )}
                   {l.link ? (
                     <div className="text-xs text-green-700">Linked to {l.link.vendor_name}{l.link.staff_name ? ` (staff: ${l.link.staff_name})` : ""}</div>
                   ) : l.suggestion ? (
                     <div className="text-xs text-amber-700">
                       Suggested (same email): {l.suggestion.vendor_name}. Check the name, then{" "}
                       <button type="button" className="underline" disabled={disabled}
-                        onClick={() => setPick((p) => ({ ...p, [l.user_id]: l.suggestion.vendor_id }))}>pick it</button> and press Link.
+                        onClick={() => setPick((p) => ({ ...p, [l.user_id]: l.suggestion.vendor_id }))}>pick it</button> and press Ask to link.
                     </div>
                   ) : (
                     <div className="text-xs text-muted-foreground">Not linked</div>
@@ -94,8 +101,18 @@ export default function LoginLinksAdmin({ disabled }) {
                       </select>
                       <Button size="sm" disabled={disabled || !chosen || chosen === l.link?.vendor_id || busy === l.user_id}
                         onClick={() => run(l.user_id, () => setLoginLink(l.user_id, chosen))}>
-                        {busy === l.user_id ? <Loader2 className="w-3 h-3 animate-spin" /> : "Link"}
+                        {busy === l.user_id ? <Loader2 className="w-3 h-3 animate-spin" /> : "Ask to link"}
                       </Button>
+                      {l.pending && !l.pending.requested_by_me && (
+                        <Button size="sm" disabled={disabled || busy === l.user_id}
+                          onClick={() => run(l.user_id, () => approveLoginLink(l.user_id, true))}>Approve</Button>
+                      )}
+                      {l.pending && (
+                        <Button size="sm" variant="outline" disabled={disabled || busy === l.user_id}
+                          onClick={() => run(l.user_id, () => approveLoginLink(l.user_id, false))}>
+                          {l.pending.requested_by_me ? "Cancel request" : "Decline"}
+                        </Button>
+                      )}
                       {l.link && (
                         <Button size="sm" variant="outline" disabled={disabled || busy === l.user_id}
                           onClick={() => run(l.user_id, () => clearLoginLink(l.user_id))}>Unlink</Button>
