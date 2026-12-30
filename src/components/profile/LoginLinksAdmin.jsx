@@ -72,7 +72,7 @@ export default function LoginLinksAdmin({ disabled }) {
                     <div className="text-xs text-green-700">Linked to {l.link.vendor_name}{l.link.staff_name ? ` (staff: ${l.link.staff_name})` : ""}</div>
                   ) : l.suggestion ? (
                     <div className="text-xs text-amber-700">
-                      Suggested (same email): {l.suggestion.vendor_name}. Check the name, then{" "}
+                      Suggested ({l.suggestion.why || "same email"}): {l.suggestion.vendor_name}. Check the name, then{" "}
                       <button type="button" className="underline" disabled={disabled}
                         onClick={() => setPick((p) => ({ ...p, [l.user_id]: l.suggestion.vendor_id }))}>pick it</button> and press Ask to link.
                     </div>

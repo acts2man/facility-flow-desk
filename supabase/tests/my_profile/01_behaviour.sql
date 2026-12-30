@@ -251,4 +251,20 @@ reset role;
 do $$ begin
   assert (select count(*) from public.my_profile_event where action='link_clear' and user_id='00000000-0000-0000-0000-0000000000ae') = 1, 'clear logged';
 end $$;
+do $$ declare r jsonb; begin
+  -- name match: payee has no email (like most office payees); a different person with a similar alias must not match
+  insert into public.user_profile (id, email, first_name, last_name, is_active, acct)
+    values ('00000000-0000-0000-0000-0000000000b1', 'nj@x.test', 'Nina', 'Jay', true, false),
+           ('00000000-0000-0000-0000-0000000000b2', 'twin@x.test', 'Sam', 'Twin', true, false);
+  insert into public.vendor (id, name, staff_id, address_street, contact_email) values
+    ('40000000-0000-0000-0000-0000000000b1', 'Nina  Jay', null, null, null),
+    ('40000000-0000-0000-0000-0000000000b9', 'Adi Nina Lou', null, null, null),
+    ('40000000-0000-0000-0000-0000000000b2', 'Sam Twin', null, null, null),
+    ('40000000-0000-0000-0000-0000000000b3', 'Sam Twin', null, null, null);
+  r := public.my_profile__suggest('00000000-0000-0000-0000-0000000000b1');
+  assert r->>'vendor_id' = '40000000-0000-0000-0000-0000000000b1' and r->>'why' = 'same name', 'name suggestion: '||coalesce(r::text,'null');
+  assert public.my_profile__suggest('00000000-0000-0000-0000-0000000000b2') is null, 'two same-name payees must not be suggested';
+  assert not exists (select 1 from public.my_profile_link where user_id = '00000000-0000-0000-0000-0000000000b1'), 'a suggestion never links';
+  raise notice 'PASS 8 name suggestion only, never applied';
+end $$;
 select 'ALL PASS';

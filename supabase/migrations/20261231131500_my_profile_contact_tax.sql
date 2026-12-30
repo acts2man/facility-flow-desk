@@ -382,10 +382,35 @@ declare
   v_staff uuid;
   v_vendor uuid;
   v_n int;
+  v_name text;
+  v_why text := 'same email';
 begin
-  select lower(btrim(email)) into v_email from public.user_profile where id = p_user;
-  if coalesce(v_email, '') = '' or exists (select 1 from public.my_profile_link where user_id = p_user) then
+  select lower(btrim(email)), lower(regexp_replace(btrim(concat_ws(' ', first_name, last_name)), '\s+', ' ', 'g'))
+    into v_email, v_name from public.user_profile where id = p_user;
+  if exists (select 1 from public.my_profile_link where user_id = p_user) then
     return null;
+  end if;
+  -- Payee records mostly carry no email, so an exact full-name match to ONE
+  -- active payee is also offered (never applied: an administrator still picks it
+  -- and a second one approves).
+  if coalesce(v_email, '') = '' or (
+       not exists (select 1 from public.staff s where s.status = 'active' and lower(btrim(s.contact_email)) = v_email)
+       and not exists (select 1 from public.vendor v where coalesce(v.is_active, true) and lower(btrim(v.contact_email)) = v_email)) then
+    if coalesce(v_name, '') = '' or position(' ' in v_name) = 0 then return null; end if;
+    select count(*), min(v.id::text)::uuid into v_n, v_vendor
+      from public.vendor v
+     where coalesce(v.is_active, true)
+       and v_name in (lower(regexp_replace(btrim(v.name), '\s+', ' ', 'g')),
+                      lower(regexp_replace(btrim(coalesce(v.display_name, '')), '\s+', ' ', 'g')));
+    if v_n <> 1 then return null; end if;
+    select v.staff_id into v_staff from public.vendor v where v.id = v_vendor;
+    if exists (select 1 from public.my_profile_link where vendor_id = v_vendor or staff_id = v_staff) then
+      return null;
+    end if;
+    return jsonb_build_object('vendor_id', v_vendor, 'staff_id', v_staff,
+      'vendor_name', (select coalesce(display_name, name) from public.vendor where id = v_vendor),
+      'staff_name', (select nullif(btrim(concat_ws(' ', first_name, last_name)), '') from public.staff where id = v_staff),
+      'why', 'same name');
   end if;
   select count(*), min(s.id::text)::uuid into v_n, v_staff
     from public.staff s where s.status = 'active' and lower(btrim(s.contact_email)) = v_email;
