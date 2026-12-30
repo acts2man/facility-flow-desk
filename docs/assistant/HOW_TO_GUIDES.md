@@ -314,3 +314,13 @@ Ask AI can change a resident's LIC 602, LIC 603 or LIC 625 expiration date for y
 4. It saves on the resident's newest record (or adds the first one) and sets the status the same way Update Date does.
 Ask AI does NOT attach the scanned form. If none is on file the card reminds you: add it later with Renew + Upload on the Compliance tab. The TB test and LIC 603A are not available through Ask AI yet. You can only change dates for residents your login can already open (an Administrator Overseer: residents in her own homes).
 
+
+## Ask AI can add reminders and update your own tasks
+Keywords: ask ai, assistant, reminder, add a task, remind me, note on a task, mark done, more time, extension, my tasks, do it for me, microphone, voice
+Ask AI can work on YOUR OWN tasks for you, the same as the Tasks page. Say which one you want:
+1. Add a reminder or task for yourself: "Remind me to call the pharmacy on January 5." It is assigned to you only; nobody else is notified.
+2. Add a note to one of your open tasks: "Add a note to the vendor task: left a voicemail."
+3. Mark one of your own open tasks done: "Mark the vendor task done."
+4. Ask for more time (Administrator Overseers): give the new date and a reason of at least 20 characters. Your first extension of up to 7 days applies at once; anything else goes to your approvers and the date only moves if they approve.
+Ask AI shows a card first and nothing is saved until you press Confirm. If two tasks match, it asks which one.
+It only works on your own plain tasks. Approval requests, payments, payouts, collections, licensing, legal and system-made tasks (walkthroughs, recurring tasks and so on) are not available through Ask AI; use the Tasks page. A task that has to go to a reviewer is not closed from chat either: submit it from the Tasks page.
