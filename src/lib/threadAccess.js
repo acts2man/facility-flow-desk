@@ -79,7 +79,7 @@ export function getAccessibleDepartments(user, functionalRole) {
 
 // Team inbox key for the per-LLC "timesheet"/workforce inboxes. These are the
 // ONLY per-entity team inboxes: rows with inbox_type='team',
-// department_key='workforce', department_inbox_id=<LLC code> (e.g. 'LLC-0002').
+// department_key='workforce', department_inbox_id=<LLC code> (e.g. 'LLC-0002'); a company's general inbox adds ':general' to that code and follows the same access.
 // Every other team inbox (billing, placement, …) has department_inbox_id null.
 export const WORKFORCE_DEPARTMENT_KEY = "workforce";
 
@@ -134,7 +134,7 @@ export function canSeeWorkforceInboxes(functionalRole, platformRole, user) {
 // the client safety net apply identical logic.
 function workforceThreadInScope(thread, scope) {
   if (scope === WORKFORCE_ALL_LLCS) return true;
-  if (scope instanceof Set) return !!thread.department_inbox_id && scope.has(thread.department_inbox_id);
+  if (scope instanceof Set) return !!thread.department_inbox_id && scope.has(String(thread.department_inbox_id).replace(":general", ""));
   return false;
 }
 

@@ -24,7 +24,7 @@ import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { useLlcSenders, findLlcSender, llcInboxLabel, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 
 // Default column widths (px) for the three-column workspace. Persisted to
@@ -186,7 +186,7 @@ export default function Communications() {
         setInboxFilterTab("All");
         if (isSupervisor || isMultiDept) {
           if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
-            setSelectedView({ type: "llc", key: target.department_inbox_id, label: findLlcSender(llcSenders, target.department_inbox_id)?.display_name || "Timesheets" });
+            setSelectedView({ type: "llc", key: target.department_inbox_id, label: llcInboxLabel(findLlcSender(llcSenders, target.department_inbox_id)) || "Timesheets" });
           } else if (target.inbox_type === "team" && target.department_key) {
             setSelectedView({ type: "dept", key: target.department_key, label: target.department_key.replace(/_/g, " ") });
           } else {
@@ -432,7 +432,7 @@ export default function Communications() {
     : null;
   const activeLlcSender = findLlcSender(llcSenders, activeLlcId);
   // The ONLY permitted LLC label is llc_sender.display_name — never the llc_id.
-  const activeLlcLabel = activeLlcSender?.display_name
+  const activeLlcLabel = llcInboxLabel(activeLlcSender)
     || ((isSupervisor || isMultiDept) && selectedView.type === "llc" ? selectedView.label : null)
     || "Timesheets";
 
@@ -573,7 +573,7 @@ export default function Communications() {
       if (isInternalT) {
         setSelectedView({ type: "internal" });
       } else if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
-        setSelectedView({ type: "llc", key: target.department_inbox_id, label: findLlcSender(llcSenders, target.department_inbox_id)?.display_name || "Timesheets" });
+        setSelectedView({ type: "llc", key: target.department_inbox_id, label: llcInboxLabel(findLlcSender(llcSenders, target.department_inbox_id)) || "Timesheets" });
       } else if (target.inbox_type === "team" && target.department_key) {
         setSelectedView({ type: "dept", key: target.department_key, label: target.department_key.replace(/_/g, " ") });
       } else if (target.assigned_to === user?.id || target.assigned_to === user?.email) {

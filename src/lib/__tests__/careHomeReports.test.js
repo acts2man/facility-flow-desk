@@ -81,7 +81,7 @@ describe("the list is the only place a report is declared", () => {
     expect(canViewCareHomeReports("home_director")).toBe(false);
     CARE_HOME_REPORT_TYPES.push(FAKE);
     expect(allowedCareHomeReports({ functionalRole: "home_director" }).map((r) => r.id)).toEqual(["fake_report"]);
-    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability"]);
+    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing"]);
     expect(resolveCareHomeReport("fake_report", { functionalRole: "home_director" })).toBe("fake_report");
     expect(resolveCareHomeReport("fake_report", { functionalRole: "executive_director" })).toBe("overseer_accountability");   // per report, not per page
     expect(canViewCareHomeReports("home_director")).toBe(true);

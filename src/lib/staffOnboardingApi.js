@@ -16,6 +16,7 @@ export const ONBOARDING_FUNCTIONS = Object.freeze([
   "staff_training_session_stop",
   "staff_onboarding_overview",
   "staff_lic501_report",
+  "staff_llc_training_status",
 ]);
 
 let transport = (name, args) => supabase.rpc(name, args);
@@ -56,3 +57,11 @@ export const stopSession = (sessionId, notes = null) =>
   call("staff_training_session_stop", { p_session: sessionId, p_notes: notes });
 export const getOverview = (facilityId) => call("staff_onboarding_overview", { p_facility: facilityId });
 export const getLic501Report = () => call("staff_lic501_report", {});
+export const getLlcTrainingStatus = (staffId, facilityId) =>
+  call("staff_llc_training_status", { p_staff: staffId, p_facility: facilityId });
+
+/** True when the board should ask "Is this a training?": the person has never worked at this company and
+ *  has not finished the initial hours there. Anything unknown asks nothing. */
+export function shouldAskIsTraining(status) {
+  return !!(status && status.known && status.worked_here_before === false && !status.initial_completed);
+}
