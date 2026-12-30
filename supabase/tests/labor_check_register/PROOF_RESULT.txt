@@ -1,0 +1,250 @@
+→ fixture
+   ✓ public.record_contractor_payment(uuid,text,date,date,date,text,text,uuid,numeric,uuid[],uuid,numeric,text,text,text,boolean,boolean) is the production text (009c62d8dcc13259bef1aeeb63b134ec)
+   ✓ public.void_contractor_payment(uuid,text,boolean) is the production text (88fe2c5c8e32b68ea4451bbd6b8b2df5)
+   ✓ public.get_period_payout_preview(date,date) is the production text (930473b592d88c8fabfc1754781526de)
+→ migration (applied twice)
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:67: WARNING:  SET LOCAL can only be used in transaction blocks
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:492: NOTICE:  trigger "trg_check_register_labor_guard" for relation "public.check_register" does not exist, skipping
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:522: NOTICE:  trigger "trg_check_register_labor_void" for relation "public.check_register" does not exist, skipping
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:67: WARNING:  SET LOCAL can only be used in transaction blocks
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:94: NOTICE:  _record_contractor_payment_core already exists; not rebuilt
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:152: NOTICE:  _void_contractor_payment_core already exists; not rebuilt
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:192: NOTICE:  get_period_payout_preview already answers postgres
+psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:206: NOTICE:  relation "labor_check_log" already exists, skipping
+   ✓ applied twice without error
+core execute by authenticated: false
+core execute by service_role: false
+void core execute by authenticated: false
+record_labor_check execute by anon: false
+→ cases
+=== THE CHECKS-TO-CUT LIST for 12/12-12/25 (what the accountant sees: payee, company, amount) ===
+ as_user 
+---------
+ 
+  worker   | paying_llc | amount 
+-----------+------------+--------
+ W1 Worker | LLC-A      | 800.00
+ W2 Worker | LLC-A      | 460.00
+ W3 Worker | LLC-A      | 720.00
+ W5 Worker | LLC-A      | 200.00
+ W7 Worker | LLC-A      | 390.00
+ W2 Worker | LLC-B      | 480.00
+=== (for review only, payroll tier) gross / advance / adjustments behind each list row ===
+  worker   | paying_llc | days | gross | loan_deduction | adjustments | net_payout | rate_missing 
+-----------+------------+------+-------+----------------+-------------+------------+--------------
+ W1 Worker | LLC-A      |    5 |   750 |              0 |          50 |        800 | f
+ W2 Worker | LLC-A      |    4 |   560 |            100 |           0 |        460 | f
+ W3 Worker | LLC-A      |    6 |   720 |              0 |           0 |        720 | f
+ W4 Worker | LLC-A      |    2 |   300 |              0 |           0 |        300 | f
+ W5 Worker | LLC-A      |    2 |   200 |              0 |           0 |        200 | f
+ W7 Worker | LLC-A      |    3 |   390 |              0 |           0 |        390 | f
+ W8 Worker | LLC-A      |    2 |       |              0 |           0 |            | t
+ W2 Worker | LLC-B      |    3 |   480 |              0 |           0 |        480 | f
+=== access ===
+ as_user 
+---------
+ 
+        who         | allowed 
+--------------------+---------
+ accountant can log | t
+                         what                         | rows 
+------------------------------------------------------+------
+ accountant reading the preview with rates, signed in |    0
+accountant calls the internal core directly (must be refused):
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:105: ERROR:  permission denied for function _record_contractor_payment_core
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:106: ERROR:  Not authorized to record contractor payments
+CONTEXT:  PL/pgSQL function record_contractor_payment(uuid,text,date,date,date,text,text,uuid,numeric,uuid[],uuid,numeric,text,text,text,boolean,boolean) line 6 at RAISE
+ as_user 
+---------
+ 
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:108: ERROR:  Not authorized to log labor checks
+CONTEXT:  PL/pgSQL function record_labor_check(uuid,uuid,text,date,numeric,date,date,boolean) line 20 at RAISE
+                what                | count 
+------------------------------------+-------
+ caregiver sees check register rows |     0
+ as_user 
+---------
+ 
+=== case 1: wrong amount (799.00 typed, list says 800.00) ===
+                                                                           lc                                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": false, "error": "This amount does not match the checks-to-cut list for this worker, company and pay period. Check the list, or ask Leadership."}
+=== case 2: right amount, dry run (default) - nothing written ===
+                                                                                              record_labor_check                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "would record", "amount": 800.00, "llc_id": "LLC-A", "worker": "W1 Worker", "dry_run": true, "llc_name": "Company A", "check_number": "1001"}
+the accountant cannot read the log table directly:
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:120: ERROR:  permission denied for table labor_check_log
+        what        | cr | cp | log 
+--------------------+----+----+-----
+ rows after dry run |  0 |  0 |   0
+=== case 3: W1 recorded for real ===
+SELECT 1
+                                                                                                                                                            answer                                                                                                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 800.00, "llc_id": "LLC-A", "worker": "W1 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "de401d8f-498a-46a7-b22c-a9f8024d79ac", "check_number": "1001", "check_register_id": "803467d3-0c38-462e-9c27-b266ef8becf2"}
+keys in the answer (no days, rate or gross):
+                                                string_agg                                                
+----------------------------------------------------------------------------------------------------------
+ action, amount, check_number, check_register_id, dry_run, llc_id, llc_name, memo, ok, payment_id, worker
+=== case 4: the same check entered twice ===
+                                          lc                                           
+---------------------------------------------------------------------------------------
+ {"ok": false, "error": "Check number 1001 is already recorded on that bank account."}
+=== case 4b: same worker again under a new check number ===
+                                                                      lc                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": false, "error": "A payout is already recorded for this worker, company and pay period. It cannot be recorded twice. Ask Leadership."}
+=== case 4c: W1 is off the checks-to-cut list now (the Payments screen offers nothing either) ===
+ as_user 
+---------
+ 
+ w1_rows_left 
+--------------
+            0
+ as_user 
+---------
+ 
+=== case 5: W2 owed by two companies (advance $100 lent by Company A) ===
+                                                                                                                                                          company_a                                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 460.00, "llc_id": "LLC-A", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "e0b35945-9d24-4414-a5a8-8006c3f136e2", "check_number": "2001", "check_register_id": "55581409-9d31-423c-bb0e-0b648fb2a4b2"}
+                                                                                                                                                          company_b                                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 480.00, "llc_id": "LLC-B", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company B", "payment_id": "1da0d3aa-9af7-4991-8f8f-af6db13f1467", "check_number": "2001", "check_register_id": "acf3d000-0eb7-4e30-b27e-e6e870ac85e2"}
+    what    | balance_remaining | installments_paid | status 
+------------+-------------------+-------------------+--------
+ W2 advance |               200 |                 1 | active
+      what       | period_start | period_end | amount 
+-----------------+--------------+------------+--------
+ W2 installments | 2026-12-12   | 2026-12-25 | 100.00
+=== case 6: W3 paid first from the Payments screen, then the accountant tries ===
+ as_user 
+---------
+ 
+ payments_screen_ok 
+--------------------
+ true
+ as_user 
+---------
+ 
+                                                                      lc                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": false, "error": "A payout is already recorded for this worker, company and pay period. It cannot be recorded twice. Ask Leadership."}
+=== case 7: refusals ===
+       c        |                                                   error                                                    
+----------------+------------------------------------------------------------------------------------------------------------
+ W4 paid by ACH | This worker is not paid by check, so there is no check for them on the checks-to-cut list. Ask Leadership.
+        c         |                                                                  error                                                                   
+------------------+------------------------------------------------------------------------------------------------------------------------------------------
+ vendor not staff | Contract Labor checks must be paid to a worker. Pick the worker as the payee (their payee record must be linked to their staff profile).
+         c          |                                                                   error                                                                   
+--------------------+-------------------------------------------------------------------------------------------------------------------------------------------
+ W5 open payout run | A payout run is already open for this worker, company and pay period. Ask Leadership to pay it from Payout Runs or discard the run first.
+           c           |                                                            error                                                             
+-----------------------+------------------------------------------------------------------------------------------------------------------------------
+ W7 check in bank feed | Check number 7007 already cleared that bank account and was coded in Expense Coding. Ask Leadership before logging it again.
+       c        |                                                                   error                                                                    
+----------------+--------------------------------------------------------------------------------------------------------------------------------------------
+ W8 no pay rate | There is no check on the checks-to-cut list for this worker from Company A for that pay period. Check the bank account, or ask Leadership.
+             c             |                                                                   error                                                                    
+---------------------------+--------------------------------------------------------------------------------------------------------------------------------------------
+ W1 wrong bank (Company B) | There is no check on the checks-to-cut list for this worker from Company B for that pay period. Check the bank account, or ask Leadership.
+           c           |  ok  
+-----------------------+------
+ W7 under a new number | true
+=== case 8: void W1 in Check Register (accountant) ===
+    what    | status | net_amount 
+------------+--------+------------
+ W1 payment | voided |     800.00
+      what       |  status  | count 
+-----------------+----------+-------
+ W1 time reports | approved |     5
+ W1 time reports | pending  |     1
+       what       | applied 
+------------------+---------
+ W1 bonus applied | f
+un-void refused:
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:170: ERROR:  A voided payout check cannot be restored. Log the check again.
+CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 18 at RAISE
+W1 re-logged under check 1003:
+  ok  
+------
+ true
+ as_user 
+---------
+ 
+=== case 9: protection on a logged check ===
+ as_user 
+---------
+ 
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:183: ERROR:  This payout check already cleared the bank, so it cannot be voided.
+CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 22 at RAISE
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:184: ERROR:  The amount, payee, company, bank and check number of a payout check cannot be changed. Void it and log it again.
+CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 15 at RAISE
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:185: ERROR:  The amount, payee, company, bank and check number of a payout check cannot be changed. Void it and log it again.
+CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 15 at RAISE
+psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenario.sql:186: ERROR:  This payout check cannot be deleted. Void it instead.
+CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 7 at RAISE
+=== case 10: payroll voids W2 (Company B) from the Payments screen ===
+ as_user 
+---------
+ 
+                                                                                                                                                           void_contractor_payment                                                                                                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"ok": true, "action": "voided", "reason": "Wrong amount", "dry_run": false, "payment_id": "1da0d3aa-9af7-4991-8f8f-af6db13f1467", "net_reversed": 480.00, "check_register_id": "acf3d000-0eb7-4e30-b27e-e6e870ac85e2", "timecards_reverted": 3, "loan_amount_restored": 0, "adjustments_unapplied": 0, "loan_installment_reversed": false}
+    what    | status 
+------------+--------
+ W2 B check | void
+ as_user 
+---------
+ 
+W2 Company B re-logged after the void, under check 2002:
+  ok  
+------
+ true
+           what            | status | count 
+---------------------------+--------+-------
+ W2 time reports at Home B | paid   |     3
+           what            | balance_remaining 
+---------------------------+-------------------
+ W2 advance (A, untouched) |               200
+=== EVERY ROW: check_register ===
+ check_number | llc_id |   payee   | amount | check_type |   status    | category |                              memo                              
+--------------+--------+-----------+--------+------------+-------------+----------+----------------------------------------------------------------
+ 1001         | LLC-A  | W1 Worker |    800 | contractor | void        | 320      | W1 Worker - caregiver payout 12/12/2026-12/25/2026 - Company A
+ 2001         | LLC-A  | W2 Worker |    460 | contractor | cleared     | 320      | W2 Worker - caregiver payout 12/12/2026-12/25/2026 - Company A
+ 2001         | LLC-B  | W2 Worker |    480 | contractor | void        | 320      | memo edits are fine
+ 3001         | LLC-A  | W3 Worker |    720 | contractor | outstanding | 320      | W3 Worker - caregiver payout 12/12/2026-12/25/2026 - Company A
+ 7008         | LLC-A  | W7 Worker |    390 | contractor | outstanding | 320      | W7 Worker - caregiver payout 12/12/2026-12/25/2026 - Company A
+ 1003         | LLC-A  | W1 Worker |    800 | contractor | outstanding | 320      | W1 Worker - caregiver payout 12/12/2026-12/25/2026 - Company A
+ 2002         | LLC-B  | W2 Worker |    480 | contractor | outstanding | 320      | W2 Worker - caregiver payout 12/12/2026-12/25/2026 - Company B
+=== EVERY ROW: contractor_payment ===
+ reference | llc_id |   payee   | gross  | adjustments_total | loan_deduction | net_amount | taxable_1099 |  status  |   source    
+-----------+--------+-----------+--------+-------------------+----------------+------------+--------------+----------+-------------
+ 1001      | LLC-A  | W1 Worker | 750.00 |             50.00 |           0.00 |     800.00 | t            | voided   | payments_ui
+ 2001      | LLC-A  | W2 Worker | 560.00 |              0.00 |         100.00 |     460.00 | t            | recorded | payments_ui
+ 2001      | LLC-B  | W2 Worker | 480.00 |              0.00 |           0.00 |     480.00 | t            | voided   | payments_ui
+ 3001      | LLC-A  | W3 Worker | 720.00 |              0.00 |           0.00 |     720.00 | t            | recorded | payments_ui
+ 7008      | LLC-A  | W7 Worker | 390.00 |              0.00 |           0.00 |     390.00 | t            | recorded | payments_ui
+ 1003      | LLC-A  | W1 Worker | 750.00 |             50.00 |           0.00 |     800.00 | t            | recorded | payments_ui
+ 2002      | LLC-B  | W2 Worker | 480.00 |              0.00 |           0.00 |     480.00 | t            | recorded | payments_ui
+=== EVERY ROW: labor_check_log ===
+ check_number | llc_id | period_start | period_end | amount 
+--------------+--------+--------------+------------+--------
+ 1001         | LLC-A  | 2026-12-12   | 2026-12-25 | 800.00
+ 2001         | LLC-A  | 2026-12-12   | 2026-12-25 | 460.00
+ 2001         | LLC-B  | 2026-12-12   | 2026-12-25 | 480.00
+ 7008         | LLC-A  | 2026-12-12   | 2026-12-25 | 390.00
+ 1003         | LLC-A  | 2026-12-12   | 2026-12-25 | 800.00
+ 2002         | LLC-B  | 2026-12-12   | 2026-12-25 | 480.00
+=== TOTALS: 1099 amount per payee (non-voided, taxable; net + advance recovered) ===
+   payee   | amount_1099 | payments 
+-----------+-------------+----------
+ W1 Worker |      800.00 |        1
+ W2 Worker |     1040.00 |        2
+ W3 Worker |      720.00 |        1
+ W7 Worker |      390.00 |        1
+        what         | sum  
+---------------------+------
+ all non-void checks | 2850
