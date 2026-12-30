@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 // Pins the migration that puts the person's FULL name in placement / lead-pipeline task titles.
 const sql = readFileSync(
-  join(process.cwd(), "supabase/migrations/20261231235500_placement_tasks_full_name.sql"),
+  join(process.cwd(), "supabase/migrations/20261231235900_placement_tasks_full_name.sql"),
   "utf8",
 );
 
