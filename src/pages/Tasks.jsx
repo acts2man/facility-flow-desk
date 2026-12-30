@@ -191,6 +191,8 @@ import {
   departmentByKey,
   configMapFromRows,
   resolveDepartmentAssignee,
+  resolveDepartmentRecipients,
+  DEPARTMENT_TASK_SOURCE,
   departmentFallbackDetail,
   taskRoutingHealth,
   taskRoutingIssueMessage,
@@ -717,13 +719,28 @@ export default function Tasks() {
   // Where a department task would land RIGHT NOW — read by the create form's
   // hint and by createMutation, so the person sees exactly who will get it.
   const departmentPreview = useCallback(
-    (departmentKey) =>
-      resolveDepartmentAssignee({
+    (departmentKey) => {
+      // EVERY active holder of the department's role gets a shared copy; the
+      // old single default assignee is only the fallback when nobody holds it.
+      const recipients = resolveDepartmentRecipients({
         departmentKey,
         config: departmentConfig,
         users: activeUsers,
         rolesFor: rolesForRouting,
-      }),
+      });
+      if (recipients.length > 0) {
+        return { user: recipients[0], recipients, fallback: false, reason: null, configuredEmail: null };
+      }
+      return {
+        ...resolveDepartmentAssignee({
+          departmentKey,
+          config: departmentConfig,
+          users: activeUsers,
+          rolesFor: rolesForRouting,
+        }),
+        recipients: [],
+      };
+    },
     [departmentConfig, activeUsers, rolesForRouting],
   );
   // The open reassignment requests, oldest first — the Operations queue.
@@ -859,6 +876,8 @@ export default function Tasks() {
           `${departmentLabel(departmentKey)} has no default assignee and there is no platform owner to fall back to. Set one on Admin Users → Task routing, or assign a person.`,
         );
       }
+      const departmentRecipients = departmentRoute?.recipients || [];
+      const departmentGroup = departmentRecipients.length > 1 ? crypto.randomUUID() : null;
       const assigneeId = isApproval || isError
         ? user?.id || null
         : isMaintenance
@@ -887,6 +906,9 @@ export default function Tasks() {
         assigned_by: user?.id || null,
         // Set only when the task was handed to a department; null otherwise.
         department: departmentKey || null,
+        // Shared copies of one department hand-off carry one group id; the first
+        // copy done closes the rest (trigger task_close_department_task_siblings).
+        ...(departmentGroup ? { source_entity_type: DEPARTMENT_TASK_SOURCE, source_entity_id: departmentGroup } : {}),
         reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
@@ -1094,6 +1116,31 @@ export default function Tasks() {
             ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
             : null,
       });
+      // Shared copies for every other holder of the department's role.
+      const extraRecipients = departmentGroup ? departmentRecipients.slice(1) : [];
+      const copyFailures = [];
+      for (const r of extraRecipients) {
+        try {
+          const { id: _id, created_at: _c, updated_at: _u, created_date: _cd, updated_date: _ud, attachments: _a, ...base } = created;
+          const copy = await base44.entities.Task.create({ ...base, assigned_to: r.id });
+          await createTaskAlert(base44, {
+            task: copy,
+            alertType: TASK_ALERT_TYPES.ASSIGNED,
+            severity: "info",
+            assignedToUserId: r.id,
+            actorName: displayName(user),
+          });
+          await writeTaskEvent(base44, {
+            taskId: copy.id,
+            event: "created",
+            toStatus: "pending",
+            actorId: user?.id,
+            detail: `department task · ${departmentLabel(departmentKey)} → ${nameFor(r.id)} (shared: the first person to finish closes it for everyone)`,
+          });
+        } catch {
+          copyFailures.push(displayName(r));
+        }
+      }
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
         // department is recorded loudly, not just toasted. System Health shows
@@ -1116,6 +1163,8 @@ export default function Tasks() {
         isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
+        departmentCopies: departmentRecipients.length,
+        copyFailures,
         assigneeName: nameFor(assigneeId),
       };
     },
@@ -1132,7 +1181,10 @@ export default function Tasks() {
         } else {
           toast({
             title: `Task created for ${departmentLabel(res.departmentKey)}`,
-            description: `Assigned to ${res.assigneeName}, the department's default. Only Operations or an Executive can redirect it.`,
+            description: res.departmentCopies > 1
+              ? `Sent to all ${res.departmentCopies} people who hold that role. The first to finish closes it for everyone.${res.copyFailures?.length ? ` Could not create a copy for: ${res.copyFailures.join(", ")}.` : ""}`
+              : `Assigned to ${res.assigneeName}. Only Operations or an Executive can redirect it.`,
+            variant: res.copyFailures?.length ? "destructive" : undefined,
           });
         }
       } else if (res?.isError) {
@@ -6217,9 +6269,19 @@ export function TaskFormFields({
           {chosenDepartment && departmentRoute && (
             departmentRoute.user && !departmentRoute.fallback ? (
               <p className="text-xs text-muted-foreground mt-1">
-                Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
-                the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
-                moment it is saved; only Operations or an Executive can redirect it.
+                {departmentRoute.recipients?.length > 1 ? (
+                  <>
+                    Goes to everyone who holds this role:{" "}
+                    <span className="font-medium text-foreground">{departmentRoute.recipients.map((u) => displayName(u)).join(", ")}</span>.
+                    Each gets a copy; the first person to finish it closes it for everyone.
+                  </>
+                ) : (
+                  <>
+                    Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
+                    the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
+                    moment it is saved; only Operations or an Executive can redirect it.
+                  </>
+                )}
               </p>
             ) : (
               <p className="text-xs text-red-600 mt-1">
