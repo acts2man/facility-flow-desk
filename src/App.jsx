@@ -37,18 +37,25 @@ const IS_ENROLL_ROUTE = path.startsWith('/enroll/');
 // /privacy — the public Privacy Policy. Static text, no login, no Supabase.
 // Matches '/privacy' and '/privacy/' only, so no other path can reach it.
 const IS_PRIVACY_ROUTE = path === '/privacy' || path === '/privacy/';
+// /tax-info/<token> — the electronic W-9 for a 1099 payee with no CRM login.
+// The one-time link token is the only identity; the page talks to one edge
+// function (tax-info-portal) over plain fetch and shows nothing stored.
+const IS_TAX_INFO_ROUTE = path.startsWith('/tax-info/');
 
 const PayPage = React.lazy(() => import('@/pages/PayPage'));
 const PniPayPage = React.lazy(() => import('@/pages/PniPayPage'));
 const EnrollAutopayPage = React.lazy(() => import('@/pages/EnrollAutopayPage'));
 const PrivacyPolicy = React.lazy(() => import('@/pages/PrivacyPolicy'));
+const TaxInfoPage = React.lazy(() => import('@/pages/TaxInfoPage'));
 
 export default function App() {
-  if (!IS_PAY_ROUTE && !IS_PNI_PAY_ROUTE && !IS_ENROLL_ROUTE && !IS_PRIVACY_ROUTE) return <PreAuthBoot />;
+  if (!IS_PAY_ROUTE && !IS_PNI_PAY_ROUTE && !IS_ENROLL_ROUTE && !IS_PRIVACY_ROUTE && !IS_TAX_INFO_ROUTE) return <PreAuthBoot />;
 
   return (
     <Suspense fallback={<div style={{ minHeight: '100vh', background: '#f8fafc' }} />}>
-      {IS_PRIVACY_ROUTE ? (
+      {IS_TAX_INFO_ROUTE ? (
+        <TaxInfoPage />
+      ) : IS_PRIVACY_ROUTE ? (
         <PrivacyPolicy />
       ) : IS_PAY_ROUTE ? (
         <PayPage />
