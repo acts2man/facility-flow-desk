@@ -23,7 +23,7 @@ alter table public.facility add column home_number text; update public.facility 
 create table public.task(id uuid primary key default gen_random_uuid(), title text, description text, acceptance_criteria text, due_date date,
   priority text, source text, task_type text, assigned_to uuid, assigned_by uuid, reviewer_id uuid, status text, source_entity_type text,
   source_entity_id uuid, facility_id uuid, last_activity_at timestamptz, closed_at timestamptz);
-create function public.appointment_task_overseer(f uuid) returns uuid language sql as \$\$ select 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'::uuid \$\$;
+create function public.staff_onboarding_recipients(f uuid, k text) returns table(user_id uuid, routed_as text) language sql as \$\$ select 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'::uuid, 'overseer'::text union all select 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid, 'overseer'::text \$\$;
 insert into public.user_profile values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x',true),('dddddddd-dddd-dddd-dddd-dddddddddddd','other@x',true);
 insert into public.user_facility_access values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x','22222222-2222-2222-2222-222222222222');
 SQL
