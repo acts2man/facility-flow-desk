@@ -1,11 +1,11 @@
 -- Supplies, part 2: a caregiver of the home may COUNT stock (and nothing else), and a low count puts one
--- "Approve supply order" task on the home's overseer. Depends on 20261230150000_home_supplies.sql.
+-- "Approve supply order" task on the home's overseer (Home Director etc. when it has none). Depends on 20261230150000_home_supplies.sql.
 -- Who: count_scope_ok = the people maintenance_review_scope_ok already allows, plus an ACTIVE login that
 -- belongs to the home in user_facility_access. A counter sees only name / unit / last count (home_supply_count_list),
 -- never orders, minimums or maximums; approving stays with the overseer / leadership scope.
 
 create unique index if not exists uq_task_supply_order_once
-  on public.task (source_entity_id) where task_type = 'supply_order';
+  on public.task (source_entity_id, assigned_to) where task_type = 'supply_order';
 
 create or replace function public.home_supply_count_scope_ok(p_facility uuid) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
@@ -29,7 +29,7 @@ end $$;
 
 create or replace function public.home_supply_count(p_item uuid, p_on_hand numeric) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare i public.home_supply_item%rowtype; v_need numeric; v_req uuid; v_over uuid; h record;
+declare i public.home_supply_item%rowtype; v_need numeric; v_req uuid; h record; r record;
 begin
   select * into i from public.home_supply_item where id = p_item;
   if not found or not public.home_supply_count_scope_ok(i.facility_id) then
@@ -44,19 +44,21 @@ begin
     insert into public.home_supply_request (item_id, facility_id, qty) values (p_item, i.facility_id, v_need)
       on conflict (item_id) where status = 'requested' do update set qty = excluded.qty
       returning id into v_req;
-    -- one task per request, only when the home has exactly one overseer
-    v_over := public.appointment_task_overseer(i.facility_id);
-    if v_over is not null and not exists (select 1 from public.task where task_type = 'supply_order' and source_entity_id = v_req) then
-      select home_number into h from (select f.home_number from public.facility f where f.id = i.facility_id) q;
-      insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
-                               assigned_to, assigned_by, reviewer_id, status, source_entity_type, source_entity_id,
-                               facility_id, last_activity_at)
-      values ('Approve supply order - ' || i.name || ' (Home #' || coalesce(h.home_number, '?') || ')',
-              i.name || ' is below its minimum. Open the home''s Supplies tab and approve or decline the order.',
-              'Approve or decline the request on the Supplies tab.',
-              (now() at time zone 'America/Los_Angeles')::date + 1, 'normal', 'auto', 'supply_order',
-              v_over, v_over, v_over, 'pending', 'supply_order', v_req, i.facility_id, now());
-    end if;
+    -- one task per request per recipient. Recipients = the same rule the onboarding tasks use: the home's assignable
+    -- overseer(s); if none, the Home Director(s), then Team Leads, then the app manager. Nobody is skipped.
+    select f.home_number into h from public.facility f where f.id = i.facility_id;
+    for r in select distinct user_id from public.staff_onboarding_recipients(i.facility_id, 'overseer') loop
+      if not exists (select 1 from public.task where task_type = 'supply_order' and source_entity_id = v_req and assigned_to = r.user_id) then
+        insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
+                                 assigned_to, assigned_by, reviewer_id, status, source_entity_type, source_entity_id,
+                                 facility_id, last_activity_at)
+        values ('Approve supply order - ' || i.name || ' (Home #' || coalesce(h.home_number, '?') || ')',
+                i.name || ' is below its minimum. Open the home''s Supplies tab and approve or decline the order.',
+                'Approve or decline the request on the Supplies tab.',
+                (now() at time zone 'America/Los_Angeles')::date + 1, 'normal', 'auto', 'supply_order',
+                r.user_id, r.user_id, r.user_id, 'pending', 'supply_order', v_req, i.facility_id, now());
+      end if;
+    end loop;
     return jsonb_build_object('low', true);
   end if;
   update public.task set status = 'cancelled', closed_at = coalesce(closed_at, now())

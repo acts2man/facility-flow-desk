@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PG16 proof for 20261230153000_home_supplies_caregiver_count_and_task.sql (on top of 20261230150000) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
+# Local PG16 proof for 20261230160000_home_supplies_caregiver_count_and_task.sql (on top of 20261230150000) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ]; then S="$(mktemp -d)"; chown nobody "$S"; exec runuser -u nobody -- env TMPDIR="$S" HOME="$S" bash "$0"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -29,7 +29,7 @@ insert into public.user_facility_access values ('cccccccc-cccc-cccc-cccc-ccccccc
 SQL
 R -f "$REPO/supabase/migrations/20261230150000_home_supplies.sql" >/dev/null
 # the stubbed maintenance scope only allows home 1111; make the caregiver's home 2222 count-only via user_facility_access
-R -f "$REPO/supabase/migrations/20261230153000_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20261230153000_home_supplies_caregiver_count_and_task.sql"
+R -f "$REPO/supabase/migrations/20261230160000_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20261230160000_home_supplies_caregiver_count_and_task.sql"
 R -c "insert into public.home_supply_item(facility_id,name,min_qty,max_qty) values ('22222222-2222-2222-2222-222222222222','Gloves',2,6)"
 R <<'SQL'
 set role authenticated;
@@ -48,8 +48,8 @@ begin
 end $$;
 reset role;
 do $$ begin
-  assert (select count(*) from public.task where task_type='supply_order' and status='pending') = 1, 'one task';
-  assert (select assigned_to from public.task where task_type='supply_order') = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'to overseer';
+  assert (select count(*) from public.task where task_type='supply_order' and status='pending') = 2, 'one task per recipient (two overseers: both get it)';
+  assert (select count(distinct assigned_to) from public.task where task_type='supply_order') = 2, 'distinct recipients';
   raise notice 'PASS one overseer task';
 end $$;
 SELECT set_config('test.uid','aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',false);

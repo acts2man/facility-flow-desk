@@ -994,8 +994,8 @@ function docNounMap(llcSenders) {
 // llc_id -> that LLC's caregiver-facing FROM address. Same already-fetched
 // llc_sender list as docNounMap, so it costs no extra query. This is what a
 // multi-home caregiver actually sees in her inbox: Samantha works two LLCs and
-// gets contractoractivity@vitabellaelderlycare.com ("Contractor Activity") from
-// one and taskcompletion@loveandserenityllc.com ("Task Completion") from the
+// gets contractoractivity@example-twelve.test ("Contractor Activity") from
+// one and taskcompletion@example-eight.test ("Task Completion") from the
 // other — neither of which says "timesheet". The Home and LLC columns cannot
 // tell a Team Lead that, which is why she could not be answered.
 function senderAddressMap(llcSenders) {
