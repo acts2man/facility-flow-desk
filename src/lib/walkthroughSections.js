@@ -145,3 +145,38 @@ export function orderSections(sections) {
     .sort((a, b) => rank(a.s.section) - rank(b.s.section) || a.i - b.i)
     .map(({ s }) => (SECTION_LABEL_OVERRIDES[s.section] ? { ...s, label: SECTION_LABEL_OVERRIDES[s.section] } : s));
 }
+
+/**
+ * The rooms of a walkthrough (owner rule 2026-12-29: at least one whole-room photo of every room the home has). Each one starts with a
+ * whole-room photo item. walkthrough_submit (migration 20261230235700) owes that photo for every room on screen (itemsForHome), even
+ * when nothing else in the room was answered: kitchen and dining, hallways, living room and bathrooms always; bedrooms up to the
+ * home's count; Living Room 2 when Home Setup says 2 or more living rooms (or when it was added); the caregiver room unless Home Setup
+ * says none. Laundry and garage ask for a photo only when it is answered (N/A allowed).
+ */
+export const ROOM_SECTIONS = [
+  "kitchen_dining", "hallways", "living_room", "living_room_2",
+  "bedroom_1", "bedroom_2", "bedroom_3", "bedroom_4", "bedroom_5", "bedroom_6", "bedroom_7", "bedroom_8", "bedroom_9", "bedroom_10",
+  "bathrooms", "staff_room", "laundry", "garage",
+];
+
+/** True when the home's Home Setup has never been saved: the read answered, with no count at all. Unread / practice = false. */
+export function homeSetupMissing(setup) {
+  if (!setup || typeof setup !== "object") return false;
+  return setupCount(setup.living_rooms) == null && setupCount(setup.staff_rooms) == null && setupCount(setup.bathrooms) == null;
+}
+
+/**
+ * For a home with no Home Setup saved: the rooms (by their section name, in walkthrough order) with no answer at all. The CRM cannot
+ * tell which of them the home has, so the Review step lists them as a warning (it never stops Submit). [] when Home Setup is saved.
+ * knownItems: every item the home can have (useHomeWalkthroughItems' knownItems, Living Room 2 included).
+ */
+export function roomsNotChecked(knownItems, answers, setup) {
+  if (!homeSetupMissing(setup) || !Array.isArray(knownItems)) return [];
+  const answered = new Set(knownItems.filter((i) => answers?.[i.id]?.status).map((i) => i.section));
+  const out = [];
+  for (const section of SECTION_ORDER.filter((x) => ROOM_SECTIONS.includes(x))) {
+    const it = knownItems.find((i) => i.section === section);
+    if (it && !answered.has(section)) out.push(SECTION_LABEL_OVERRIDES[section] || it.section_label || section);
+  }
+  return out;
+}
