@@ -18,4 +18,10 @@ describe("W-9 tab", () => {
     expect(page).toContain('currentTab === "w9" && canViewFacilityOpsRecords(functionalRole)');
     expect(OFFICE_TAB_IDS).toContain("w9");
   });
+  it("re-types the Dropbox-imported W-9s and shows same-company homes read-only", () => {
+    expect(sql).toContain("title like 'W-9 - %(Dropbox import)'");
+    const tab = readFileSync("src/components/carehome/W9Tab.jsx", "utf8");
+    expect(tab).toContain("readOnly");
+    expect(tab).toContain("llc_id");
+  });
 });

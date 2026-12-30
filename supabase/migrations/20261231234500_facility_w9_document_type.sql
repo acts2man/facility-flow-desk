@@ -15,3 +15,11 @@ alter table public.facility_document add constraint facility_document_document_t
     'articles_of_organization', 'statement_of_information', 'ein_letter', 'operating_agreement', 'cdss_application',
     'payment_proof', 'w9'
   ]::text[]));
+
+-- The Dropbox import (2026-12-24) already filed 11 W-9s on homes as Company Filings with type 'other' and a title that
+-- starts "W-9 - ". Re-type exactly those so they show on the new W-9 tab. Nothing is moved, copied or deleted.
+update public.facility_document
+   set document_type = 'w9'
+ where entity_type = 'company_filing'
+   and document_type = 'other'
+   and title like 'W-9 - %(Dropbox import)';
