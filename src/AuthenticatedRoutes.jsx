@@ -221,6 +221,7 @@ import Licensing from '@/pages/Licensing';
 import LicensingDetail from '@/pages/LicensingDetail';
 import AdministratorCertificates from '@/pages/AdministratorCertificates';
 import Support from '@/pages/Support';
+import MyProfile from '@/pages/MyProfile';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -600,6 +601,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />
         <Route path="/audit-log" element={<AuditLog />} />
+        <Route path="/my-profile" element={<MyProfile />} />
         <Route path="/support" element={<Support />} />
         <Route path="/support/:ticketId" element={<Support />} />
       </Route>
