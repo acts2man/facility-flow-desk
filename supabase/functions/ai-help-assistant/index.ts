@@ -32,6 +32,7 @@ import { authorizeCaller, BILLING_READ_RPC, isBillingTool, NOT_PERMITTED_RESULT 
 import {
   canOpenPath, NO_ACCESS_TEXT, roleKeyFor, sanitizeReply, screensPrompt, searchGuides,
 } from "../_shared/helpAssistantKnowledge.ts";
+import { estimateCostUsd, type Usage } from "../_shared/askAiUsage.ts";
 import { buildCalendarProposal, matchPerson, pacificNow, CALENDAR_KINDS, type Person } from "../_shared/askAiActions.ts";
 import {
   deniedResult, limitedResidentAccess, residentHomeId, resolveResidentScope, type Scope,
@@ -49,7 +50,9 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const NL = "\n";
 // The model can be changed without a deploy: app_config key ai_assistant_model. This is only the fallback.
-const DEFAULT_MODEL = "claude-sonnet-4-6"; // same id the other AI functions already run on
+// Sonnet 5.6 ($2 in / $10 out per million tokens) replaced Sonnet 4.6 ($3 / $15) on 2026-12-30 to cut cost.
+// To go back without a deploy: set app_config key ai_assistant_model to "claude-sonnet-4-6".
+const DEFAULT_MODEL = "claude-sonnet-5-6";
 
 // ── Who may see which resident (home-limited seats) ──────────────────────────
 
@@ -366,6 +369,16 @@ async function proposeCalendarEvent(db: any, input: any, actions: any[]) {
   return { ok: true, shown_to_person: "A confirmation card is showing. Nothing is saved until they press Confirm. Say so in one short sentence; do not repeat the details." };
 }
 
+/** One row per question: counts and cost only, never the question or the answer. A failure here never breaks the answer. */
+async function logUsage(service: any, userId: string | undefined, model: string, u: Usage, proposed: boolean) {
+  try {
+    await service.from("ask_ai_usage").insert({
+      user_id: userId ?? null, model, turns: u.turns, input_tokens: u.input, output_tokens: u.output,
+      cache_read_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite, est_cost_usd: estimateCostUsd(model, u), proposed_action: proposed,
+    });
+  } catch { /* logging only */ }
+}
+
 const SCREENS = ["resident_profile", "resident_billing", "resident_invoices", "residents", "scheduler", "billing", "invoices", "help_desk"];
 
 const TOOLS = [
@@ -492,7 +505,14 @@ Deno.serve(async (req: Request) => {
     const roleKey = await loadRoleKey(service, auth.profile);
     const nowPt = pacificNow();
     const system = KNOWLEDGE_RULES + NL + NL + screensPrompt(roleKey) + NL + NL
-      + (cfg?.value && String(cfg.value).trim() ? String(cfg.value) : BASE_PROMPT) + NL + NL + PERMISSION_NOTE + NL + NL + `TODAY (Pacific time): ${nowPt.weekday} ${nowPt.date}, ${nowPt.time}.` + NL + NL + "KNOWLEDGE BASE:" + NL + knowledge;
+      + (cfg?.value && String(cfg.value).trim() ? String(cfg.value) : BASE_PROMPT) + NL + NL + PERMISSION_NOTE + NL + NL + "KNOWLEDGE BASE:" + NL + knowledge;
+    // Two blocks: the big one never changes within a role, so it is cached; the clock line changes every minute, so it sits after it.
+    const systemBlocks = [
+      { type: "text", text: system, cache_control: { type: "ephemeral" } },
+      { type: "text", text: `TODAY (Pacific time): ${nowPt.weekday} ${nowPt.date}, ${nowPt.time}.` },
+    ];
+    const usage: Usage = { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let proposed = false;
 
     const convo: any[] = messages.map((o: any) => ({ role: o.role, content: o.content }));
     const actions: any[] = [];
@@ -501,13 +521,29 @@ Deno.serve(async (req: Request) => {
     const ctx = { service, caller, canBilling, scope, gateResident };
 
     for (let turn = 0; turn < 6; turn++) {
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      // Version 5 models think before answering (billed as output) and 5.6 cannot turn that off. A help answer needs
+      // little, so ask for the lowest effort. If the model refuses that setting, the same request is sent once without it.
+      const send = (withThinking: boolean) => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model, max_tokens: 1500, system, tools: TOOLS, messages: convo }),
+        body: JSON.stringify({
+          model, max_tokens: 1500, system: systemBlocks, tools: TOOLS, messages: convo,
+          ...(withThinking ? { output_config: { effort: "low" } } : {}),
+        }),
       });
-      const out = await resp.json();
+      const wantsThinkingOff = /-5-/.test(model);
+      let resp = await send(wantsThinkingOff);
+      let out = await resp.json();
+      if (!resp.ok && wantsThinkingOff && resp.status === 400 && /thinking|effort|output_config/i.test(JSON.stringify(out))) {
+        resp = await send(false);
+        out = await resp.json();
+      }
       if (!resp.ok) return json({ success: false, error: "anthropic error: " + JSON.stringify(out) });
+      usage.turns += 1;
+      usage.input += Number(out.usage?.input_tokens ?? 0);
+      usage.output += Number(out.usage?.output_tokens ?? 0);
+      usage.cacheRead += Number(out.usage?.cache_read_input_tokens ?? 0);
+      usage.cacheWrite += Number(out.usage?.cache_creation_input_tokens ?? 0);
       const text = textOf(out.content);
       if (text) replies.push(text);
       if (out.stop_reason === "tool_use") {
@@ -530,6 +566,7 @@ Deno.serve(async (req: Request) => {
             } else result = { error: "not_permitted", message: NO_ACCESS_TEXT };
           } else if (u.name === "propose_calendar_event") {
             result = await proposeCalendarEvent(caller(), u.input, actions);
+            if (actions.some((a) => a.type === "proposal")) proposed = true;
           } else if (u.name === "search_crm_guide") {
             result = searchGuides(roleKey, String(u.input?.query ?? ""));
           } else if (u.name === "search_team_hub") {
@@ -542,8 +579,10 @@ Deno.serve(async (req: Request) => {
         convo.push({ role: "user", content: results });
         continue;
       }
+      await logUsage(service, auth.userId, model, usage, proposed);
       return json({ success: true, reply: sanitizeReply(replies.join(NL + NL).trim()), actions });
     }
+    await logUsage(service, auth.userId, model, usage, proposed);
     return json({
       success: true,
       reply: sanitizeReply(replies.join(NL + NL).trim()) || "I wasn't able to finish investigating that in time. Please try again, or open a ticket and I'll escalate it to the manager.",
