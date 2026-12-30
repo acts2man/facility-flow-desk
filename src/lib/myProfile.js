@@ -36,6 +36,7 @@ const ERRORS = Object.freeze({
   bad_reason: "Pick a reason.",
   bad_dates: "Check the dates: the last day can't be before the first, and the first day must be within the last month or the next year.",
   note_too_long: "Keep the note under 500 characters.",
+  too_many_notices: "You already have several notices waiting for the office. Please wait for an answer, or call the office.",
   cannot_cancel: "That can't be taken back here any more. Please tell the office.",
   no_unavailability_route: "Your login can't report unavailability here yet. Please tell the office.",
   waiting_for_office: "Your tax form is waiting for the office to check it. You will be able to send another one after that.",

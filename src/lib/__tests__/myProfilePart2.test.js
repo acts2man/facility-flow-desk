@@ -72,6 +72,14 @@ describe("My Profile part 2 access", () => {
     expect(alert).not.toMatch(/p_reason|v_note|p_note/);
   });
 
+  it("the caregiver notice carries no reason or note (its triggers copy both into a shared alert and an email)", () => {
+    const b = body("my_profile_report_unavailable");
+    const ins = b.slice(b.indexOf("insert into public.time_off"), b.indexOf("returning id into v_id", b.indexOf("insert into public.time_off")));
+    expect(ins).toMatch(/'range', 'not_available', null, 'requested'/);
+    expect(ins).not.toMatch(/p_reason|v_note|p_note/);
+    expect(b).toMatch(/too_many_notices/);
+  });
+
   it("no shift, schedule or pay row is written", () => {
     expect(SQL).not.toMatch(/(insert into|update|delete from) public\.(schedule_assignment|timecard|contractor_payment|staff)\b/);
     expect(SQL).not.toMatch(/update public\.time_off set (?!status = 'cancelled')/);

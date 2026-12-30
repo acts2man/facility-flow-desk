@@ -94,9 +94,13 @@ insert into public.holidays select (date_trunc('week', date_trunc('year', public
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000c1');
 do $$ declare mon date := (date_trunc('week', date_trunc('year', public.my_profile__today()) + interval '14 days'))::date; d jsonb; begin
   insert into public.calendar_block (user_id, starts_on, ends_on, reason) values ('00000000-0000-0000-0000-0000000000c1', mon, mon + 6, 'vacation');
+  -- an overlapping block counts once
+  insert into public.calendar_block (user_id, starts_on, ends_on, reason) values ('00000000-0000-0000-0000-0000000000c1', mon + 1, mon + 3, 'sick');
+  -- a future block is planned, not used
+  insert into public.calendar_block (user_id, starts_on, ends_on, reason) values ('00000000-0000-0000-0000-0000000000c1', public.my_profile__today() + 400, public.my_profile__today() + 401, 'vacation');
   insert into public.calendar_block (user_id, starts_on, ends_on, reason, cancelled_at) values ('00000000-0000-0000-0000-0000000000c1', mon + 7, mon + 8, 'vacation', now());
   d := public.my_profile_extras()->'days_off';
-  assert (d->>'used')::int = 4 and (d->>'left')::numeric = 6 and d->>'make_up_deadline' is null, 'days off ' || d;
+  assert (d->>'used')::int = 4 and (d->>'planned')::int = 0 and (d->>'left')::numeric = 6 and d->>'make_up_deadline' is null, 'days off ' || d;
   begin perform public.my_profile_set_make_up_deadline('same_pay_period'); assert false, 'office worker set rule';
   exception when insufficient_privilege then null; end;
   raise notice 'PASS P2-4a days off counted, rule not set yet';
@@ -121,10 +125,10 @@ do $$ declare r jsonb; t date := public.my_profile__today(); a record; begin
   assert exists (select 1 from public.calendar_block where id = (r->>'id')::uuid and user_id = auth.uid() and reason = 'sick'), 'block';
   select * into a from public.system_alert where context_key = 'my_profile_unavailable:' || (r->>'id');
   assert a.resolved_at is null and a.description not ilike '%sick%' and a.description not ilike '%flu%', 'alert ' || a.description;
-  assert jsonb_array_length(public.my_profile_extras()->'unavailability'->'upcoming') = 1, 'upcoming';
+  assert jsonb_array_length(public.my_profile_extras()->'unavailability'->'upcoming') = 2, 'upcoming (plus the far-future block)';
   assert (public.my_profile_cancel_unavailable((r->>'id')::uuid)->>'ok')::boolean, 'cancel';
   assert (select resolved_at from public.system_alert where context_key = 'my_profile_unavailable:' || (r->>'id')) is not null, 'alert resolved';
-  assert jsonb_array_length(public.my_profile_extras()->'unavailability'->'upcoming') = 0, 'none upcoming';
+  assert jsonb_array_length(public.my_profile_extras()->'unavailability'->'upcoming') = 1, 'only the far-future block left';
   raise notice 'PASS P2-5a calendar seat: block + scheduler alert, cancel clears both';
 end $$;
 -- someone else cannot cancel another person's block
@@ -135,14 +139,16 @@ do $$ declare b uuid; begin
 end $$;
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000c2');
 do $$ declare r jsonb; t date := public.my_profile__today(); begin
-  r := public.my_profile_report_unavailable(t + 2, t + 2, 'vacation');
+  r := public.my_profile_report_unavailable(t + 2, t + 2, 'sick', 'doctor visit');
   assert r->>'route' = 'caregiver_notice', 'cg route ' || r;
   assert exists (select 1 from public.time_off where id = (r->>'id')::uuid and staff_id = '30000000-0000-0000-0000-0000000000c2'
-                   and status = 'requested' and requested_via = 'my_profile' and reason = 'not_available'), 'notice';
+                   and status = 'requested' and requested_via = 'my_profile' and reason = 'not_available' and note is null), 'notice carries no reason or note';
   assert not exists (select 1 from public.calendar_block where user_id = auth.uid()), 'no calendar block for a caregiver';
   update public.time_off set status = 'approved' where id = (r->>'id')::uuid;
   assert public.my_profile_cancel_unavailable((r->>'id')::uuid)->>'error' = 'cannot_cancel', 'answered notice stays';
-  raise notice 'PASS P2-5b caregiver: existing notice queue';
+  for i in 1..5 loop perform public.my_profile_report_unavailable(t + 10 + i, t + 10 + i, 'personal'); end loop;
+  assert public.my_profile_report_unavailable(t + 30, t + 30, 'personal')->>'error' = 'too_many_notices', 'capped';
+  raise notice 'PASS P2-5b caregiver: existing notice queue, no reason or note, capped';
 end $$;
 
 -- 6. my trainings: own entries only, voided left out; no staff record -> null

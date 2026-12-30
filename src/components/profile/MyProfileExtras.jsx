@@ -71,7 +71,7 @@ export default function MyProfileExtras({ disabled }) {
         <Card>
           <CardHeader><CardTitle className="text-base flex items-center gap-2"><Clock className="w-4 h-4" /> Days off left ({off.year})</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <p><strong>{off.left}</strong> of {off.per_year} agreed days left. Used so far: {off.used} work day{Number(off.used) === 1 ? "" : "s"}.</p>
+            <p><strong>{off.left}</strong> of {off.per_year} agreed days left. Used so far this year: {off.used} work day{Number(off.used) === 1 ? "" : "s"}.{Number(off.planned) > 0 ? ` Planned later this year: ${off.planned}.` : ""}</p>
             {Number(off.over) > 0 && <p className="text-amber-800">{off.over} day{Number(off.over) === 1 ? "" : "s"} over the agreed number.</p>}
             <p className="text-muted-foreground">{makeUpSentence(off.make_up_deadline)} Weekends and company holidays are not counted.</p>
           </CardContent>
@@ -87,22 +87,22 @@ export default function MyProfileExtras({ disabled }) {
             <>
               <p className="text-muted-foreground">
                 {un.route === "calendar"
-                  ? "The days show as \"Out\" on the calendar and the scheduler is told. Nobody else sees the reason."
-                  : "This goes to the office the same way as your unavailability link. It is not confirmed until the office answers."}
+                  ? "The days show as \"Out\" on the calendar and the scheduler is told. Only you and leadership see the reason and note."
+                  : "This goes to the office the same way as your unavailability link, without a reason. It is not confirmed until the office answers."}
               </p>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className={un.route === "calendar" ? "grid gap-3 sm:grid-cols-3" : "grid gap-3 sm:grid-cols-2"}>
                 <div><Label htmlFor="mp-out-from">First day</Label><Input id="mp-out-from" type="date" value={out.from} min={today}
                   onChange={(e) => setOut((o) => ({ ...o, from: e.target.value, to: o.to && o.to >= e.target.value ? o.to : e.target.value }))} disabled={disabled} /></div>
                 <div><Label htmlFor="mp-out-to">Last day</Label><Input id="mp-out-to" type="date" value={out.to} min={out.from || today}
                   onChange={(e) => setOut((o) => ({ ...o, to: e.target.value }))} disabled={disabled} /></div>
-                <div><Label htmlFor="mp-out-reason">Reason</Label>
+                {un.route === "calendar" && <div><Label htmlFor="mp-out-reason">Reason</Label>
                   <select id="mp-out-reason" className="w-full h-9 rounded-md border px-2 bg-background" value={out.reason}
                     onChange={(e) => setOut((o) => ({ ...o, reason: e.target.value }))} disabled={disabled}>
                     {UNAVAILABLE_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-                  </select></div>
+                  </select></div>}
               </div>
-              <div><Label htmlFor="mp-out-note">Note (optional)</Label><Input id="mp-out-note" value={out.note} maxLength={500}
-                onChange={(e) => setOut((o) => ({ ...o, note: e.target.value }))} disabled={disabled} /></div>
+              {un.route === "calendar" && <div><Label htmlFor="mp-out-note">Note (optional)</Label><Input id="mp-out-note" value={out.note} maxLength={500}
+                onChange={(e) => setOut((o) => ({ ...o, note: e.target.value }))} disabled={disabled} /></div>}
               <Button disabled={disabled || !out.from || !out.to || busy === "out"}
                 onClick={() => run("out", () => reportUnavailable(out), () => { setOut({ from: "", to: "", reason: "vacation", note: "" }); return "Sent."; })}>
                 {busy === "out" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Report unavailability

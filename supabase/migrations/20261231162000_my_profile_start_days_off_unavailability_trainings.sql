@@ -7,8 +7,8 @@
 -- * Start date: the person PROPOSES it; it shows as "waiting for the office" until an
 --   account administrator confirms it (or types a different date). Nothing else reads it yet.
 -- * Days off left: shown only for a payee the office gave an agreed number of days a year.
---   Used = weekdays (not holidays) the person blocked out on the calendar this year, plus, for a
---   caregiver, the notices the office acknowledged.
+--   Used = distinct weekdays (not holidays) from Jan 1 through today that the person blocked out on
+--   the calendar, plus, for a caregiver, notices the office acknowledged. Later blocks show as planned.
 --   The make-up deadline is a SETTING (my_profile_setting 'make_up_deadline'), not code,
 --   because the owner has not decided between the same pay period and the end of the next one.
 --   While it is not set, the page says so and nothing is calculated from it.
@@ -17,7 +17,8 @@
 --   in it). A linked caregiver who is not a calendar seat gets a notice in the existing
 --   caregiver unavailability queue (public.time_off, status 'requested'), exactly as the
 --   timesheet-link portal files one, so the existing acknowledgement and scheduler notices
---   follow. No shift, schedule or pay row is changed by either path.
+--   follow. That path sends no reason and no note (the queue's triggers copy both into a shared
+--   alert and an email) and is capped like the link. No shift, schedule or pay row is changed by either path.
 -- * My trainings: the person's own training log entries (public.staff_training_entry),
 --   only when the login is linked to a staff record.
 
@@ -97,6 +98,7 @@ declare
   sd public.my_profile_start_date;
   v_allow numeric;
   v_used int;
+  v_planned int := 0;
   v_rule text;
   v_seat boolean;
 begin
@@ -108,19 +110,24 @@ begin
   select days_per_year into v_allow from public.my_profile_days_off where vendor_id = m.vendor_id;
   select value into v_rule from public.my_profile_setting where key = 'make_up_deadline';
   if v_allow is not null then
-    select coalesce(sum(public.my_profile__work_days(greatest(b.starts_on, v_year_start), least(b.ends_on, v_year_end))), 0)
-      into v_used
-      from public.calendar_block b
-     where b.user_id = v_uid and b.cancelled_at is null
-       and b.ends_on >= v_year_start and b.starts_on <= v_year_end;
-    -- a caregiver's days out live in the caregiver notice queue; count the ones the office acknowledged
-    if m.staff_id is not null then
-      v_used := v_used + (select coalesce(sum(public.my_profile__work_days(greatest(t.starts_on, v_year_start),
-                                                                          least(coalesce(t.ends_on, t.starts_on), v_year_end))), 0)
-                            from public.time_off t
-                           where t.staff_id = m.staff_id and t.status = 'approved'
-                             and coalesce(t.ends_on, t.starts_on) >= v_year_start and t.starts_on <= v_year_end);
-    end if;
+    -- distinct work days from Jan 1 through today, so overlapping blocks or a block plus a notice count once
+    select count(distinct d)::int into v_used
+      from (
+        select generate_series(greatest(b.starts_on, v_year_start), least(b.ends_on, v_today), interval '1 day')::date d
+          from public.calendar_block b
+         where b.user_id = v_uid and b.cancelled_at is null and b.ends_on >= v_year_start and b.starts_on <= v_today
+        union all
+        -- a caregiver's days out live in the caregiver notice queue; count the ones the office acknowledged
+        select generate_series(greatest(t.starts_on, v_year_start), least(coalesce(t.ends_on, v_today), v_today), interval '1 day')::date
+          from public.time_off t
+         where m.staff_id is not null and t.staff_id = m.staff_id and t.status = 'approved'
+           and coalesce(t.ends_on, v_today) >= v_year_start and t.starts_on <= v_today
+      ) x
+     where extract(isodow from d) < 6
+       and not exists (select 1 from public.holidays h where h.holiday_date = d);
+    v_planned := coalesce((select sum(public.my_profile__work_days(greatest(b.starts_on, v_today + 1), least(b.ends_on, v_year_end)))
+                             from public.calendar_block b
+                            where b.user_id = v_uid and b.cancelled_at is null and b.ends_on > v_today and b.starts_on <= v_year_end), 0);
   end if;
   return jsonb_build_object(
     'linked', true,
@@ -129,7 +136,7 @@ begin
       'proposed_on', case when sd.confirmed_on is null or sd.proposed_at > sd.confirmed_at then sd.proposed_on end,
       'waiting', sd.proposed_on is not null and (sd.confirmed_at is null or sd.proposed_at > sd.confirmed_at)),
     'days_off', case when v_allow is null then null else jsonb_build_object(
-      'year', extract(year from v_today)::int, 'per_year', v_allow, 'used', v_used,
+      'year', extract(year from v_today)::int, 'per_year', v_allow, 'used', v_used, 'planned', v_planned,
       'left', greatest(v_allow - v_used, 0), 'over', greatest(v_used - v_allow, 0),
       'make_up_deadline', v_rule) end,
     'unavailability', jsonb_build_object(
@@ -326,11 +333,16 @@ begin
     perform public.my_profile__log(m.staff_id, m.vendor_id, 'unavailability_report', array['calendar'], null);
     return jsonb_build_object('ok', true, 'route', 'calendar', 'id', v_id);
   elsif m.staff_id is not null then
-    -- the existing caregiver unavailability queue; its own triggers acknowledge it and tell the scheduler
+    -- the existing caregiver unavailability queue; its own triggers acknowledge it and tell the leads.
+    -- Those triggers copy reason and note into a shared alert and an email, so this path sends neither:
+    -- a neutral 'not_available' and no note. Same caps as the caregiver link.
+    if (select count(*) from public.time_off where staff_id = m.staff_id and status = 'requested') >= 5
+       or (select count(*) from public.time_off where staff_id = m.staff_id and requested_via = 'my_profile'
+             and requested_at > now() - interval '1 day') >= 5 then
+      return jsonb_build_object('ok', false, 'error', 'too_many_notices');
+    end if;
     insert into public.time_off (staff_id, starts_on, ends_on, scope, reason, note, status, requested_at, requested_via)
-    values (m.staff_id, p_from, p_to, 'range',
-            case p_reason when 'vacation' then 'not_available' when 'sick' then 'medical' else p_reason end,
-            v_note, 'requested', now(), 'my_profile')
+    values (m.staff_id, p_from, p_to, 'range', 'not_available', null, 'requested', now(), 'my_profile')
     returning id into v_id;
     perform public.my_profile__log(m.staff_id, m.vendor_id, 'unavailability_report', array['caregiver_notice'], null);
     return jsonb_build_object('ok', true, 'route', 'caregiver_notice', 'id', v_id);

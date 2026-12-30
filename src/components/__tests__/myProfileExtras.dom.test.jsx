@@ -10,7 +10,7 @@ vi.mock("@/lib/myProfileApi", () => ({
   fetchMyProfileExtras: vi.fn(async () => ({
     linked: true,
     start_date: { confirmed_on: null, proposed_on: "2025-03-01", waiting: true },
-    days_off: { year: 2026, per_year: 10, used: 4, left: 6, over: 0, make_up_deadline: null },
+    days_off: { year: 2026, per_year: 10, used: 4, planned: 2, left: 6, over: 0, make_up_deadline: null },
     unavailability: { route: "calendar", upcoming: [{ id: "b1", starts_on: "2027-01-05", ends_on: "2027-01-06", reason: "sick" }] },
     trainings: [{ date: "2026-11-02", kind: "onboarding", title: "Orientation", hours: 2 }],
   })),
@@ -31,6 +31,8 @@ describe("My Profile part 2 cards", () => {
     expect(t).toMatch(/waiting for the office to confirm/);
     expect(t).toMatch(/of 10 agreed days left/);
     expect(t).toMatch(/has not been set yet/);
+    expect(t).toMatch(/Planned later this year: 2/);
+    expect(t).toMatch(/Only you and leadership see the reason/);
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Report unavailability")).toBe(true);
     expect(t).toContain("Jan 5 to Jan 6");
     expect(t).toContain("Orientation");
