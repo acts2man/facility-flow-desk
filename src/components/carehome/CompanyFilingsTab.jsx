@@ -9,6 +9,8 @@ export const COMPANY_FILING_DOCUMENT_TYPES = [
   "articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement",
   "cdss_application", "correspondence", "other",
 ];
+// The W-9 has its own tab (W9Tab); it is the same private entity_type, so it is kept out of this list.
+const FILINGS_ONLY = COMPANY_FILING_DOCUMENT_TYPES;
 
 export default function CompanyFilingsTab({ careHome }) {
   const facilityId = careHome?.facility_id || null;
@@ -25,6 +27,7 @@ export default function CompanyFilingsTab({ careHome }) {
         facilityId={facilityId}
         entityType="company_filing"
         documentTypes={COMPANY_FILING_DOCUMENT_TYPES}
+        onlyTypes={FILINGS_ONLY}
         title="Company Filings"
         emptyText="No company filings uploaded for this home yet."
       />
