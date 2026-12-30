@@ -37,7 +37,9 @@ export function useLlcSenders(enabled = true) {
   return useQuery({
     queryKey: ["llc-senders-active"],
     queryFn: () =>
-      base44.entities.LlcSender.filter({ is_active: true }, "display_name", 200).catch(() => []),
+      base44.entities.LlcSender.filter({ is_active: true }, "display_name", 200)
+        .then(withGeneralInboxes)
+        .catch(() => []),
     enabled: !!enabled,
     staleTime: 5 * 60 * 1000,
     refetchInterval: 60000,
@@ -58,34 +60,59 @@ const isPlaceholderAddress = (v) => /pending/i.test(String(v || ""));
 
 const GENERAL_LOCAL_PART = /^[a-z0-9._-]{1,40}$/;
 
+
+/** Suffix on `department_inbox_id` that marks a company's general inbox (the time report inbox has none). */
+export const GENERAL_INBOX_SUFFIX = ":general";
+
+/** The company id behind an inbox id, general or time report. */
+export function llcBaseId(inboxId) {
+  return String(inboxId || "").replace(GENERAL_INBOX_SUFFIX, "");
+}
+
+export function isGeneralInboxId(inboxId) {
+  return String(inboxId || "").endsWith(GENERAL_INBOX_SUFFIX);
+}
+
 /**
- * General company addresses (office@, admin@) this LLC may send from: each listed local part
- * (`llc_sender.general_local_parts`) at the domain of the time report address. Send only: replies
- * still go to `reply_to`, the time report address, which lands in the company's inbox.
- * Empty for a placeholder or missing address.
+ * A company's one general address (`llc_sender.general_local_parts[0]` at the domain of its time
+ * report address), or "" when none is set or the time report address is a placeholder. The names
+ * live only in the table, never in the code.
  */
-export function llcGeneralAddresses(sender) {
+export function llcGeneralAddress(sender) {
   const base = String(sender?.from_address || "").trim();
   const at = base.lastIndexOf("@");
-  if (at < 1 || isPlaceholderAddress(base)) return [];
-  const domain = base.slice(at + 1).toLowerCase();
-  const own = base.toLowerCase();
+  if (at < 1 || isPlaceholderAddress(base)) return "";
   const parts = Array.isArray(sender?.general_local_parts) ? sender.general_local_parts : [];
+  const lp = String(parts[0] || "").trim().toLowerCase();
+  if (!GENERAL_LOCAL_PART.test(lp)) return "";
+  return `${lp}@${base.slice(at + 1).toLowerCase()}`;
+}
+
+/**
+ * Adds one extra sender row per company that has a general address. It is its own inbox:
+ * `llc_id` is "<llc>:general", and both From and Reply-To are the general address, so answers come
+ * back to that inbox. Time report rows are left exactly as they were.
+ */
+export function withGeneralInboxes(senders) {
   const out = [];
-  for (const p of parts) {
-    const lp = String(p || "").trim().toLowerCase();
-    if (!GENERAL_LOCAL_PART.test(lp)) continue;
-    const addr = `${lp}@${domain}`;
-    if (addr !== own && !out.includes(addr)) out.push(addr);
+  for (const s of senders || []) {
+    out.push(s);
+    const addr = llcGeneralAddress(s);
+    if (!addr) continue;
+    out.push({
+      ...s,
+      llc_id: `${s.llc_id}${GENERAL_INBOX_SUFFIX}`,
+      from_address: addr,
+      reply_to: addr,
+      inbox_label: `${s.display_name} - General`,
+    });
   }
   return out;
 }
 
-/** The From choices for an LLC inbox: the time report address first, then the general ones. */
-export function llcFromOptions(sender) {
-  const id = resolveLlcSenderIdentity(sender);
-  if (!id.ready) return [{ email: id.fromEmail || "", name: id.fromName || "This LLC" }];
-  return [id.fromEmail, ...llcGeneralAddresses(sender)].map((email) => ({ email, name: id.fromName }));
+/** The sidebar and header label for an inbox. */
+export function llcInboxLabel(sender) {
+  return sender?.inbox_label || sender?.display_name || "";
 }
 
 /**
@@ -95,7 +122,7 @@ export function llcFromOptions(sender) {
  *
  * @returns {{ ready: boolean, reason: string|null, fromEmail: string, fromName: string, replyTo: string }}
  */
-export function resolveLlcSenderIdentity(sender, chosenFrom = "") {
+export function resolveLlcSenderIdentity(sender) {
   if (!sender) {
     return {
       ready: false,
@@ -106,12 +133,7 @@ export function resolveLlcSenderIdentity(sender, chosenFrom = "") {
     };
   }
   const timeReportEmail = (sender.from_address || "").trim();
-  // A general address (office@, admin@) is accepted only if it is one this LLC lists:
-  // the address is built from the LLC's own domain, so no other company's address can pass.
-  const general = (chosenFrom && !isPlaceholderAddress(timeReportEmail))
-    ? llcGeneralAddresses(sender).find((a) => a.toLowerCase() === String(chosenFrom).trim().toLowerCase())
-    : null;
-  const fromEmail = general || timeReportEmail;
+  const fromEmail = timeReportEmail;
   const fromName = (sender.display_name || "").trim();
   const replyTo = (sender.reply_to || "").trim();
 

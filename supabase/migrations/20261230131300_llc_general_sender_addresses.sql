@@ -1,9 +1,9 @@
--- General company addresses an LLC inbox may SEND from.
--- Send only: nothing here changes how mail is received or routed. An address is
--- <local part>@<domain of the company's time report address>; the domain is
--- never stored, so a general address can never point at another company.
--- Replies to a general address still go to the company's time report address
--- (llc_sender.reply_to), which already lands in that company's inbox.
+-- A second inbox for each company: its general address (the first entry of general_local_parts).
+-- The address is <local part>@<domain of the company's time report address>; the domain is never
+-- stored, so it can never point at another company. The time report address, its inbox and its
+-- Reply-To are not changed. Mail to the general address is filed by resend-inbound into the
+-- company's general inbox (its own inbox id, "<llc>:general"), and mail sent from it carries the
+-- same address as Reply-To.
 -- Table is small and read-only for signed-in logins (llc_sender_select_signed_in);
 -- the list itself is set directly in the live table by the owner.
 set local lock_timeout = '3s';

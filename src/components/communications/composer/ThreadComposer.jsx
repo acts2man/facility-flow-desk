@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
-import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, llcFromOptions, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
+import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { fromNameForAddress } from "@/lib/composerFrom";
 import { buildReplyAllRecipients, buildReplyRecipients, buildReplySubject, pickReplySource } from "@/lib/replyAllRecipients";
@@ -213,10 +213,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   const isLlcThread = isWorkforceThread(thread);
   const { data: llcSenders = [], isFetched: llcSendersFetched } = useLlcSenders(isLlcThread);
   const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
-  const [llcFrom, setLlcFrom] = useState("");
-  useEffect(() => { setLlcFrom(""); }, [thread?.id]);
-  const llcIdentity = isLlcThread ? resolveLlcSenderIdentity(llcSender, llcFrom) : null;
-  const llcFromChoices = isLlcThread ? llcFromOptions(llcSender) : [];
+  const llcIdentity = isLlcThread ? resolveLlcSenderIdentity(llcSender) : null;
 
   const deptConfig = thread?.department_key ? getDepartmentEmailConfig(thread.department_key) : null;
   const userPersonalFrom = user?.inbox_email || null;
@@ -687,9 +684,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         {isLlcThread ? (
           // LLC identity is locked — no dropdown. Prevents accidentally
           // replying as the wrong entity or a shared/default sender.
-          llcIdentity?.ready && llcFromChoices.length > 1 ? (
-            <FromSelect value={llcIdentity.fromEmail} onChange={setLlcFrom} options={llcFromChoices} />
-          ) : <span
+          <span
             style={{ fontWeight: "600", color: llcIdentity?.ready ? "hsl(var(--foreground))" : "hsl(var(--destructive))" }}
             title={llcIdentity?.ready ? undefined : (llcIdentity?.reason || "Sending disabled")}
           >

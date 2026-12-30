@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import { Building2 } from "lucide-react";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
-import { WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { WORKFORCE_DEPARTMENT_KEY, llcInboxLabel } from "@/lib/llcSenders";
 
 // Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
@@ -88,9 +88,9 @@ export default function LlcInboxSection({ senders = [], allThreads = [], activeL
       {senders.map((s) => (
         <NavRow
           key={s.llc_id}
-          label={s.display_name}
+          label={llcInboxLabel(s)}
           active={activeLlcId === s.llc_id}
-          onClick={() => onSelectLlc?.(s.llc_id, s.display_name)}
+          onClick={() => onSelectLlc?.(s.llc_id, llcInboxLabel(s))}
           unread={unreadByLlc[s.llc_id]}
         />
       ))}
