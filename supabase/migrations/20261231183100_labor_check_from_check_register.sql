@@ -114,6 +114,22 @@ begin
   if not public.can_run_payout() then
     raise exception 'Not authorized to record contractor payments';
   end if;
+  -- A payout already logged as a check in Check Register is never paid again
+  -- from this screen (it would settle no days and still count on the 1099).
+  -- The same lock record_labor_check takes, so the two cannot race.
+  if coalesce(p_payment_type, 'contractor_payout') = 'contractor_payout'
+     and p_period_start is not null and p_period_end is not null then
+    perform pg_advisory_xact_lock(hashtextextended('labor_check:' || p_staff_id || ':' || p_llc_id || ':' || p_period_start, 0));
+    if exists (select 1 from contractor_payment cp
+                 join labor_check_log l on l.contractor_payment_id = cp.id
+                where cp.staff_id = p_staff_id and cp.llc_id = p_llc_id
+                  and cp.status <> 'voided'
+                  and cp.payment_type = 'contractor_payout'
+                  and cp.period_start <= p_period_end and cp.period_end >= p_period_start) then
+      return jsonb_build_object('ok', false, 'error',
+        'This worker''s payout for that company and pay period was already logged as a check in Check Register. Void that check first if it is wrong.');
+    end if;
+  end if;
   return public._record_contractor_payment_core(
     p_staff_id, p_llc_id, p_period_start, p_period_end, p_pay_date, p_method, p_reference,
     p_bank_account_id, p_gross, p_adjustment_ids, p_loan_id, p_loan_amount, p_payment_type,
@@ -315,8 +331,9 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Pick the pay period this check pays.');
   end if;
 
-  -- one save at a time per worker + company + period
+  -- one save at a time per worker + company + period, and per bank + check number
   perform pg_advisory_xact_lock(hashtextextended('labor_check:' || v_staff_id || ':' || v_llc || ':' || p_period_start, 0));
+  perform pg_advisory_xact_lock(hashtextextended('check_number:' || p_bank_account_id || ':' || v_number, 0));
 
   if exists (select 1 from check_register cr
               where cr.bank_account_id = p_bank_account_id
@@ -456,14 +473,74 @@ revoke all on function public.record_labor_check(uuid,uuid,text,date,numeric,dat
 grant execute on function public.record_labor_check(uuid,uuid,text,date,numeric,date,date,boolean) to authenticated, service_role;
 
 -- ── 7. protection on a logged labor check ─────────────────────────────────────
+-- Yes/no helpers for the guards below (the guards run as the caller, who
+-- cannot read labor_check_log). They return a boolean about one id only.
+create or replace function public.labor_check_is_logged(p_check_register_id uuid)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp'
+as $$ select exists (select 1 from public.labor_check_log l where l.check_register_id = p_check_register_id) $$;
+revoke all on function public.labor_check_is_logged(uuid) from public, anon;
+grant execute on function public.labor_check_is_logged(uuid) to authenticated, service_role;
+
+create or replace function public.labor_payment_is_logged(p_payment_id uuid)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp'
+as $$ select exists (select 1 from public.labor_check_log l where l.contractor_payment_id = p_payment_id) $$;
+revoke all on function public.labor_payment_is_logged(uuid) from public, anon;
+grant execute on function public.labor_payment_is_logged(uuid) to authenticated, service_role;
+
+-- 320 Contract Labor on a check needs a worker as the payee.
+create or replace function public.check_codes_contract_labor(p_category_id uuid, p_allocations jsonb)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp'
+as $$
+  select exists (
+    select 1 from public.expense_category ec
+     where btrim(coalesce(ec.code, '')) = '320'
+       and (ec.id = p_category_id
+            or ec.id::text in (select a->>'expense_category_id'
+                                 from jsonb_array_elements(case when jsonb_typeof(p_allocations) = 'array'
+                                                                then p_allocations else '[]'::jsonb end) a)))
+$$;
+revoke all on function public.check_codes_contract_labor(uuid, jsonb) from public, anon;
+grant execute on function public.check_codes_contract_labor(uuid, jsonb) to authenticated, service_role;
+
+create or replace function public.vendor_is_worker(p_vendor_id uuid)
+returns boolean language sql stable security definer set search_path to 'public', 'pg_temp'
+as $$ select exists (select 1 from public.vendor v where v.id = p_vendor_id and v.staff_id is not null) $$;
+revoke all on function public.vendor_is_worker(uuid) from public, anon;
+grant execute on function public.vendor_is_worker(uuid) to authenticated, service_role;
+
+-- Runs as the CALLER. A signed-in login writing check_register directly is
+-- current_user 'authenticated'; the payout functions run as their owner and
+-- are not affected by the direct-write rules.
 create or replace function public.tg_check_register_labor_guard()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path to 'public', 'pg_temp'
 as $function$
+declare
+  v_direct boolean := current_user = 'authenticated';
 begin
-  if not exists (select 1 from labor_check_log l where l.check_register_id = OLD.id) then
+  -- New checks and recoding, direct writes only.
+  if v_direct and TG_OP in ('INSERT', 'UPDATE') then
+    if NEW.check_type = 'contractor'
+       and (TG_OP = 'INSERT' or OLD.check_type is distinct from 'contractor') then
+      raise exception 'A payout check is logged through Check Register''s worker payout path, never written directly.' using errcode = '42501';
+    end if;
+    if coalesce(NEW.check_type, '') <> 'refund'
+       and (TG_OP = 'INSERT'
+            or NEW.category_id is distinct from OLD.category_id
+            or NEW.allocations is distinct from OLD.allocations
+            or NEW.vendor_id is distinct from OLD.vendor_id)
+       and public.check_codes_contract_labor(NEW.category_id, NEW.allocations)
+       and not public.vendor_is_worker(NEW.vendor_id) then
+      raise exception 'Contract Labor checks must be paid to a worker. Pick the worker as the payee (their payee record must be linked to their staff profile).' using errcode = '42501';
+    end if;
+  end if;
+  if TG_OP = 'INSERT' then
+    return NEW;
+  end if;
+
+  if not public.labor_check_is_logged(OLD.id) then
     return case when TG_OP = 'DELETE' then OLD else NEW end;
   end if;
   if TG_OP = 'DELETE' then
@@ -474,15 +551,21 @@ begin
      or NEW.llc_id is distinct from OLD.llc_id
      or NEW.bank_account_id is distinct from OLD.bank_account_id
      or btrim(NEW.check_number) is distinct from btrim(OLD.check_number)
-     or NEW.check_type is distinct from OLD.check_type then
-    raise exception 'The amount, payee, company, bank and check number of a payout check cannot be changed. Void it and log it again.' using errcode = '42501';
+     or NEW.check_type is distinct from OLD.check_type
+     or NEW.check_date is distinct from OLD.check_date then
+    raise exception 'The amount, payee, company, bank, check number and date of a payout check cannot be changed. Void it and log it again.' using errcode = '42501';
   end if;
   if OLD.status = 'void' and NEW.status is distinct from 'void' then
     raise exception 'A voided payout check cannot be restored. Log the check again.' using errcode = '42501';
   end if;
-  if NEW.status = 'void' and OLD.status is distinct from 'void'
-     and (OLD.status = 'cleared' or OLD.matched_bank_transaction_id is not null) then
-    raise exception 'This payout check already cleared the bank, so it cannot be voided.' using errcode = '42501';
+  if NEW.status = 'void' and OLD.status is distinct from 'void' then
+    if OLD.status = 'cleared' or OLD.matched_bank_transaction_id is not null then
+      raise exception 'This payout check already cleared the bank, so it cannot be voided.' using errcode = '42501';
+    end if;
+    -- Voiding it reverses the payout, so only the people who may log one.
+    if v_direct and not public.can_log_labor_check() then
+      raise exception 'Only the accountant or payroll can void a payout check.' using errcode = '42501';
+    end if;
   end if;
   return NEW;
 end;
@@ -491,7 +574,7 @@ revoke all on function public.tg_check_register_labor_guard() from public, anon;
 
 drop trigger if exists trg_check_register_labor_guard on public.check_register;
 create trigger trg_check_register_labor_guard
-  before update or delete on public.check_register
+  before insert or update or delete on public.check_register
   for each row execute function public.tg_check_register_labor_guard();
 
 create or replace function public.tg_check_register_labor_void()
@@ -528,3 +611,40 @@ create constraint trigger trg_check_register_labor_void
   after update of status on public.check_register
   deferrable initially deferred
   for each row execute function public.tg_check_register_labor_void();
+
+-- ── 8. the payment row behind a logged check: no direct edits ────────────────
+-- Runs as the caller. Payout functions (owner rights) are not affected, so
+-- the Check Register void and the Payments-page void still settle it.
+create or replace function public.tg_contractor_payment_labor_guard()
+returns trigger
+language plpgsql
+security invoker
+set search_path to 'public', 'pg_temp'
+as $function$
+begin
+  if current_user <> 'authenticated' or not public.labor_payment_is_logged(OLD.id) then
+    return case when TG_OP = 'DELETE' then OLD else NEW end;
+  end if;
+  if TG_OP = 'DELETE' then
+    raise exception 'This payout was logged as a check. Void the check in Check Register instead.' using errcode = '42501';
+  end if;
+  if (NEW.net_amount, NEW.gross, NEW.days, NEW.rate, NEW.adjustments_total, NEW.loan_deduction,
+      NEW.taxable_1099, NEW.status, NEW.staff_id, NEW.vendor_id, NEW.llc_id, NEW.period_start,
+      NEW.period_end, NEW.pay_date, NEW.payment_type, NEW.check_register_id, NEW.covered_timecard_ids,
+      NEW.applied_adjustment_ids, NEW.loan_id, NEW.loan_installment_id)
+     is distinct from
+     (OLD.net_amount, OLD.gross, OLD.days, OLD.rate, OLD.adjustments_total, OLD.loan_deduction,
+      OLD.taxable_1099, OLD.status, OLD.staff_id, OLD.vendor_id, OLD.llc_id, OLD.period_start,
+      OLD.period_end, OLD.pay_date, OLD.payment_type, OLD.check_register_id, OLD.covered_timecard_ids,
+      OLD.applied_adjustment_ids, OLD.loan_id, OLD.loan_installment_id) then
+    raise exception 'This payout was logged as a check. Void the check in Check Register and log it again.' using errcode = '42501';
+  end if;
+  return NEW;
+end;
+$function$;
+revoke all on function public.tg_contractor_payment_labor_guard() from public, anon;
+
+drop trigger if exists trg_contractor_payment_labor_guard on public.contractor_payment;
+create trigger trg_contractor_payment_labor_guard
+  before update or delete on public.contractor_payment
+  for each row execute function public.tg_contractor_payment_labor_guard();

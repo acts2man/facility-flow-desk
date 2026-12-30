@@ -2265,7 +2265,9 @@ function EditCheckDialog({
         // null (not undefined) actively clears vendor_id when a payment becomes a
         // non-vendor refund; check_register has no default-to-existing mapWrite.
         vendor_id: vendor_id || null,
-        check_type: checkType,
+        // A worker payout check keeps its own type ("contractor"); the dialog's
+        // toggle only knows payment / refund, and the database refuses a change.
+        check_type: (entry.check_type === "payment" || entry.check_type === "refund") ? checkType : entry.check_type,
         allocations: cleanAllocations,
         // Keep category_id synced to the first allocation for back-compat display.
         category_id: cleanAllocations[0]?.expense_category_id || null,

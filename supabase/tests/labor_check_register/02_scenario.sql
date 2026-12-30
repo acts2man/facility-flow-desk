@@ -7,6 +7,7 @@
 \set acct  '''a0000000-0000-0000-0000-000000000001'''
 \set pay   '''a0000000-0000-0000-0000-000000000002'''
 \set cg    '''a0000000-0000-0000-0000-000000000003'''
+\set fin   '''a0000000-0000-0000-0000-000000000004'''
 \set bA    '''b0000000-0000-0000-0000-00000000000a'''
 \set bB    '''b0000000-0000-0000-0000-00000000000b'''
 \set fA    '''f0000000-0000-0000-0000-00000000000a'''
@@ -15,9 +16,11 @@
 insert into user_profile (id, email, department, is_active) values
   (:acct, 'acct@test', 'accounting', true),
   (:pay,  'pay@test',  'admin', true),
-  (:cg,   'cg@test',   null, true);
+  (:cg,   'cg@test',   null, true),
+  (:fin,  'fin@test',  'accounting', true);
 insert into functional_assignment (user_email, assigned_role, additional_roles) values
-  ('acct@test', 'accounting_manager', '[]'), ('pay@test', 'office_manager', '[]'), ('cg@test', 'caregiver', '[]');
+  ('acct@test', 'accounting_manager', '[]'), ('pay@test', 'office_manager', '[]'), ('cg@test', 'caregiver', '[]'),
+  ('fin@test', 'resident_services_coordinator', '[]');
 insert into llc (llc_id, name) values ('LLC-A', 'Company A'), ('LLC-B', 'Company B');
 insert into bank_account (id, llc_id, account_name) values (:bA, 'LLC-A', 'A checking'), (:bB, 'LLC-B', 'B checking');
 insert into facility (id, name, llc_id) values (:fA, 'Home A', 'LLC-A'), (:fB, 'Home B', 'LLC-B');
@@ -32,7 +35,9 @@ insert into staff (id, first_name, last_name, payment_method, pay_rate) values
   ('c0000000-0000-0000-0000-000000000004', 'W4', 'Worker', 'ach',        150),
   ('c0000000-0000-0000-0000-000000000005', 'W5', 'Worker', 'live_check', 100),
   ('c0000000-0000-0000-0000-000000000007', 'W7', 'Worker', 'live_check', 130),
-  ('c0000000-0000-0000-0000-000000000008', 'W8', 'Worker', 'live_check', null);
+  ('c0000000-0000-0000-0000-000000000008', 'W8', 'Worker', 'live_check', null),
+  ('c0000000-0000-0000-0000-000000000009', 'W9', 'Worker', 'live_check', 100),
+  ('c0000000-0000-0000-0000-000000000010', 'W10', 'Worker', 'live_check', 100);
 -- W2 has a different rate at each home
 insert into staff_role_assignment (staff_id, facility_id, staff_role, pay_rate) values
   ('c0000000-0000-0000-0000-000000000002', :fA, 'caregiver', 140),
@@ -45,7 +50,9 @@ insert into vendor (id, name, staff_id) values
   ('d0000000-0000-0000-0000-000000000005', 'W5 Worker', 'c0000000-0000-0000-0000-000000000005'),
   ('d0000000-0000-0000-0000-000000000006', 'Plumbing vendor (not staff)', null),
   ('d0000000-0000-0000-0000-000000000007', 'W7 Worker', 'c0000000-0000-0000-0000-000000000007'),
-  ('d0000000-0000-0000-0000-000000000008', 'W8 Worker', 'c0000000-0000-0000-0000-000000000008');
+  ('d0000000-0000-0000-0000-000000000008', 'W8 Worker', 'c0000000-0000-0000-0000-000000000008'),
+  ('d0000000-0000-0000-0000-000000000009', 'W9 Worker', 'c0000000-0000-0000-0000-000000000009'),
+  ('d0000000-0000-0000-0000-000000000010', 'W10 Worker', 'c0000000-0000-0000-0000-000000000010');
 
 -- approved time reports, period 12/12-12/25
 insert into timecard (staff_id, facility_id, work_date, status)
@@ -55,7 +62,9 @@ select s, f, d::date, 'approved' from (values
   ('c0000000-0000-0000-0000-000000000004'::uuid, :fA::uuid, 2),
   ('c0000000-0000-0000-0000-000000000005'::uuid, :fA::uuid, 2),
   ('c0000000-0000-0000-0000-000000000007'::uuid, :fA::uuid, 3),
-  ('c0000000-0000-0000-0000-000000000008'::uuid, :fA::uuid, 2)) v(s, f, n),
+  ('c0000000-0000-0000-0000-000000000008'::uuid, :fA::uuid, 2),
+  ('c0000000-0000-0000-0000-000000000009'::uuid, :fA::uuid, 2),
+  ('c0000000-0000-0000-0000-000000000010'::uuid, :fA::uuid, 2)) v(s, f, n),
   generate_series('2026-12-12'::date, '2026-12-12'::date + (n - 1), '1 day') d;
 insert into timecard (staff_id, facility_id, work_date, status)
 select 'c0000000-0000-0000-0000-000000000002', :fA, d::date, 'approved' from generate_series('2026-12-12'::date, '2026-12-15', '1 day') d;
@@ -201,6 +210,37 @@ select pg_temp.as_user(:acct);
 select pg_temp.lc('d0000000-0000-0000-0000-000000000002', :bB, '2002', 480)->>'ok' as ok;
 select 'W2 time reports at Home B' as what, status, count(*) from timecard where staff_id = 'c0000000-0000-0000-0000-000000000002' and facility_id = :fB group by status;
 select 'W2 advance (A, untouched)' as what, balance_remaining from staff_loan where id = 'e0000000-0000-0000-0000-000000000002';
+
+\echo '=== case 11: what the review found (each must be refused) ==='
+select pg_temp.as_user(:pay);
+\echo '11a: payroll records W1 again from the Payments screen after the accountant logged check 1003:'
+select record_contractor_payment('c0000000-0000-0000-0000-000000000001', 'LLC-A', '2026-12-12', '2026-12-25', '2026-12-30', 'ach', 'X1', :bA, 0, '{}', null, 0, 'contractor_payout', null, null, true, false) as payments_screen;
+select pg_temp.as_user(:acct);
+\set ON_ERROR_STOP 0
+\echo '11b: accountant edits the payment row behind check 1003 directly:'
+update contractor_payment set net_amount = 1, taxable_1099 = false where reference = '1003';
+\echo '11c: accountant writes a payout check (type contractor) straight into Check Register:'
+insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, check_type)
+  values ('9100', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000009', 200, '2026-12-30', 'contractor');
+\echo '11d: a plain check coded 320 Contract Labor to a payee who is not a worker:'
+insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, category_id)
+  values ('9101', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000006', 50, '2026-12-30', (select id from expense_category where code = '320'));
+\echo '11d (allocation form):'
+insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, allocations)
+  values ('9102', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000006', 50, '2026-12-30',
+          jsonb_build_array(jsonb_build_object('expense_category_id', (select id from expense_category where code = '320'), 'amount', 50)));
+\echo '11e: a finance login that may not log payouts voids check 1003:'
+select pg_temp.as_user(:fin);
+update check_register set status = 'void', voided_reason = 'x' where check_number = '1003' and bank_account_id = :bA;
+\set ON_ERROR_STOP 1
+select pg_temp.as_user(:acct);
+select 'W1 payment 1003 after 11a-11e' as what, status, net_amount, taxable_1099 from contractor_payment where reference = '1003';
+\echo '11f: a 320 check to a worker payee written as a plain check is still allowed (rolled back):'
+begin;
+insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, category_id)
+  values ('9103', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000009', 10, '2026-12-30', (select id from expense_category where code = '320'));
+select 'allowed' as result;
+rollback;
 
 reset role;
 \echo

@@ -54,3 +54,24 @@ run -qtA -c "select 'record_labor_check execute by anon: '||has_function_privile
 
 echo "→ cases"
 run -f "$T/02_scenario.sql" 2>&1 | grep -v '^SET$\|^RESET$\|^INSERT\|^UPDATE\|^CREATE\|^DELETE\|^$'
+
+echo
+echo "=== case 12: two saves of the same check number at the same moment (W9 and W10, check 9900) ==="
+lc() { # $1 vendor  $2 sleep seconds after the call
+  run -qtA <<SQL
+set role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-0000-0000-000000000001', false);
+begin;
+select '$1: ' || (public.record_labor_check('$1', 'b0000000-0000-0000-0000-00000000000a', '9900', '2026-12-30', 200, '2026-12-12', '2026-12-25', false))::text;
+select pg_sleep($2);
+commit;
+SQL
+}
+lc d0000000-0000-0000-0000-000000000009 3 > "$WORK/c1.txt" 2>&1 &
+P1=$!
+sleep 1
+lc d0000000-0000-0000-0000-000000000010 0 > "$WORK/c2.txt" 2>&1
+wait $P1
+grep -v '^$\|^SET$\|^BEGIN$\|^COMMIT$\|^[a-f0-9-]*$' "$WORK/c1.txt" "$WORK/c2.txt" | sed 's#^.*/c\([12]\).txt:#session \1: #'
+run -qtA -c "select 'non-void checks numbered 9900 on bank A: ' || count(*) from check_register where check_number = '9900' and status <> 'void'"
+
