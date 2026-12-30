@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import VisitPocSection from "@/components/carehome/VisitPocSection";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import { useAuth } from "@/lib/AuthContext";
 import { todayLA } from "@/lib/dateLA";
@@ -452,6 +453,8 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
             </div>
           )}
         </div>
+
+        {visit?.id && <VisitPocSection visitId={visit.id} />}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
