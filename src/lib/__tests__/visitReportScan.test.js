@@ -74,7 +74,7 @@ describe("applyReportRead", () => {
     expect(out.cites[0]).toMatchObject({ choice: "Fire clearance", section_cited: "87202(b)", deficiency_type: "type_a", poc_due_date: "2026-12-11", responsible: "" });
     expect(out.cites[1]).toMatchObject({ choice: OTHER_REASON, other: "Something new", deficiency_type: "" });
     // The second still needs a type before Save.
-    expect(citationPayload(out.cites[1]).error).toMatch(/Type A or Type B/);
+    expect(citationPayload(out.cites[1]).error).toMatch(/Type A, Type B or Technical violation/);
     expect(citationPayload(out.cites[0]).value).toMatchObject({ regulation_title: "Fire clearance", section_cited: "87202(b)" });
   });
   it("never overwrites what a person typed", () => {
