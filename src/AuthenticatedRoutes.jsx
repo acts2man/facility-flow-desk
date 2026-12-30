@@ -55,6 +55,7 @@ import Form1099Report from '@/pages/Form1099Report';
 import Form1099Filing from '@/pages/Form1099Filing';
 import TransportationPayouts from '@/pages/TransportationPayouts';
 import PlacementPayouts from '@/pages/PlacementPayouts';
+import MaintenancePayouts from '@/pages/MaintenancePayouts';
 import PayoutStatements from '@/pages/PayoutStatements';
 import Contractors from '@/pages/Contractors';
 import AchSetupNeeded from '@/pages/AchSetupNeeded';
@@ -430,6 +431,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/form-1099-filing" element={<Form1099Filing />} />
         <Route path="/transportation-payouts" element={<TransportationPayouts />} />
         <Route path="/placement-payouts" element={<PlacementPayouts />} />
+        <Route path="/maintenance-payouts" element={<MaintenancePayouts />} />
         <Route path="/payout-statements" element={<PayoutStatements />} />
         <Route path="/contractors" element={<Contractors />} />
         {/* Executive-only, despite sitting in the Payroll nav group — every row

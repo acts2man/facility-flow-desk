@@ -489,6 +489,7 @@ const PAYROLL_PATHS = new Set([
   // Aranda, outside companies, placement fees). Records NO payment. Same
   // pay-rate tier; every placement_* function re-checks can_run_payout().
   "/placement-payouts",
+  "/maintenance-payouts",
   // 1099 payout statements: per-person, per-company statement PDFs from the
   // 1099 ledger. Same pay-rate tier, no wider.
   "/payout-statements",
