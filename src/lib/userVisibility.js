@@ -182,3 +182,8 @@ export function scrubOwnerNameDeep(value) {
   }
   return value;
 }
+
+/** Display-only: the owner's sign-in address reads as the neutral label; any other address is returned unchanged. */
+export function displayLoginEmail(email) {
+  return typeof email === "string" && email.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL ? OWNER_DISPLAY_LABEL : email;
+}

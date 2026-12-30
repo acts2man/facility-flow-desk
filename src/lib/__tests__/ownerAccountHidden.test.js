@@ -70,3 +70,5 @@ describe("history and message tables are masked on read", () => {
     expect(mapEntityRead("resident", { first_name: "Tr" + "oy", last_name: "Johns" + "on" }).last_name).toBe("Johns" + "on");
   });
 });
+import { displayLoginEmail } from "@/lib/userVisibility";
+it("owner address reads as Leadership", () => { expect(displayLoginEmail(OWNER_ACCOUNT_EMAIL.toUpperCase())).toBe("Leadership"); expect(displayLoginEmail("a@x.test")).toBe("a@x.test"); });
