@@ -236,15 +236,19 @@ export async function renderDocxPages(blob, onPage) {
         continue;
       }
       // A long section repeats its header and footer on every page it runs over.
-      const head = a.top - s.top;
-      const foot = s.bottom - a.bottom;
+      // The header or footer can be taller than the page margin and reach into the body area: cut them at their real edges,
+      // not at the body's, or their text is clipped (Troy, 2026-12-30: footer half hidden).
+      const hr = section.querySelector("header")?.getBoundingClientRect();
+      const fr = section.querySelector("footer")?.getBoundingClientRect();
+      const head = Math.max(a.top, hr && hr.height > 0 ? hr.bottom + 4 : a.top) - s.top;
+      const foot = s.bottom - Math.min(a.bottom, fr && fr.height > 0 ? fr.top : a.bottom);
       for (const { from, to } of pageSlices(a.height, PAGE_H - head - foot - CUT_MARGIN, wholeBoxes(article))) {
         plan.push({
           ...base,
           bands: [
             { y: s.top, h: head, at: 0 },
             { y: a.top + from, h: to - from + 2, at: head }, // +2: a table row's bottom rule sits just under its measured box
-            { y: a.bottom, h: foot, at: PAGE_H - foot },
+            { y: s.bottom - foot, h: foot, at: PAGE_H - foot },
           ],
         });
       }
