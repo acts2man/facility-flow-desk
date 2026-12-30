@@ -4,8 +4,9 @@ import { supabase } from "@/lib/supabaseClient";
 import { calendarEntrySave } from "@/lib/calendarApi";
 import { runAppointmentAdd } from "@/lib/askAiAppointmentRun";
 import { runComplianceDate } from "@/lib/askAiComplianceRun";
+import { runTaskAdd, runTaskNote, runTaskDone, runTaskExtension } from "@/lib/askAiTaskRun";
 
-export const RUNNABLE_ACTIONS = ["calendar_event_add", "resident_appointment_add", "resident_compliance_date"];
+export const RUNNABLE_ACTIONS = ["calendar_event_add", "resident_appointment_add", "resident_compliance_date", "task_add_self", "task_add_note", "task_mark_done", "task_extension"];
 
 async function audit(action, entityType, entityId, detail) {
   const { error } = await supabase.rpc("ai_assistant_audit", {
@@ -32,6 +33,26 @@ export async function runProposal(proposal) {
       const row = await runComplianceDate(proposal.args);
       const logged = await audit("resident_compliance_date", proposal.args.form + "_record", row?.id || "", proposal.audit || null);
       return { ok: true, message: "Done. The date is saved on the Compliance tab." + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "task_add_self") {
+      const t = await runTaskAdd(proposal.args);
+      const logged = await audit("task_add_self", "task", t?.id || "", proposal.audit || null);
+      return { ok: true, message: "Done. It's on your task list." + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "task_add_note") {
+      const c = await runTaskNote(proposal.args);
+      const logged = await audit("task_add_note", "task", proposal.args.task_id, { ...(proposal.audit || {}), comment: c?.id || null });
+      return { ok: true, message: "Done. The note is on the task." + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "task_mark_done") {
+      const t = await runTaskDone(proposal.args);
+      const logged = await audit("task_mark_done", "task", t?.id || "", proposal.audit || null);
+      return { ok: true, message: "Done. The task is marked done." + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "task_extension") {
+      const r = await runTaskExtension(proposal.args);
+      const logged = await audit("task_extension", "task", r?.id || "", proposal.audit || null);
+      return { ok: true, message: "Done. Your request for more time went in. The Tasks page shows whether it was applied or is waiting for approval." + (logged ? "" : " (I could not write the audit note.)") };
     }
   } catch (e) {
     return { ok: false, message: e?.message || "That did not work." };
