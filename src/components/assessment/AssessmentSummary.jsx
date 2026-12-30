@@ -9,10 +9,11 @@ const SCREENING_BADGE = {
   restricted_flagged: "bg-amber-100 text-amber-800",
   prohibited_hold: "bg-red-100 text-red-700",
 };
+import { RESTRICTED_LABEL, RESTRICTED_EXPLANATION, PROHIBITED_LABEL, PROHIBITED_EXPLANATION } from "@/lib/restrictedPlacement";
 const SCREENING_LABEL = {
   pass: "Pass",
-  restricted_flagged: "Restricted – flagged",
-  prohibited_hold: "Prohibited – hold",
+  restricted_flagged: RESTRICTED_LABEL,
+  prohibited_hold: PROHIBITED_LABEL,
 };
 
 // Read-only placement-review summary for a lead. Single source of truth for both
@@ -86,6 +87,14 @@ export default function AssessmentSummary({ lead, leadId, bare = false }) {
           <span className="text-sm text-muted-foreground">—</span>
         )}
       </div>
+
+      {screening === "restricted_flagged" && approval !== "approved" && (
+        <p className="text-xs text-amber-800 bg-amber-50 rounded px-2 py-1">{RESTRICTED_EXPLANATION}</p>
+      )}
+
+      {screening === "prohibited_hold" && approval !== "approved" && (
+        <p className="text-xs text-red-800 bg-red-50 rounded px-2 py-1">{PROHIBITED_EXPLANATION}</p>
+      )}
 
       {approvalText && (
         <div className="flex items-start gap-2">
