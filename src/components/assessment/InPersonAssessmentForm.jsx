@@ -19,6 +19,7 @@ import {
 import { useActor } from "@/hooks/useActor";
 import { PlacementReadOnly, PayerReadOnly } from "@/components/assessment/LeadFactsReadOnly";
 import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, dietNeedsInRateAnswer } from "@/lib/residentDiet";
+import { fullAssessmentRestricted } from "@/lib/restrictedPlacement";
 import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 import {
   REQUIRED_ITEMS, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
@@ -208,6 +209,7 @@ const emptyForm = {
 // draft is read or written, and there is no Complete button.
 export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental, viewOnly = false }) {
   const [section, setSection] = useState(0);
+  const [oxygenYes, setOxygenYes] = useState(false);
   const [form, setForm] = useState(emptyForm);
   // What the form held when it was last loaded; differs from `form` = unsaved changes.
   const [baseline, setBaseline] = useState(emptyForm);
@@ -352,6 +354,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const weightMissing = missingKeys.includes("weight_lbs");
   const fallMissing = missingKeys.includes("fall_history");
   const elopementMissing = missingKeys.includes("elopement_risk");
+  const oxygenMissing = missingKeys.includes("oxygen_flow_rate");
   const missingTabs = missingItems.map((it) => it.stepName);
   const allRequiredFilled = missingTabs.length === 0;
   const stepMissing = missingRequiredOnStep(form, section);
@@ -404,7 +407,14 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
         : await base44.entities.InPersonAssessment.create({ ...payload, resident_id: leadId, status: "complete", completed_at: now });
 
       // Advance the lead: full_assessment -> decision.
-      await base44.entities.Lead.update(leadId, { status: "decision", last_activity_at: now });
+      const leadPatch = { status: "decision", last_activity_at: now };
+      // Bedridden or oxygen: the lead is restricted and must be approved before it can be placed. A lead already
+      // marked prohibited keeps that result; an earlier approval no longer covers a newly found condition.
+      if (fullAssessmentRestricted(data) && lead?.screening_result !== "prohibited_hold" && lead?.screening_result !== "restricted_flagged") {
+        leadPatch.screening_result = "restricted_flagged";
+        if (lead?.approval_status === "approved") leadPatch.approval_status = null;
+      }
+      await base44.entities.Lead.update(leadId, leadPatch);
       const actor = { lead_id: leadId, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now };
       await base44.entities.LeadEvent.create({
         ...actor, event_type: "stage_change", from_stage: "full_assessment", to_stage: "decision",
@@ -673,7 +683,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           {section === 2 && (
             <>
               <SectionCard icon={Activity} title="Mobility & transfer">
-                {Chips({ label: "Ambulatory status", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
+                {Chips({ label: "Ambulatory status *", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
                 {Chips({ label: "Transfer ability", field: "transfer_ability", options: ["Independent", "SBA / stand-by assist", "1-person assist", "2-person assist", "Hoyer lift required"] })}
                 <div>
                   {Toggle({ label: "Fall history *", field: "fall_history" })}
@@ -914,7 +924,25 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {Toggle({ label: "Incontinent supplies", field: "incontinent_supplies" })}
               {T({ label: "Supplies responsible party", field: "incontinent_supplies_responsible" })}
               {Plain({ label: "Supplies phone", field: "incontinent_supplies_phone" })}
-              {T({ label: "Oxygen flow rate", field: "oxygen_flow_rate", hint: "Oxygen company fields unlock when a flow rate is entered." })}
+              <Field label="Oxygen *" group>
+                <div className="flex flex-wrap gap-2">
+                  {[["no", "No oxygen"], ["yes", "Uses oxygen"]].map(([v, shown]) => {
+                    const sel = v === "no" ? form.oxygen_flow_rate === "N/A" : (oxygenYes || showOxygen);
+                    return (
+                      <button key={v} type="button" aria-pressed={sel}
+                        onClick={() => {
+                          if (v === "no") { setOxygenYes(false); fs("oxygen_flow_rate")("N/A"); }
+                          else { setOxygenYes(true); if (form.oxygen_flow_rate === "N/A") fs("oxygen_flow_rate")(""); }
+                        }}
+                        className={`px-4 min-h-[44px] rounded-full border text-sm transition-colors ${sel ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}>
+                        {shown}
+                      </button>
+                    );
+                  })}
+                </div>
+                {oxygenMissing && <p className="text-xs text-red-600 mt-1">Required: choose No oxygen, or enter the flow rate</p>}
+              </Field>
+              {(oxygenYes || showOxygen) && Plain({ label: "Oxygen flow rate", field: "oxygen_flow_rate", placeholder: "e.g. 2 L/min" })}
               {showOxygen && Toggle({ label: "Oxygen self-managed", field: "oxygen_self_managed" })}
               {showOxygen && T({ label: "Oxygen company", field: "oxygen_company" })}
               {showOxygen && Plain({ label: "Oxygen company phone", field: "oxygen_company_phone" })}

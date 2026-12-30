@@ -9,9 +9,10 @@ const SCREENING_BADGE = {
   restricted_flagged: "bg-amber-100 text-amber-800",
   prohibited_hold: "bg-red-100 text-red-700",
 };
+import { RESTRICTED_LABEL, RESTRICTED_EXPLANATION } from "@/lib/restrictedPlacement";
 const SCREENING_LABEL = {
   pass: "Pass",
-  restricted_flagged: "Restricted – flagged",
+  restricted_flagged: RESTRICTED_LABEL,
   prohibited_hold: "Prohibited – hold",
 };
 
@@ -86,6 +87,10 @@ export default function AssessmentSummary({ lead, leadId, bare = false }) {
           <span className="text-sm text-muted-foreground">—</span>
         )}
       </div>
+
+      {screening === "restricted_flagged" && approval !== "approved" && (
+        <p className="text-xs text-amber-800 bg-amber-50 rounded px-2 py-1">{RESTRICTED_EXPLANATION}</p>
+      )}
 
       {approvalText && (
         <div className="flex items-start gap-2">

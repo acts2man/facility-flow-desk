@@ -124,7 +124,7 @@ describe("full assessment: parked keys never reach the save payload; the agreed 
   it("the only Lead write is the stage advance; it never touches the payer or source", () => {
     const writes = [...IN_CODE.matchAll(/entities\.Lead\s*\??\.\s*(update|create|upsert|bulkCreate|delete)\s*\(([^)]*)\)/g)];
     expect(writes.length).toBe(1);
-    expect(writes[0][2].replace(/\s/g, "")).toBe('leadId,{status:"decision",last_activity_at:now}');
+    expect(writes[0][2].replace(/\s/g, "")).toBe('leadId,leadPatch');
     expect(IN_CODE).not.toMatch(/payer_alias_id/);
     expect(IN_CODE).not.toMatch(/\.rpc\(/);
   });

@@ -273,7 +273,7 @@ export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }
           <DialogTitle>{viewOnly ? "Pre-Assessment (view only)" : "Pre-Assessment Pre-Screen"}</DialogTitle>
         </DialogHeader>
 
-        <fieldset disabled={viewOnly} className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 border-0 m-0">
+        <fieldset disabled={viewOnly} className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 min-h-0 border-0 m-0">
           {resultBanner && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-1">
               <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">

@@ -91,11 +91,15 @@ export const REQUIRED_ITEMS = [
   { key: "weight_lbs", label: "Weight", step: 0, stepName: "Demographics", message: "Weight is required to finish" },
   { key: "fall_history", label: "Fall history", step: 2, stepName: "Mobility & ADLs", message: "Fall history is required to finish" },
   { key: "elopement_risk", label: "Elopement risk", step: 5, stepName: "Psychiatric", message: "Elopement risk is required to finish" },
+  // Owner rule 2026-12-29: ambulatory status and oxygen are required too. "No oxygen" is an answer (stored as flow rate "N/A").
+  { key: "ambulatory_status", label: "Ambulatory status", step: 2, stepName: "Mobility & ADLs", message: "Ambulatory status is required to finish" },
+  { key: "oxygen_flow_rate", label: "Oxygen (yes or no)", step: 10, stepName: "Care & Transition", message: "Oxygen is required to finish: choose No oxygen, or enter the flow rate" },
 ];
 
 export function isRequiredItemMissing(item, form) {
   const v = form?.[item.key];
   if (item.key === "weight_lbs") return v === "" || v == null;
+  if (item.key === "oxygen_flow_rate") return !String(v ?? "").trim();
   return !v; // fall_history ("Yes"/"No" string) and elopement_risk
 }
 
