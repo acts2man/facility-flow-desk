@@ -1,12 +1,12 @@
 // Runs a confirmed Ask AI proposal AS THE SIGNED-IN PERSON, through the same database function the screen uses.
 // Nothing here runs unless the person pressed Confirm on the card.
 import { supabase } from "@/lib/supabaseClient";
-import { calendarEntrySave } from "@/lib/calendarApi";
+import { calendarEntrySave, calendarEntryCancel } from "@/lib/calendarApi";
 import { runAppointmentAdd } from "@/lib/askAiAppointmentRun";
 import { runComplianceDate } from "@/lib/askAiComplianceRun";
 import { runTaskAdd, runTaskNote, runTaskDone, runTaskExtension } from "@/lib/askAiTaskRun";
 
-export const RUNNABLE_ACTIONS = ["calendar_event_add", "resident_appointment_add", "resident_compliance_date", "task_add_self", "task_add_note", "task_mark_done", "task_extension"];
+export const RUNNABLE_ACTIONS = ["calendar_event_add", "resident_appointment_add", "resident_compliance_date", "task_add_self", "task_add_note", "task_mark_done", "task_extension", "calendar_event_cancel", "calendar_event_move"];
 
 async function audit(action, entityType, entityId, detail) {
   const { error } = await supabase.rpc("ai_assistant_audit", {
@@ -23,6 +23,17 @@ export async function runProposal(proposal) {
       const res = await calendarEntrySave(proposal.args);
       const logged = await audit("calendar_event_add", "calendar_entry", res?.entry_id || "", proposal.audit || null);
       return { ok: true, message: "Done. It's on your calendar." + (res?.invited ? " I sent the request to join." : "") + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "calendar_event_cancel") {
+      await calendarEntryCancel(proposal.args.id, proposal.args.reason);
+      const logged = await audit("calendar_event_cancel", "calendar_entry", proposal.args.id, proposal.audit || null);
+      return { ok: true, message: "Done. It's off your calendar." + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "calendar_event_move") {
+      const res = await calendarEntrySave(proposal.args);
+      if (res && res.ok === false) throw new Error(res.error || "That did not work.");
+      const logged = await audit("calendar_event_move", "calendar_entry", proposal.args.p_id, proposal.audit || null);
+      return { ok: true, message: "Done. It's moved on your calendar." + (logged ? "" : " (I could not write the audit note.)") };
     }
     if (proposal.action === "resident_appointment_add") {
       const row = await runAppointmentAdd(proposal.args);
