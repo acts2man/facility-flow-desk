@@ -324,3 +324,10 @@ Ask AI can work on YOUR OWN tasks for you, the same as the Tasks page. Say which
 4. Ask for more time (Administrator Overseers): give the new date and a reason of at least 20 characters. Your first extension of up to 7 days applies at once; anything else goes to your approvers and the date only moves if they approve.
 Ask AI shows a card first and nothing is saved until you press Confirm. If two tasks match, it asks which one.
 It only works on your own plain tasks. Approval requests, payments, payouts, collections, licensing, legal and system-made tasks (walkthroughs, recurring tasks and so on) are not available through Ask AI; use the Tasks page. A task that has to go to a reviewer is not closed from chat either: submit it from the Tasks page.
+
+## Ask AI can move or remove your own calendar event
+Keywords: ask ai, assistant, move meeting, reschedule, cancel meeting, remove event, calendar, do it for me, microphone, voice
+Ask AI can change an event you added to your own calendar: "Move my meeting with Mark to Thursday 10 to 11:30" or "Cancel my meeting with Mark."
+1. Say which event (a few words of its title) and what should change. Anything you do not mention stays as it is.
+2. Ask AI shows a card with the event as it is now and as it will be. Nothing changes until you press Confirm.
+It only works on upcoming events you added yourself that have nobody else on them and no resident or home attached. Visits, appointments, shared events and anything with invited people are changed on the Calendar screen.
