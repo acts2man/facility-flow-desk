@@ -1,7 +1,11 @@
 import React, { useRef } from "react";
-import { FileText, ImagePlus, Loader2, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { CheckCircle2, FileText, ImagePlus, Loader2, ShieldCheck, Trash2, Upload, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import StorageLink from "@/components/ui/StorageLink";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { recordAnthemResult } from "@/lib/mcLongTermTrackApi";
+import { explainTrackError } from "@/lib/mcLongTermTrackView";
+import { mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 import { imagesFromClipboard } from "@/lib/clipboardImages";
 import { formatPacificStamp } from "@/lib/mcLongTermTrackView";
@@ -14,6 +18,12 @@ import { ELIGIBILITY_PROOF_CHECKS, ELIGIBILITY_PROOF_DOC_TYPE, eligibilityProofD
 export default function MasterCareEligibilityBlock({ leadId, track }) {
   const { documents, uploadMutation, deleteMutation } = useLeadDocuments(leadId);
   const fileRef = useRef(null);
+  const qc = useQueryClient();
+  const resultM = useMutation({
+    mutationFn: (result) => recordAnthemResult(leadId, result),
+    onSuccess: () => qc.invalidateQueries({ queryKey: mcLtTrackQueryKey(leadId) }),
+  });
+  const result = track?.anthem_result || null;
   const proofs = eligibilityProofDocs(documents);
   const atStep = track?.stage === "verify_eligibility";
   if (!atStep && proofs.length === 0) return null;
@@ -105,6 +115,31 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
               : <Upload className="mr-1.5 h-3.5 w-3.5" />}
             {proofs.length ? "Add another screenshot" : "Upload Availity screenshot"}
           </Button>
+        </div>
+      )}
+
+      {atStep && (
+        <div className="space-y-1.5 border-t border-teal-100 pt-2">
+          <p className="text-sm font-medium text-foreground">Result of the Anthem check</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant={result === "active" ? "default" : "outline"} disabled={resultM.isPending}
+              onClick={() => resultM.mutate("active")}>
+              <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />Active
+            </Button>
+            <Button size="sm" variant={result === "not_active" ? "destructive" : "outline"} disabled={resultM.isPending}
+              onClick={() => resultM.mutate("not_active")}>
+              <XCircle className="mr-1.5 h-3.5 w-3.5" />Not active
+            </Button>
+            {resultM.isPending && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+          </div>
+          {result === "active" && <p className="text-xs text-teal-800">Marked Active. This lead can move to Submit Referral Packet.</p>}
+          {result === "not_active" && (
+            <p className="text-xs text-red-700">
+              Anthem not active. This lead stays here and cannot move to the referral packet. After a new check, press Active to change it.
+            </p>
+          )}
+          {!result && <p className="text-xs text-muted-foreground">Not answered yet. Pick one after you check Availity.</p>}
+          {resultM.isError && <p className="text-xs text-red-700">{explainTrackError(resultM.error)}</p>}
         </div>
       )}
     </div>
