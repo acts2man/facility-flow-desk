@@ -61,6 +61,7 @@ as $$
     left join public.staff s on s.id = l.staff_id
    where l.user_id = auth.uid()
      and (l.staff_id is null or s.status = 'active')
+     and v.staff_id is not distinct from l.staff_id   -- a payee re-pointed to another staff record ends the link
 $$;
 revoke all on function public.my_profile__me() from public, anon, authenticated;
 
@@ -79,7 +80,7 @@ revoke all on function public.my_profile__log(uuid, uuid, text, text[], uuid) fr
 -- ── Read my profile ─────────────────────────────────────────────────────────
 -- Returns only the person's own: name, contact phone and email, mailing
 -- address, tax ID type + last 4, W-9 on file, and what is still missing.
-create or replace function public.my_profile_get()
+create or replace function public.my_profile_get(p_log_view boolean default true)
 returns jsonb
 language plpgsql
 security definer
@@ -126,7 +127,9 @@ begin
     if not coalesce(v.w9_on_file, false) then v_missing := array_append(v_missing, 'w9'); end if;
   end if;
 
-  perform public.my_profile__log(m.staff_id, m.vendor_id, 'view');
+  if p_log_view then
+    perform public.my_profile__log(m.staff_id, m.vendor_id, 'view');  -- the reminder's background check is not a view
+  end if;
   return jsonb_build_object(
     'linked', true,
     'name', coalesce(nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''), v.display_name, v.name),
@@ -141,8 +144,8 @@ begin
     'missing', to_jsonb(v_missing));
 end;
 $$;
-revoke all on function public.my_profile_get() from public, anon;
-grant execute on function public.my_profile_get() to authenticated;
+revoke all on function public.my_profile_get(boolean) from public, anon;
+grant execute on function public.my_profile_get(boolean) to authenticated;
 
 -- ── Save my contact details and mailing address ─────────────────────────────
 -- Null = leave as is. Phone: 10 US digits. Email must not be another active
@@ -187,7 +190,14 @@ begin
     if v_email !~ '^[^@\s]+@[^@\s]+\.[a-z]{2,}$' or length(v_email) > 200 then
       return jsonb_build_object('ok', false, 'error', 'email_invalid');
     end if;
+    -- Staff emails are used elsewhere to find a person's login (citation tasks, calendar, timesheet
+    -- links), so an address that belongs to anyone else in the CRM is refused: another login, another
+    -- active staff record, or another payee record. One message for all, so it reveals nothing.
     if exists (select 1 from public.staff o where o.id is distinct from m.staff_id and o.status = 'active'
+                and lower(btrim(o.contact_email)) = v_email)
+       or exists (select 1 from public.user_profile o where o.id <> auth.uid()
+                and lower(btrim(o.email)) = v_email)
+       or exists (select 1 from public.vendor o where o.id <> m.vendor_id and coalesce(o.is_active, true)
                 and lower(btrim(o.contact_email)) = v_email) then
       return jsonb_build_object('ok', false, 'error', 'email_in_use');
     end if;
@@ -264,9 +274,13 @@ begin
    where vendor_id = m.vendor_id and submitted_at is null and revoked_at is null;
 
   v_token := encode(extensions.gen_random_bytes(24), 'hex');
-  insert into public.tax_info_request (vendor_id, staff_id, token_hash, created_by, expires_at)
-  values (m.vendor_id, m.staff_id, encode(extensions.digest(v_token, 'sha256'), 'hex'), auth.uid(),
-          now() + interval '1 day');
+  begin
+    insert into public.tax_info_request (vendor_id, staff_id, token_hash, created_by, expires_at)
+    values (m.vendor_id, m.staff_id, encode(extensions.digest(v_token, 'sha256'), 'hex'), auth.uid(),
+            now() + interval '1 day');
+  exception when unique_violation then
+    return jsonb_build_object('ok', false, 'error', 'try_again');  -- a second click at the same moment
+  end;
   perform public.my_profile__log(m.staff_id, m.vendor_id, 'open_w9_form');
   perform public.tax_info__log_office('tax_info_link_created', m.vendor_id, m.staff_id);
   return jsonb_build_object('ok', true, 'path', '/tax-info/' || v_token);
@@ -365,8 +379,8 @@ $$;
 revoke all on function public.my_profile__suggest(uuid) from public, anon, authenticated;
 
 -- Set or change a login's link. The payee must be active and not linked to
--- another login. The staff record is the payee's own staff record (a payee
--- that already names a staff record cannot be paired with a different one).
+-- another login. The staff record is always the payee's own (vendor.staff_id);
+-- no other staff record can be paired with it.
 create or replace function public.my_profile_link_set(p_user_id uuid, p_vendor_id uuid, p_staff_id uuid default null)
 returns jsonb
 language plpgsql
@@ -390,10 +404,11 @@ begin
   if not found then
     return jsonb_build_object('ok', false, 'error', 'payee_not_found');
   end if;
-  if v_vstaff is not null and p_staff_id is not null and p_staff_id <> v_vstaff then
+  -- The staff record is always the payee's own; a payee with none is linked with none.
+  if p_staff_id is not null and p_staff_id is distinct from v_vstaff then
     return jsonb_build_object('ok', false, 'error', 'staff_mismatch');
   end if;
-  v_staff := coalesce(p_staff_id, v_vstaff);
+  v_staff := v_vstaff;
   if v_staff is not null and not exists (select 1 from public.staff where id = v_staff and status = 'active') then
     return jsonb_build_object('ok', false, 'error', 'staff_inactive');
   end if;
@@ -401,11 +416,15 @@ begin
               and (l.vendor_id = p_vendor_id or l.staff_id = v_staff)) then
     return jsonb_build_object('ok', false, 'error', 'already_linked');
   end if;
-  insert into public.my_profile_link (user_id, vendor_id, staff_id, linked_by, linked_at)
-  values (p_user_id, p_vendor_id, v_staff, auth.uid(), now())
-  on conflict (user_id) do update
-     set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
-         linked_by = excluded.linked_by, linked_at = excluded.linked_at;
+  begin
+    insert into public.my_profile_link (user_id, vendor_id, staff_id, linked_by, linked_at)
+    values (p_user_id, p_vendor_id, v_staff, auth.uid(), now())
+    on conflict (user_id) do update
+       set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
+           linked_by = excluded.linked_by, linked_at = excluded.linked_at;
+  exception when unique_violation then
+    return jsonb_build_object('ok', false, 'error', 'already_linked');  -- another administrator, same moment
+  end;
   perform public.my_profile__log(v_staff, p_vendor_id, 'link_set', '{}', p_user_id);
   return jsonb_build_object('ok', true);
 end;

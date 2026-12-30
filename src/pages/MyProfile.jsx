@@ -23,7 +23,7 @@ export default function MyProfile() {
   const qc = useQueryClient();
   const { data: profile, isLoading, error } = useQuery({
     queryKey: ["my-profile", actualUser?.id],
-    queryFn: fetchMyProfile,
+    queryFn: () => fetchMyProfile(),
     enabled: !!actualUser?.id,
   });
   const [form, setForm] = useState({ phone: "", email: "", street: "", city: "", state: "", zip: "" });

@@ -20,8 +20,8 @@ export default function MyProfileReminder() {
   navRef.current = navigate;
 
   const { data: profile } = useQuery({
-    queryKey: ["my-profile", uid],
-    queryFn: fetchMyProfile,
+    queryKey: ["my-profile", uid, "reminder"],
+    queryFn: () => fetchMyProfile({ logView: false }),
     enabled: !!(isAuthReady && uid),
     staleTime: 10 * 60 * 1000,
     retry: false,

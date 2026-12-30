@@ -32,12 +32,12 @@ do $$ begin
   assert not has_table_privilege('authenticated','public.my_profile_link','insert'), 'auth insert link';
   assert not has_table_privilege('authenticated','public.my_profile_event','select'), 'auth select event';
   assert not has_table_privilege('anon','public.my_profile_event','insert'), 'anon insert event';
-  assert not has_function_privilege('anon','public.my_profile_get()','execute'), 'anon get';
+  assert not has_function_privilege('anon','public.my_profile_get(boolean)','execute'), 'anon get';
   assert not has_function_privilege('anon','public.my_profile_save_contact(text,text,text,text,text,text)','execute'), 'anon save';
   assert not has_function_privilege('anon','public.my_profile_open_w9_form()','execute'), 'anon w9';
   assert not has_function_privilege('anon','public.my_profile_link_set(uuid,uuid,uuid)','execute'), 'anon link set';
   assert not has_function_privilege('anon','public.my_profile_link_admin_list()','execute'), 'anon link list';
-  assert has_function_privilege('authenticated','public.my_profile_get()','execute'), 'auth get';
+  assert has_function_privilege('authenticated','public.my_profile_get(boolean)','execute'), 'auth get';
   assert not has_function_privilege('authenticated','public.my_profile__me()','execute'), 'auth me';
   assert not has_function_privilege('authenticated','public.my_profile__suggest(uuid)','execute'), 'auth suggest';
   assert not has_function_privilege('authenticated','public.my_profile__log(uuid,uuid,text,text[],uuid)','execute'), 'auth log';
@@ -83,6 +83,8 @@ do $$ declare r jsonb; s jsonb; begin
   assert r->>'error' = 'login_inactive', 'inactive login';
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000006');
   assert r->>'error' = 'staff_mismatch', 'staff mismatch';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a3','40000000-0000-0000-0000-000000000003','30000000-0000-0000-0000-000000000006');
+  assert r->>'error' = 'staff_mismatch', 'staff paired with a payee that has none';
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000007');
   assert r->>'error' = 'staff_inactive', 'inactive staff';
   r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000001');
@@ -112,6 +114,8 @@ do $$ declare r jsonb; begin
   r := public.my_profile_save_contact(p_phone => '555');                 assert r->>'error' = 'phone_invalid', 'phone';
   r := public.my_profile_save_contact(p_email => 'not-an-email');        assert r->>'error' = 'email_invalid', 'email';
   r := public.my_profile_save_contact(p_email => 'TAKEN@x.test');        assert r->>'error' = 'email_in_use', 'email in use';
+  r := public.my_profile_save_contact(p_email => 'boss@x.test');         assert r->>'error' = 'email_in_use', 'another login email';
+  r := public.my_profile_save_contact(p_email => 'pat@x.test');          assert r->>'error' = 'email_in_use', 'another payee email';
   r := public.my_profile_save_contact(p_street => '1 A St', p_city => 'Sac', p_state => 'California', p_zip => '95814');
   assert r->>'error' = 'state_invalid', 'state';
   r := public.my_profile_save_contact(p_street => '1 A St', p_city => 'Sac', p_state => 'CA', p_zip => '958');
@@ -181,6 +185,19 @@ do $$ declare r jsonb; begin
   raise notice 'PASS 6 waiting for office';
 end $$;
 
+-- 6b. The reminder's background check (p_log_view false) writes no view row.
+reset role;
+do $$ declare n int; r jsonb; begin
+  n := (select count(*) from public.my_profile_event where action = 'view');
+  set local role authenticated;
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+  r := public.my_profile_get(false);
+  reset role;
+  assert (select count(*) from public.my_profile_event where action = 'view') = n, 'background check logged a view';
+  raise notice 'PASS 6b background check not logged as a view';
+end $$;
+set role authenticated;
+
 -- 7. Unlinking, a payee turned inactive, and a login turned inactive all end access.
 do $$ declare r jsonb; begin
   perform pg_temp.as_user('00000000-0000-0000-0000-0000000000ae');
@@ -189,6 +206,15 @@ do $$ declare r jsonb; begin
   r := public.my_profile_get(); assert r->>'linked' = 'false', 'still linked after clear';
 end $$;
 reset role;
+-- payee re-pointed to another staff record: link ends
+update public.vendor set staff_id = '30000000-0000-0000-0000-000000000006' where id = '40000000-0000-0000-0000-000000000001';
+set role authenticated;
+do $$ declare r jsonb; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+  r := public.my_profile_get(); assert r->>'linked' = 'false', 'stale staff pairing still linked';
+end $$;
+reset role;
+update public.vendor set staff_id = '30000000-0000-0000-0000-000000000001' where id = '40000000-0000-0000-0000-000000000001';
 update public.vendor set is_active = false where id = '40000000-0000-0000-0000-000000000001';
 set role authenticated;
 do $$ declare r jsonb; begin

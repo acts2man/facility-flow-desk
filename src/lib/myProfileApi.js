@@ -3,8 +3,9 @@
 // login and touches only that person's own staff and payee rows.
 import { supabase } from "@/lib/supabaseClient";
 
-export async function fetchMyProfile() {
-  const { data, error } = await supabase.rpc("my_profile_get");
+/** logView false = the reminder's background check, which is not logged as a view of the record. */
+export async function fetchMyProfile({ logView = true } = {}) {
+  const { data, error } = await supabase.rpc("my_profile_get", { p_log_view: logView });
   if (error) throw error;
   return data || { linked: false };
 }

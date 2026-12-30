@@ -55,7 +55,7 @@ export default function LoginLinksAdmin({ disabled }) {
         {message && <p className="text-red-700">{message}</p>}
         <div className="divide-y">
           {(data?.logins || []).map((l) => {
-            const chosen = pick[l.user_id] ?? l.suggestion?.vendor_id ?? "";
+            const chosen = pick[l.user_id] ?? "";
             return (
               <div key={l.user_id} className="py-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -64,7 +64,11 @@ export default function LoginLinksAdmin({ disabled }) {
                   {l.link ? (
                     <div className="text-xs text-green-700">Linked to {l.link.vendor_name}{l.link.staff_name ? ` (staff: ${l.link.staff_name})` : ""}</div>
                   ) : l.suggestion ? (
-                    <div className="text-xs text-amber-700">Suggested (same email): {l.suggestion.vendor_name}. Not linked until you confirm.</div>
+                    <div className="text-xs text-amber-700">
+                      Suggested (same email): {l.suggestion.vendor_name}. Check the name, then{" "}
+                      <button type="button" className="underline" disabled={disabled}
+                        onClick={() => setPick((p) => ({ ...p, [l.user_id]: l.suggestion.vendor_id }))}>pick it</button> and press Link.
+                    </div>
                   ) : (
                     <div className="text-xs text-muted-foreground">Not linked</div>
                   )}
