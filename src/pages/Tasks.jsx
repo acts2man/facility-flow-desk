@@ -480,7 +480,10 @@ export default function Tasks() {
     queryKey: ["task-metrics"],
     queryFn: async () => {
       try {
-        const rows = await base44.entities.VTaskMetrics.list();
+        // Paginated: v_task_metrics holds every task (2,398 on 2026-12-30) and a bare
+        // list() stops silently at 1,000, which made the per-person "Tasks" count too
+        // small. Sorted by task_id (the view has no `id` column) so pages are stable.
+        const rows = await listAll("VTaskMetrics", "task_id");
         return Array.isArray(rows) ? rows : [];
       } catch {
         return [];

@@ -2105,6 +2105,11 @@ export function canSetDoNotRehire(functionalRole, platformRole) {
 /** Roles that may administer ANY task regardless of their relationship to it. */
 const TASK_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
 
+/** Roles that may edit / cancel ANY task (not delete, reopen or reassign): the home_director, whose database read standing is already all tasks. */
+function isTaskEditAllRole(functionalRole) {
+  return (typeof functionalRole === "string" ? functionalRole.trim().toLowerCase() : "") === "home_director";
+}
+
 /** True when the functional role administers every task (edit/cancel/delete). */
 function isTaskAdminRole(functionalRole) {
   return TASK_ADMIN_ROLES.has(
@@ -2131,6 +2136,10 @@ function isTaskAdminRole(functionalRole) {
 export function canEditTask(task, user, functionalRole) {
   if (!task || !user?.id) return false;
   if (isTaskAdminRole(functionalRole)) return true;
+  // Home Director (owner decision 2026-12-30): sees every task (public.can_see_task) and may now edit / cancel any of them, but NOT
+  // a money approval request (task_type 'approval_request', which also carries the extension requests): those stay with the
+  // executive tier and their named approvers. Delete, reopen and reassign are unchanged (canDeleteTask / canReassignTask).
+  if (isTaskEditAllRole(functionalRole) && task.task_type !== "approval_request") return true;
   return task.assigned_by === user.id || task.reviewer_id === user.id;
 }
 
@@ -2211,6 +2220,8 @@ const TASK_REASSIGN_TOKEN = "operations";
  * @returns {boolean}
  */
 export function canEscalateTask(task, user, functionalRole) {
+  // Unchanged by the 2026-12-30 Home Director edit standing: she edits and cancels, escalation stays with creator / reviewer / exec tier.
+  if (isTaskEditAllRole(functionalRole) && !(task && user?.id && (task.assigned_by === user.id || task.reviewer_id === user.id))) return false;
   return canEditTask(task, user, functionalRole);
 }
 

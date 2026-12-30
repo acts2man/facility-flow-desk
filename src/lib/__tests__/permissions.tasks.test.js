@@ -50,9 +50,23 @@ describe("canEditTask — edit an assigned task", () => {
   });
 
   it("EXCLUDES an unrelated user, whatever their ordinary role", () => {
-    expect(canEditTask(task, asUser(BYSTANDER), "home_director")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "home_admin")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "home_overseer")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "caregiver")).toBe(false);
     expect(canEditTask(task, asUser(BYSTANDER), "accounting_manager")).toBe(false);
     expect(canEditTask(task, asUser(BYSTANDER), null)).toBe(false);
+  });
+
+  it("INCLUDES home_director on any ordinary task (owner decision 2026-12-30), but never delete / reassign", () => {
+    expect(canEditTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
+    expect(canCancelTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
+    expect(canDeleteTask("home_director")).toBe(false);
+  });
+
+  it("EXCLUDES home_director on a money approval request", () => {
+    const approval = { ...task, task_type: "approval_request" };
+    expect(canEditTask(approval, asUser(BYSTANDER), "home_director")).toBe(false);
+    expect(canEditTask(approval, asUser(BYSTANDER), "executive_director")).toBe(true);
   });
 
   it("is case/whitespace tolerant on the role string", () => {
