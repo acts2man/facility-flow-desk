@@ -1,4 +1,4 @@
--- Runs after 20261230161500 + 20261230161600. Always ends in ROLLBACK.
+-- Runs after 20261230161500, 161600, 161650 and 161700. Always ends in ROLLBACK.
 begin;
 create temp table res(name text, ok boolean, detail text);
 grant all on res to authenticated, anon;
@@ -239,9 +239,13 @@ begin
  insert into pg_temp.res values ('put back on: awaiting invoice, a new open mail task', p.status = 'awaiting_invoice' and t.status = 'pending', p.status || ' ' || t.status);
  update public.task set status = 'approved' where id = p.mail_task_id;
  select * into p from public.facility_visit_civil_penalty where id = pid;
+ perform set_config('role', 'authenticated', true);
+ begin update public.task set status = 'approved' where id = p.pay_task_id; ok := false; exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ insert into pg_temp.res values ('a signed-in login cannot tick the pay task done (Mark paid does that)', ok, null);
  update public.task set status = 'approved' where id = p.pay_task_id;
  select * into p from public.facility_visit_civil_penalty where id = pid;
- insert into pg_temp.res values ('pay task marked done -> penalty paid', p.status = 'paid' and p.paid_note = 'Marked done from the task', p.status);
+ insert into pg_temp.res values ('even an owner write closing the pay task does not mark the penalty paid', p.status = 'ready_to_pay', p.status);
 end $$;
 
 -- 10. task wording (owner rule 2026-12-29) and deleting a visit
@@ -319,6 +323,121 @@ begin
  select tk.* into t from public.task tk join public.facility_licensing_deficiency d on d.task_id = tk.id where d.visit_id = v;
  insert into pg_temp.res values ('home with no overseer: citation task goes to the Home Director',
    t.id is not null and t.assigned_to = HD and t.status = 'pending', coalesce(t.assigned_to::text, 'no task'));
+end $$;
+
+-- 12. adversarial cases from the independent review (2026-12-29)
+do $$ declare r jsonb; v uuid; pid uuid; p record; ok boolean; n int; tid uuid; msg text;
+  F1 uuid := 'f1000000-0000-0000-0000-000000000001'; EX uuid := 'a0000000-0000-0000-0000-000000000001';
+  TL uuid := 'a0000000-0000-0000-0000-000000000003'; AC uuid := 'a0000000-0000-0000-0000-000000000004';
+  OV uuid := 'a0000000-0000-0000-0000-000000000005'; CG uuid := 'a0000000-0000-0000-0000-000000000006';
+begin
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ r := public.facility_visit_save(F1, null, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+        'civil_penalty', jsonb_build_object('imposed',true,'amount','250.50','due_date','2027-08-01')), '[]'::jsonb);
+ reset role;
+ v := (r->>'visit_id')::uuid; pid := (r->>'civil_penalty_id')::uuid;
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('amount stored exactly as typed', p.amount = 250.50, p.amount::text);
+
+ -- B1: a forged civil penalty task is refused, and so is re-typing an ordinary task into one
+ perform pg_temp.as_user(CG); perform set_config('role', 'authenticated', true);
+ begin
+   insert into public.task (title, task_type, source_entity_type, source_entity_id, due_date, assigned_to, acceptance_criteria, status)
+   values ('x', 'civil_penalty_invoice', 'facility_visit_civil_penalty', pid, '2027-08-01', CG, 'x', 'pending');
+   ok := false;
+ exception when sqlstate '42501' then ok := true; end;
+ insert into pg_temp.res values ('a forged civil penalty task is refused', ok, null);
+ reset role;
+ insert into public.task (title, task_type, due_date, assigned_to, acceptance_criteria, status)
+ values ('plain', 'task', '2027-08-01', CG, 'x', 'pending') returning id into tid;
+ perform set_config('role', 'authenticated', true);
+ begin
+   update public.task set task_type = 'civil_penalty_invoice', source_entity_type = 'facility_visit_civil_penalty', source_entity_id = pid where id = tid;
+   ok := false;
+ exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ insert into pg_temp.res values ('re-typing a task into a civil penalty task is refused', ok, null);
+ -- even if such a row existed (owner write), approving it does not move the penalty: only the penalty's own mail task does
+ update public.task set task_type = 'civil_penalty_invoice', source_entity_type = 'facility_visit_civil_penalty', source_entity_id = pid where id = tid;
+ update public.task set status = 'approved' where id = tid;
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('approving a stray penalty-typed task does not move the penalty', p.status = 'awaiting_invoice', p.status);
+ perform set_config('role', 'authenticated', true);
+ begin update public.task set title = 'changed' where id = p.mail_task_id; ok := false; exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ insert into pg_temp.res values ('the mail task wording cannot be edited directly', ok, null);
+
+ -- amount parsing: refused, never rounded
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','100.005','due_date','2027-08-01')), '[]'::jsonb); ok := false;
+ exception when sqlstate '22023' then ok := true; end;
+ insert into pg_temp.res values ('amount 100.005 refused, not rounded', ok, null);
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','1e3','due_date','2027-08-01')), '[]'::jsonb); ok := false;
+ exception when sqlstate '22023' then ok := true; end;
+ insert into pg_temp.res values ('amount 1e3 refused', ok, null);
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','1000000','due_date','2027-08-01')), '[]'::jsonb); ok := false;
+ exception when sqlstate '22023' then ok := true; get stacked diagnostics msg = message_text; end;
+ insert into pg_temp.res values ('amount of $1,000,000 refused with a plain message', ok and msg like '%under $1,000,000%', msg);
+ -- S4: a visit with a live penalty cannot become an ombudsman visit (with or without the penalty key)
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','ombudsman','cited',false), '[]'::jsonb); ok := false;
+ exception when sqlstate '22023' then ok := true; end;
+ insert into pg_temp.res values ('a visit with a civil penalty cannot switch to ombudsman', ok, null);
+ reset role;
+
+ -- move it to ready to pay (the penalty's own mail task, ticked by the overseer)
+ update public.task set status = 'approved' where id = (select mail_task_id from public.facility_visit_civil_penalty where id = pid);
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('its own mail task moves it to ready to pay', p.status = 'ready_to_pay', p.status);
+
+ -- S2: while accounting is paying, a non-accounting seat cannot change the amount or due date
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','999','due_date','2027-08-01')), '[]'::jsonb); ok := false;
+ exception when sqlstate '42501' then ok := true; end;
+ insert into pg_temp.res values ('ready to pay: Team Lead cannot change the amount', ok, null);
+ -- the same save with the amount unchanged still works (notes, other fields)
+ r := public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,'notes','n',
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','250.50','due_date','2027-08-01')), '[]'::jsonb);
+ insert into pg_temp.res values ('ready to pay: an unchanged amount still saves', (r->>'visit_id')::uuid = v, r::text);
+ -- S3: nor take it off
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',false)), '[]'::jsonb); ok := false;
+ exception when sqlstate '42501' then ok := true; end;
+ insert into pg_temp.res values ('ready to pay: Team Lead cannot take the penalty off', ok, null);
+ -- a penalty seat that can also open visits (an executive) may change it; the open pay task follows it
+ perform pg_temp.as_user(EX);
+ begin
+   perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-07-01','visit_agency','licensing','cited',false,
+       'civil_penalty', jsonb_build_object('imposed',true,'amount','275.00','due_date','2027-08-15')), '[]'::jsonb);
+   ok := true; msg := null;
+ exception when others then ok := false; get stacked diagnostics msg = message_text; end;
+ reset role;
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ select count(*) into n from public.task where id = p.pay_task_id and title like '%$275.00%' and due_date = '2027-08-15' and status = 'pending';
+ insert into pg_temp.res values ('an executive changes the amount; the pay task title and due date follow',
+   ok and p.amount = 275 and n = 1, coalesce(msg, p.amount::text || ' ' || n));
+
+ -- S1: a direct delete of the visit (as a licensing seat, or by cascade as owner) cannot drop a penalty accounting is paying
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ begin delete from public.facility_licensing_visit where id = v; ok := false; exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ insert into pg_temp.res values ('a direct visit delete cannot drop a ready-to-pay penalty', ok, null);
+ begin delete from public.facility_licensing_visit where id = v; ok := false; exception when sqlstate '42501' then ok := true; end;
+ select count(*) into n from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('even an owner cascade cannot drop it', ok and n = 1, n::text);
+
+ -- pay it the right way; the paid penalty is still kept on a delete attempt
+ perform pg_temp.as_user(AC); perform set_config('role', 'authenticated', true);
+ r := public.civil_penalty_mark_paid(pid, '2026-12-01', 'check 202');
+ reset role;
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ select count(*) into n from public.task where id = p.pay_task_id and status = 'approved';
+ insert into pg_temp.res values ('Mark paid records it and closes the pay task', p.status = 'paid' and n = 1, p.status || ' ' || n);
+ begin delete from public.facility_licensing_visit where id = v; ok := false; exception when sqlstate '42501' then ok := true; end;
+ insert into pg_temp.res values ('a paid penalty cannot be dropped by a cascade', ok, null);
 end $$;
 
 -- 9. grants

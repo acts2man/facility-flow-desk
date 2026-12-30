@@ -67,6 +67,25 @@ create table if not exists public.facility_visit_civil_penalty (
 alter table public.facility_visit_civil_penalty enable row level security;
 revoke all on table public.facility_visit_civil_penalty from public, anon, authenticated;
 create index if not exists facility_visit_civil_penalty_facility_idx on public.facility_visit_civil_penalty (facility_id);
+
+-- A penalty accounting is handling cannot be removed by any route, a cascade from deleting its visit or its home
+-- included (row triggers fire on cascades). Break glass for a person fixing data by hand:
+--   set local app.civil_penalty_allow_delete = 'on';
+create or replace function public.facility_visit_civil_penalty_keep() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if old.status in ('ready_to_pay', 'paid')
+     and coalesce(current_setting('app.civil_penalty_allow_delete', true), '') <> 'on' then
+    raise exception 'This visit has a civil penalty that accounting is paying or has paid, so it cannot be deleted.'
+      using errcode = '42501';
+  end if;
+  return old;
+end;
+$$;
+revoke all on function public.facility_visit_civil_penalty_keep() from public, anon, authenticated;
+drop trigger if exists facility_visit_civil_penalty_keep on public.facility_visit_civil_penalty;
+create trigger facility_visit_civil_penalty_keep before delete on public.facility_visit_civil_penalty
+  for each row execute function public.facility_visit_civil_penalty_keep();
 comment on table public.facility_visit_civil_penalty is
   'A civil penalty imposed on a licensing visit (2026-12-29). RLS on, no client grant: written by facility_visit_save(), civil_penalty_mark_paid() and the task trigger.';
 
@@ -365,6 +384,27 @@ begin
      where id = p.mail_task_id;
   end if;
 
+  if p.status = 'ready_to_pay' and v_pstat in ('pending', 'rework', 'submitted') then
+    -- Keep the open pay task in step with the amount and due date accounting sees.
+    update public.task
+       set title = left('Pay the civil penalty: $' || to_char(p.amount, 'FM999,999,990.00') || ', ' || v_home
+                        || ', due ' || to_char(p.due_date, 'Mon DD'), 200),
+           description = concat_ws(E'\n',
+             'Civil penalty from the licensing visit of ' || to_char(v_visit, 'Mon DD, YYYY') || ' at ' || v_home || '.',
+             'Amount $' || to_char(p.amount, 'FM999,999,990.00') || ', due ' || to_char(p.due_date, 'Mon DD, YYYY') || '.',
+             'The invoice was delivered to the office. The notice and invoice photos are on the Civil Penalties page (Payroll).'),
+           due_date = greatest(p.due_date, v_today)
+     where id = p.pay_task_id
+       and (title, description, due_date) is distinct from
+           (left('Pay the civil penalty: $' || to_char(p.amount, 'FM999,999,990.00') || ', ' || v_home
+                 || ', due ' || to_char(p.due_date, 'Mon DD'), 200),
+            concat_ws(E'\n',
+             'Civil penalty from the licensing visit of ' || to_char(v_visit, 'Mon DD, YYYY') || ' at ' || v_home || '.',
+             'Amount $' || to_char(p.amount, 'FM999,999,990.00') || ', due ' || to_char(p.due_date, 'Mon DD, YYYY') || '.',
+             'The invoice was delivered to the office. The notice and invoice photos are on the Civil Penalties page (Payroll).'),
+            greatest(p.due_date, v_today));
+  end if;
+
   if p.status = 'ready_to_pay' and (v_pstat is null or v_pstat = 'cancelled') then
     v_who := public.facility_visit_penalty_payer();
     if v_who is not null then
@@ -381,7 +421,7 @@ begin
       ) values (
         v_title, v_desc, 'civil_penalty_payment', 'manual', 'facility_visit_civil_penalty', p.id, p.facility_id,
         'pending', 'high', v_due, v_who, v_actor,
-        'Pay the penalty to the address on the notice or invoice, then press Mark paid on the Civil Penalties page (or mark this task done).',
+        'Pay the penalty to the address on the notice or invoice, then press Mark paid on the Civil Penalties page (Payroll). That records how it was paid and closes this task.',
         now()
       ) returning id into v_new;
       update public.facility_visit_civil_penalty set pay_task_id = v_new where id = p.id;
@@ -560,6 +600,7 @@ declare
   v_pamt    numeric;
   v_pdue    date;
   v_prow    public.facility_visit_civil_penalty;
+  v_ptxt    text;
   v_pid     uuid;
   v_repeats int := 0;
 begin
@@ -723,6 +764,12 @@ begin
    where d.visit_id = v_id;
   select count(*) into v_repeats from public.facility_licensing_deficiency where visit_id = v_id and repeat_of_deficiency_id is not null;
 
+  -- A visit carrying a live civil penalty stays a licensing visit (the penalty list reads it).
+  if v_agency <> 'licensing' and exists (select 1 from public.facility_visit_civil_penalty cp
+                                          where cp.visit_id = v_id and cp.status <> 'cancelled') then
+    raise exception 'This visit has a civil penalty, so it stays a licensing visit. Take the penalty off first.' using errcode = '22023';
+  end if;
+
   -- Civil penalty (owner request 2026-12-29). Left alone when the form does not send it.
   if p_visit ? 'civil_penalty' and jsonb_typeof(p_visit -> 'civil_penalty') = 'object' then
     v_pen := p_visit -> 'civil_penalty';
@@ -730,17 +777,18 @@ begin
       raise exception 'Say whether a civil penalty was imposed.' using errcode = '22023';
     end if;
     v_pimp := (v_pen ->> 'imposed')::boolean;
-    select * into v_prow from public.facility_visit_civil_penalty where visit_id = v_id;
+    select * into v_prow from public.facility_visit_civil_penalty where visit_id = v_id for update;
     if v_pimp then
       if v_agency <> 'licensing' then
         raise exception 'Only a licensing visit can carry a civil penalty.' using errcode = '22023';
       end if;
-      begin
-        v_pamt := round(nullif(btrim(v_pen ->> 'amount'), '')::numeric, 2);
-      exception when others then
-        raise exception 'Enter the civil penalty amount as a number.' using errcode = '22023';
-      end;
-      if v_pamt is null or v_pamt <= 0 or v_pamt >= 1000000 then
+      -- Read exactly as entered: digits with at most 2 decimals (no rounding, no exponent, no commas).
+      v_ptxt := btrim(coalesce(v_pen ->> 'amount', ''));
+      if v_ptxt !~ '^[0-9]{1,6}(\.[0-9]{1,2})?$' then
+        raise exception 'Enter the civil penalty amount in dollars and cents, under $1,000,000 (for example 500 or 1250.00).' using errcode = '22023';
+      end if;
+      v_pamt := v_ptxt::numeric(12,2);
+      if v_pamt <= 0 then
         raise exception 'Enter the civil penalty amount.' using errcode = '22023';
       end if;
       begin
@@ -750,15 +798,24 @@ begin
       end;
       if v_pdue is null then raise exception 'Enter the civil penalty due date.' using errcode = '22023'; end if;
       if v_prow.id is null then
-        insert into public.facility_visit_civil_penalty (visit_id, facility_id, amount, due_date, notes, created_by)
-        values (v_id, p_facility, v_pamt, v_pdue, nullif(btrim(v_pen ->> 'notes'), ''), public.effective_actor_uuid(v_uid))
-        returning id into v_pid;
+        begin
+          insert into public.facility_visit_civil_penalty (visit_id, facility_id, amount, due_date, notes, created_by)
+          values (v_id, p_facility, v_pamt, v_pdue, nullif(btrim(v_pen ->> 'notes'), ''), public.effective_actor_uuid(v_uid))
+          returning id into v_pid;
+        exception when unique_violation then
+          raise exception 'Someone else saved a civil penalty on this visit at the same moment. Reload the visit and try again.' using errcode = '40001';
+        end;
       else
         v_pid := v_prow.id;
         if v_prow.status = 'paid' then
           if v_prow.amount is distinct from v_pamt or v_prow.due_date is distinct from v_pdue then
             raise exception 'This civil penalty is already marked paid. Ask accounting to change it.' using errcode = '22023';
           end if;
+        elsif v_prow.status = 'ready_to_pay'
+              and (v_prow.amount is distinct from v_pamt or v_prow.due_date is distinct from v_pdue)
+              and not public.can_pay_civil_penalties() then
+          -- Accounting is handling it: only a penalty seat may change the money (and the pay task follows, see sync).
+          raise exception 'Accounting is paying this civil penalty. Ask accounting to change the amount or due date.' using errcode = '42501';
         else
           update public.facility_visit_civil_penalty
              set amount = v_pamt, due_date = v_pdue, notes = nullif(btrim(v_pen ->> 'notes'), ''),
@@ -773,6 +830,9 @@ begin
     elsif v_prow.id is not null and v_prow.status <> 'cancelled' then
       if v_prow.status = 'paid' then
         raise exception 'This civil penalty is already marked paid, so it cannot be taken off.' using errcode = '22023';
+      end if;
+      if v_prow.status = 'ready_to_pay' and not public.can_pay_civil_penalties() then
+        raise exception 'Accounting is paying this civil penalty. Ask accounting before taking it off.' using errcode = '42501';
       end if;
       if v_locked or not public.is_facility_licensing_access() then
         raise exception 'Only a Team Lead, Home Director or executive can take a civil penalty off a visit.' using errcode = '42501';

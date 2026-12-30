@@ -1449,14 +1449,22 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   facility-documents bucket, recorded only by `facility_visit_penalty_attach`). Saving creates a task for the home's overseer (type
   `civil_penalty_invoice`, due 30 days after the visit): watch the mail and bring the invoice to the office. When that task is approved
   (trigger `trg_task_civil_penalty_done`, migration `20261230161600`), the penalty moves to ready_to_pay and accounting gets a task (type
-  `civil_penalty_payment`, `facility_visit_penalty_payer()`: the first active accounting_manager, else executive_director). Marking it paid
-  (`civil_penalty_mark_paid`, date and note, or marking the pay task done) closes it; taking the penalty off cancels both. It is a record only: no money table
+  `civil_penalty_payment`, `facility_visit_penalty_payer()`: the first active accounting_manager, else executive_director). Only the
+  penalty's OWN mail task moves it (`mail_task_id = task.id`). Paying is recorded ONLY by Mark paid on Civil Penalties
+  (`civil_penalty_mark_paid`, date and note), which closes the pay task; the pay task's own Mark done is hidden and refused.
+  **Guards (independent review 2026-12-29, migration `20261230161650`):** `task_civil_penalty_guard` stops a signed-in login inserting,
+  deleting or re-typing a civil penalty task, editing its wording, or changing the pay task's status; `facility_visit_civil_penalty_keep`
+  refuses deleting a ready_to_pay or paid penalty by any route, a visit or home cascade included (break glass:
+  `set local app.civil_penalty_allow_delete = 'on'`). Once ready_to_pay, only a `can_pay_civil_penalties()` seat may change the amount or
+  due date (the open pay task's title and due date follow) or take it off; a visit with a live penalty cannot become an ombudsman visit;
+  the amount is read exactly as typed (digits, at most 2 decimals, under $1,000,000; never rounded; the screen accepts commas only as
+  thousands separators). Taking the penalty off before then cancels its tasks. It is a record only: no money table
   is written, and the check is still written the usual way. **Payroll > Civil Penalties** (`/civil-penalties`, `src/pages/CivilPenalties.jsx`)
   lists them by status with the files and a Mark paid dialog (receipt upload optional). **Who:** read the list and mark paid =
   `can_pay_civil_penalties()` / `canPayCivilPenalties()` (primary or backup role accounting_manager, office_manager, executive_director,
   app_manager); a home's penalties on the visit form = `can_use_facility_visits(home)`; both tables RLS on with no client grant, every
   function SECURITY DEFINER with PUBLIC and anon revoked. The older `facility_licensing_penalty` table (Operations > Licensing, per-day rate)
-  is separate and had 0 rows on 2026-12-29. Proof: `bash scripts/verify-visit-type-penalty-sql.sh` (local PG16, 45 checks).
+  is separate and had 0 rows on 2026-12-29. Proof: `bash scripts/verify-visit-type-penalty-sql.sh` (local PG16, 64 checks).
   **Saved visits, task wording, Delete (2026-12-29, owner request; migrations `20261230161700` + `20261230161800`).** The tab lists
   visits newest visit date first (`sortVisitsByDate`), each as one header line (date, agency, cited, how many citations and how many
   open, civil penalty); a click on the header (`VisitRow`) shows everything: notes, evaluator, who was on site, each citation with its

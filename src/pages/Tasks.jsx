@@ -1173,6 +1173,9 @@ export default function Tasks() {
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
       }
+      if (task.task_type === "civil_penalty_payment") {
+        throw new Error("Record the payment with Mark paid on the Civil Penalties page (Payroll). That closes this task.");
+      }
       // Same hole, same plug: an Error Found report also has no reviewer, so
       // the legacy self-close branch below would approve it on submit. The
       // control is hidden (canCloseFromAssigneeSeat), this refuses the write,
@@ -4546,7 +4549,15 @@ function StandardQueueCard({
                 </Button>
               </>
             )}
-            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
+            {task.task_type === "civil_penalty_payment" && (
+              <Button size="sm" asChild className="gap-1.5">
+                <Link to={task.source_entity_id ? `${CIVIL_PENALTIES_PATH}?id=${task.source_entity_id}` : CIVIL_PENALTIES_PATH}>
+                  <CheckCircle2 className="w-4 h-4" /> Record payment
+                </Link>
+              </Button>
+            )}
+            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval"
+              && task.task_type !== "civil_penalty_payment" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>
