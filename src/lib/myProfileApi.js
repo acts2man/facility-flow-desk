@@ -21,3 +21,22 @@ export async function openMyW9Form() {
   if (error) throw error;
   return data;
 }
+
+// Office (account administrators only; the database refuses anyone else).
+export async function fetchLoginLinks() {
+  const { data, error } = await supabase.rpc("my_profile_link_admin_list");
+  if (error) throw error;
+  return data || { logins: [], payees: [] };
+}
+
+export async function setLoginLink(userId, vendorId) {
+  const { data, error } = await supabase.rpc("my_profile_link_set", { p_user_id: userId, p_vendor_id: vendorId });
+  if (error) throw error;
+  return data;
+}
+
+export async function clearLoginLink(userId) {
+  const { data, error } = await supabase.rpc("my_profile_link_clear", { p_user_id: userId });
+  if (error) throw error;
+  return data;
+}

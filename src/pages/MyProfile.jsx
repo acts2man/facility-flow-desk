@@ -12,11 +12,14 @@ import { Loader2, UserCircle, FileText, CheckCircle2, AlertTriangle } from "luci
 import { useAuth } from "@/lib/AuthContext";
 import { fetchMyProfile, saveMyContact, openMyW9Form } from "@/lib/myProfileApi";
 import { describeProfileError, missingSentence, saveArgs } from "@/lib/myProfile";
+import { canAdministerUserAccounts } from "@/lib/permissions";
+import LoginLinksAdmin from "@/components/profile/LoginLinksAdmin";
 
 const TAX_TYPE_LABEL = { ssn: "Social Security number", itin: "ITIN", ein: "EIN" };
 
 export default function MyProfile() {
-  const { actualUser, isImpersonating } = useAuth();
+  const { actualUser, actualFunctionalRole, isImpersonating } = useAuth();
+  const mayLink = canAdministerUserAccounts(actualUser?.role, actualFunctionalRole);
   const qc = useQueryClient();
   const { data: profile, isLoading, error } = useQuery({
     queryKey: ["my-profile", actualUser?.id],
@@ -124,7 +127,7 @@ export default function MyProfile() {
           <Card>
             <CardHeader><CardTitle className="text-base">Contact details</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm text-muted-foreground">{profile.first_name} {profile.last_name}</p>
+              <p className="text-sm text-muted-foreground">{profile.name}</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div><Label htmlFor="mp-phone">Phone</Label><Input id="mp-phone" value={form.phone} onChange={set("phone")} inputMode="tel" disabled={isImpersonating} /></div>
                 <div><Label htmlFor="mp-email">Email</Label><Input id="mp-email" type="email" value={form.email} onChange={set("email")} disabled={isImpersonating} /></div>
@@ -180,6 +183,8 @@ export default function MyProfile() {
           )}
         </>
       )}
+
+      {mayLink && <LoginLinksAdmin disabled={isImpersonating} />}
     </div>
   );
 }

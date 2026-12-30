@@ -2,22 +2,24 @@
 -- Throwaway cluster only (scripts/verify-my-profile-sql.sh). Every check is an
 -- assert; the first failure stops the run.
 \set ON_ERROR_STOP 1
-insert into public.user_profile (id, email, is_active) values
-  ('00000000-0000-0000-0000-0000000000a1', 'Ann@X.test', true),   -- one staff match
-  ('00000000-0000-0000-0000-0000000000a2', 'dup@x.test', true),   -- two staff share the email
-  ('00000000-0000-0000-0000-0000000000a3', 'none@x.test', true),  -- no staff match
-  ('00000000-0000-0000-0000-0000000000a4', 'gone@x.test', false), -- inactive login
-  ('00000000-0000-0000-0000-0000000000a5', 'bo@x.test', true);    -- staff with no payee record
+insert into public.user_profile (id, email, first_name, last_name, is_active, acct) values
+  ('00000000-0000-0000-0000-0000000000a1', 'Ann@X.test', 'Ann', 'Lee', true, false),   -- staff + payee, same email
+  ('00000000-0000-0000-0000-0000000000a2', 'dup@x.test', 'Dee', 'Dup', true, false),   -- two staff share the email
+  ('00000000-0000-0000-0000-0000000000a3', 'pat@x.test', 'Pat', 'Payee', true, false), -- payee only (office worker)
+  ('00000000-0000-0000-0000-0000000000a4', 'gone@x.test', 'Gone', 'Person', false, false), -- inactive login
+  ('00000000-0000-0000-0000-0000000000ad', 'boss@x.test', 'Bo', 'Admin', true, true),  -- account administrator
+  ('00000000-0000-0000-0000-0000000000ae', 'boss2@x.test', 'Al', 'Admin', true, true);
 insert into public.staff (id, first_name, last_name, contact_email, contact_phone, status) values
   ('30000000-0000-0000-0000-000000000001', 'Ann', 'Lee', 'ann@x.test', null, 'active'),
   ('30000000-0000-0000-0000-000000000002', 'Dee', 'One', 'dup@x.test', null, 'active'),
   ('30000000-0000-0000-0000-000000000003', 'Dee', 'Two', 'dup@x.test', null, 'active'),
-  ('30000000-0000-0000-0000-000000000004', 'Gone', 'Person', 'gone@x.test', null, 'active'),
-  ('30000000-0000-0000-0000-000000000005', 'Bo', 'Nopay', 'bo@x.test', '9165550100', 'active'),
-  ('30000000-0000-0000-0000-000000000006', 'Old', 'Ann', 'taken@x.test', null, 'active');
-insert into public.vendor (id, name, staff_id, address_street) values
-  ('40000000-0000-0000-0000-000000000001', 'Ann Lee', '30000000-0000-0000-0000-000000000001', null),
-  ('40000000-0000-0000-0000-000000000006', 'Old Ann', '30000000-0000-0000-0000-000000000006', '9 Elm St');
+  ('30000000-0000-0000-0000-000000000006', 'Old', 'Ann', 'taken@x.test', null, 'active'),
+  ('30000000-0000-0000-0000-000000000007', 'Quit', 'Ter', 'quit@x.test', null, 'inactive');
+insert into public.vendor (id, name, staff_id, address_street, contact_email) values
+  ('40000000-0000-0000-0000-000000000001', 'Ann Lee', '30000000-0000-0000-0000-000000000001', null, null),
+  ('40000000-0000-0000-0000-000000000003', 'Pat Payee', null, null, 'pat@x.test'),
+  ('40000000-0000-0000-0000-000000000006', 'Old Ann', '30000000-0000-0000-0000-000000000006', '9 Elm St', null),
+  ('40000000-0000-0000-0000-000000000007', 'Quit Ter', '30000000-0000-0000-0000-000000000007', null, null);
 
 create function pg_temp.as_user(u uuid) returns void language sql as $$
   select set_config('request.jwt.claim.sub', coalesce(u::text, ''), false) $$;
@@ -33,38 +35,80 @@ do $$ begin
   assert not has_function_privilege('anon','public.my_profile_get()','execute'), 'anon get';
   assert not has_function_privilege('anon','public.my_profile_save_contact(text,text,text,text,text,text)','execute'), 'anon save';
   assert not has_function_privilege('anon','public.my_profile_open_w9_form()','execute'), 'anon w9';
+  assert not has_function_privilege('anon','public.my_profile_link_set(uuid,uuid,uuid)','execute'), 'anon link set';
+  assert not has_function_privilege('anon','public.my_profile_link_admin_list()','execute'), 'anon link list';
   assert has_function_privilege('authenticated','public.my_profile_get()','execute'), 'auth get';
-  assert not has_function_privilege('authenticated','public.my_profile__staff_id()','execute'), 'auth staff_id';
-  assert not has_function_privilege('authenticated','public.my_profile__vendor_id(uuid)','execute'), 'auth vendor_id';
-  assert not has_function_privilege('authenticated','public.my_profile__log(uuid,text,text[])','execute'), 'auth log';
+  assert not has_function_privilege('authenticated','public.my_profile__me()','execute'), 'auth me';
+  assert not has_function_privilege('authenticated','public.my_profile__suggest(uuid)','execute'), 'auth suggest';
+  assert not has_function_privilege('authenticated','public.my_profile__log(uuid,uuid,text,text[],uuid)','execute'), 'auth log';
   raise notice 'PASS 1 grants and RLS';
 end $$;
 
 set role authenticated;
 
--- 2. Who is "me": one exact email match only; inactive login and no/duplicate match get nothing.
+-- 2. Nobody is linked by email: a matching email alone gives nothing.
 do $$ declare r jsonb; begin
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a2'); r := public.my_profile_get();
-  assert r->>'linked' = 'false', 'dup email linked';
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a3'); r := public.my_profile_get();
-  assert r->>'linked' = 'false', 'no match linked';
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a4'); r := public.my_profile_get();
-  assert r->>'linked' = 'false', 'inactive login linked';
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1'); r := public.my_profile_get();
+  assert r->>'linked' = 'false', 'linked by email match';
+  r := public.my_profile_save_contact(p_phone => '9165550199'); assert r->>'error' = 'not_linked', 'save while unlinked';
+  r := public.my_profile_open_w9_form(); assert r->>'error' = 'not_linked', 'w9 while unlinked';
   perform pg_temp.as_user(null);
   begin perform public.my_profile_get(); assert false, 'signed out not refused';
   exception when insufficient_privilege then null; end;
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1'); r := public.my_profile_get();
-  assert r->>'linked' = 'true' and r->>'first_name' = 'Ann', 'ann not linked (case-insensitive email)';
-  assert r->'missing' ?& array['phone','address','tax_id','legal_name','w9'], 'missing list: ' || (r->'missing')::text;
-  assert not (r->'missing' ? 'email'), 'email wrongly missing';
-  assert r->'tax'->>'last4' is null, 'last4 should be null';
-  assert r::text not like '%Old Ann%' and r::text not like '%9 Elm%', 'leaked another person';
-  raise notice 'PASS 2 link rules';
+  raise notice 'PASS 2 no automatic link';
 end $$;
 
--- 3. Saving: validation, someone else''s email refused, address goes on own payee only.
-do $$ declare r jsonb; begin
+-- 3. Office linking: only account administrators; suggestions are exact and unique only; never own login.
+do $$ declare r jsonb; s jsonb; begin
   perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+  begin perform public.my_profile_link_admin_list(); assert false, 'non-admin list';
+  exception when insufficient_privilege then null; end;
+  begin perform public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000006'); assert false, 'self-serve link';
+  exception when insufficient_privilege then null; end;
+
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000ad');
+  r := public.my_profile_link_admin_list();
+  select x->'suggestion' into s from jsonb_array_elements(r->'logins') x where x->>'user_id' = '00000000-0000-0000-0000-0000000000a1';
+  assert s->>'vendor_id' = '40000000-0000-0000-0000-000000000001' and s->>'staff_id' = '30000000-0000-0000-0000-000000000001', 'ann suggestion ' || coalesce(s::text,'null');
+  select x->'suggestion' into s from jsonb_array_elements(r->'logins') x where x->>'user_id' = '00000000-0000-0000-0000-0000000000a2';
+  assert s is null or s = 'null'::jsonb, 'dup email suggested';
+  select x->'suggestion' into s from jsonb_array_elements(r->'logins') x where x->>'user_id' = '00000000-0000-0000-0000-0000000000a3';
+  assert s->>'vendor_id' = '40000000-0000-0000-0000-000000000003' and s->>'staff_id' is null, 'payee-only suggestion';
+  assert not exists (select 1 from jsonb_array_elements(r->'logins') x where x->>'user_id' = '00000000-0000-0000-0000-0000000000a4'), 'inactive login listed';
+  assert jsonb_array_length(r->'payees') = 4, 'payee count';
+
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000ad','40000000-0000-0000-0000-000000000003');
+  assert r->>'error' = 'own_login', 'own login';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a4','40000000-0000-0000-0000-000000000003');
+  assert r->>'error' = 'login_inactive', 'inactive login';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000006');
+  assert r->>'error' = 'staff_mismatch', 'staff mismatch';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000007');
+  assert r->>'error' = 'staff_inactive', 'inactive staff';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a1','40000000-0000-0000-0000-000000000001');
+  assert r->>'ok' = 'true', 'link ann ' || r::text;
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a2','40000000-0000-0000-0000-000000000001');
+  assert r->>'error' = 'already_linked', 'payee linked twice';
+  r := public.my_profile_link_set('00000000-0000-0000-0000-0000000000a3','40000000-0000-0000-0000-000000000003');
+  assert r->>'ok' = 'true', 'link pat';
+  raise notice 'PASS 3 office linking';
+end $$;
+reset role;
+do $$ begin
+  assert (select staff_id from public.my_profile_link where user_id='00000000-0000-0000-0000-0000000000a1') = '30000000-0000-0000-0000-000000000001', 'staff taken from payee';
+  assert (select linked_by from public.my_profile_link where user_id='00000000-0000-0000-0000-0000000000a1') = '00000000-0000-0000-0000-0000000000ad', 'linked_by';
+  assert (select count(*) from public.my_profile_event where action='link_set') = 2, 'link log';
+  raise notice 'PASS 3b links stored and logged';
+end $$;
+
+-- 4. Reading and saving my own record.
+set role authenticated;
+do $$ declare r jsonb; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1'); r := public.my_profile_get();
+  assert r->>'linked' = 'true' and r->>'name' = 'Ann Lee', 'ann get ' || r::text;
+  assert r->'missing' ?& array['phone','address','tax_id','legal_name','w9'], 'missing list: ' || (r->'missing')::text;
+  assert not (r->'missing' ? 'email'), 'email wrongly missing';
+  assert r::text not like '%Old Ann%' and r::text not like '%9 Elm%', 'leaked another person';
   r := public.my_profile_save_contact(p_phone => '555');                 assert r->>'error' = 'phone_invalid', 'phone';
   r := public.my_profile_save_contact(p_email => 'not-an-email');        assert r->>'error' = 'email_invalid', 'email';
   r := public.my_profile_save_contact(p_email => 'TAKEN@x.test');        assert r->>'error' = 'email_in_use', 'email in use';
@@ -75,40 +119,36 @@ do $$ declare r jsonb; begin
   r := public.my_profile_save_contact(p_phone => '+1 (916) 555-0199', p_street => ' 12 Oak Ave ', p_city => 'Sacramento',
                                       p_state => 'ca', p_zip => '958141234');
   assert r->>'ok' = 'true', 'save failed: ' || r::text;
+  r := public.my_profile_save_contact(p_email => 'ann.new@x.test'); assert r->>'ok' = 'true', 'email save';
   r := public.my_profile_get();
-  assert r->>'phone' = '(916) 555-0199', 'phone format ' || (r->>'phone');
+  assert r->>'phone' = '(916) 555-0199' and r->>'email' = 'ann.new@x.test', 'contact ' || r::text;
   assert r->'address'->>'street' = '12 Oak Ave' and r->'address'->>'zip' = '95814-1234' and r->'address'->>'state' = 'CA', 'addr';
-  assert not (r->'missing' ? 'phone') and not (r->'missing' ? 'address'), 'still missing ' || (r->'missing')::text;
-  raise notice 'PASS 3 save contact';
+
+  -- payee-only person: contact goes on the payee record
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a3'); r := public.my_profile_get();
+  assert r->>'linked' = 'true' and r->>'name' = 'Pat Payee' and r->>'email' = 'pat@x.test', 'pat get ' || r::text;
+  r := public.my_profile_save_contact(p_phone => '9165550123'); assert r->>'ok' = 'true', 'pat save';
+  raise notice 'PASS 4 read and save own record';
 end $$;
 reset role;
 do $$ begin
   assert (select address_street from public.vendor where id='40000000-0000-0000-0000-000000000006') = '9 Elm St', 'other payee changed';
   assert (select contact_email from public.staff where id='30000000-0000-0000-0000-000000000006') = 'taken@x.test', 'other staff changed';
-  assert (select count(*) from public.my_profile_event where user_id='00000000-0000-0000-0000-0000000000a1' and action='save_contact') = 1, 'save log count';
-  assert (select fields from public.my_profile_event where action='save_contact') = array['phone','address'], 'logged fields';
-  raise notice 'PASS 3b nobody else touched, save logged';
+  assert (select contact_phone from public.staff where id='30000000-0000-0000-0000-000000000001') = '(916) 555-0199', 'staff phone';
+  assert (select contact_email from public.vendor where id='40000000-0000-0000-0000-000000000001') = 'ann.new@x.test', 'payee email';
+  assert (select contact_phone from public.vendor where id='40000000-0000-0000-0000-000000000003') = '(916) 555-0123', 'pat payee phone';
+  assert (select count(*) from public.my_profile_event where user_id='00000000-0000-0000-0000-0000000000a1' and action='save_contact') = 2, 'save log count';
+  raise notice 'PASS 4b nobody else touched, saves logged';
 end $$;
 
--- 4. The link stays with the staff row even after the contact email changes; nobody else can take it.
+-- 5. W-9 form: own payee only, one open link per payee, logged.
 set role authenticated;
-do $$ declare r jsonb; begin
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
-  r := public.my_profile_save_contact(p_email => 'ann.new@x.test'); assert r->>'ok' = 'true', 'email save';
-  r := public.my_profile_get(); assert r->>'linked' = 'true' and r->>'email' = 'ann.new@x.test', 'link lost after email change';
-  raise notice 'PASS 4 link is stable';
-end $$;
-
--- 5. W-9 form: own payee only, no payee = told so, one open link per payee, logged.
 do $$ declare r jsonb; r2 jsonb; begin
-  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a5');
-  r := public.my_profile_open_w9_form(); assert r->>'error' = 'no_payee_record', 'bo no payee';
-  r := public.my_profile_get(); assert r->>'has_payee' = 'false' and not (r->'missing' ? 'tax_id'), 'bo payee flags';
-  r := public.my_profile_save_contact(p_street => '1 A St', p_city => 'Sac', p_state => 'CA', p_zip => '95814');
-  assert r->>'error' = 'no_payee_record', 'bo address without payee';
   perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
   r := public.my_profile_open_w9_form(); assert r->>'ok' = 'true' and r->>'path' ~ '^/tax-info/[0-9a-f]{48}$', 'w9 path ' || r::text;
   r2 := public.my_profile_open_w9_form(); assert r2->>'ok' = 'true' and r2->>'path' <> r->>'path', 'second link';
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a3');
+  r := public.my_profile_open_w9_form(); assert r->>'ok' = 'true', 'pat w9';
   raise notice 'PASS 5 w9 form';
 end $$;
 reset role;
@@ -116,6 +156,7 @@ do $$ begin
   assert (select count(*) from public.tax_info_request where vendor_id='40000000-0000-0000-0000-000000000001'
           and submitted_at is null and revoked_at is null) = 1, 'one open link';
   assert (select count(*) from public.tax_info_request where vendor_id='40000000-0000-0000-0000-000000000001') = 2, 'two links made';
+  assert (select staff_id from public.tax_info_request where vendor_id='40000000-0000-0000-0000-000000000003') is null, 'pat link staff';
   assert (select max(expires_at) from public.tax_info_request) < now() + interval '25 hours', 'expiry 1 day';
   assert (select count(*) from public.ssn_access_log where action='tax_info_link_created'
           and vendor_id='40000000-0000-0000-0000-000000000001') = 2, 'office log';
@@ -139,5 +180,24 @@ do $$ declare r jsonb; begin
   r := public.my_profile_open_w9_form(); assert r->>'error' = 'waiting_for_office', 'form while waiting';
   raise notice 'PASS 6 waiting for office';
 end $$;
+
+-- 7. Unlinking, a payee turned inactive, and a login turned inactive all end access.
+do $$ declare r jsonb; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000ae');
+  r := public.my_profile_link_clear('00000000-0000-0000-0000-0000000000a3'); assert r->>'cleared' = 'true', 'clear';
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a3');
+  r := public.my_profile_get(); assert r->>'linked' = 'false', 'still linked after clear';
+end $$;
 reset role;
+update public.vendor set is_active = false where id = '40000000-0000-0000-0000-000000000001';
+set role authenticated;
+do $$ declare r jsonb; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+  r := public.my_profile_get(); assert r->>'linked' = 'false', 'inactive payee still linked';
+  raise notice 'PASS 7 access ends';
+end $$;
+reset role;
+do $$ begin
+  assert (select count(*) from public.my_profile_event where action='link_clear' and user_id='00000000-0000-0000-0000-0000000000ae') = 1, 'clear logged';
+end $$;
 select 'ALL PASS';

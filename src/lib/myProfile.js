@@ -13,7 +13,13 @@ export const MISSING_LABELS = Object.freeze({
 });
 
 const ERRORS = Object.freeze({
-  not_linked: "Your login is not linked to a staff record yet. Please ask the office.",
+  not_linked: "Your login is not linked to your payout record yet. Please ask the office to link it.",
+  own_login: "You cannot link your own login. Ask another administrator.",
+  login_inactive: "That login is not active.",
+  payee_not_found: "That payee record was not found or is inactive.",
+  staff_mismatch: "That payee record belongs to a different staff record.",
+  staff_inactive: "That person's staff record is inactive.",
+  already_linked: "That payee record is already linked to another login.",
   no_payee_record: "The office has not set you up for payouts yet, so there is no tax record to update. Please ask the office.",
   phone_invalid: "Enter a 10-digit US phone number.",
   email_invalid: "Enter a valid email address.",

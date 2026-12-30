@@ -66,7 +66,15 @@ describe("My Profile access", () => {
     expect(SQL).toMatch(/alter table public\.my_profile_link\s+enable row level security/);
     expect(SQL).toMatch(/alter table public\.my_profile_event enable row level security/);
     expect(SQL).toMatch(/revoke all on public\.my_profile_link\s+from public, anon, authenticated/);
-    expect(SQL).toMatch(/revoke all on function public\.my_profile__staff_id\(\) from public, anon, authenticated/);
+    expect(SQL).toMatch(/revoke all on function public\.my_profile__me\(\) from public, anon, authenticated/);
+    expect(SQL).toMatch(/revoke all on function public\.my_profile__suggest\(uuid\) from public, anon, authenticated/);
+    // Nobody is linked by matching emails: the only insert into the link table is the office function.
+    expect((SQL.match(/insert into public\.my_profile_link/g) || []).length).toBe(1);
+    expect(SQL).toMatch(/if p_user_id = auth\.uid\(\) then\s+return jsonb_build_object\('ok', false, 'error', 'own_login'\)/);
+    for (const fn of ["my_profile_link_admin_list", "my_profile_link_set", "my_profile_link_clear"]) {
+      const body = SQL.slice(SQL.indexOf(`function public.${fn}(`));
+      expect(body.slice(0, 900), fn).toMatch(/can_administer_user_accounts\(\)/);
+    }
     expect(SQL).not.toMatch(/grant [a-z, ]+ on (table )?public\.my_profile_(link|event)/i);
     expect(SQL).not.toMatch(/effective_actor_uuid/);
     // Never returns a full tax ID.

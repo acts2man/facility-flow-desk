@@ -4,29 +4,37 @@
 -- 20261231124500_tax_info_request_links.sql (a tax ID still goes through
 -- tax_info_portal_submit, so a first-time tax ID waits for the office).
 --
--- Who is "me": the login is linked to ONE active staff row. The first time, the
--- link is made only when exactly one active staff row has the login's email as
--- its contact email and no other login is linked to it; after that the stored
--- link is used, so changing the contact email does not move it. No link = the
--- page says to ask the office; nothing else is shown.
+-- Who is "me": an account administrator (can_administer_user_accounts(), the
+-- seats that already manage logins) links each login to ONE payee record
+-- (vendor) and, when the person has one, their staff record. Nothing is ever
+-- linked by matching emails or names: a wrong match would show someone another
+-- person's tax info. Matching emails are only offered as suggestions on the
+-- linking screen. An administrator cannot link their OWN login (another one
+-- must), so nobody can point themselves at someone else's tax record. No link
+-- = the page says to ask the office; nothing else is shown.
 --
--- Access: every function is SECURITY DEFINER, reads the REAL auth.uid(), and
--- touches only that person's own staff row and their own payee (vendor) rows.
--- Tables: RLS on, no policy, no client grant. Every view and save is logged.
+-- Access: every function is SECURITY DEFINER and reads the REAL auth.uid().
+-- The person's functions touch only their own linked staff row and payee row.
+-- Tables: RLS on, no policy, no client grant. Every view, save and link change
+-- is logged in my_profile_event.
 
 create table if not exists public.my_profile_link (
-  user_id    uuid primary key,
-  staff_id   uuid not null unique references public.staff(id),
+  user_id    uuid primary key references public.user_profile(id),
+  vendor_id  uuid not null unique references public.vendor(id),
+  staff_id   uuid unique references public.staff(id),
+  linked_by  uuid not null,
   linked_at  timestamptz not null default now()
 );
 
 create table if not exists public.my_profile_event (
-  id         uuid primary key default gen_random_uuid(),
-  user_id    uuid not null,
-  staff_id   uuid,
-  action     text not null check (action in ('view','save_contact','open_w9_form','refused')),
-  fields     text[] not null default '{}',
-  created_at timestamptz not null default now()
+  id             uuid primary key default gen_random_uuid(),
+  user_id        uuid not null,
+  target_user_id uuid,
+  staff_id       uuid,
+  vendor_id      uuid,
+  action         text not null check (action in ('view','save_contact','open_w9_form','link_set','link_clear')),
+  fields         text[] not null default '{}',
+  created_at     timestamptz not null default now()
 );
 create index if not exists ix_my_profile_event_user on public.my_profile_event (user_id, created_at desc);
 
@@ -37,76 +45,36 @@ revoke all on public.my_profile_event from public, anon, authenticated;
 revoke truncate, references, trigger on public.my_profile_link  from authenticated;
 revoke truncate, references, trigger on public.my_profile_event from authenticated;
 
--- ── Internal: my staff id (links on first use) ──────────────────────────────
-create or replace function public.my_profile__staff_id()
-returns uuid
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $$
-declare
-  v_uid   uuid := auth.uid();
-  v_email text;
-  v_staff uuid;
-  v_n     int;
-begin
-  if v_uid is null then
-    return null;
-  end if;
-  if not exists (select 1 from public.user_profile where id = v_uid and is_active) then
-    return null;
-  end if;
-  select l.staff_id into v_staff
-    from public.my_profile_link l join public.staff s on s.id = l.staff_id
-   where l.user_id = v_uid and s.status = 'active';
-  if v_staff is not null then
-    return v_staff;
-  end if;
-  if exists (select 1 from public.my_profile_link where user_id = v_uid) then
-    return null;  -- linked to a staff row that is no longer active
-  end if;
-  select lower(btrim(email)) into v_email from public.user_profile where id = v_uid;
-  if coalesce(v_email, '') = '' then
-    return null;
-  end if;
-  select count(*), min(s.id::text)::uuid into v_n, v_staff
-    from public.staff s
-   where s.status = 'active' and lower(btrim(s.contact_email)) = v_email;
-  if v_n <> 1 or exists (select 1 from public.my_profile_link where staff_id = v_staff) then
-    return null;
-  end if;
-  insert into public.my_profile_link (user_id, staff_id) values (v_uid, v_staff)
-  on conflict do nothing;
-  return (select staff_id from public.my_profile_link where user_id = v_uid);
-end;
-$$;
-revoke all on function public.my_profile__staff_id() from public, anon, authenticated;
-
--- My payee record: the one with a tax ID on file first, then the oldest.
-create or replace function public.my_profile__vendor_id(p_staff uuid)
-returns uuid
+-- ── Internal: who am I (from the office-set link only) ──────────────────────
+-- Null when signed out, the login is inactive, there is no link, the payee is
+-- inactive, or the linked staff record is no longer active.
+create or replace function public.my_profile__me(out staff_id uuid, out vendor_id uuid)
 language sql
 stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select v.id from public.vendor v
-   where v.staff_id = p_staff and coalesce(v.is_active, true)
-   order by (coalesce(v.tax_id_last4, '') <> '') desc, v.created_at nulls last, v.id
-   limit 1
+  select l.staff_id, l.vendor_id
+    from public.my_profile_link l
+    join public.user_profile u on u.id = l.user_id and u.is_active
+    join public.vendor v on v.id = l.vendor_id and coalesce(v.is_active, true)
+    left join public.staff s on s.id = l.staff_id
+   where l.user_id = auth.uid()
+     and (l.staff_id is null or s.status = 'active')
 $$;
-revoke all on function public.my_profile__vendor_id(uuid) from public, anon, authenticated;
+revoke all on function public.my_profile__me() from public, anon, authenticated;
 
-create or replace function public.my_profile__log(p_staff uuid, p_action text, p_fields text[] default '{}')
+create or replace function public.my_profile__log(p_staff uuid, p_vendor uuid, p_action text,
+  p_fields text[] default '{}', p_target uuid default null)
 returns void
 language sql
 security definer
 set search_path = public, pg_temp
 as $$
-  insert into public.my_profile_event (user_id, staff_id, action, fields)
-  values (auth.uid(), p_staff, p_action, coalesce(p_fields, '{}'));
+  insert into public.my_profile_event (user_id, target_user_id, staff_id, vendor_id, action, fields)
+  values (auth.uid(), p_target, p_staff, p_vendor, p_action, coalesce(p_fields, '{}'));
 $$;
-revoke all on function public.my_profile__log(uuid, text, text[]) from public, anon, authenticated;
+revoke all on function public.my_profile__log(uuid, uuid, text, text[], uuid) from public, anon, authenticated;
 
 -- ── Read my profile ─────────────────────────────────────────────────────────
 -- Returns only the person's own: name, contact phone and email, mailing
@@ -118,50 +86,58 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_staff   uuid := public.my_profile__staff_id();
+  m         record;
   s         public.staff%rowtype;
   v         public.vendor%rowtype;
+  v_phone   text;
+  v_email   text;
   v_missing text[] := '{}';
   v_pending boolean := false;
 begin
   if auth.uid() is null then
     raise exception 'Not signed in' using errcode = '42501';
   end if;
-  if v_staff is null then
+  select * into m from public.my_profile__me();
+  if m.vendor_id is null then
     return jsonb_build_object('linked', false);
   end if;
-  select * into s from public.staff where id = v_staff;
-  select * into v from public.vendor where id = public.my_profile__vendor_id(v_staff);
-  v_pending := v.id is not null and exists (
+  select * into v from public.vendor where id = m.vendor_id;
+  if m.staff_id is not null then
+    select * into s from public.staff where id = m.staff_id;
+    v_phone := s.contact_phone;
+    v_email := s.contact_email;
+  else
+    v_phone := v.contact_phone;
+    v_email := v.contact_email;
+  end if;
+  v_pending := exists (
     select 1 from public.tax_info_submission t
      where t.vendor_id = v.id and t.outcome = 'needs_review' and t.reviewed_at is null);
 
-  if coalesce(btrim(s.contact_phone), '') = '' then v_missing := array_append(v_missing, 'phone'); end if;
-  if coalesce(btrim(s.contact_email), '') = '' then v_missing := array_append(v_missing, 'email'); end if;
-  if v.id is not null then
-    if coalesce(btrim(v.address_street), '') = '' or coalesce(btrim(v.address_city), '') = ''
-       or coalesce(btrim(v.address_state), '') = '' or coalesce(btrim(v.address_zip), '') = '' then
-      v_missing := array_append(v_missing, 'address');
-    end if;
-    if not v_pending then
-      if coalesce(v.tax_id_last4, '') = '' then v_missing := array_append(v_missing, 'tax_id'); end if;
-      if coalesce(btrim(v.legal_name), '') = '' then v_missing := array_append(v_missing, 'legal_name'); end if;
-      if not coalesce(v.w9_on_file, false) then v_missing := array_append(v_missing, 'w9'); end if;
-    end if;
+  if coalesce(btrim(v_phone), '') = '' then v_missing := array_append(v_missing, 'phone'); end if;
+  if coalesce(btrim(v_email), '') = '' then v_missing := array_append(v_missing, 'email'); end if;
+  if coalesce(btrim(v.address_street), '') = '' or coalesce(btrim(v.address_city), '') = ''
+     or coalesce(btrim(v.address_state), '') = '' or coalesce(btrim(v.address_zip), '') = '' then
+    v_missing := array_append(v_missing, 'address');
+  end if;
+  if not v_pending then
+    if coalesce(v.tax_id_last4, '') = '' then v_missing := array_append(v_missing, 'tax_id'); end if;
+    if coalesce(btrim(v.legal_name), '') = '' then v_missing := array_append(v_missing, 'legal_name'); end if;
+    if not coalesce(v.w9_on_file, false) then v_missing := array_append(v_missing, 'w9'); end if;
   end if;
 
-  perform public.my_profile__log(v_staff, 'view');
+  perform public.my_profile__log(m.staff_id, m.vendor_id, 'view');
   return jsonb_build_object(
     'linked', true,
-    'first_name', s.first_name, 'last_name', s.last_name,
-    'phone', s.contact_phone, 'email', s.contact_email,
-    'has_payee', v.id is not null,
-    'address', case when v.id is null then null else jsonb_build_object(
-      'street', v.address_street, 'city', v.address_city, 'state', v.address_state, 'zip', v.address_zip) end,
-    'tax', case when v.id is null then null else jsonb_build_object(
+    'name', coalesce(nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''), v.display_name, v.name),
+    'phone', v_phone, 'email', v_email,
+    'has_payee', true,
+    'address', jsonb_build_object(
+      'street', v.address_street, 'city', v.address_city, 'state', v.address_state, 'zip', v.address_zip),
+    'tax', jsonb_build_object(
       'type', nullif(v.tax_id_type, ''), 'last4', nullif(v.tax_id_last4, ''),
       'legal_name_on_file', coalesce(btrim(v.legal_name), '') <> '',
-      'w9_on_file', coalesce(v.w9_on_file, false), 'waiting_for_office', v_pending) end,
+      'w9_on_file', coalesce(v.w9_on_file, false), 'waiting_for_office', v_pending),
     'missing', to_jsonb(v_missing));
 end;
 $$;
@@ -170,8 +146,9 @@ grant execute on function public.my_profile_get() to authenticated;
 
 -- ── Save my contact details and mailing address ─────────────────────────────
 -- Null = leave as is. Phone: 10 US digits. Email must not be another active
--- staff member's. The address goes on the person's own payee rows (it is the
--- 1099 mailing address).
+-- staff member's. Phone and email go on the linked staff record (when there is
+-- one) and the linked payee record; the address goes on the linked payee record
+-- (it is the 1099 mailing address).
 create or replace function public.my_profile_save_contact(
   p_phone text default null, p_email text default null,
   p_street text default null, p_city text default null, p_state text default null, p_zip text default null)
@@ -181,7 +158,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_staff  uuid := public.my_profile__staff_id();
+  m        record;
   v_phone  text;
   v_email  text;
   v_zip    text;
@@ -192,7 +169,8 @@ begin
   if auth.uid() is null then
     raise exception 'Not signed in' using errcode = '42501';
   end if;
-  if v_staff is null then
+  select * into m from public.my_profile__me();
+  if m.vendor_id is null then
     return jsonb_build_object('ok', false, 'error', 'not_linked');
   end if;
 
@@ -209,7 +187,7 @@ begin
     if v_email !~ '^[^@\s]+@[^@\s]+\.[a-z]{2,}$' or length(v_email) > 200 then
       return jsonb_build_object('ok', false, 'error', 'email_invalid');
     end if;
-    if exists (select 1 from public.staff o where o.id <> v_staff and o.status = 'active'
+    if exists (select 1 from public.staff o where o.id is distinct from m.staff_id and o.status = 'active'
                 and lower(btrim(o.contact_email)) = v_email) then
       return jsonb_build_object('ok', false, 'error', 'email_in_use');
     end if;
@@ -228,27 +206,26 @@ begin
     elsif v_zip !~ '^[0-9]{5}$' then
       return jsonb_build_object('ok', false, 'error', 'zip_invalid');
     end if;
-    if public.my_profile__vendor_id(v_staff) is null then
-      return jsonb_build_object('ok', false, 'error', 'no_payee_record');
-    end if;
   end if;
 
   if v_phone is not null then
-    update public.staff set contact_phone = v_phone where id = v_staff;
+    update public.staff set contact_phone = v_phone where id = m.staff_id;
+    update public.vendor set contact_phone = v_phone where id = m.vendor_id;
     v_fields := array_append(v_fields, 'phone');
   end if;
   if v_email is not null then
-    update public.staff set contact_email = v_email where id = v_staff;
+    update public.staff set contact_email = v_email where id = m.staff_id;
+    update public.vendor set contact_email = v_email where id = m.vendor_id;
     v_fields := array_append(v_fields, 'email');
   end if;
   if v_addr then
     update public.vendor
        set address_street = btrim(p_street), address_city = btrim(p_city),
            address_state = v_state, address_zip = v_zip
-     where staff_id = v_staff and coalesce(is_active, true);
+     where id = m.vendor_id;
     v_fields := array_append(v_fields, 'address');
   end if;
-  perform public.my_profile__log(v_staff, 'save_contact', v_fields);
+  perform public.my_profile__log(m.staff_id, m.vendor_id, 'save_contact', v_fields);
   return jsonb_build_object('ok', true, 'saved', to_jsonb(v_fields));
 end;
 $$;
@@ -256,7 +233,7 @@ revoke all on function public.my_profile_save_contact(text, text, text, text, te
 grant execute on function public.my_profile_save_contact(text, text, text, text, text, text) to authenticated;
 
 -- ── Open my own W-9 form ────────────────────────────────────────────────────
--- Makes a one-time W-9 link (good for 1 day) for the person's own payee
+-- Makes a one-time W-9 link (good for 1 day) for the person's own linked payee
 -- record, with the same form and rules as an office link, and returns its path
 -- ONCE. Any unused open link for that payee is replaced (one open link per
 -- payee), because the person filling in their own form is who it was for.
@@ -267,37 +244,193 @@ security definer
 set search_path = public, extensions, pg_temp
 as $$
 declare
-  v_staff  uuid := public.my_profile__staff_id();
-  v_vendor uuid;
+  m        record;
   v_token  text;
 begin
   if auth.uid() is null then
     raise exception 'Not signed in' using errcode = '42501';
   end if;
-  if v_staff is null then
+  select * into m from public.my_profile__me();
+  if m.vendor_id is null then
     return jsonb_build_object('ok', false, 'error', 'not_linked');
   end if;
-  v_vendor := public.my_profile__vendor_id(v_staff);
-  if v_vendor is null then
-    return jsonb_build_object('ok', false, 'error', 'no_payee_record');
-  end if;
   if exists (select 1 from public.tax_info_submission t
-              where t.vendor_id = v_vendor and t.outcome = 'needs_review' and t.reviewed_at is null) then
+              where t.vendor_id = m.vendor_id and t.outcome = 'needs_review' and t.reviewed_at is null) then
     return jsonb_build_object('ok', false, 'error', 'waiting_for_office');
   end if;
 
   update public.tax_info_request
      set revoked_at = now(), revoked_by = auth.uid(), revoke_reason = 'replaced: the person opened the form from My Profile'
-   where vendor_id = v_vendor and submitted_at is null and revoked_at is null;
+   where vendor_id = m.vendor_id and submitted_at is null and revoked_at is null;
 
   v_token := encode(extensions.gen_random_bytes(24), 'hex');
   insert into public.tax_info_request (vendor_id, staff_id, token_hash, created_by, expires_at)
-  values (v_vendor, v_staff, encode(extensions.digest(v_token, 'sha256'), 'hex'), auth.uid(),
+  values (m.vendor_id, m.staff_id, encode(extensions.digest(v_token, 'sha256'), 'hex'), auth.uid(),
           now() + interval '1 day');
-  perform public.my_profile__log(v_staff, 'open_w9_form');
-  perform public.tax_info__log_office('tax_info_link_created', v_vendor, v_staff);
+  perform public.my_profile__log(m.staff_id, m.vendor_id, 'open_w9_form');
+  perform public.tax_info__log_office('tax_info_link_created', m.vendor_id, m.staff_id);
   return jsonb_build_object('ok', true, 'path', '/tax-info/' || v_token);
 end;
 $$;
 revoke all on function public.my_profile_open_w9_form() from public, anon;
 grant execute on function public.my_profile_open_w9_form() to authenticated;
+
+-- ── Office: link logins to payee / staff records ────────────────────────────
+-- Account administrators only (can_administer_user_accounts(), the seats that
+-- already manage logins). Returns every active login with its current link and
+-- a SUGGESTION (never applied by itself): the one active staff record whose
+-- contact email is exactly the login email and its one active payee record, or
+-- else the one active payee record whose contact email is exactly the login
+-- email. Also returns the active payee records to pick from (names only).
+create or replace function public.my_profile_link_admin_list()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null or not public.can_administer_user_accounts() then
+    raise exception 'Only an account administrator can link logins' using errcode = '42501';
+  end if;
+  return jsonb_build_object(
+    'logins', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'user_id', u.id, 'email', u.email,
+        'name', nullif(btrim(concat_ws(' ', u.first_name, u.last_name)), ''),
+        'is_me', u.id = auth.uid(),
+        'link', (select jsonb_build_object('vendor_id', l.vendor_id, 'vendor_name', coalesce(v.display_name, v.name),
+                        'staff_id', l.staff_id, 'staff_name', nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+                        'linked_at', l.linked_at)
+                   from public.my_profile_link l join public.vendor v on v.id = l.vendor_id
+                   left join public.staff s on s.id = l.staff_id
+                  where l.user_id = u.id),
+        'suggestion', public.my_profile__suggest(u.id))
+        order by lower(coalesce(u.last_name, u.email)), lower(u.first_name))
+      from public.user_profile u where u.is_active), '[]'::jsonb),
+    'payees', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'vendor_id', v.id, 'name', coalesce(v.display_name, v.name),
+        'staff_id', v.staff_id, 'staff_name', nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+        'linked_user_id', (select l.user_id from public.my_profile_link l where l.vendor_id = v.id))
+        order by lower(coalesce(v.display_name, v.name)))
+      from public.vendor v left join public.staff s on s.id = v.staff_id
+     where coalesce(v.is_active, true)), '[]'::jsonb));
+end;
+$$;
+revoke all on function public.my_profile_link_admin_list() from public, anon;
+grant execute on function public.my_profile_link_admin_list() to authenticated;
+
+create or replace function public.my_profile__suggest(p_user uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_email text;
+  v_staff uuid;
+  v_vendor uuid;
+  v_n int;
+begin
+  select lower(btrim(email)) into v_email from public.user_profile where id = p_user;
+  if coalesce(v_email, '') = '' or exists (select 1 from public.my_profile_link where user_id = p_user) then
+    return null;
+  end if;
+  select count(*), min(s.id::text)::uuid into v_n, v_staff
+    from public.staff s where s.status = 'active' and lower(btrim(s.contact_email)) = v_email;
+  if v_n = 1 then
+    select count(*), min(v.id::text)::uuid into v_n, v_vendor
+      from public.vendor v where v.staff_id = v_staff and coalesce(v.is_active, true);
+    if v_n <> 1 then return null; end if;
+  elsif v_n = 0 then
+    v_staff := null;
+    select count(*), min(v.id::text)::uuid into v_n, v_vendor
+      from public.vendor v where coalesce(v.is_active, true) and lower(btrim(v.contact_email)) = v_email;
+    if v_n <> 1 then return null; end if;
+    select v.staff_id into v_staff from public.vendor v where v.id = v_vendor;
+  else
+    return null;
+  end if;
+  if exists (select 1 from public.my_profile_link where vendor_id = v_vendor or staff_id = v_staff) then
+    return null;
+  end if;
+  return jsonb_build_object('vendor_id', v_vendor, 'staff_id', v_staff,
+    'vendor_name', (select coalesce(display_name, name) from public.vendor where id = v_vendor),
+    'staff_name', (select nullif(btrim(concat_ws(' ', first_name, last_name)), '') from public.staff where id = v_staff),
+    'why', 'same email');
+end;
+$$;
+revoke all on function public.my_profile__suggest(uuid) from public, anon, authenticated;
+
+-- Set or change a login's link. The payee must be active and not linked to
+-- another login. The staff record is the payee's own staff record (a payee
+-- that already names a staff record cannot be paired with a different one).
+create or replace function public.my_profile_link_set(p_user_id uuid, p_vendor_id uuid, p_staff_id uuid default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_staff uuid;
+  v_vstaff uuid;
+begin
+  if auth.uid() is null or not public.can_administer_user_accounts() then
+    raise exception 'Only an account administrator can link logins' using errcode = '42501';
+  end if;
+  if p_user_id = auth.uid() then
+    return jsonb_build_object('ok', false, 'error', 'own_login');
+  end if;
+  if not exists (select 1 from public.user_profile where id = p_user_id and is_active) then
+    return jsonb_build_object('ok', false, 'error', 'login_inactive');
+  end if;
+  select v.staff_id into v_vstaff from public.vendor v where v.id = p_vendor_id and coalesce(v.is_active, true);
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'payee_not_found');
+  end if;
+  if v_vstaff is not null and p_staff_id is not null and p_staff_id <> v_vstaff then
+    return jsonb_build_object('ok', false, 'error', 'staff_mismatch');
+  end if;
+  v_staff := coalesce(p_staff_id, v_vstaff);
+  if v_staff is not null and not exists (select 1 from public.staff where id = v_staff and status = 'active') then
+    return jsonb_build_object('ok', false, 'error', 'staff_inactive');
+  end if;
+  if exists (select 1 from public.my_profile_link l where l.user_id <> p_user_id
+              and (l.vendor_id = p_vendor_id or l.staff_id = v_staff)) then
+    return jsonb_build_object('ok', false, 'error', 'already_linked');
+  end if;
+  insert into public.my_profile_link (user_id, vendor_id, staff_id, linked_by, linked_at)
+  values (p_user_id, p_vendor_id, v_staff, auth.uid(), now())
+  on conflict (user_id) do update
+     set vendor_id = excluded.vendor_id, staff_id = excluded.staff_id,
+         linked_by = excluded.linked_by, linked_at = excluded.linked_at;
+  perform public.my_profile__log(v_staff, p_vendor_id, 'link_set', '{}', p_user_id);
+  return jsonb_build_object('ok', true);
+end;
+$$;
+revoke all on function public.my_profile_link_set(uuid, uuid, uuid) from public, anon;
+grant execute on function public.my_profile_link_set(uuid, uuid, uuid) to authenticated;
+
+create or replace function public.my_profile_link_clear(p_user_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  l public.my_profile_link%rowtype;
+begin
+  if auth.uid() is null or not public.can_administer_user_accounts() then
+    raise exception 'Only an account administrator can link logins' using errcode = '42501';
+  end if;
+  delete from public.my_profile_link where user_id = p_user_id returning * into l;
+  if l.user_id is not null then
+    perform public.my_profile__log(l.staff_id, l.vendor_id, 'link_clear', '{}', p_user_id);
+  end if;
+  return jsonb_build_object('ok', true, 'cleared', l.user_id is not null);
+end;
+$$;
+revoke all on function public.my_profile_link_clear(uuid) from public, anon;
+grant execute on function public.my_profile_link_clear(uuid) to authenticated;
