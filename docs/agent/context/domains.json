@@ -314,6 +314,7 @@
     "src/components/ImpersonationRouteLogger.jsx",
     "src/components/UserNotRegisteredError.jsx",
     "src/components/UserProfileModal.jsx",
+    "src/components/profile/**",
     "src/contexts/**",
     "src/lib/permissions.js",
     "src/lib/auth*.js",

@@ -24,7 +24,7 @@ export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/res
  * /links). Listed here only so the overseer's phone tabs, Today screen and drawer are all checked through the same helper;
  * a path here grants nothing the router does not already grant (overseerCanOpen also asks canAccess).
  */
-export const OVERSEER_ALWAYS_OPEN_PATHS = Object.freeze(["/tasks", "/team-hub", "/support", "/links"]);
+export const OVERSEER_ALWAYS_OPEN_PATHS = Object.freeze(["/tasks", "/team-hub", "/support", "/links", "/my-profile"]);
 
 /** Tab ids the walkthrough builder's components are mounted under. */
 export const OVERSEER_TODAY_TAB = "overseer-today";

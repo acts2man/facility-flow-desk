@@ -4,7 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Upload, Loader2, Lock, ShieldCheck, Shield } from "lucide-react";
+import { Upload, Loader2, Lock, ShieldCheck, Shield, UserCircle } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
@@ -317,7 +317,19 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
             </div>
           )}
 
-          <div className="border-t pt-4">
+          <div className="border-t pt-4 space-y-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full justify-start"
+              onClick={() => {
+                onOpenChange(false);
+                navigate("/my-profile");
+              }}
+            >
+              <UserCircle className="w-4 h-4 mr-2" />
+              Contact details, mailing address and tax info
+            </Button>
             <Button
               type="button"
               variant="outline"

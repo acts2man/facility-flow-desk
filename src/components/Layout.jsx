@@ -6,6 +6,7 @@ import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
 import NewTaskPopups from "@/components/tasks/NewTaskPopups";
+import MyProfileReminder from "@/components/profile/MyProfileReminder";
 import { NewEmailNotificationsProvider } from "@/components/communications/NewEmailNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search, LinkIcon,
@@ -1052,6 +1053,7 @@ export default function Layout() {
           <AssistantProvider>
             <LayoutShell />
             <NewTaskPopups />
+            <MyProfileReminder />
             <DockedAssistant />
           </AssistantProvider>
         </NewEmailNotificationsProvider>
