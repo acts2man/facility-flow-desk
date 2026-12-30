@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261230183700_walkthrough_timing_report.sql on a throwaway PostgreSQL cluster built from the live SHAPE
+# Prove 20261230191500_walkthrough_timing_report.sql on a throwaway PostgreSQL cluster built from the live SHAPE
 # (supabase/tests/walkthrough_timing/00_local_fixture.sql). Nothing here touches live.
 #
 #   ./scripts/verify-overseer-accountability-sql.sh              # prints the full report
@@ -22,7 +22,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/walkthrough_timing"
-MIGRATION="${MIGRATION_FILE:-$REPO/supabase/migrations/20261230183700_walkthrough_timing_report.sql}"
+MIGRATION="${MIGRATION_FILE:-$REPO/supabase/migrations/20261230191500_walkthrough_timing_report.sql}"
 TESTF="${TEST_FILE:-$T/01_rollback_test.sql}"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55473}"

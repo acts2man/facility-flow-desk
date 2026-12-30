@@ -8,7 +8,7 @@ import {
 import { careHomeReportRoles, CARE_HOME_REPORT_TYPES } from "@/lib/careHomeReports";
 
 const root = path.resolve(__dirname, "../../..");
-const MIG = fs.readFileSync(path.join(root, "supabase/migrations/20261230183700_walkthrough_timing_report.sql"), "utf8");
+const MIG = fs.readFileSync(path.join(root, "supabase/migrations/20261230191500_walkthrough_timing_report.sql"), "utf8");
 
 describe("walkthrough timing: one role list in three places", () => {
   it("the SQL gate's /* timing_roles */ array, the lib list and the report entry agree", () => {
