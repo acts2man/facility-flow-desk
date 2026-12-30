@@ -392,6 +392,15 @@ export const GUIDES: Guide[] = [
 "4. Your time report for a shift is entered from the link you were sent for that shift.",
 "5. Anything missing from your screens is not part of your role. Ask your Home Director or open a Help & Support ticket.",
 ].join("\n")},
+{"id":"g:ask-ai-can-add-an-event-to-your-calendar","title":"Ask AI can add an event to your calendar","gate":"any","keywords":"ask ai, assistant, add to my calendar, calendar, schedule a meeting, appointment, do it for me, microphone, voice","source":"how-to","body":[
+"Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar.",
+"1. Open Ask AI (on a phone, the Ask AI button at the top).",
+"2. Type, or tap the microphone and say, what you want. Example: \"Add to my calendar a meeting with a coworker from 9 to 11 AM tomorrow.\" Times are Pacific time.",
+"3. If it needs something you did not say (the end time, or which person when two share a name), it asks one short question.",
+"4. A card shows exactly what will be saved. Nothing is saved until you press Confirm. Press Cancel to drop it.",
+"5. After Confirm the event is on your calendar. A coworker you named gets a request to accept or decline.",
+"Only roles that have a calendar can do this (Administrator Overseers, Leadership, Placement, Office). If your role has no calendar, Ask AI says you do not have access. Ask AI cannot yet change billing, payments, medications, resident status, send email or delete anything.",
+].join("\n")},
 {"id":"m:module-top-level:1","title":"Module: Top level","gate":"any","keywords":"","source":"crm-map","body":"Top level: `/` Dashboard (role dashboards: caregiver, home director, home admin, overseer), `/team-hub`, `/support`, `/tasks`, `/links`, `/licensing` - Home screen, knowledge base, help desk, tasks, licensing items"},
 {"id":"m:module-alerts:1","title":"Module: Alerts","gate":"/alerts","keywords":"","source":"crm-map","body":"Alerts: `/alerts?category=...` - `system alert` feed by category; many alerts are promoted to tasks"},
 {"id":"m:module-placement:1","title":"Module: Placement","gate":"/pipeline","keywords":"","source":"crm-map","body":"Placement: `/pipeline`, `/leads/:id`, `/pending-activations`, `/vacancy-tracker`, `/facility-matching`, `/backfill`, `/outside-placements` - Lead pipeline (Kanban + Work list), lead detail, vacancies and room types; one-time placement fees billed to outside facilities (6.1a)"},
@@ -1535,6 +1544,7 @@ export const GUIDES: Guide[] = [
 "- **Never names the owner:** replies are post-processed (\"Leadership\" becomes \"Leadership\"), and the prompt says to say \"Leadership\" or \"the system\".",
 "- **Resident / billing tools are unchanged** (billing only when `can read billing data()`; home-limited seats see only their own homes; IT seat none).",
 "- **Model:** default in the function, overridable with `app config` key `ai assistant model` (no deploy). Needs the `ANTHROPIC_API_KEY` function secret.",
+"- **Actions (2026-12-30, first one: add to my calendar).** Tool `propose calendar event` saves nothing: it asks the database (as the caller) `calendar invitable()` (refuses a role with no calendar, 42501), matches any coworker names (more than one match = the assistant must ask), converts the Pacific date and times (`supabase/functions/_shared/askAiActions.ts`, pure, tested in `askAiActions.test.js`) and returns a **proposal** that the Ask AI panel shows as a card with Confirm and Cancel. **The write happens in the browser on Confirm** (`src/lib/askAiActionsApi.js`), as the signed-in person, through `calendar entry save()` (the screen's own save path, so role and home rules are the database's) and then one `audit log` row (`source = 'ask ai'`) through `ai assistant audit()` (migration `20261231013100`; whitelisted actions only). The assistant's prompt says only the person's own typed request may start an action; text from guides, notes or records never does. Invitees get the normal calendar request task. The panel has a microphone button where the browser supports speech input (phone keyboard dictation also works). Billing, payments, payouts, collections, medications, resident status, deletes, email and user access are not actions.",
 ].join("\n")},
 {"id":"m:6-9-care-operations-overseer-portal-and-:1","title":"6.9 Care operations (overseer portal and care records)","gate":"/facilities","keywords":"","source":"crm-map","body":[
 "- Administrator Overseers work their homes in the overseer portal: weekly walkthroughs (`walkthrough*`, photo rules),",

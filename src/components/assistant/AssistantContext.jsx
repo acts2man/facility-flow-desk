@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useRef } from 
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabaseClient";
 import { resolveScreenPath } from "./screenRoutes";
+import { runProposal } from "@/lib/askAiActionsApi";
 import {
   OPEN,
   loadPresence,
@@ -35,7 +36,7 @@ export function useAssistant() {
 // function expects — excludes the display-only welcome and system chips.
 function toOutgoing(messages) {
   return messages
-    .filter((m) => !m.welcome && !m.chip && (m.role === "user" || m.role === "assistant"))
+    .filter((m) => !m.welcome && !m.chip && !m.proposal && (m.role === "user" || m.role === "assistant"))
     .map(({ role, content }) => ({ role, content }));
 }
 
@@ -92,6 +93,11 @@ export function AssistantProvider({ children }) {
     (actions) => {
       if (!Array.isArray(actions)) return;
       actions.forEach((action) => {
+        if (action && action.type === "proposal") {
+          // A card, never a save: the person must press Confirm.
+          applyMessages((prev) => [...prev, { role: "assistant", content: action.heading, proposal: action, status: "pending" }]);
+          return;
+        }
         if (!action || action.type !== "navigate") return;
         const path = resolveScreenPath(action);
         if (!path) return;
@@ -136,7 +142,27 @@ export function AssistantProvider({ children }) {
     [applyMessages, processActions]
   );
 
+  const setProposalStatus = useCallback((index, status) => {
+    applyMessages((prev) => prev.map((m, i) => (i === index ? { ...m, status } : m)));
+  }, [applyMessages]);
+
+  const confirmProposal = useCallback(async (index) => {
+    const m = messagesRef.current[index];
+    if (!m || !m.proposal || m.status !== "pending") return;
+    setProposalStatus(index, "working");
+    const r = await runProposal(m.proposal);
+    setProposalStatus(index, r.ok ? "done" : "pending");
+    applyMessages((prev) => [...prev, { role: "assistant", content: r.message }]);
+  }, [applyMessages, setProposalStatus]);
+
+  const cancelProposal = useCallback((index) => {
+    setProposalStatus(index, "cancelled");
+    applyMessages((prev) => [...prev, { role: "assistant", content: "Okay, I did not save it." }]);
+  }, [applyMessages, setProposalStatus]);
+
   const value = {
+    confirmProposal,
+    cancelProposal,
     messages,
     presence,
     isOpen,

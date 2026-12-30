@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, MessageCircleQuestion } from "lucide-react";
+import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, MessageCircleQuestion, Mic } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import MarkdownView from "@/components/teamhub/MarkdownView";
@@ -33,8 +33,33 @@ function SystemChip({ message }) {
   );
 }
 
-function MessageRow({ message }) {
+function ProposalCard({ message, index }) {
+  const { confirmProposal, cancelProposal } = useAssistant();
+  const p = message.proposal;
+  const st = message.status;
+  return (
+    <div className="rounded-xl border border-primary/40 bg-background p-3 text-sm space-y-2 max-w-[92%]">
+      <p className="font-semibold">{p.heading}</p>
+      <ul className="space-y-0.5">
+        {p.lines.map((l, i) => <li key={i} className="break-words">{l}</li>)}
+      </ul>
+      {st === "done" && <p className="text-xs text-green-700">Saved.</p>}
+      {st === "cancelled" && <p className="text-xs text-muted-foreground">Cancelled. Nothing was saved.</p>}
+      {(st === "pending" || st === "working") && (
+        <div className="flex gap-2">
+          <Button size="sm" disabled={st === "working"} onClick={() => confirmProposal(index)}>
+            {st === "working" ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}Confirm
+          </Button>
+          <Button size="sm" variant="outline" disabled={st === "working"} onClick={() => cancelProposal(index)}>Cancel</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MessageRow({ message, index }) {
   if (message.chip) return <SystemChip message={message} />;
+  if (message.proposal) return <ProposalCard message={message} index={index} />;
   const isUser = message.role === "user";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -183,6 +208,23 @@ export default function DockedAssistant() {
     sendMessage(text);
   };
 
+  const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+  const [listening, setListening] = useState(false);
+  const startMic = () => {
+    if (!SpeechRec || listening) return;
+    const r = new SpeechRec();
+    r.lang = "en-US";
+    r.interimResults = false;
+    r.onresult = (ev) => {
+      const t = Array.from(ev.results).map((x) => x[0].transcript).join(" ");
+      setInput((prev) => (prev ? prev + " " : "") + t);
+    };
+    r.onend = () => setListening(false);
+    r.onerror = () => setListening(false);
+    setListening(true);
+    r.start();
+  };
+
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -287,7 +329,7 @@ export default function DockedAssistant() {
           <OpenQuestionCard question={question} otherCount={otherCount} onAnswered={refetch} />
         )}
         {messages.map((m, i) => (
-          <MessageRow key={i} message={m} />
+          <MessageRow key={i} message={m} index={i} />
         ))}
         {isSending && (
           <div className="flex justify-start">
@@ -317,13 +359,18 @@ export default function DockedAssistant() {
             className="resize-none"
             disabled={isSending}
           />
+          {SpeechRec && (
+            <Button type="button" variant={listening ? "default" : "outline"} onClick={startMic} className="shrink-0" aria-label="Speak your request" title="Speak your request">
+              <Mic className="w-4 h-4" />
+            </Button>
+          )}
           <Button onClick={submit} disabled={isSending || !input.trim()} className="shrink-0">
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             <span className="sr-only">Send</span>
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          AI can make mistakes and can't see your live data yet. For account-specific issues, open a ticket.
+          AI can make mistakes. It can add events to your calendar, but only after you press Confirm. For account-specific issues, open a ticket.
         </p>
       </div>
     </div>
