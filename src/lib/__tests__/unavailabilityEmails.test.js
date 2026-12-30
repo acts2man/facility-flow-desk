@@ -39,8 +39,8 @@ const SAC_SENIOR_LIVING = {
   brand_color: "#3B2A6B",
   brand_button: "#5A44A8",
   brand_font: "Helvetica, Arial, sans-serif",
-  from_address: "hello@sacramentoseniorliving.org",
-  reply_to: "hello@sacramentoseniorliving.org",
+  from_address: "hello@example-ten.test",
+  reply_to: "hello@example-ten.test",
 };
 
 const KINDS = ["confirmation", "acknowledged", "conflict"];
@@ -110,7 +110,7 @@ describe("identity is the caregiver's OWN LLC — never the parent company", () 
   it("the reply-to shown is that LLC's own address", () => {
     KINDS.forEach((kind) => {
       expect(render(kind, LOVING_LEGACY).html).toContain("care@lovinglegacycare.com");
-      expect(render(kind, SAC_SENIOR_LIVING).html).toContain("hello@sacramentoseniorliving.org");
+      expect(render(kind, SAC_SENIOR_LIVING).html).toContain("hello@example-ten.test");
     });
   });
 });

@@ -14,18 +14,18 @@ Each file is named `link|receipt-<variant>-<llc_id>.html`. The twelve variants m
 
 | Variant | LLC | doc_noun |
 |---|---|---|
-| plaintext | Abounding Peace | Service Log |
-| letterhead | Abundant Peace | Service Record |
-| table | Golden Heritage Senior Care | Work Summary Report |
-| memo | Golden Legacy Elderly Care | Service Document |
-| minimal | Golden Residence Senior Care | Activity Log |
-| banner | Legacy Lane Senior Living | Work Log |
-| split | Legacy Senior Care | Project Time |
-| checklist | Love and Serenity | Task Completion |
-| card | Loving Legacy Senior Care | Hours Report |
-| receipt | Sacramento Senior Living | Time Log |
-| tiles | Villa Natomas Elderly Care | Billing Hours |
-| letter | Vita Bella Elderly Care | Contractor Activity |
+| plaintext | Sample Home One | Service Log |
+| letterhead | Sample Home Two | Service Record |
+| table | Sample Home Three | Work Summary Report |
+| memo | Sample Home Four | Service Document |
+| minimal | Sample Home Five | Activity Log |
+| banner | Sample Home Six | Work Log |
+| split | Sample Home Seven | Project Time |
+| checklist | Sample Home Eight | Task Completion |
+| card | Loving Sample Home Seven | Hours Report |
+| receipt | Sample Home Ten | Time Log |
+| tiles | Sample Home Eleven | Billing Hours |
+| letter | Sample Home Twelve | Contractor Activity |
 
 The sample content (name, facility, shift, breaks, signature) is fake. Regenerate
 with:

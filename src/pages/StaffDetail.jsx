@@ -24,6 +24,7 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import StaffOnboardingCard from "@/components/workforce/StaffOnboardingCard";
 import StaffLinkedDocuments from "@/components/workforce/StaffLinkedDocuments";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
 import StaffAdminCertCard from "@/components/admincerts/StaffAdminCertCard";
@@ -777,6 +778,9 @@ export default function StaffDetail() {
 
       {/* Approval requests about this person (holiday pay, bonuses, rate changes). Read follows task row security. */}
       <StaffApprovalsCard staffId={staff.id} />
+
+      {/* Onboarding and training (renders nothing when the seat cannot see it) */}
+      <StaffOnboardingCard staffId={staff.id} staffName={staff.full_name || `${staff.first_name || ""} ${staff.last_name || ""}`.trim()} />
 
       {/* Documents */}
       <MissingDocumentsList kind="staff" id={staff.id} />
