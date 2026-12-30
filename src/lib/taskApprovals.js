@@ -285,6 +285,9 @@ export function canCloseFromAssigneeSeat({ task, userId, coveredIds }) {
   if (isInsuranceVerification(task)) return false;
   // Placement approval: closes only by Approve / Deny on the lead (the database closes every copy).
   if (task.task_type === "placement_approval") return false;
+  // Civil penalty pay task: closes only by Mark paid on the Civil Penalties page, which records how it was paid
+  // (task_civil_penalty_guard refuses a direct status change).
+  if (task.task_type === "civil_penalty_payment") return false;
   if (!["pending", "rework"].includes(task.status)) return false;
   const isAssignee = !!userId && userId === task.assigned_to;
   const isCovering = !!task.assigned_to && !!coveredIds?.has?.(task.assigned_to);

@@ -75,7 +75,7 @@ export const OPTIONS = {
 
   allegation_finding: ["substantiated", "unsubstantiated", "inconclusive", "needs_further_investigation", "pending"],
 
-  deficiency_type: ["type_a", "type_b", "other"],
+  deficiency_type: ["type_a", "type_b", "technical", "other"],
   deficiency_status: ["open", "poc_submitted", "cleared", "appealed", "overturned"],
 
   penalty_basis: ["failure_to_correct", "repeat_violation", "immediate", "other"],
@@ -97,6 +97,7 @@ const LABEL_OVERRIDES = {
   awaiting_ccld: "Awaiting CCLD",
   type_a: "Type A",
   type_b: "Type B",
+  technical: "Technical violation",
   poc_submitted: "POC Submitted",
   as_needed: "As Needed",
   lpa: "LPA",

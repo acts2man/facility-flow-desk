@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, BadgeCheck,
+  Landmark, Gavel, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, BadgeCheck,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
@@ -35,7 +35,7 @@ import {
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canViewCareHomeReports, CARE_HOME_REPORTS_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
-  canUseCheckDeposits, CHECK_DEPOSITS_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
+  canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
   canViewOverseerCalendar,
 } from "@/lib/permissions";
@@ -135,6 +135,9 @@ export const ALL_NAV_ITEMS = [
   // and it lives next to Payout Runs, which records the same money in bulk.
   // Label and route are unchanged.
   { group: "Payroll", label: "Payments",             path: "/payments",                       icon: Banknote },
+  // Civil Penalties (owner: "a payout screen for payroll") — NOT in PAYROLL_PATHS: accounting pays these, so the gate is
+  // canPayCivilPenalties (primary or backup role), the client twin of public.can_pay_civil_penalties().
+  { group: "Payroll", label: "Civil Penalties",      path: CIVIL_PENALTIES_PATH,              icon: Gavel },
   // Repayable worker advances. Listed here rather than under Workforce because
   // the lending company decides which payout the repayment comes off and which
   // 1099 it lands on — it is a payroll question, not an HR one.
@@ -489,6 +492,7 @@ export function navHardGate(path, functionalRole, platformRole, additionalRoles 
   if (path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits / Outside Placements: by primary or backup (additional) role.
   if (path === CHECK_DEPOSITS_PATH) return canUseCheckDeposits(functionalRole, additionalRoles);
+  if (path === CIVIL_PENALTIES_PATH) return canPayCivilPenalties(functionalRole, additionalRoles);
   if (path === OFFICE_FILES_PATH) return canUseOfficeFiles(functionalRole, additionalRoles);
   if (path === OUTSIDE_PLACEMENTS_PATH) return canViewOutsidePlacements(functionalRole, additionalRoles);
   return undefined;
