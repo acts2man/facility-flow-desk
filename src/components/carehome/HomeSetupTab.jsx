@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
 import HomeDietList from "@/components/carehome/HomeDietList";
 import HomeShutoffs from "@/components/carehome/HomeShutoffs";
+import HomeRooms from "@/components/carehome/HomeRooms";
+import HomeSketches from "@/components/carehome/HomeSketches";
 
 const ROOM_LABEL = { private: "Private", shared_male: "Shared (men)", shared_female: "Shared (women)" };
 export const ROOM_LEVELS = [
@@ -116,6 +118,8 @@ export default function HomeSetupTab({ facilityId }) {
         </div>
       </CardContent>
     </Card>
+    <HomeRooms facilityId={facilityId} />
+    <HomeSketches facilityId={facilityId} />
     <HomeShutoffs facilityId={facilityId} />
     </div>
   );

@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
-  PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM, PHOTO_REQUIREMENTS, PROBLEM_STATUSES,
+  PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM, PHOTO_ALWAYS, PHOTO_REQUIREMENTS, PROBLEM_STATUSES,
   PHOTO_BLOCKER_MESSAGE, photoRequired, photoMissing, photoButtonLabel, itemBlocker, rowBlocker, firstBlocker,
   missingRequiredPhoto, addBlankRow, changeRow, answerRow, commitName,
 } from "@/lib/walkthroughAnswers";
@@ -26,11 +26,13 @@ const MATRIX = {
   [PHOTO_OPTIONAL]:            { met: false, needs_attention: false, not_met: false, na: false },
   [PHOTO_REQUIRED]:            { met: true,  needs_attention: true,  not_met: true,  na: false },
   [PHOTO_REQUIRED_IF_PROBLEM]: { met: false, needs_attention: true,  not_met: true,  na: false },
+  // 2026-12-29 owner rule: the main photo of the front / back of the home, "no matter what, met or not met" (N/A too).
+  [PHOTO_ALWAYS]:              { met: true,  needs_attention: true,  not_met: true,  na: true },
 };
 
 describe("photoRequired / photoMissing: the whole matrix", () => {
   it("has a row for every allowed value and no other", () => {
-    expect(PHOTO_REQUIREMENTS).toEqual([PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM]);
+    expect(PHOTO_REQUIREMENTS).toEqual([PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM, PHOTO_ALWAYS]);
     expect(Object.keys(MATRIX).sort()).toEqual([...PHOTO_REQUIREMENTS].sort());
     expect(PROBLEM_STATUSES).toEqual(["needs_attention", "not_met"]);
   });

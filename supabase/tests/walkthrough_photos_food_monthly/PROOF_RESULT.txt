@@ -1,0 +1,45 @@
+Local proof, 2026-12-30T01:18Z, throwaway PostgreSQL 16 (bash supabase/tests/walkthrough_photos_food_monthly/run_local_proof.sh)
+walkthrough_submit before = live md5 391f64162164cfb978cde8ed53734af5
+→ migration (twice)
+PASS|24 cases before
+PASS|32 cases after
+PASS|the 24 old cases give the same verdict and message
+PASS|always + met + no photo -> BLOCKED
+PASS|always + met + photo -> ALLOWED
+PASS|always + needs_attention + no photo -> BLOCKED
+PASS|always + needs_attention + photo -> ALLOWED
+PASS|always + not_met + no photo -> BLOCKED
+PASS|always + not_met + photo -> ALLOWED
+PASS|always + na + no photo -> BLOCKED
+PASS|always + na + photo -> ALLOWED
+→ behaviour
+PASS: always-photo case 1 -> Take the main photo of the front and the back of the home before submitting.
+PASS: always-photo case 2 -> Take the main photo of the front and the back of the home before submitting.
+PASS: always-photo case 3 -> Take the main photo of the front and the back of the home before submitting.
+PASS: always-photo case 4 -> Take the main photo of the front and the back of the home before submitting.
+PASS: always-photo case 5 -> ALLOWED
+PASS: always-photo case 6 -> ALLOWED
+PASS: always-photo case 7 -> ALLOWED
+PASS: EF00 and RX00 are active and always
+PASS: LR08 off, P32 kept
+PASS: P25 food formula
+PASS: bedroom linen hint on both bedroom rows
+PASS: P37 spare set
+PASS: KD11 leftovers and HW12 night lights
+PASS: LIC 603 sits between LIC 602 and LIC 603A (F01-601,F01-602,F01-603,F01-603A,F01-625,F01-PUB325)
+PASS: caregiver forms not moved
+PASS: CHECK refuses an unknown photo setting
+SUMMARY: 16 pass, 0 fail
+→ monthly job
+PASS: Jan 5 2027 is not a trigger day
+PASS: dry run on Mon Jan 4 2027 lists both tasks
+PASS: the dry run wrote nothing
+PASS: two tasks created
+PASS: food / extinguisher task text, assignee, reviewer, due Wed Jan 6, home
+PASS: the filter task is unchanged
+PASS: a second run the same day makes nothing
+PASS: February gets its own copy
+PASS: the unique index refuses a second copy
+SUMMARY: 9 pass, 0 fail
+
+ALL CHECKS PASSED
