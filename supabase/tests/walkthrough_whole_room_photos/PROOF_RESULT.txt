@@ -1,0 +1,23 @@
+Run 2026-12-30T01:48Z on a throwaway PostgreSQL 16 cluster (nothing touches live):
+→ base: the real committed migrations, then 20261230190500
+  walkthrough_submit md5 = 42a28b83ccdc34518016540c1a90a5b4  (identical to live)
+→ migration (twice)
+  new md5 = 71f907b7460e8d66d423472fe6d332a6
+→ behaviour
+PASS: case 1 -> Take the main photo of the front and the back of the home before submitting.
+PASS: case 2 -> Take the whole-room photo in each room you checked before submitting.
+PASS: case 3 -> Take the whole-room photo in each room you checked before submitting.
+PASS: case 4 -> Take the whole-room photo in each room you checked before submitting.
+PASS: case 5 -> ALLOWED
+PASS: case 6 -> ALLOWED
+PASS: case 7 -> Take the whole-room photo in each room you checked before submitting.
+PASS: case 8 -> ALLOWED
+PASS: case 9 -> ALLOWED
+PASS: case 10 -> A photo is required on one of the items you answered.
+PASS: 16 room photo items, always
+PASS: laundry / garage photo required (N/A allowed)
+PASS: each bedroom photo sits in its own bedroom
+PASS: front / back unchanged
+SUMMARY: 14 pass, 0 fail
+
+ALL CHECKS PASSED

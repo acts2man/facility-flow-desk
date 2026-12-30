@@ -272,8 +272,15 @@ export const photoButtonLabel = (item, answer) =>
 
 /** An "always" item (the main front / back photo) that has no answer yet: it still stops Continue and Submit. */
 export const ALWAYS_PHOTO_MISSING_MESSAGE = "The main photo of this side of the home is needed on every visit. Answer this item and take the photo.";
+/** A whole-room photo item (owner rule 2026-12-29: one whole-room picture in every room section) with no answer yet. */
+export const ROOM_PHOTO_MISSING_MESSAGE = "A whole-room photo of this room is needed on every visit. Answer this item and take the photo.";
+/** The front (EF00) and back (RX00) photos keep their own wording; every other "always" item is a room photo. */
+export const SIDE_OF_HOME_PHOTO_ITEMS = ["EF00", "RX00"];
 function unansweredAlways(item, answer) {
   return item?.photo_requirement === PHOTO_ALWAYS && !answer?.status;
+}
+function alwaysMissingMessage(item) {
+  return SIDE_OF_HOME_PHOTO_ITEMS.includes(item?.code) ? ALWAYS_PHOTO_MISSING_MESSAGE : ROOM_PHOTO_MISSING_MESSAGE;
 }
 
 /** What stops someone moving on from this item, or null. */
@@ -328,7 +335,7 @@ export function firstBlocker(items, map) {
       continue;
     }
     const a = (map || {})[it.id];
-    const b = unansweredAlways(it, a) ? ALWAYS_PHOTO_MISSING_MESSAGE : itemBlocker(it, a);
+    const b = unansweredAlways(it, a) ? alwaysMissingMessage(it) : itemBlocker(it, a);
     if (b) return { item: it, message: b };
   }
   return null;
@@ -350,7 +357,7 @@ export function allBlockers(items, map) {
       continue;
     }
     const a = (map || {})[it.id];
-    const b = unansweredAlways(it, a) ? ALWAYS_PHOTO_MISSING_MESSAGE : itemBlocker(it, a);
+    const b = unansweredAlways(it, a) ? alwaysMissingMessage(it) : itemBlocker(it, a);
     if (b) out.push({ item: it, rowKey: null, rowLabel: "", message: b });
   }
   return out;

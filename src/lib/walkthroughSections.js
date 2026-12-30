@@ -60,11 +60,14 @@ export function itemsForHome(items, { bedrooms, livingRoom2 = false, caregiverRo
     const n = bedroomNo(it.section);
     if (n != null) return n <= max;
     if (it.section === "living_room_2") return !!livingRoom2;
-    if (it.code === "SR02" && caregiverRooms === 0) return false;
+    if (CAREGIVER_ROOM_ITEMS.includes(it.code) && caregiverRooms === 0) return false;
     if (it.code === FIRE_EXTINGUISHER_DATE_ITEM && fireExtinguisherOnFile) return false;
     return true;
   });
 }
+
+/** Items in the Caregiver Room section that are left out when Home Setup says the home has no caregiver room: the rows (SR02) and the whole-room photo (SR00). */
+export const CAREGIVER_ROOM_ITEMS = ["SR02", "SR00"];
 
 /**
  * The walkthrough item that checks the fire extinguisher's service date (owner decision 2026-12-29: when the CRM has the home's
