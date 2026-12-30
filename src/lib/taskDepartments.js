@@ -40,18 +40,21 @@ export const DEPARTMENTS = [
     label: "Resident Services",
     seat: "RSC",
     configKey: "task_department_default_resident_services",
+    roleKey: "resident_services_coordinator",
   },
   {
     key: "accounting",
     label: "Accounting",
     seat: "Accountant",
     configKey: "task_department_default_accounting",
+    roleKey: "accounting_manager",
   },
   {
     key: "office",
     label: "Office",
     seat: "Office Assistant",
     configKey: "task_department_default_office",
+    roleKey: "office_manager",
   },
 ];
 
@@ -135,6 +138,30 @@ export function resolveDepartmentAssignee({ departmentKey, config, users, rolesF
     (rolesFor?.(u) || []).map((r) => String(r).toLowerCase()).includes(OPERATIONS_FALLBACK_ROLE),
   ) || null;
   return { user: owner, fallback: true, reason, configuredEmail };
+}
+
+/** source_entity_type that ties the shared copies of one department hand-off together. */
+export const DEPARTMENT_TASK_SOURCE = "department_task";
+
+/**
+ * EVERY active holder of the department's role (primary or additional role),
+ * default assignee first. Inactive logins and logins opted out of task
+ * assignment are skipped. Each gets a shared copy; the first one done closes
+ * the rest (trigger task_close_department_task_siblings).
+ *
+ * @returns {Array<object>} users; empty when nobody holds the role
+ */
+export function resolveDepartmentRecipients({ departmentKey, config, users, rolesFor }) {
+  const dept = departmentByKey(departmentKey);
+  if (!dept?.roleKey) return [];
+  const holders = (users || []).filter(
+    (u) =>
+      u?.is_active !== false &&
+      !u?.exclude_from_task_assignment &&
+      (rolesFor?.(u) || []).map((r) => String(r).toLowerCase()).includes(dept.roleKey),
+  );
+  const def = resolveConfiguredUser(config?.[dept.configKey], users);
+  return holders.sort((a, b) => (b.id === def?.id) - (a.id === def?.id));
 }
 
 /**

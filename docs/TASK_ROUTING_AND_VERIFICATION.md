@@ -61,6 +61,14 @@ onto the resident record.
 
 - "Assign to" offers **Resident Services / Accounting / Office** under a
   Departments group. `src/lib/taskDepartments.js`.
+- **Updated 2026-12-30 (owner):** a department task goes to EVERY active holder
+  of the department's role (primary or additional): Resident Services =
+  `resident_services_coordinator`, Accounting = `accounting_manager`, Office =
+  `office_manager`. Each holder gets a shared copy (`source_entity_type
+  'department_task'`, one shared `source_entity_id`); the first copy approved
+  closes the others (trigger `task_close_department_task_siblings`, migration
+  `20261231063000`). Inactive or opted-out logins are skipped. The default
+  assignee below is now only the fallback when nobody holds the role.
 - Not a queue: on save the task resolves to the department's default assignee
   and is an ordinary assigned task from that moment. `task.department` records
   how it arrived (chip on every card; "department task · X → Y" on the timeline).
