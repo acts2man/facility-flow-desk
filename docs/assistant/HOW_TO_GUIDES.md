@@ -305,3 +305,12 @@ Ask AI can put an appointment on a resident's PCP & Transportation tab for you, 
 4. A card shows the resident, home, date and time, kind of visit, doctor, driver and "Charge the resident: No". Press Confirm to save it, or Cancel.
 5. After Confirm it appears on the resident's tab, and the Administrator Overseer's get-ready and mark-completed tasks follow exactly as for an appointment typed on the form.
 Ask AI only adds rides with our driver (a named driver, Lyft and so on) or by family. It never charges a resident: if you ask for a charge, or for a Modivcare ride, it opens the resident's PCP & Transportation tab so you fill in the form yourself. You can only add appointments for residents your login can already open (an Administrator Overseer: residents in her own homes).
+## Ask AI can change a resident's LIC 602, 603 or 625 date
+Keywords: ask ai, assistant, lic 602, lic 603, lic 625, expiration date, compliance date, update date, do it for me, microphone, voice
+Ask AI can change a resident's LIC 602, LIC 603 or LIC 625 expiration date for you, the same as Update Date on the resident's Compliance tab.
+1. Open Ask AI. Type, or tap the microphone and say, what you want. Example: "Add Pat Example's 602 expiration date to 9/1/27."
+2. Ask AI asks ONE short question if the form or the date is missing, and shows each resident's home and status if two have the name.
+3. A card shows the date on file and the new date side by side. Press Confirm to save it, or Cancel.
+4. It saves on the resident's newest record (or adds the first one) and sets the status the same way Update Date does.
+Ask AI does NOT attach the scanned form. If none is on file the card reminds you: add it later with Renew + Upload on the Compliance tab. The TB test and LIC 603A are not available through Ask AI yet. You can only change dates for residents your login can already open (an Administrator Overseer: residents in her own homes).
+
