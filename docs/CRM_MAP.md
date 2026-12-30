@@ -1326,6 +1326,11 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `departure_at`; nothing stored) and the leadership walkthrough viewer shows it. Every greyed check-out button shows one plain
   reason line; the save before the departure stamp waits 20 seconds, then shows "Try again". The sign-in code screen's
   "Back to login" signs out this device only.
+- **Leadership walkthrough viewer: count chips filter (2026-12-29, owner ask).** On a home's Walkthrough tab (leadership,
+  `LeadershipWalkthroughs.jsx`) the chips above an opened walkthrough's answers (Met, Needs attention, Not met, Urgent, Tasks)
+  are buttons: a tap shows only those answers and scrolls to them, with "Showing N of M answers. Show all"; the same chip again
+  or "N answers" shows every answer. Rules `filterAnswers` / `nextAnswerFilter` (`overseerLeadershipWalkthroughLogic.js`).
+  Screen only; nothing is read or written differently.
 - **Guided visit steps can go back (2026-12-15).** "Previous step" on steps 2-5 returns one step on the screen only (no step
   time is saved or changed; `visit_step_mark` keeps each step's first start and first end, so tapping Next again is safe).
   A second Next tap within 1.5 seconds of a step change is ignored, so a double tap cannot skip a step.
