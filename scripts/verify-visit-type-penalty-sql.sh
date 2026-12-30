@@ -18,7 +18,7 @@ P=("${RUNAS[@]}" $PGBIN/psql -h "$WORK" -p $PORT -U postgres -v ON_ERROR_STOP=1 
 "${P[@]}" -d t -f "$ROOT/supabase/migrations/20261230101500_home_staff_leader_rule.sql" >/dev/null
 "${P[@]}" -d t -1 -f "$ROOT/supabase/migrations/20261230104500_facility_visit_uploads.sql" >/dev/null
 "${P[@]}" -d t -f "$ROOT/supabase/tests/visit_type_penalty/01_fixture_extra.sql" >/dev/null
-for M in 20261230161500_visit_type_penalty 20261230161600_civil_penalty_task_trigger 20261230161700_facility_visit_delete; do
+for M in 20261230161500_visit_type_penalty 20261230161600_civil_penalty_task_trigger 20261230161650_civil_penalty_task_guard 20261230161700_facility_visit_delete; do
   "${P[@]}" -d t -1 -f "$ROOT/supabase/migrations/$M.sql" >/dev/null; echo "$M applied once"
   "${P[@]}" -d t -1 -f "$ROOT/supabase/migrations/$M.sql" >/dev/null; echo "$M applied twice (idempotent)"
 done

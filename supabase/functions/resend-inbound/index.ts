@@ -261,6 +261,27 @@ Deno.serve(async (req) => {
       }
     }
 
+    // A company's general address (llc_sender.general_local_parts[0] at the domain of its time report
+    // address) gets its own inbox: the same workforce class, id "<llc>:general". Checked after the
+    // time report address, so that routing is never changed. If the column is missing the query
+    // errors, `data` is null and mail falls through exactly as before.
+    let isGeneralInbox = false;
+    if (!matched) {
+      for (const addr of toList) {
+        if (!isPlainEmail(addr)) continue;
+        const [local, domain] = addr.split("@");
+        if (!local || !domain) continue;
+        const { data: rows } = await supabase.from("llc_sender").select("llc_id, from_address, general_local_parts")
+          .eq("is_active", true).ilike("from_address", "%@" + escapeLike(domain));
+        const hit = (rows ?? []).find((r: { from_address: string; general_local_parts: string[] | null }) =>
+          !/pending/i.test(r.from_address || "") && (r.general_local_parts ?? [])[0]?.trim().toLowerCase() === local.toLowerCase());
+        if (hit?.llc_id) {
+          inboxType = "team"; departmentKey = WORKFORCE_DEPT; deptInboxId = hit.llc_id + ":general";
+          isGeneralInbox = true; routedTo = addr; matched = true; break;
+        }
+      }
+    }
+
     if (!matched) {
       for (const addr of toList) {
         if (!isPlainEmail(addr)) continue;
@@ -276,7 +297,7 @@ Deno.serve(async (req) => {
     // Workforce replies join that caregiver's existing pay-period thread for this LLC,
     // whatever the reply subject says. Everything else matches on subject as before.
     let existing: { id: string; message_count: number | null } | null = null;
-    if (deptInboxId) {
+    if (deptInboxId && !isGeneralInbox) {
       // One query per column, each with a literal (escaped) pattern, then the newest wins. The address is attacker-
       // controlled, so it is never pasted into an `.or()` filter string and `%` / `_` never act as wildcards.
       if (isPlainEmail(fromEmail)) {
@@ -298,6 +319,8 @@ Deno.serve(async (req) => {
       let find = supabase.from("communication_thread").select("id, message_count")
         .eq("normalized_subject", norm).eq("from_email", fromEmail).eq("inbox_type", inboxType);
       find = inboxType === "team" ? find.eq("department_key", departmentKey) : find.eq("assigned_to", assignedTo);
+      // A general inbox threads by subject like any team inbox, inside its own company inbox.
+      if (isGeneralInbox && deptInboxId) find = find.eq("department_inbox_id", deptInboxId);
       const { data } = await find.order("last_message_at", { ascending: false }).limit(1).maybeSingle();
       existing = data ?? null;
     }

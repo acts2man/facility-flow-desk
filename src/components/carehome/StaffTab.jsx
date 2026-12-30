@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
+import HomeOnboardingCard from "@/components/carehome/HomeOnboardingCard";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 import { fetchHomeStaffLeaderRows, applyHomeStaffLeaderRule } from "@/lib/homeStaffLeaderRule";
@@ -241,6 +242,8 @@ export default function StaffTab({ careHome, canManage }) {
           </CardContent></Card>
         ))}
       </div>
+
+      <HomeOnboardingCard facilityId={facilityId} />
 
       <div className="flex justify-between items-center">
         <h3 className="text-sm font-medium">Staff Members ({staff.length})</h3>

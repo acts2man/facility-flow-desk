@@ -32,10 +32,14 @@ begin
   if not found then
     return jsonb_build_object('ok', false, 'error', 'That visit no longer exists.');
   end if;
-  select * into v_pen from public.facility_visit_civil_penalty where visit_id = p_visit;
+  select * into v_pen from public.facility_visit_civil_penalty where visit_id = p_visit for update;
   if found and v_pen.status in ('ready_to_pay', 'paid') then
     return jsonb_build_object('ok', false, 'error',
       'This visit has a civil penalty that accounting is paying or has paid, so it cannot be deleted.');
+  end if;
+  if found and v_pen.status <> 'cancelled' then
+    return jsonb_build_object('ok', false, 'error',
+      'This visit has a civil penalty. Edit the visit, answer No to the civil penalty question and save, then delete it.');
   end if;
 
   for t in

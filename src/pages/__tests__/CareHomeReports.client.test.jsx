@@ -98,8 +98,8 @@ describe("Care Home Reports page (jsdom)", () => {
     const listbox = document.body.querySelector('[role="listbox"]');
     expect(listbox, "dropdown opened").toBeTruthy();
     expect(listbox.textContent).toContain("Overseer Accountability");
-    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(1);
-    expect(listbox.querySelector('[role="option"]').textContent).toBe("Overseer accountability");
+    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(listbox.querySelectorAll('[role="option"]')[0].textContent).toBe("Overseer accountability");
   });
 
   it("the Home picker lists numbered active homes only (no home 5, no numberless home) and narrows the report", async () => {

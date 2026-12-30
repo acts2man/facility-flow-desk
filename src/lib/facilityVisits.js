@@ -189,8 +189,11 @@ export function penaltyPayload(p, agency) {
   if (!p || p.imposed === "") return { value: undefined };
   if (p.imposed === "no") return { value: { imposed: false } };
   if (agency !== "licensing") return { error: "Only a licensing visit can carry a civil penalty." };
-  const amt = String(p.amount || "").replace(/[$,\s]/g, "");
-  if (!/^\d+(\.\d{1,2})?$/.test(amt) || Number(amt) <= 0) return { error: "Enter the civil penalty amount." };
+  // Commas only as thousands separators ("1,250.00"); "12,50" is refused rather than read as 1250.
+  const raw = String(p.amount || "").replace(/[$\s]/g, "");
+  if (!/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(raw)) return { error: "Enter the civil penalty amount, for example 500 or 1,250.00." };
+  const amt = raw.replace(/,/g, "");
+  if (Number(amt) <= 0 || Number(amt) >= 1000000) return { error: "Enter the civil penalty amount (more than $0 and under $1,000,000)." };
   if (!p.due_date) return { error: "Enter the civil penalty due date." };
   return { value: { imposed: true, amount: amt, due_date: p.due_date, notes: p.notes || "" } };
 }

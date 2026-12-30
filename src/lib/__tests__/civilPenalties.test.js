@@ -78,6 +78,16 @@ describe("civil penalty form", () => {
     expect(penaltyPayload({ imposed: "yes", amount: "100", due_date: "" }, "licensing").error).toMatch(/due date/);
     expect(penaltyPayload({ imposed: "yes", amount: "100", due_date: "2027-02-01" }, "ombudsman").error).toMatch(/licensing/);
   });
+  it("amounts are read as typed: commas only as thousands separators, never rounded", () => {
+    const amt = (a) => penaltyPayload({ imposed: "yes", amount: a, due_date: "2027-02-01" }, "licensing");
+    expect(amt("12,50").error).toMatch(/amount/);
+    expect(amt("1,2500").error).toMatch(/amount/);
+    expect(amt("100.005").error).toMatch(/amount/);
+    expect(amt("1e3").error).toMatch(/amount/);
+    expect(amt("1000000").error).toMatch(/1,000,000/);
+    expect(amt("12,500").value.amount).toBe("12500");
+    expect(amt("$ 99.9").value.amount).toBe("99.9");
+  });
 });
 
 describe("screen and database text", () => {
@@ -92,7 +102,16 @@ describe("screen and database text", () => {
     expect(mig).toMatch(/'civil_penalty_invoice'/);
     expect(mig).toMatch(/'civil_penalty_payment'/);
     expect(trig).toMatch(/set local lock_timeout = '3s'/);
-    expect(trig).toMatch(/when \(new\.task_type in \('civil_penalty_invoice', 'civil_penalty_payment'\)/i);
+    expect(trig).toMatch(/when \(new\.task_type = 'civil_penalty_invoice'/i);
+    // only the penalty's own mail task moves it on; the pay task never marks it paid
+    expect(trig).toMatch(/mail_task_id = new\.id/);
+    expect(trig).not.toMatch(/set status = 'paid'/);
+  });
+  it("civil penalty tasks are guarded and a penalty accounting is handling cannot be deleted", () => {
+    const guard = fs.readFileSync(path.join(root, "supabase/migrations/20261230161650_civil_penalty_task_guard.sql"), "utf8");
+    expect(guard).toMatch(/set local lock_timeout = '3s'/);
+    expect(guard).toMatch(/before insert or update or delete on public\.task/);
+    expect(mig).toMatch(/before delete on public\.facility_visit_civil_penalty/);
   });
   it("penalty tables are locked: RLS on, no client grant", () => {
     for (const t of ["facility_visit_civil_penalty", "facility_visit_civil_penalty_file"]) {
