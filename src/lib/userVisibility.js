@@ -39,6 +39,24 @@ export const SYSTEM_ROLES = ["app_manager", "it_department"];
  *  assignees). */
 export const NON_ASSIGNABLE_ROLES = [...SYSTEM_ROLES, "caregiver"];
 
+/**
+ * The platform owner's login. It is an infrastructure identity: it never appears by name in any
+ * operator-facing list, and is matched by id / sign-in address, never by what its name says.
+ * (Same id as PLATFORM_OWNER_USER_ID in permissions.js; not imported here to keep this file pure.)
+ */
+export const OWNER_ACCOUNT_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+export const OWNER_ACCOUNT_EMAIL = "troy@reputationguardians.net";
+
+/** The label shown wherever the owner's login would otherwise show a person's name. */
+export const OWNER_DISPLAY_LABEL = "Leadership";
+
+/** True for the platform owner's login (by id or sign-in address). */
+export function isOwnerAccount(profile) {
+  if (!profile) return false;
+  if (profile.id === OWNER_ACCOUNT_ID) return true;
+  return typeof profile.email === "string" && profile.email.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL;
+}
+
 /** Normalise a role string for comparison (trim + lowercase). */
 function normRole(role) {
   return typeof role === "string" ? role.trim().toLowerCase() : "";
@@ -91,6 +109,9 @@ export function resolveUserRole(profile, roleSource) {
  * @param {Record<string,string>|Array<object>} roleSource  role map or fa rows
  */
 export function isSystemUser(profile, roleSource) {
+  // The owner login is hidden by id even when the role join cannot see its row (a seat that cannot
+  // read other logins' functional_assignment rows would otherwise fail open and list it).
+  if (isOwnerAccount(profile)) return true;
   return SYSTEM_ROLES.includes(normRole(resolveUserRole(profile, roleSource)));
 }
 
@@ -102,6 +123,7 @@ export function isSystemUser(profile, roleSource) {
  * @param {Record<string,string>|Array<object>} roleSource  role map or fa rows
  */
 export function isAssignable(profile, roleSource) {
+  if (isOwnerAccount(profile)) return false;
   return !NON_ASSIGNABLE_ROLES.includes(normRole(resolveUserRole(profile, roleSource)));
 }
 

@@ -1,0 +1,33 @@
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import {
+  OWNER_ACCOUNT_ID, OWNER_ACCOUNT_EMAIL, OWNER_DISPLAY_LABEL,
+  isOwnerAccount, makeUserVisibility,
+} from "@/lib/userVisibility";
+import { mapEntityRead } from "@/api/supabaseEntities";
+
+const owner = { id: OWNER_ACCOUNT_ID, email: OWNER_ACCOUNT_EMAIL, first_name: "Owner", last_name: "Person" };
+const other = { id: "u-2", email: "a@x.test", first_name: "Ann", last_name: "Lee" };
+
+describe("owner login stays out of people lists", () => {
+  it("is matched by id or sign-in address, never by name", () => {
+    expect(isOwnerAccount(owner)).toBe(true);
+    expect(isOwnerAccount({ id: "x", email: OWNER_ACCOUNT_EMAIL.toUpperCase() })).toBe(true);
+    expect(isOwnerAccount({ id: "x", email: "z@x.test", first_name: "Owner", last_name: "Person" })).toBe(false);
+  });
+  it("is hidden and not assignable even when the role join sees nothing (fail-open case)", () => {
+    const v = makeUserVisibility([]);
+    expect(v.visibleUsers([owner, other])).toEqual([other]);
+    expect(v.assignableUsers([owner, other])).toEqual([other]);
+  });
+  it("reads as the neutral label from the user table adapter", () => {
+    const row = mapEntityRead("user_profile", { ...owner, display_name: null });
+    expect([row.first_name, row.display_name, row.full_name]).toEqual([OWNER_DISPLAY_LABEL, OWNER_DISPLAY_LABEL, OWNER_DISPLAY_LABEL]);
+    expect(row.last_name).toBe("");
+    expect(mapEntityRead("user_profile", other).full_name).toBe("Ann Lee");
+  });
+  it("every screen that lists logins as a choice filters the owner out", () => {
+    const picker = fs.readFileSync("src/components/carehome/StaffTab.jsx", "utf8");
+    expect(picker).toMatch(/!isOwnerAccount\(u\)/);
+  });
+});
