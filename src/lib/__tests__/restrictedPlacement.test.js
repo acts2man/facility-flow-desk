@@ -14,3 +14,36 @@ describe("restricted placement", () => {
     expect(fullAssessmentRestricted({ ambulatory_status: "Independent", oxygen_flow_rate: "N/A" })).toBe(false);
   });
 });
+
+import { requiredItemsFor, missingRequiredItems } from "../assessmentDraft";
+import { placementApprovalMissing } from "../restrictedPlacement";
+
+describe("prohibited condition needs a proposed rate and approval", () => {
+  const OK = { weight_lbs: "150", fall_history: "no", elopement_risk: "no", ambulatory_status: "walks", oxygen_flow_rate: "N/A" };
+  it("adds the rate as a required item only for a prohibited lead", () => {
+    expect(requiredItemsFor({ prohibited: true }).some((i) => i.key === "placement_rate_agreed")).toBe(true);
+    expect(requiredItemsFor({ prohibited: false }).some((i) => i.key === "placement_rate_agreed")).toBe(false);
+  });
+  it("a prohibited lead cannot complete without a positive rate", () => {
+    const keys = (f) => missingRequiredItems(f, { prohibited: true }).map((i) => i.key);
+    expect(keys(OK)).toContain("placement_rate_agreed");
+    expect(keys({ ...OK, placement_rate_agreed: "0" })).toContain("placement_rate_agreed");
+    expect(keys({ ...OK, placement_rate_agreed: "4500" })).not.toContain("placement_rate_agreed");
+    expect(missingRequiredItems(OK, { prohibited: false })).toHaveLength(0);
+  });
+  it("a prohibited lead needs approval before placement", () => {
+    expect(placementApprovalMissing({ screening_result: "prohibited_hold", approval_status: "pending" })).toBe(true);
+    expect(placementApprovalMissing({ screening_result: "prohibited_hold", approval_status: "approved" })).toBe(false);
+  });
+});
+
+import { readFileSync } from "node:fs";
+describe("database gate on Placed", () => {
+  const sql = readFileSync("supabase/migrations/20261230224500_lead_placed_needs_approval_gate.sql", "utf8");
+  it("blocks placed for restricted/prohibited leads without approval, as a trigger on lead", () => {
+    expect(sql).toMatch(/set local lock_timeout = '3s'/);
+    expect(sql).toMatch(/before update of status on public\.lead/);
+    expect(sql).toMatch(/'restricted_flagged', 'prohibited_hold'/);
+    expect(sql).toMatch(/approval_status, ''\) <> 'approved'/);
+  });
+});

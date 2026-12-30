@@ -7,11 +7,12 @@ export const RESTRICTED_EXPLANATION =
 
 /** True when the lead is flagged restricted and has not been approved yet. */
 export function placementApprovalMissing(lead) {
-  return lead?.screening_result === "restricted_flagged" && lead?.approval_status !== "approved";
+  const r = lead?.screening_result;
+  return (r === "restricted_flagged" || r === "prohibited_hold") && lead?.approval_status !== "approved";
 }
 
 export const PLACEMENT_APPROVAL_REQUIRED_MESSAGE =
-  "This lead has a restricted condition (such as oxygen or bedridden), so a Home Director or Executive Director must approve the placement first. Move it to Decision, press Submit for approval, and wait for the approval.";
+  "This lead has a restricted or prohibited condition (such as oxygen, bedridden or a Title 22 prohibited item), so a Home Director or Executive Director must approve the placement first. Move it to Decision, press Submit for approval, and wait for the approval.";
 
 /** Does the finished Full Assessment contain a restricted condition (bedridden or oxygen in use)? */
 export function fullAssessmentRestricted(form) {
@@ -19,3 +20,7 @@ export function fullAssessmentRestricted(form) {
   const o = String(form?.oxygen_flow_rate ?? "").trim();
   return bedridden || (!!o && o.toUpperCase() !== "N/A");
 }
+
+export const PROHIBITED_LABEL = "Prohibited condition: rate and approval needed";
+export const PROHIBITED_EXPLANATION =
+  "A prohibited condition is checked. Enter a proposed monthly rate in the Full Assessment; the Home Director approves the rate together with the condition. A state exception may also be needed: note it in a Working Update.";

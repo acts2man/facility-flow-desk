@@ -22,7 +22,7 @@ import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, dietNeedsInRateAn
 import { fullAssessmentRestricted } from "@/lib/restrictedPlacement";
 import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 import {
-  REQUIRED_ITEMS, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
+  requiredItemsFor, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
   saveDraft, loadDraft, clearDraft, savedLabel,
 } from "@/lib/assessmentDraft";
 
@@ -349,7 +349,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   // Required before submit, tracked per tab so we can show contextual markers
   // (inline note under the field, a dot on its tab) instead of a global banner.
-  const missingItems = missingRequiredItems(form);
+  const reqCtx = { prohibited: lead?.screening_result === "prohibited_hold" };
+  const missingItems = missingRequiredItems(form, reqCtx);
   const missingKeys = missingItems.map((it) => it.key);
   const weightMissing = missingKeys.includes("weight_lbs");
   const fallMissing = missingKeys.includes("fall_history");
@@ -357,7 +358,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const oxygenMissing = missingKeys.includes("oxygen_flow_rate");
   const missingTabs = missingItems.map((it) => it.stepName);
   const allRequiredFilled = missingTabs.length === 0;
-  const stepMissing = missingRequiredOnStep(form, section);
+  const stepMissing = missingRequiredOnStep(form, section, reqCtx);
 
   // Conditional reveal triggers. Hidden fields keep their values (still in form
   // state) and save normally once revealed.
@@ -408,6 +409,11 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
       // Advance the lead: full_assessment -> decision.
       const leadPatch = { status: "decision", last_activity_at: now };
+      // Prohibited condition: the approver approved a specific rate. A new or changed rate (or any change after
+      // approval) must be approved again.
+      if (lead?.screening_result === "prohibited_hold" && lead?.approval_status === "approved") {
+        leadPatch.approval_status = null;
+      }
       // Bedridden or oxygen: the lead is restricted and must be approved before it can be placed. A lead already
       // marked prohibited keeps that result; an earlier approval no longer covers a newly found condition.
       if (fullAssessmentRestricted(data) && lead?.screening_result !== "prohibited_hold" && lead?.screening_result !== "restricted_flagged") {
@@ -981,7 +987,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {T({ label: "Auth number", field: "auth_number" })}
                 {Plain({ label: "Auth start", field: "auth_start_date", type: "date" })}
                 {Plain({ label: "Auth end", field: "auth_end_date", type: "date" })}
-                {Plain({ label: "Agreed monthly rate ($)", field: "placement_rate_agreed", type: "number" })}
+                {Plain({ label: reqCtx.prohibited ? "Proposed monthly rate ($) *" : "Agreed monthly rate ($)", field: "placement_rate_agreed", type: "number" })}
               </SectionCard>
             </>
           )}
@@ -990,7 +996,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           {section === REVIEW_STEP && (
             <SectionCard icon={ListChecks} title="Required before completing">
               <ul className="space-y-2">
-                {REQUIRED_ITEMS.map((it) => {
+                {requiredItemsFor(reqCtx).map((it) => {
                   const missing = missingKeys.includes(it.key);
                   return (
                     <li key={it.key} className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 min-h-[56px]">

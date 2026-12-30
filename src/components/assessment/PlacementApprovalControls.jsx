@@ -43,7 +43,7 @@ async function notifyApprovers(lead) {
       severity: "warning",
       assigned_role: null,
       title: `Placement approval needed: ${fullName}`,
-      description: `Screening: ${lead.screening_result || "n/a"}. Review and approve or deny placement.`,
+      description: `Screening: ${lead.screening_result || "n/a"}.${lead.screening_result === "prohibited_hold" ? " Prohibited condition: review the proposed rate with it; a state exception may be needed." : ""} Review and approve or deny placement.`,
       action_url: `/leads/${lead.id}`,
       context_key: contextKey,
       triggered_at: now,

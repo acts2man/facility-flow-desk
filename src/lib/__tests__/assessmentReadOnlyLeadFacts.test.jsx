@@ -87,7 +87,7 @@ describe("full assessment: parked keys never reach the save payload; the agreed 
   });
 
   it("the rate is a real editable number input in Authorization & payer, labelled 'Agreed monthly rate ($)'", () => {
-    expect(IN_CODE).toMatch(/Plain\(\{\s*label:\s*"Agreed monthly rate \(\$\)",\s*field:\s*"placement_rate_agreed",\s*type:\s*"number"\s*\}\)/);
+    expect(IN_CODE).toMatch(/Plain\(\{\s*label:\s*reqCtx\.prohibited \? "Proposed monthly rate \(\$\) \*" : "Agreed monthly rate \(\$\)",\s*field:\s*"placement_rate_agreed",\s*type:\s*"number"\s*\}\)/);
     expect(IN_CODE).not.toContain("Agreed placement rate");
     expect(IN_CODE).not.toMatch(/Previously entered: \$/);
     // in the form defaults and the Sign-off tab field list (tab check + progress %)
