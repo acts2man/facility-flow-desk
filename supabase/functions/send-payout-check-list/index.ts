@@ -318,6 +318,7 @@ Deno.serve(async (req) => {
     const htmlParts: string[] = [
       `<p>Attached is the live-check prep list for the payout on <b>${esc(humanDate(pp.pay_date))}</b> — pay period ${esc(memo.replace(/^Pay period /, ""))}.</p>`,
       `<p><b>${checks.length}</b> check${checks.length === 1 ? "" : "s"} to cut · total <b>$${totalNet.toFixed(2)}</b>, grouped by the LLC that writes each check.</p>`,
+      `<p>Write this on the memo line of every check: <b>${esc(memo)}</b></p>`,
     ];
     if (holiday) {
       htmlParts.push(

@@ -64,3 +64,14 @@ describe("Wednesday 11 AM schedule", () => {
     expect(config).toMatch(/\[functions\.send-payout-check-list\]\s*\nverify_jwt = true/);
   });
 });
+
+describe("memo line", () => {
+  it("the email tells the accountant the exact memo line", () => {
+    const src = fn;
+    expect(src).toContain("Write this on the memo line of every check: <b>${esc(memo)}</b>");
+  });
+  it("the memo format is Pay period MM/DD/YY-MM/DD/YY", () => {
+    const sql = fs.readFileSync(path.join(root, "supabase/migrations/20260911050404_payout_check_list.sql"), "utf8");
+    expect(sql).toMatch(/Pay period MM\/DD\/YY-MM\/DD\/YY/);
+  });
+});
