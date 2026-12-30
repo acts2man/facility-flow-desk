@@ -1788,7 +1788,7 @@ Registered but **inactive** (each waits on an owner decision): `invoice-resend-s
 check), `past-due-timesheet-tasks-daily`, `pcp-followup-chase-daily`.
 Active since 2026-12-15/16 (overseer go-live): `overseer-duty-engine-daily`, `walkthrough-task-escalation-daily`,
 `birthday-heads-up-daily` (Mondays), `overseer-filter-tasks-daily` (first business day of the month).
-Active since 2026-12-30 (migration `20261231143500`): `payout-check-list-daily` at 18:00 and 19:00 UTC; the
+Active since 2026-12-30 (migration `20261231174500`): `payout-check-list-daily` at 18:00 and 19:00 UTC; the
 `send-payout-check-list` function acts only at 11 AM Pacific, and only on the Wednesday of a caregiver payout week (the
 Mon-Sun week holding `pay_period.pay_date`; if the pay date is Monday-Wednesday, the weekday before it). It emails the
 accounting seat the checks-to-cut list from `payout_check_list` (approved time reports, not payout runs): name, paying

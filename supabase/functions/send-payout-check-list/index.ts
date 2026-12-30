@@ -184,7 +184,7 @@ Deno.serve(async (req) => {
     return json({ ok: false, error: "manual mode requires a signed-in payroll user" }, 401);
   }
   // The scheduled path reads the list with the service client. Since migration
-  // 20261231143500 the payout preview answers the service role (it returned
+  // 20261231174500 the payout preview answers the service role (it returned
   // nothing to it before, so the list always looked empty).
 
   // ── Which periods to send ────────────────────────────────────────────────────
