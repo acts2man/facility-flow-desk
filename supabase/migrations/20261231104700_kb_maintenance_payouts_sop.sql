@@ -81,3 +81,40 @@ $md$,
 from public.kb_category c
 where c.slug = 'accountant'
 on conflict (slug) do nothing;
+
+-- Short companion for Team Leads (compliance_manager), who can log maintenance on a care home but cannot see the
+-- Accountant category. Logging only; paying stays with the Accountant article above. Home Directors and executives
+-- already see every category.
+insert into public.kb_article
+  (category_id, title, slug, body_markdown, target_roles, pinned, requires_acknowledgment, status)
+select
+  c.id,
+  'How to log a maintenance bill (pest, HVAC, appliances)',
+  'how-to-log-a-maintenance-bill',
+  $md$# How to log a maintenance bill (pest, HVAC, appliances)
+Updated Dec 30, 2026. For: Team Leads.
+
+Use this when a vendor did pest control, an HVAC repair, or an appliance repair or replacement, and you have their bill. If something is stuck, submit a help ticket, then send a Teams message to Leadership marked Important.
+
+## Log it
+1. Open the care home, go to **Operations**, then **Maintenance**.
+2. Press **Log maintenance**.
+3. Fill in:
+   - **Type of work**: for example Pest control, HVAC repair, Appliance repair, Appliance replacement.
+   - **Item / equipment** and **Problem reported**.
+   - **Maintenance vendor**: pick the vendor. **How this vendor gets paid** fills in by itself.
+   - **Invoice number** and **Invoice amount**.
+   - Attach the **Vendor invoice** if you have it.
+4. Leave **Invoice paid** unticked. The form says "Saved as Not paid yet."
+5. Press **Log maintenance**.
+
+## What happens next
+The bill shows **Not paid yet** and goes on the payout list for accounting. You don't pay the vendor or mark it paid. Accounting does that.
+
+If you sent the vendor a work order from **Repairs** and tapped **Vendor finished: send bill**, don't log it again. That bill already goes to accounting by itself.
+$md$,
+  array['compliance_manager'],
+  false, false, 'published'
+from public.kb_category c
+where c.slug = 'your-role-team-lead'
+on conflict (slug) do nothing;
