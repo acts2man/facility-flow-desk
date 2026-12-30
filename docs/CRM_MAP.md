@@ -1456,7 +1456,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `can_pay_civil_penalties()` / `canPayCivilPenalties()` (primary or backup role accounting_manager, office_manager, executive_director,
   app_manager); a home's penalties on the visit form = `can_use_facility_visits(home)`; both tables RLS on with no client grant, every
   function SECURITY DEFINER with PUBLIC and anon revoked. The older `facility_licensing_penalty` table (Operations > Licensing, per-day rate)
-  is separate and had 0 rows on 2026-12-29. Proof: `bash scripts/verify-visit-type-penalty-sql.sh` (local PG16, 44 checks).
+  is separate and had 0 rows on 2026-12-29. Proof: `bash scripts/verify-visit-type-penalty-sql.sh` (local PG16, 45 checks).
   **Saved visits, task wording, Delete (2026-12-29, owner request; migrations `20261230161700` + `20261230161800`).** The tab lists
   visits newest visit date first (`sortVisitsByDate`), each as one header line (date, agency, cited, how many citations and how many
   open, civil penalty); a click on the header (`VisitRow`) shows everything: notes, evaluator, who was on site, each citation with its

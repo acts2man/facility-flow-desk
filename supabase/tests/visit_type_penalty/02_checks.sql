@@ -305,6 +305,22 @@ do $$ declare ok boolean; begin
 end $$;
 reset role;
 
+-- 11. a home with no overseer login at all (live Home #27 on 2026-12-29): the citation task goes to the Home Director
+do $$ declare r jsonb; v uuid; t public.task;
+  F3 uuid := 'f3000000-0000-0000-0000-000000000003'; HD uuid := 'a0000000-0000-0000-0000-000000000002';
+  EX uuid := 'a0000000-0000-0000-0000-000000000001';
+begin
+ perform pg_temp.as_user(EX); perform set_config('role', 'authenticated', true);
+ r := public.facility_visit_save(F3, null, jsonb_build_object('visit_date','2027-05-02','visit_agency','licensing','cited',true,
+        'civil_penalty', jsonb_build_object('imposed',false)),
+   jsonb_build_array(jsonb_build_object('deficiency_type','type_b','regulation_title','Medication log','poc_due_date','2027-05-20')));
+ reset role;
+ v := (r->>'visit_id')::uuid;
+ select tk.* into t from public.task tk join public.facility_licensing_deficiency d on d.task_id = tk.id where d.visit_id = v;
+ insert into pg_temp.res values ('home with no overseer: citation task goes to the Home Director',
+   t.id is not null and t.assigned_to = HD and t.status = 'pending', coalesce(t.assigned_to::text, 'no task'));
+end $$;
+
 -- 9. grants
 set local role anon;
 do $$ declare ok boolean; begin
