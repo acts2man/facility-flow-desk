@@ -64,7 +64,7 @@
    5. After confirmation, also update BILLING_GUARDRAIL.md's "last
       validated" date
 
-   Owner: Troy Johnson
+   Owner: the owner
    Last validated: 2026-05-15
    Locked-in PRs: #98, #99, #103, #106, #108, #109
 

@@ -1,3 +1,4 @@
+import { scrubOwnerName } from "@/lib/userVisibility";
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -75,7 +76,7 @@ function InternalNote({ message, attachments }) {
         <Lock className="w-3.5 h-3.5" />
         Internal note — staff only
         <span className="mx-1 text-amber-600">·</span>
-        <span className="font-normal text-amber-700">{message.author_name || "Staff"}</span>
+        <span className="font-normal text-amber-700">{scrubOwnerName(message.author_name) || "Staff"}</span>
       </div>
       <SupportMarkdown className="text-amber-900">{message.body}</SupportMarkdown>
       {attachments?.length > 0 && <AttachmentList attachments={attachments} className="mt-2" />}

@@ -123,6 +123,6 @@ describe("staff locked list shows the uploader's name", () => {
   });
 
   it("the page shows the name and falls back to the email", () => {
-    expect(ui).toContain("d.uploaded_by_name || d.uploaded_by_email");
+    expect(ui).toContain("d.uploaded_by_name || displayLoginEmail(d.uploaded_by_email)");
   });
 });

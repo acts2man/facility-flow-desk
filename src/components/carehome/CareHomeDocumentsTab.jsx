@@ -17,6 +17,7 @@
  * person doing it can see what the document is attached to.
  */
 
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -272,7 +273,7 @@ export default function CareHomeDocumentsTab({ careHome, facilityId, onOpenRecor
                         <span className="text-muted-foreground">—</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 break-all">{row.uploaded_by_email || "—"}</td>
+                    <td className="px-3 py-2 break-all">{displayLoginEmail(row.uploaded_by_email) || "—"}</td>
                     <td className="px-3 py-2 whitespace-nowrap">{fmtDateTime(row.uploaded_at)}</td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       <Button variant="ghost" size="icon" className="h-7 w-7" title="Expand"

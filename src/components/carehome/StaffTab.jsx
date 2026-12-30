@@ -1,3 +1,4 @@
+import { isOwnerAccount } from "@/lib/userVisibility";
 import SignedImage from "@/components/ui/SignedImage";
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -304,7 +305,7 @@ export default function StaffTab({ careHome, canManage }) {
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
                   <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Choose a user..." /></SelectTrigger>
                   <SelectContent>
-                    {users.map(u => <SelectItem key={u.id} value={u.id}>{u.full_name} ({u.email})</SelectItem>)}
+                    {users.filter(u => !isOwnerAccount(u)).map(u => <SelectItem key={u.id} value={u.id}>{u.full_name} ({u.email})</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

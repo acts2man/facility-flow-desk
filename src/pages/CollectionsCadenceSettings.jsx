@@ -573,7 +573,7 @@ function CadenceForm({ draft, errors, warnings, onChange }) {
 // ── Change history ──────────────────────────────────────────────────────────
 
 /**
- * "Troy Johnson", falling back to the role the trigger recorded, then "Unknown".
+ * "the owner", falling back to the role the trigger recorded, then "Unknown".
  *
  * personName() is the same name-resolution the Finance access screen uses, so an
  * author renders identically wherever they appear.

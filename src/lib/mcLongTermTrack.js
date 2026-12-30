@@ -98,7 +98,7 @@ export const DECISION_KINDS = Object.freeze([
  * The PEOPLE per tier live in public.mc_lt_escalation_rule, which changes ONLY
  * by a migration (RLS on, no policy, no grant) and must never move to
  * app_config — any signed-in user can write app_config. Read them with
- * public.mc_lt_escalation_targets(). Troy Johnson is deliberately in no tier.
+ * public.mc_lt_escalation_targets(). the owner is deliberately in no tier.
  */
 export const FOLLOWUP_WORK_ROLE = "placement_agent";
 export const FOLLOWUP_CHASE_ROLE = "resident_services_coordinator";
