@@ -130,6 +130,7 @@
     "src/components/loans/**",
     "src/components/timesheets/**",
     "src/components/workforce/**",
+    "src/components/training/**",
     "src/lib/payment*.js",
     "src/lib/payout*.js",
     "src/lib/payroll*.js",

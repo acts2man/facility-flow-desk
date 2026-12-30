@@ -184,6 +184,7 @@ import ImpersonationAudit from '@/pages/ImpersonationAudit';
 import PCPOverrideReport from '@/pages/PCPOverrideReport';
 import AlertCenter from '@/pages/AlertCenter';
 import Tasks from '@/pages/Tasks';
+import Trainings from '@/pages/Trainings';
 import Links from '@/pages/Links';
 import ResendWebhookDebug from '@/pages/ResendWebhookDebug';
 import InboundEmailDiagnostics from '@/pages/InboundEmailDiagnostics';
@@ -350,6 +351,7 @@ export default function AuthenticatedRoutes() {
         />
         <Route path="/alerts" element={<AlertCenter />} />
         <Route path="/tasks" element={<Tasks />} />
+        <Route path="/trainings" element={<Trainings />} />
         <Route path="/links" element={<Links />} />
         <Route path="/team-hub" element={<TeamHub />} />
         <Route path="/team-hub/article/:slug" element={<TeamHubArticle />} />

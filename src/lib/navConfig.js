@@ -57,6 +57,9 @@ export const ALL_NAV_ITEMS = [
   // Team Hub / Help & Support); visible to every authenticated role via the
   // universal /tasks grant in permissions.canAccess (no role gating in v1).
   { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
+  // Trainings — required trainings from citations and AWOL holds (migration 20261230170000). Open to every signed-in role like
+  // /tasks; the database decides which trainings a login sees.
+  { group: null, label: "Trainings", path: "/trainings", icon: GraduationCap },
   // Links — role-gated directory of outside documents (Google Sheets etc).
   // Ungrouped (top-level, like Dashboard / Team Hub / Help & Support / Tasks);
   // visible to every authenticated role via the universal /links grant in

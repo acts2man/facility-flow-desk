@@ -2408,6 +2408,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // the role-specific logic so no role is excluded, mirroring /team-hub and
   // /support above.
   if (path === "/tasks" || path.startsWith("/tasks/")) return true;
+  // Trainings (citation / AWOL trainings): open to every signed-in role, like /tasks. The database decides what each login sees.
+  if (path === "/trainings") return true;
 
   // Links (role-gated directory of outside documents) is available to EVERY
   // authenticated role, mirroring /team-hub, /support and /tasks above. The

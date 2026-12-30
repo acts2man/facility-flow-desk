@@ -228,3 +228,13 @@ verify_jwt = true
 # PandaDoc's own signature (HMAC of the raw body, secret PANDADOC_WEBHOOK_KEY) or it gets 403 and nothing happens.
 [functions.pandadoc-webhook]
 verify_jwt = false
+
+# training-notify: emails the link for a launched citation / AWOL training to staff with no CRM login. Called with the
+# overseer's session (JWT on); re-checks through her own token that she may manage that training. Declared so a merge deploys it.
+[functions.training-notify]
+verify_jwt = true
+
+# training-signoff: PUBLIC (verify_jwt off) because the caregiver it serves has no CRM login. The unguessable 64-character
+# token in the emailed link is the only credential; see .github/public-edge-functions.txt.
+[functions.training-signoff]
+verify_jwt = false
