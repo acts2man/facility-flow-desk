@@ -40,7 +40,14 @@ const OPEN_BG = [253, 235, 235];
 const OPEN_TEXT = [153, 27, 27];
 const CANCELLED_TEXT = [148, 163, 184]; // slate-400
 
-const ORG_NAME = "Sacramento Senior Care";
+// The company line names the homes' own LLC when every home on the PDF belongs to the same one; otherwise it is left out.
+// Never the head company name (owner rule 2026-12-30: a printed page never names it).
+export function scheduleOrgName(homes) {
+  const labels = new Set((homes || []).map((h) => String(h?.llc_label || "").trim()).filter(Boolean));
+  if (labels.size !== 1) return null;
+  const only = [...labels][0];
+  return /sac(ramento)?[\s._-]*senior/i.test(only) ? null : only;
+}
 const LEGEND = "Open = no caregiver   ·   Struck through = cancelled   ·   (T) = trainee";
 const SHIFT_WINDOW = "Shifts run 7:00 AM – 6:59 AM";
 
@@ -125,7 +132,7 @@ function rowsFor(cellIndex, homeId, iso) {
  * Title + date range on the left, org / pay period / provenance on the right,
  * closed by a 1pt rule. Returns the Y of the rule (content starts below it).
  */
-function drawHeaderBand(doc, { pageW, title, subtitle, period, generatedBy, filterLabel }) {
+function drawHeaderBand(doc, { pageW, title, subtitle, period, generatedBy, filterLabel, orgName }) {
   const right = pageW - MARGIN;
 
   doc.setFont("helvetica", "bold");
@@ -139,7 +146,7 @@ function drawHeaderBand(doc, { pageW, title, subtitle, period, generatedBy, filt
   doc.text(subtitle, MARGIN, MARGIN + 27);
 
   const generated = fmtISO(todayLA(), "MMM d, yyyy");
-  const lines = [ORG_NAME];
+  const lines = orgName ? [orgName] : [];
   if (period?.period_start && period?.period_end) {
     lines.push(
       `Pay period ${fmtISO(period.period_start, "MMM d")} – ${fmtISO(period.period_end, "MMM d")}`,
@@ -255,6 +262,7 @@ function paintCellLines(doc, cell, lines, { halign }) {
 // ── grid pages (week / pay period / month) ─────────────────────────────────
 
 function buildGridPages(doc, { blocks, homes, cellIndex, staffById, cancelledIds, period, generatedBy, filterLabel }) {
+  const orgName = scheduleOrgName(homes);
   const pageW = LETTER_H; // landscape letter
   const pageH = LETTER_W;
   const groups = groupByLlc(homes);
@@ -391,6 +399,7 @@ function buildGridPages(doc, { blocks, homes, cellIndex, staffById, cancelledIds
           period,
           generatedBy,
           filterLabel,
+          orgName,
         });
         if (!stripDrawn) {
           drawSummaryStrip(doc, {
@@ -424,6 +433,7 @@ function ackLabel(row, isCancelled) {
 }
 
 function buildRosterPage(doc, { day, homes, cellIndex, staffById, cancelledIds, period, generatedBy, filterLabel }) {
+  const orgName = scheduleOrgName(homes);
   const pageW = LETTER_W;
   const pageH = LETTER_H;
   const cancelled = cancelledIds instanceof Set ? cancelledIds : new Set(cancelledIds || []);
@@ -521,6 +531,7 @@ function buildRosterPage(doc, { day, homes, cellIndex, staffById, cancelledIds, 
         period,
         generatedBy,
         filterLabel,
+        orgName,
       });
       drawFooter(doc, pageW, pageH);
     },

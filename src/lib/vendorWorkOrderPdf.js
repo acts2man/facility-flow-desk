@@ -88,7 +88,7 @@ export function buildWorkOrderPdf({ orderNo, vendor, homes, photoUrlByPath = {},
   const jobCount = homesList.reduce((n, h) => n + h.jobs.length, 0);
   const homeLine = (h) => (h.home_number == null && !h.home_name ? T.noHome : `${T.home} #${h.home_number ?? "?"} ${h.home_name || ""}`.trim());
 
-  text(T.company, { size: 10, color: [90, 90, 90], gap: 0 });
+  // No company line (owner rule 2026-12-30: a printed page never names Sacramento Senior Care); the home is named below.
   text(`${T.title} #${orderNo}`, { size: 22, bold: true, gap: 4 });
   // Header: where and what, in one glance. One home: its name and address. Several: how many.
   if (homesList.length === 1) {
