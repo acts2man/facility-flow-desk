@@ -1,3 +1,4 @@
+import { downloadTrainingLog } from "@/lib/trainingLogPdf";
 import React, { useCallback, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -134,7 +135,15 @@ export default function StaffOnboardingCard({ staffId, staffName }) {
     <Card data-testid="staff-onboarding-card">
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="text-base">Onboarding and training</CardTitle>
-        <Button size="sm" variant="outline" onClick={() => window.print()}>Print training record</Button>
+        <div className="flex gap-2 print:hidden">
+          <Button size="sm" variant="outline" onClick={() => window.print()}>Print training record</Button>
+          {(data.llcs || []).map((l) => (
+            <Button key={l.id} size="sm" variant="outline"
+              onClick={() => downloadTrainingLog({ staffName, llc: l, modules: data.modules || [], entries: data.entries || [] })}>
+              40-hour log{(data.llcs || []).length > 1 ? ` (${l.llc_name || "company"})` : ""}
+            </Button>
+          ))}
+        </div>
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="hidden print:block text-sm font-medium">{staffName}: training record</div>
