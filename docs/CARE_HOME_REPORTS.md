@@ -31,3 +31,12 @@ The Home picker narrows what is on screen (rows carry `home_number`); if a repor
 
 ## Tests
 `src/lib/__tests__/careHomeReports.test.js` (list, gates, route / menu / search for every role, one-entry add), `src/pages/__tests__/CareHomeReports.client.test.jsx` (page mounted in jsdom; **jsdom only**, not a real browser), `src/components/reports/__tests__/GroupedReportTypeSelector.test.jsx` (the shared dropdown renders what Placement Reports' did on main).
+
+## Reports today
+| Report | Who (primary role) | Source |
+|---|---|---|
+| Overseer accountability | `executive_director`, `app_manager` | `overseer_accountability_report(week)` |
+| Staff missing a LIC 501 | `executive_director`, `app_manager` | `staff_lic501_report()` |
+| Walkthrough timing (added 2026-12-30) | `executive_director`, `app_manager`, `home_director`, `compliance_manager` (Team Lead) | `walkthrough_timing_report(week, weeks)`, gate `can_view_walkthrough_timing()` |
+
+**Walkthrough timing.** The first report Home Directors and Team Leads can open, so they now see the Care Home Reports page with this one report in it. It shows the 8 weeks ending on the picked week: one row per overseer per week (visits, average active minutes on site, visits over time, pauses and stops with their minutes, average minutes for each of the five visit steps), a tally of every reason given (pause, stop, over time), and every pause and stop with its reason, start, end, minutes and whether a photo was taken. Nothing new is recorded: `walkthrough_visit`, `walkthrough_visit_interruption` and `walkthrough_visit_step` already hold all of it. Practice visits, home 5 and the test login are left out (same `overseer_accountability__overseers()` list as Overseer accountability). Read only; no photo path or location leaves the function. Proof: `bash scripts/verify-walkthrough-timing-sql.sh` (throwaway Postgres, 44 checks); rules and drift test: `src/lib/walkthroughTiming.js`, `walkthroughTiming.test.js`.

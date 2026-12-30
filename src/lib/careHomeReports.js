@@ -43,6 +43,14 @@ export const CARE_HOME_REPORT_TYPES = [
     roles: ["executive_director", "app_manager"],
     load: () => import("@/components/careHomeReports/Lic501Report"),
   },
+  {
+    id: "walkthrough_timing",
+    label: "Walkthrough timing",
+    group: "Overseer Accountability",
+    // Same list as public.can_view_walkthrough_timing() (its /* timing_roles */ array) and WALKTHROUGH_TIMING_ROLES.
+    roles: ["executive_director", "app_manager", "home_director", "compliance_manager"],
+    load: () => import("@/components/careHomeReports/WalkthroughTimingReport"),
+  },
 ];
 
 /** Whether this PRIMARY functional role may open the report `entry`. */
