@@ -2425,6 +2425,11 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // detail routes (/support/:ticketId).
   if (path === "/support" || path.startsWith("/support/")) return true;
 
+  // My Profile is every signed-in person's OWN record (contact details,
+  // mailing address, tax info status). The my_profile_* functions read the
+  // real login and touch only that person's rows, so the route is open to all.
+  if (path === "/my-profile") return true;
+
   // Tasks (general-purpose task module) is available to EVERY authenticated
   // role — no role gating in v1 (anyone can assign to anyone). Grant it before
   // the role-specific logic so no role is excluded, mirroring /team-hub and

@@ -1,0 +1,74 @@
+// My Profile: the rules, with no React and no browser client in them.
+// The database (migration 20261231131500_my_profile_contact_tax.sql) decides
+// who "me" is and what is missing; this file only words it and decides when
+// the once-a-day reminder shows.
+
+export const MISSING_LABELS = Object.freeze({
+  phone: "your phone number",
+  email: "your email address",
+  address: "your mailing address",
+  tax_id: "your Social Security number or tax ID",
+  legal_name: "your legal name for taxes",
+  w9: "your W-9 form",
+});
+
+const ERRORS = Object.freeze({
+  not_linked: "Your login is not linked to a staff record yet. Please ask the office.",
+  no_payee_record: "The office has not set you up for payouts yet, so there is no tax record to update. Please ask the office.",
+  phone_invalid: "Enter a 10-digit US phone number.",
+  email_invalid: "Enter a valid email address.",
+  email_in_use: "That email address belongs to someone else in the CRM. Use your own address.",
+  address_incomplete: "Enter the street and city.",
+  state_invalid: "Enter the 2-letter state, for example CA.",
+  zip_invalid: "Enter a 5-digit ZIP code (or ZIP+4).",
+  waiting_for_office: "Your tax form is waiting for the office to check it. You will be able to send another one after that.",
+});
+
+export function describeProfileError(code) {
+  return ERRORS[code] || "Something went wrong. Please try again, or ask the office.";
+}
+
+/** "your phone number, your mailing address and your W-9 form" */
+export function missingSentence(missing) {
+  const parts = (Array.isArray(missing) ? missing : []).map((k) => MISSING_LABELS[k]).filter(Boolean);
+  if (parts.length === 0) return "";
+  if (parts.length === 1) return parts[0];
+  return parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
+}
+
+/** True when the tax side (what the 1099 needs) still lacks something. */
+export function needsTaxInfo(missing) {
+  return (Array.isArray(missing) ? missing : []).some((k) => ["tax_id", "legal_name", "w9", "address"].includes(k));
+}
+
+const KEY_PREFIX = "crm-my-profile-reminded:";
+
+/** The reminder shows at most once per Pacific day, per login, and only while something is missing. */
+export function shouldRemind(profile, uid, today, storage = globalThis.localStorage) {
+  if (!uid || !today || !profile?.linked) return false;
+  if (!Array.isArray(profile.missing) || profile.missing.length === 0) return false;
+  try {
+    return storage?.getItem(KEY_PREFIX + uid) !== today;
+  } catch {
+    return true;
+  }
+}
+
+export function markReminded(uid, today, storage = globalThis.localStorage) {
+  try { storage?.setItem(KEY_PREFIX + uid, today); } catch { /* private mode: remind again next load */ }
+}
+
+/** Splits a typed form into the save arguments: blank = leave as is (null). */
+export function saveArgs(form) {
+  const v = (x) => { const t = String(x ?? "").trim(); return t === "" ? null : t; };
+  const street = v(form.street), city = v(form.city), state = v(form.state), zip = v(form.zip);
+  const anyAddress = street || city || state || zip;
+  return {
+    p_phone: v(form.phone),
+    p_email: v(form.email),
+    p_street: anyAddress ? street ?? "" : null,
+    p_city: anyAddress ? city ?? "" : null,
+    p_state: anyAddress ? state ?? "" : null,
+    p_zip: anyAddress ? zip ?? "" : null,
+  };
+}
