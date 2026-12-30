@@ -131,12 +131,19 @@ export default function StaffOnboardingCard({ staffId, staffName }) {
     if (r.ok) load();
   };
   const entries = (data.entries || []).filter((e) => !e.voided_at);
+  // The browser prints the page title in the header; keep the CRM company name off the paper.
+  const printWithoutCompanyName = () => {
+    const prev = document.title;
+    document.title = (data.llcs || [])[0]?.llc_name || "Training record";
+    window.print();
+    document.title = prev;
+  };
   return (
     <Card data-testid="staff-onboarding-card">
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="text-base">Onboarding and training</CardTitle>
         <div className="flex gap-2 print:hidden">
-          <Button size="sm" variant="outline" onClick={() => window.print()}>Print training record</Button>
+          <Button size="sm" variant="outline" onClick={printWithoutCompanyName}>Print training record</Button>
           {(data.llcs || []).map((l) => (
             <Button key={l.id} size="sm" variant="outline"
               onClick={() => downloadTrainingLog({ staffName, llc: l, modules: data.modules || [], entries: data.entries || [] })}>

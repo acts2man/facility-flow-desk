@@ -29,8 +29,9 @@ export default function TrainingSignoffPage() {
 
   useEffect(() => {
     // keep the link out of the Referer header of anything this page opens
+    const prevTitle = document.title; document.title = 'Training sign-off';
     const m = document.createElement('meta'); m.name = 'referrer'; m.content = 'no-referrer'; document.head.appendChild(m);
-    return () => m.remove();
+    return () => { m.remove(); document.title = prevTitle; };
   }, []);
 
   useEffect(() => {
