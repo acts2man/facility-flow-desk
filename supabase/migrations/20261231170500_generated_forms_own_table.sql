@@ -34,7 +34,7 @@ create temp table _gen_rows as
 select * from public.resident_document
 where file_url ~ '/resident-documents/[0-9a-f-]{36}/[0-9]{13}-(lic_604a|admission_agreement_addendum|optional_fees_and_services|rate_change_addendum|house_rules)_[^/]+\.docx$'
   and document_name ~ ' — .* — 20[0-9]{2}-[0-9]{2}-[0-9]{2}'
-  and document_name not ilike '%signed%'
+  and split_part(document_name, ' (replaces prior', 1) not ilike '%signed%'
   and updated_at <= created_at + interval '1 minute'
   and id not in (select source_document_id from public.esign_request)
   and id not in (select signed_document_id from public.esign_request where signed_document_id is not null);
