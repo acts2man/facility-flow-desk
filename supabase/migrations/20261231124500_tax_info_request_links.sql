@@ -575,6 +575,13 @@ begin
       v_reason := 'the legal name does not include the name the CRM has for this payee';
     end if;
   end if;
+  -- A first tax ID (nothing on file to compare with) is never used unchecked:
+  -- whoever holds a forwarded link could otherwise file any number. The office
+  -- confirms it with the person, then applies it with the PIN.
+  if v_reason is null and coalesce(v.tax_id_encrypted, '') = '' and coalesce(v.tax_id, '') = ''
+     and coalesce(v_staff_last4, '') = '' then
+    v_reason := 'first tax ID for this payee: confirm it with the person before applying';
+  end if;
 
   insert into public.tax_info_submission (
     request_id, vendor_id, staff_id, legal_name, business_name, tax_classification, classification_other,

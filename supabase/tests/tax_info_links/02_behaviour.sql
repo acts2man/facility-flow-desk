@@ -130,10 +130,21 @@ do $$ declare j jsonb; begin
   assert public.tax_info_portal_submit(pg_temp.form('ana','{"signature_name":"Someone Else"}'))->>'error' = 'signature_must_match_name', 'sig';
   -- good one
   j := public.tax_info_portal_submit(pg_temp.form('ana','{}'));
-  assert j->>'outcome' = 'applied', 'ana applied: ' || j::text;
+  assert j->>'outcome' = 'needs_review', 'first tax ID held: ' || j::text;
   assert public.tax_info_portal_open(pg_temp.h('ana'))->>'state' = 'used', 'used once';
   assert public.tax_info_portal_submit(pg_temp.form('ana','{}'))->>'error' = 'link_not_open', 'second submit refused';
   raise notice 'PASS 5 portal open / name / validation / submit';
+end $$;
+reset role;
+do $$ begin
+  assert (select tax_id_last4 is null and legal_name is null from public.vendor where id='20000000-0000-0000-0000-000000000001'), 'first tax ID not used before review';
+  assert (select review_reason from public.tax_info_submission where vendor_id='20000000-0000-0000-0000-000000000001') like 'first tax ID%', 'reason';
+end $$;
+set role authenticated;
+do $$ declare s uuid; begin
+  perform pg_temp.as_user('00000000-0000-0000-0000-00000000000a');
+  select submission_id into s from public.tax_info_review_list() where vendor_id = '20000000-0000-0000-0000-000000000001';
+  assert public.tax_info_review_decide(s, true, '246810')->>'decision' = 'applied', 'office confirms first tax ID';
 end $$;
 reset role;
 do $$ declare v public.vendor%rowtype; begin
@@ -144,7 +155,21 @@ do $$ declare v public.vendor%rowtype; begin
   assert (select tax_id_last4 from public.staff where id='10000000-0000-0000-0000-000000000001') = '6789', 'staff last4';
   assert (select count(*) from public.ssn_access_log where action='tax_info_link_applied' and vendor_id=v.id) = 1, 'logged';
   assert (select cert_text from public.tax_info_submission where vendor_id=v.id) like 'Under penalties%', 'cert stored';
-  raise notice 'PASS 6 applied to vendor and staff, encrypted, logged';
+  raise notice 'PASS 6 first tax ID held, office applies it: vendor and staff, encrypted, logged';
+end $$;
+-- 6b. Same tax ID again (new address) applies with no review.
+set role authenticated;
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b');
+insert into tok select 'ana2', public.tax_info_request_create('20000000-0000-0000-0000-000000000001', false)->>'token';
+set role service_role;
+do $$ declare j jsonb; begin
+  j := public.tax_info_portal_submit(pg_temp.form('ana2','{"street":"10 Oak St"}'));
+  assert j->>'outcome' = 'applied', 'matching tax ID applies: ' || j::text;
+end $$;
+reset role;
+do $$ begin
+  assert (select address_street from public.vendor where id='20000000-0000-0000-0000-000000000001') = '10 Oak St', 'address updated';
+  raise notice 'PASS 6b matching tax ID applies directly';
 end $$;
 
 -- 7. Conflict with the tax ID on file -> held, vendor untouched; wrong names close the link.
@@ -160,7 +185,7 @@ end $$;
 reset role;
 do $$ begin
   assert (select tax_id_last4 from public.vendor where id='20000000-0000-0000-0000-000000000002') = '6780', 'held did not overwrite';
-  assert (select count(*) from public.ssn_access_log where action='tax_info_link_held') = 1, 'held logged';
+  assert (select count(*) from public.ssn_access_log where action='tax_info_link_held') = 2, 'held logged';
   raise notice 'PASS 7 conflict held, nothing overwritten';
 end $$;
 
@@ -221,8 +246,8 @@ do $$ declare s uuid; begin
 end $$;
 reset role;
 do $$ begin
-  assert (select count(*) from public.ssn_access_log where action='tax_info_link_created') = 5, 'creates logged';
-  assert (select count(*) from public.ssn_access_log where action='tax_info_link_applied' and user_email = 'fin@x.test' and ip_address is null) = 1, 'office apply logs real login, no ip';
+  assert (select count(*) from public.ssn_access_log where action='tax_info_link_created') = 6, 'creates logged';
+  assert (select count(*) from public.ssn_access_log where action='tax_info_link_applied' and user_email = 'fin@x.test' and ip_address is null) = 2, 'office apply logs real login, no ip';
 end $$;
 
 -- 10. Five wrong last names close the link.
