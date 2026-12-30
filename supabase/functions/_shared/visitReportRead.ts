@@ -46,7 +46,8 @@ export const READ_INSTRUCTIONS =
   '"visit_kind": "complaint"|"annual"|"case_management"|"follow_up"|"other"|null, "complaint_number": string|null, ' +
   '"time_began": string|null, "time_completed": string|null, "met_with": string|null, ' +
   '"allegations": [ { "text": string, "finding": "substantiated"|"unsubstantiated"|"inconclusive"|"needs_further_investigation"|null } ], ' +
-  '"overall_finding": string|null, "confidence": "high"|"medium"|"low", ' +
+  '"overall_finding": string|null, "civil_penalty": { "stated": boolean, "amount": string|null, "due_date": "YYYY-MM-DD"|null }, ' +
+  '"confidence": "high"|"medium"|"low", ' +
   '"citations": [ { "type": "type_a"|"type_b"|null, "section": string|null, "title": string|null, ' +
   '"what_it_said": string|null, "plan_of_correction": string|null, "correction_due_date": "YYYY-MM-DD"|null } ] }\n\n' +
   "RULES:\n" +
@@ -70,6 +71,9 @@ export const READ_INSTRUCTIONS =
   "what_it_said is the deficiency text, shortened to at most 600 characters. plan_of_correction is the plan of correction " +
   "text if the report has one (at most 600 characters), else null. correction_due_date is the plan of correction due date " +
   "or correction date printed for that deficiency, else null.\n" +
+  "- civil_penalty: stated is true ONLY when the report itself says a civil penalty (a fine) is assessed or imposed on the " +
+  "facility. Otherwise stated is false (a report that only mentions that penalties may apply is false). amount is the penalty " +
+  "amount exactly as printed (for example 500.00), null if not shown. due_date is the date the penalty must be paid by, null if not shown.\n" +
   "- confidence: high when the report is clear; medium when some text is hard to read; low when the scan is blurry, cut off " +
   "or not a visit report.\n" +
   "- If it is not a visit report: is_visit_report false, every value null, citations [], confidence low.";
@@ -99,7 +103,11 @@ export type VisitReportRead = {
   metWith?: string | null;
   allegations?: ReportAllegation[];
   overallFinding?: string | null;
+  civilPenalty?: ReportCivilPenalty | null;
 };
+
+/** Only present when the report itself states a civil penalty; never a guess at "no". */
+export type ReportCivilPenalty = { amount: string | null; dueDate: string | null };
 
 export type VisitKind = "complaint" | "annual" | "case_management" | "follow_up" | "other";
 export type AllegationFinding = "substantiated" | "unsubstantiated" | "inconclusive" | "needs_further_investigation";
@@ -119,6 +127,15 @@ function text(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
   const t = v.replace(/\s+/g, " ").trim();
   return t ? t.slice(0, max) : null;
+}
+
+function readPenalty(v: unknown): ReportCivilPenalty | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const c = v as Record<string, unknown>;
+  if (c.stated !== true) return null;
+  const raw = typeof c.amount === "string" || typeof c.amount === "number" ? String(c.amount).replace(/[$\s]/g, "") : "";
+  const amount = /^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(raw) ? raw : null;
+  return { amount, dueDate: isRealDate(c.due_date) ? c.due_date : null };
 }
 
 /** Model text -> a clean read, or null when the answer is not usable JSON. Anything malformed becomes null, never a guess. */
@@ -178,5 +195,6 @@ export function parseVisitReportRead(rawText: string): VisitReportRead | null {
       }))
       .filter((a) => a.text),
     overallFinding: text(p.overall_finding, 120),
+    civilPenalty: readPenalty(p.civil_penalty),
   };
 }
