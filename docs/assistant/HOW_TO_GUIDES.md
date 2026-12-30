@@ -284,3 +284,14 @@ Keywords: caregiver, dashboard, overview, residents, schedule, daily operations,
 3. Schedule shows your shifts. Daily Operations and To-Do hold the day's care tasks and checklists.
 4. Your time report for a shift is entered from the link you were sent for that shift.
 5. Anything missing from your screens is not part of your role. Ask your Home Director or open a Help & Support ticket.
+
+## Ask AI can add an event to your calendar
+Gate: any
+Keywords: ask ai, assistant, add to my calendar, calendar, schedule a meeting, appointment, do it for me, microphone, voice
+Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar.
+1. Open Ask AI (on a phone, the Ask AI button at the top).
+2. Type, or tap the microphone and say, what you want. Example: "Add to my calendar a meeting with a coworker from 9 to 11 AM tomorrow." Times are Pacific time.
+3. If it needs something you did not say (the end time, or which person when two share a name), it asks one short question.
+4. A card shows exactly what will be saved. Nothing is saved until you press Confirm. Press Cancel to drop it.
+5. After Confirm the event is on your calendar. A coworker you named gets a request to accept or decline.
+Only roles that have a calendar can do this (Administrator Overseers, Leadership, Placement, Office). If your role has no calendar, Ask AI says you do not have access. Ask AI cannot yet change billing, payments, medications, resident status, send email or delete anything.
