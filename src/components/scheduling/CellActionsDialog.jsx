@@ -1,3 +1,4 @@
+import { getLlcTrainingStatus, shouldAskIsTraining } from "@/lib/staffOnboardingApi";
 import React, { useEffect, useState } from "react";
 import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw, GraduationCap, ArrowRightLeft } from "lucide-react";
 import {
@@ -171,6 +172,15 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
   useEffect(() => { setTraineeOn(!!row.is_trainee); }, [row.is_trainee]);
   const [applyRemaining, setApplyRemaining] = useState(false);
   const [traineeBusy, setTraineeBusy] = useState(false);
+  // "Is this a training?": asked when this person has never worked at this company and has not finished
+  // the initial 40 hours there. Read-only lookup; any refusal or unknown answer shows nothing.
+  const [llcStatus, setLlcStatus] = useState(null);
+  useEffect(() => {
+    let live = true;
+    if (!row.staff_id || !row.facility_id) { setLlcStatus(null); return undefined; }
+    getLlcTrainingStatus(row.staff_id, row.facility_id).then((r) => { if (live) setLlcStatus(r.ok ? r.data : null); });
+    return () => { live = false; };
+  }, [row.staff_id, row.facility_id]);
 
   const toggleTrainee = async () => {
     if (traineeBusy) return;
@@ -469,6 +479,18 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
               />
             </button>
           </div>
+          {!traineeOn && shouldAskIsTraining(llcStatus) && (
+            <div className="mt-1.5 rounded border border-amber-300 bg-white p-1.5 text-xs" data-testid="is-training-prompt">
+              <p>
+                This person has not worked at this company before ({Number(llcStatus.initial_hours || 0)} of 40 training hours recorded).
+                <strong> Is this a training?</strong>
+              </p>
+              <button type="button" className="mt-1 rounded bg-orange-500 px-2 py-0.5 font-medium text-white disabled:opacity-50"
+                disabled={busy || traineeBusy} onClick={toggleTrainee}>
+                Yes, mark as trainee
+              </button>
+            </div>
+          )}
           <label className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
             <input
               type="checkbox"

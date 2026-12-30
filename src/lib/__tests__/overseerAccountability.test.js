@@ -85,11 +85,11 @@ describe("the Care Home Reports list entry", () => {
     expect(e.label).toBe("Overseer accountability");
     expect(e.group).toBe("Overseer Accountability");
     expect(e.roles).toEqual(SQL_ROLES);
-    expect(CARE_HOME_REPORT_TYPES).toHaveLength(1);   // no empty groups, no placeholder reports
+    expect(CARE_HOME_REPORT_TYPES.map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing"]);   // no empty groups, no placeholder reports
     expect(resolveCareHomeReport(null, exec)).toBe("overseer_accountability");
   });
   it("only the executive seats are offered it; additional roles, tab grants and platform admin do not widen it", () => {
-    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["overseer_accountability"]);
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing"]);
     for (const a of [office, placement, tabGrant, { functionalRole: null, platformRole: "admin" }]) {
       expect(allowedCareHomeReports(a)).toEqual([]);
       expect(resolveCareHomeReport("overseer_accountability", a)).toBeNull();   // a pasted ?report= link shows nothing
@@ -103,7 +103,7 @@ describe("the Care Home Reports list entry", () => {
   });
   it("is gone from Placement Reports", () => {
     expect(PLACEMENT_REPORT_TYPES.map((r) => r.id)).toEqual(["agent_performance", "former_residents", "placements_payouts"]);
-    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(1);
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(2);
     expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).not.toEqual(allowedPlacementReports(exec).map((r) => r.id));
     for (const f of ["src/pages/PlacementReports.jsx", "src/lib/placementReports.js"]) {
       expect(fs.readFileSync(path.join(root, f), "utf8")).not.toMatch(/overseer|Executive/i);

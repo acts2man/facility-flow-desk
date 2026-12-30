@@ -40,3 +40,14 @@ describe("buildTrainingLogModel", () => {
     expect(m.completion).toBe("2026-12-20");
   });
 });
+
+import { shouldAskIsTraining } from "../staffOnboardingApi";
+describe("shouldAskIsTraining", () => {
+  it("asks only for a known person who never worked here and has not finished", () => {
+    expect(shouldAskIsTraining({ known: true, worked_here_before: false, initial_completed: false })).toBe(true);
+    expect(shouldAskIsTraining({ known: true, worked_here_before: true, initial_completed: false })).toBe(false);
+    expect(shouldAskIsTraining({ known: true, worked_here_before: false, initial_completed: true })).toBe(false);
+    expect(shouldAskIsTraining({ known: false })).toBe(false);
+    expect(shouldAskIsTraining(null)).toBe(false);
+  });
+});
