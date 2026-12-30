@@ -34,17 +34,20 @@ To change one: **Payroll > Maintenance Payouts**, then the **How each vendor get
 You can do this two ways.
 
 **From Maintenance Payouts (quickest):**
+
 1. Go to **Payroll > Maintenance Payouts**.
 2. Press **Add a maintenance bill**.
 3. Pick the **Home**.
 4. Fill in the form (see the list below) and press **Log maintenance**.
 
 **From the care home:**
+
 1. Open the care home, go to **Operations**, then **Maintenance**.
 2. Press **Log maintenance**.
 3. Fill in the form and press **Log maintenance**.
 
 What to fill in:
+
 - **Type of work**: Pest control, HVAC repair, HVAC service, Appliance repair, Appliance replacement, Plumbing, Electrical, and so on.
 - **Item / equipment** and **Problem reported** (for example "Fridge not cooling").
 - **Maintenance vendor**: pick the vendor. **How this vendor gets paid** fills in by itself.
