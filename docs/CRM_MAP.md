@@ -1782,10 +1782,18 @@ timesheet-link checks 15:35-15:40 (the mismatch check is hourly at :32), `promot
 `ai-dev-recover-stalled` (15 min), `ai-dev-ask-reporters` (10 min), `security-incident-clock` (:03/:18/:33/:48).
 
 Registered but **inactive** (each waits on an owner decision): `invoice-resend-sweep`, `send-collections-reminders-daily`,
-`accounting-exceptions-digest-daily`, `payout-check-list-daily`, `insurance-verification-daily` (replaced by the weekly
+`accounting-exceptions-digest-daily`, `insurance-verification-daily` (replaced by the weekly
 check), `past-due-timesheet-tasks-daily`, `pcp-followup-chase-daily`.
 Active since 2026-12-15/16 (overseer go-live): `overseer-duty-engine-daily`, `walkthrough-task-escalation-daily`,
 `birthday-heads-up-daily` (Mondays), `overseer-filter-tasks-daily` (first business day of the month).
+Active since 2026-12-30 (migration `20261231143500`): `payout-check-list-daily` at 18:00 and 19:00 UTC; the
+`send-payout-check-list` function acts only at 11 AM Pacific, and only on the Wednesday of a caregiver payout week (the
+Mon-Sun week holding `pay_period.pay_date`; if the pay date is Monday-Wednesday, the weekday before it). It emails the
+accounting seat the checks-to-cut list from `payout_check_list` (approved time reports, not payout runs): name, paying
+LLC, check amount, period, memo only. No day count, rate, gross or deduction is ever in the email, CSV or dialog.
+The Payout Runs "Send the checks-to-cut list" button calls the same function (signed-in caller must pass
+`can_run_payout()`; the read runs as the caller). `get_period_payout_preview` also answers the service role (so the
+scheduled run is not empty); signed-in callers are still gated by `can_run_payout()`.
 Active since 2026-12-16: `recurring-tasks-daily` 14:07 Mon-Fri, with all 16 office recurring task templates unpaused
 (migration `20261216101700`; list and first dates in `docs/RECURRING_TASKS.md`).
 Added 2026-12-21 (migration `20261221160300`): template "Pay the Florin County Water District bills (both homes)" (accounting_manager role, backups on, shared, monthly on the 5th, due 5 work days later, first copy 2027-01-05) and two `facility_utility_account` water rows (#15 Abounding Peace acct 158905-0, #30 Loving Legacy acct 194102-1, manual payment, due the 20th). Login and password are entered in the Utilities tab, never in the repo.
