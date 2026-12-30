@@ -462,6 +462,21 @@ export function comparePayeeName(workerName, payeeName, akaNames = []) {
  *
  * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail, needsName?: true }}
  */
+/**
+ * Shown instead of payeeNotice when the signed-in login cannot read ACH enrolments
+ * (staff_llc_ach_enrollment is gated by can_manage_ach_enrollment). An empty read
+ * there means "can't tell", never "no payee", so this never claims either way.
+ */
+export function payeeNoticeUnknown({ workerName, companyName } = {}) {
+  const who = String(workerName || 'this worker').trim();
+  const co = companyName || 'this company';
+  return {
+    state: 'unknown', tone: 'warn',
+    title: `Your login can't check ${who}'s ACH payee at ${co}.`,
+    detail: 'Before sending by ACH, ask payroll to confirm the bank payee is set up and active, or pay another way.',
+  };
+}
+
 export function payeeNotice({ enrolment, workerName, akaNames = [], companyName } = {}) {
   const who = String(workerName || 'this worker').trim();
   const co = companyName || 'this company';

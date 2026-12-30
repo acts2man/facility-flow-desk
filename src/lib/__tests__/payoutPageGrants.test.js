@@ -57,3 +57,18 @@ describe("sidebar for a granted login", () => {
     expect(before.filter((p) => !after.includes(p))).toEqual([]);
   });
 });
+
+import { payeeNoticeUnknown } from "@/lib/paymentDecisions";
+describe("ACH hint for a page-only login", () => {
+  it("says it can't tell, never 'no payee'", () => {
+    const n = payeeNoticeUnknown({ workerName: "A B", companyName: "Co" });
+    expect(n.state).toBe("unknown");
+    expect(n.title).toMatch(/can't check/);
+    expect(n.title).not.toMatch(/No ACH payee/);
+  });
+  it("the transport pay dialog skips the ACH read for non-payroll seats", () => {
+    const src = fs.readFileSync(path.join(process.cwd(), "src/components/transportation/RecordTransportPayoutDialog.jsx"), "utf8");
+    expect(src).toMatch(/enabled: open && canReadAch &&/);
+    expect(src).toMatch(/!canReadAch\s*\?\s*payeeNoticeUnknown/);
+  });
+});
