@@ -1093,6 +1093,19 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    Since 2026-12-17 the preview's amounts (and the check list / run figures built from it) count only days with an APPROVED time report. A scheduled day with no report is listed in red ("on the schedule, no time report") but is in no amount; a pending report is listed in amber; a REJECTED report is not shown at all and does not mark a day open. `app_config.payout_require_approved_timecard` now only decides whether a run may start with no-report days outstanding.
    Recording a payout writes `contractor_payment` + `check_register`; triggers stamp the settled timecards, release
    them on void, and flag 1099 status. Read `docs/PAYMENT_1099_ARCHITECTURE.md` before touching this.
+   **Payout checks from Check Register (2026-12-30, migration `20261231183100`).** The accountant
+   (primary or backup `accounting_manager` with finance access, plus the payroll tier; `can_log_labor_check()`) logs a
+   caregiver's live check in Check Register > Add Check by picking the worker as payee and the pay period. It saves
+   through `record_labor_check()` (dry run first), which codes it to 320 Contract Labor and records the payout with the
+   same shared core as the Payments page (`_record_contractor_payment_core`, no client can call it), for exactly the
+   approved days, adjustments and advance installment the checks-to-cut list used; it is refused unless the typed amount
+   equals that list's net for that worker and company. Refused too: a check number already on that bank, a check number
+   the bank feed already coded, a worker in an open payout run, a payout already recorded for that worker, company and
+   period, a payee that is not a worker, an ACH worker. No rate, day count or gross appears on the screen or in any
+   answer or message. Voiding the check in Check Register reverts the payout (deferred trigger); a logged check cannot
+   be deleted, un-voided, voided after it cleared, or have its amount / payee / company / bank / number changed. A check
+   coded to 320 on a non-worker payee is refused on the screen. `labor_check_log` links the check to the payment (RLS
+   on, no client grant). Proof: `bash scripts/verify-labor-check-register-sql.sh`.
 5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
    by `can_manage_ach_enrollment()`). A worker has one bank account, so the account last 4 and the bank name are set
    for ALL of the worker's companies at once, only through `save_ach_account_last4` / `save_ach_bank_name`
@@ -1118,7 +1131,9 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    their own totals in `approval_pay_staff_rates` (same order; CHECK `task_approval_pay_workers_check`: pairs match, up
    to 25 workers, each total 0-5000, the main worker not repeated). Every rule above applies per worker with that
    worker's own total (`approval_pay_rate_for`); the extra lists are fixed once approved too. The request shows on each
-   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`.
+   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`. The database refuses a direct contractor-type check, a payment row written
+   directly, a 320 Contract Labor check to a payee who is not a worker, and a Payments-screen payout on top of a
+   logged check; details in `docs/PAYMENT_1099_ARCHITECTURE.md`.
 
 ### 6.6 Tasks and alerts
 - **New-task pop-ups (2026-12-30).** `NewTaskPopups` (mounted in Layout, rules in `src/lib/newTaskPopups.js`) toasts a task once per person when it is assigned to their REAL login (pending / rework, not snoozed, created in the last 3 days, not made by them). It reads the shared `["tasks"]` query (re-read every minute and on focus), so it fires on opening the CRM and through the day. More than 3 new at once collapse into one summary pop-up (the morning recurring job). Already-shown ids are remembered per person in the browser (`crm-task-popups-seen:<uid>`), so a different browser may show them once more. No database change.
