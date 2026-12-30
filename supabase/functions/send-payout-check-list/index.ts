@@ -310,7 +310,7 @@ Deno.serve(async (req) => {
     const actualTo = effectiveSandbox ? SANDBOX_INBOX : [realTo];
 
     const label = `${pp.period_start}–${pp.period_end} (pay ${pp.pay_date})`;
-    const subject = (effectiveSandbox ? "[SANDBOX] " : "") +
+    let subject = (effectiveSandbox ? "[SANDBOX] " : "") +
       (holiday ? "[HOLIDAY] " : "") +
       `Checks to cut — ${memo} · pay ${humanDate(pp.pay_date)}`;
 
@@ -320,6 +320,24 @@ Deno.serve(async (req) => {
       `<p><b>${checks.length}</b> check${checks.length === 1 ? "" : "s"} to cut · total <b>$${totalNet.toFixed(2)}</b>, grouped by the LLC that writes each check.</p>`,
       `<p>Write this on the memo line of every check: <b>${esc(memo)}</b></p>`,
     ];
+    // A second list to the accountant for the same period replaces the first one.
+    let priorSentAt: string | null = null;
+    if (!toSelf) {
+      try {
+        const { data: prior } = await supa.from("payout_check_list_dispatch")
+          .select("created_at").eq("period_start", pp.period_start).eq("period_end", pp.period_end)
+          .eq("sent_to_self", false).eq("sandbox", false)
+          .order("created_at", { ascending: false }).limit(1).maybeSingle();
+        priorSentAt = (prior as any)?.created_at ?? null;
+      } catch { /* the note is extra */ }
+    }
+    if (priorSentAt) {
+      subject = "[UPDATED] " + subject;
+      const when = new Date(priorSentAt).toLocaleString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      htmlParts.unshift(
+        `<p style="color:#b91c1c;font-weight:700">This list REPLACES the one sent ${esc(when)} PT for this pay period. ` +
+        `Use only this one. Do not cut a second check for anyone already written from the earlier list.</p>`);
+    }
     if (holiday) {
       htmlParts.push(
         `<p style="color:#b91c1c;font-weight:600">⚠ ${esc(pp.pay_date)} is a US federal banking holiday (${esc(holiday)}). ` +
