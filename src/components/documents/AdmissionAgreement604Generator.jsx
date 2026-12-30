@@ -33,6 +33,8 @@ import { useToast } from "@/components/ui/use-toast";
 import StorageLink from "@/components/ui/StorageLink";
 import { rateOnFile } from "@/lib/rateOnFile";
 import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
+import GeneratedFormsOnFile, { generatedFormsKey } from "@/components/documents/GeneratedFormsOnFile";
+import { useQueryClient } from "@tanstack/react-query";
 import RateFormDialog from "@/components/documents/RateFormDialog";
 import PacketDetailsDialog from "@/components/documents/PacketDetailsDialog";
 import { needsPacketDetails, packetWarnings, responsiblePartyFromResident, roomChoice } from "@/lib/packetDetailsDialog";
@@ -63,6 +65,7 @@ function VariantBadge({ variant }) {
 
 export default function AdmissionAgreement604Generator({ onBack }) {
   const { toast } = useToast();
+  const qcGen = useQueryClient();
   const { user } = useActor();
 
   // "resident" (this generator, unchanged) or "lead" (an open lead's packet, owner 2026-12-15).
@@ -258,7 +261,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         return;
       }
       const genCount = (data.results || []).filter((r) => r.status === "generated").length;
-      toast({ title: genCount > 1 ? `${genCount} documents generated` : "Document generated", description: "Saved to the resident's Documents tab." });
+      toast({ title: genCount > 1 ? `${genCount} documents generated` : "Document generated", description: "Kept in the Document Generator (not added to the resident's Documents)." });
+      qcGen.invalidateQueries({ queryKey: generatedFormsKey("resident", selected.id) });
     } catch (e) {
       toast({ variant: "destructive", title: "Generation failed", description: e.message });
     } finally {
@@ -438,10 +442,11 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                 </div>
               )}
               <div className="mt-3"><PacketDownloadButtons results={results} labels={FORM_LABEL} name={selected?.name} source="resident" signDefaults={signDefaults} ownerId={selected?.id} /></div>
-              <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
+              <p className="text-xs text-gray-500 mt-3">Generated forms are kept here only, not on the resident's Documents tab. Signed copies go to Documents.</p>
             </CardContent>
           </Card>
         )}
+        {selected?.id && <GeneratedFormsOnFile residentId={selected.id} labels={FORM_LABEL} name={selected?.name} signDefaults={signDefaults} />}
         </>)}
       </div>
 

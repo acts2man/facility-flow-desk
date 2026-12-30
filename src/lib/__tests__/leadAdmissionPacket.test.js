@@ -87,8 +87,9 @@ describe("edge function lead path", () => {
     expect(lead.indexOf("callerCanUsePipeline(req")).toBeGreaterThan(-1);
     expect(lead.indexOf("callerCanUsePipeline(req")).toBeLessThan(lead.indexOf("createClient(supabaseUrl, serviceKey)"));
   });
-  it("writes lead_document only, never resident_document", () => {
-    expect(lead).toMatch(/from\("lead_document"\)\s*\.insert/);
+  it("saves to generated_form only, never to lead_document or resident_document (owner rule 2026-12-30)", () => {
+    expect(lead).toMatch(/saveGeneratedForm\(supa, \{ lead_id: leadId \}/);
+    expect(lead).not.toMatch(/from\("lead_document"\)\s*\.insert/);
     expect(lead).not.toMatch(/resident_document/);
   });
   it("is reached only with a lead_id and no resident_id", () => {

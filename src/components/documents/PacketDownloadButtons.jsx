@@ -19,7 +19,8 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
   const [busy, setBusy] = useState(null);
   const [signing, setSigning] = useState(null);
   const canSign = useCanSendWrapPacket() && !!source;
-  const ok = (results || []).filter((r) => r.status === "generated" && r.file_url);
+  // A saved form from the list has no status: only a failed or skipped run result is left out.
+  const ok = (results || []).filter((r) => (r.status === undefined || r.status === "generated") && r.file_url);
   if (ok.length === 0) return null;
 
   const run = async (key, fn) => {
@@ -57,9 +58,9 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
         </Button>
       ))}
       {canSign && ok.map((r) => {
-        const docId = source === "lead" ? r.lead_document_id : r.resident_document_id;
+        const docId = r.generated_form_id || r.id;
         return docId ? (
-          <Button key={`sign-${r.form}`} size="sm" variant="outline" disabled={!!busy} onClick={() => setSigning({ id: docId, label: labels[r.form] || r.form })}>
+          <Button key={`sign-${r.form}`} size="sm" variant="outline" disabled={!!busy} onClick={() => setSigning({ id: docId, label: r.label || labels[r.form] || r.form })}>
             <PenLine className="w-3 h-3 mr-1" /> Send for signature: {labels[r.form] || r.form}
           </Button>
         ) : null;
@@ -73,7 +74,7 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
         </Button>
       )}
       {signing && (
-        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
+        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} generated label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
       )}
     </div>
   );
