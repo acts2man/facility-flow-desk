@@ -440,6 +440,43 @@ begin
  insert into pg_temp.res values ('a paid penalty cannot be dropped by a cascade', ok, null);
 end $$;
 
+-- 13. second review (2026-12-29): re-imposing after accounting had it; a live penalty blocks a visit delete
+do $$ declare r jsonb; v uuid; pid uuid; p record; ok boolean; n int;
+  F1 uuid := 'f1000000-0000-0000-0000-000000000001'; EX uuid := 'a0000000-0000-0000-0000-000000000001';
+  OV uuid := 'a0000000-0000-0000-0000-000000000005'; TL uuid := 'a0000000-0000-0000-0000-000000000003';
+begin
+ perform pg_temp.as_user(OV); perform set_config('role', 'authenticated', true);
+ r := public.facility_visit_save(F1, null, jsonb_build_object('visit_date','2027-08-01','visit_agency','licensing','cited',false,
+        'civil_penalty', jsonb_build_object('imposed',true,'amount','300','due_date','2027-09-01')), '[]'::jsonb);
+ reset role;
+ v := (r->>'visit_id')::uuid; pid := (r->>'civil_penalty_id')::uuid;
+ -- awaiting invoice: neither the delete function nor a direct delete can drop it
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ r := public.facility_visit_delete(v);
+ begin delete from public.facility_licensing_visit where id = v; ok := false; exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ select count(*) into n from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('a penalty awaiting its invoice blocks a visit delete (function and direct)',
+   not (r->>'ok')::boolean and ok and n = 1, r::text);
+ update public.task set status = 'approved' where id = (select mail_task_id from public.facility_visit_civil_penalty where id = pid);
+ perform pg_temp.as_user(EX); perform set_config('role', 'authenticated', true);
+ perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-08-01','visit_agency','licensing','cited',false,
+   'civil_penalty', jsonb_build_object('imposed',false)), '[]'::jsonb);
+ perform pg_temp.as_user(OV);
+ begin perform public.facility_visit_save(F1, v, jsonb_build_object('visit_date','2027-08-01','visit_agency','licensing','cited',false,
+     'civil_penalty', jsonb_build_object('imposed',true,'amount','5','due_date','2026-12-31')), '[]'::jsonb); ok := false;
+ exception when sqlstate '42501' then ok := true; end;
+ reset role;
+ select * into p from public.facility_visit_civil_penalty where id = pid;
+ insert into pg_temp.res values ('overseer cannot put back a penalty that already went to accounting',
+   ok and p.status = 'cancelled' and p.amount = 300, p.status || ' ' || p.amount);
+ -- taken off (cancelled), the visit can be deleted
+ perform pg_temp.as_user(TL); perform set_config('role', 'authenticated', true);
+ r := public.facility_visit_delete(v);
+ reset role;
+ insert into pg_temp.res values ('once the penalty is taken off the visit can be deleted', (r->>'ok')::boolean, r::text);
+end $$;
+
 -- 9. grants
 set local role anon;
 do $$ declare ok boolean; begin

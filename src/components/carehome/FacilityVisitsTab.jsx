@@ -698,7 +698,7 @@ export default function FacilityVisitsTab({ careHome }) {
           {deleting && (
             <p className="text-sm text-slate-700">
               The {agencyLabel(deleting.visit_agency)} visit on {fmt(deleting.visit_date)} will be removed with its
-              {" "}{(deleting.deficiencies || []).length} citation{(deleting.deficiencies || []).length === 1 ? "" : "s"}, its files, its civil penalty record and any POC training recorded for it.
+              {" "}{(deleting.deficiencies || []).length} citation{(deleting.deficiencies || []).length === 1 ? "" : "s"}, its files and any POC training recorded for it. A visit with a civil penalty can be deleted only after the penalty is taken off (answer No and save).
               Open correction tasks for it are cancelled. This cannot be undone.
             </p>
           )}

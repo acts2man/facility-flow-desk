@@ -68,15 +68,15 @@ alter table public.facility_visit_civil_penalty enable row level security;
 revoke all on table public.facility_visit_civil_penalty from public, anon, authenticated;
 create index if not exists facility_visit_civil_penalty_facility_idx on public.facility_visit_civil_penalty (facility_id);
 
--- A penalty accounting is handling cannot be removed by any route, a cascade from deleting its visit or its home
+-- A penalty that is not taken off (cancelled) cannot be removed by any route, a cascade from deleting its visit or its home
 -- included (row triggers fire on cascades). Break glass for a person fixing data by hand:
 --   set local app.civil_penalty_allow_delete = 'on';
 create or replace function public.facility_visit_civil_penalty_keep() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
-  if old.status in ('ready_to_pay', 'paid')
+  if old.status <> 'cancelled'
      and coalesce(current_setting('app.civil_penalty_allow_delete', true), '') <> 'on' then
-    raise exception 'This visit has a civil penalty that accounting is paying or has paid, so it cannot be deleted.'
+    raise exception 'This visit has a civil penalty. Answer No to the civil penalty question and save first (accounting must do that once it is ready to pay), then delete.'
       using errcode = '42501';
   end if;
   return old;
@@ -816,6 +816,10 @@ begin
               and not public.can_pay_civil_penalties() then
           -- Accounting is handling it: only a penalty seat may change the money (and the pay task follows, see sync).
           raise exception 'Accounting is paying this civil penalty. Ask accounting to change the amount or due date.' using errcode = '42501';
+        elsif v_prow.status = 'cancelled' and v_prow.invoice_received_at is not null
+              and not public.can_pay_civil_penalties() then
+          -- Putting back a penalty whose invoice already came in sends it straight to accounting: same rule as changing it.
+          raise exception 'This civil penalty already went to accounting once. Ask accounting to put it back.' using errcode = '42501';
         else
           update public.facility_visit_civil_penalty
              set amount = v_pamt, due_date = v_pdue, notes = nullif(btrim(v_pen ->> 'notes'), ''),

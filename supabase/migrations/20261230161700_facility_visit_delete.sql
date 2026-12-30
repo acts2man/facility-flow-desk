@@ -37,6 +37,10 @@ begin
     return jsonb_build_object('ok', false, 'error',
       'This visit has a civil penalty that accounting is paying or has paid, so it cannot be deleted.');
   end if;
+  if found and v_pen.status <> 'cancelled' then
+    return jsonb_build_object('ok', false, 'error',
+      'This visit has a civil penalty. Edit the visit, answer No to the civil penalty question and save, then delete it.');
+  end if;
 
   for t in
     select tk.id, tk.status from public.task tk
