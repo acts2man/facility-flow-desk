@@ -7,7 +7,7 @@ import {
 } from "@/lib/walkthroughAnswers";
 import { itemsForHome, CAREGIVER_ROOM_ITEMS } from "@/lib/walkthroughSections";
 
-const MIG = "supabase/migrations/20261230213500_walkthrough_whole_room_photos.sql";
+const MIG = "supabase/migrations/20261230231500_walkthrough_whole_room_photos.sql";
 const sql = () => fs.readFileSync(path.resolve(process.cwd(), MIG), "utf8");
 const ROOM_CODES = ["KD00", "HW00", "LR00", "L200", "B0100", "B0200", "B0300", "B0400", "B0500", "B0600", "B0700", "B0800", "B0900", "B1000", "BA00", "SR00"];
 

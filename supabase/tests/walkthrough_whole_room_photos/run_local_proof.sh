@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261230213500_walkthrough_whole_room_photos on a throwaway PostgreSQL cluster. Nothing here touches live.
+# Prove 20261230231500_walkthrough_whole_room_photos on a throwaway PostgreSQL cluster. Nothing here touches live.
 #
 #   bash supabase/tests/walkthrough_whole_room_photos/run_local_proof.sh
 #
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 M="$REPO/supabase/migrations"
 PREV="$M/20261230190500_walkthrough_photos_food_monthly.sql"
-MIG="$M/20261230213500_walkthrough_whole_room_photos.sql"
+MIG="$M/20261230231500_walkthrough_whole_room_photos.sql"
 LIVE_MD5=42a28b83ccdc34518016540c1a90a5b4
 PREV_FIX="$REPO/supabase/tests/walkthrough_photos_food_monthly"
 # shellcheck source=/dev/null

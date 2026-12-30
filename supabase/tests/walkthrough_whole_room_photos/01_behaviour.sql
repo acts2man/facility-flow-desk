@@ -1,4 +1,4 @@
--- Behaviour after 20261230213500 (whole-room photos). Throwaway cluster only; rolled back.
+-- Behaviour after 20261230231500 (whole-room photos). Throwaway cluster only; rolled back.
 begin;
 set client_min_messages = notice;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', false);
