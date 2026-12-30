@@ -5,7 +5,7 @@ import { careHomeReportRoles, CARE_HOME_REPORT_TYPES } from "@/lib/careHomeRepor
 import { filterSbaRows, sortSbaRows } from "@/lib/sbaReport";
 
 const root = path.resolve(__dirname, "../../..");
-const SQL = fs.readFileSync(path.join(root, "supabase/migrations/20261231113000_sba_missing_report.sql"), "utf8");
+const SQL = fs.readFileSync(path.join(root, "supabase/migrations/20261231130000_sba_missing_report.sql"), "utf8");
 
 describe("SBA missing report", () => {
   it("the screen's roles equal the SQL gate's roles", () => {
