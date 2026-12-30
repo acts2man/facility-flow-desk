@@ -45,7 +45,7 @@ create or replace function public.home_room_can_edit(p_facility_id uuid)
 returns boolean language sql stable security definer set search_path = public, pg_temp as $$
   select auth.uid() is not null and (
          public.overseer__is_leadership()
-      or public.can_change_resident_records()
+      or (public.can_change_resident_records() and (not public.overseer_lock_applies() or public.overseer__home_ok(p_facility_id)))
       or (public.overseer__is_overseer() and public.overseer__home_ok(p_facility_id)));
 $$;
 revoke all on function public.home_room_can_edit(uuid) from public, anon;
@@ -55,7 +55,7 @@ grant execute on function public.home_room_can_edit(uuid) to authenticated, serv
 create or replace function public.home_room_occupants(p_facility_id uuid)
 returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
 begin
-  if auth.uid() is null or not coalesce(public.maintenance_review_scope_ok(p_facility_id), false) then
+  if auth.uid() is null or not (coalesce(public.maintenance_review_scope_ok(p_facility_id), false) or coalesce(public.home_room_can_edit(p_facility_id), false)) then
     raise exception 'Not allowed for this home' using errcode = '42501';
   end if;
   return jsonb_build_object(
@@ -93,7 +93,7 @@ end $$;
 create or replace function public.home_room_log(p_facility_id uuid, p_limit int default 50)
 returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
 begin
-  if auth.uid() is null or not coalesce(public.maintenance_review_scope_ok(p_facility_id), false) then
+  if auth.uid() is null or not (coalesce(public.maintenance_review_scope_ok(p_facility_id), false) or coalesce(public.home_room_can_edit(p_facility_id), false)) then
     raise exception 'Not allowed for this home' using errcode = '42501';
   end if;
   return coalesce((
@@ -115,7 +115,8 @@ begin
 end $$;
 
 -- ── 4. move or swap ─────────────────────────────────────────────────────────────────────────────────────────────────
-create or replace function public.home_room_move(p_facility_id uuid, p_resident_id uuid, p_bed_id uuid, p_dry_run boolean default true, p_expect_kind text default null)
+create or replace function public.home_room_move(p_facility_id uuid, p_resident_id uuid, p_bed_id uuid, p_dry_run boolean default true,
+                                         p_expect_kind text default null, p_expect_other uuid default null, p_expect_from uuid default null)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   a_asg uuid; a_bed uuid; a_room uuid; a_rtype text; a_label text; a_name text; a_g text; a_fac uuid;
@@ -128,6 +129,10 @@ begin
   if auth.uid() is null or not coalesce(public.home_room_can_edit(p_facility_id), false) then
     raise exception 'Not allowed to change rooms in this home' using errcode = '42501';
   end if;
+  p_dry_run := coalesce(p_dry_run, true);   -- anything but an explicit false is a preview
+  if not p_dry_run and (p_expect_kind is null or p_expect_from is null) then
+    return jsonb_build_object('ok', false, 'error', 'Preview the change first, then confirm it.');
+  end if;
   -- one room change per home at a time: two people editing at once cannot put two residents in one bed or deadlock
   perform pg_advisory_xact_lock(hashtextextended('home_room_move:' || p_facility_id::text, 0));
 
@@ -138,7 +143,7 @@ begin
     from public.assignment a
     join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
     join public.resident r on r.id = a.resident_id
-   where a.resident_id = p_resident_id and a.status = 'active' and r.status = 'active'
+   where a.resident_id = p_resident_id and a.status = 'active' and r.status = 'active' and not coalesce(r.is_soft_deleted, false)
    for update of a;
   if a_asg is null or a_fac is distinct from p_facility_id then
     return jsonb_build_object('ok', false, 'error', 'That resident does not have a room in this home. Placing a resident is done on the Assignments page.');
@@ -153,8 +158,15 @@ begin
     from public.bed b join public.room rm on rm.id = b.room_id
    where b.id = p_bed_id;
   if t_room is null or t_fac is distinct from p_facility_id or t_rstatus = 'inactive'
-     or t_rtype not in ('private', 'shared_male', 'shared_female') then
+     or t_rtype is null or t_rtype not in ('private', 'shared_male', 'shared_female') then
     return jsonb_build_object('ok', false, 'error', 'That bed is not a resident bed in this home.');
+  end if;
+  if coalesce((select status from public.bed where id = p_bed_id), '') not in ('vacant', 'occupied') then
+    return jsonb_build_object('ok', false, 'error', 'That bed is reserved or out of service. Use the Assignments page.');
+  end if;
+  if (select count(*) from public.assignment where bed_id = p_bed_id and status = 'active') > 1
+     or (select count(*) from public.assignment where bed_id = a_bed and status = 'active') > 1 then
+    return jsonb_build_object('ok', false, 'error', 'A bed here has more than one active person. Fix it on the Assignments page first.');
   end if;
   if p_bed_id = a_bed then
     return jsonb_build_object('ok', false, 'error', 'That resident is already in that bed.');
@@ -164,11 +176,17 @@ begin
     into b_asg, b_res, b_name, b_g
     from public.assignment a join public.resident r on r.id = a.resident_id
    where a.bed_id = p_bed_id and a.status = 'active'
+     and r.status = 'active' and not coalesce(r.is_soft_deleted, false)
    for update of a;
   v_swap := b_asg is not null;
   -- what the person confirmed must still be what happens (a bed that was empty at preview may have been filled since)
-  if not p_dry_run and p_expect_kind is not null and (p_expect_kind <> (case when v_swap then 'swap' else 'move' end)) then
+  if not p_dry_run and (p_expect_kind <> (case when v_swap then 'swap' else 'move' end)
+                        or p_expect_from is distinct from a_bed or p_expect_other is distinct from b_res) then
     return jsonb_build_object('ok', false, 'error', 'Something changed in this home while you were choosing. Please pick again.');
+  end if;
+  if v_swap and (a_rtype is null or a_rtype not in ('private', 'shared_male', 'shared_female')
+                 or (select status from public.room where id = a_room) = 'inactive') then
+    return jsonb_build_object('ok', false, 'error', 'Trading places would send the other person to a room that is not a resident room. Use the Assignments page.');
   end if;
   if v_swap and (select count(*) from public.assignment where resident_id = b_res and status = 'active') <> 1 then
     return jsonb_build_object('ok', false, 'error', 'The person in that bed has more than one active placement. Fix it on the Assignments page first.');
@@ -184,7 +202,7 @@ begin
 
   if p_dry_run then
     return jsonb_build_object('ok', true, 'dry_run', true, 'kind', case when v_swap then 'swap' else 'move' end,
-      'resident', a_name, 'from', a_label, 'to', t_label, 'other', b_name, 'warnings', v_warn);
+      'resident', a_name, 'from', a_label, 'to', t_label, 'other', b_name, 'other_id', b_res, 'from_bed_id', a_bed, 'warnings', v_warn);
   end if;
 
   -- same home: only the bed on the existing assignment changes (no new / ended assignment, no billing or move_history row)
@@ -194,6 +212,7 @@ begin
     update public.resident set assigned_bed_id = case id when p_resident_id then p_bed_id else a_bed end,
                                assigned_room_id = case id when p_resident_id then t_room else a_room end, updated_at = now()
      where id in (p_resident_id, b_res);
+    update public.bed set status = 'occupied', updated_at = now() where id in (a_bed, p_bed_id) and status is distinct from 'occupied';
     insert into public.home_room_move_log (facility_id, resident_id, from_bed_id, to_bed_id, from_label, to_label, swapped_with_id, warnings, moved_by)
     values (p_facility_id, p_resident_id, a_bed, p_bed_id, a_label, t_label, b_res, v_warn, v_actor),
            (p_facility_id, b_res, p_bed_id, a_bed, t_label, a_label, p_resident_id, v_warn, v_actor);
@@ -210,10 +229,10 @@ end $$;
 
 revoke all on function public.home_room_occupants(uuid) from public, anon;
 revoke all on function public.home_room_log(uuid, int) from public, anon;
-revoke all on function public.home_room_move(uuid, uuid, uuid, boolean, text) from public, anon;
+revoke all on function public.home_room_move(uuid, uuid, uuid, boolean, text, uuid, uuid) from public, anon;
 grant execute on function public.home_room_occupants(uuid) to authenticated, service_role;
 grant execute on function public.home_room_log(uuid, int) to authenticated, service_role;
-grant execute on function public.home_room_move(uuid, uuid, uuid, boolean, text) to authenticated, service_role;
+grant execute on function public.home_room_move(uuid, uuid, uuid, boolean, text, uuid, uuid) to authenticated, service_role;
 
 -- ── 5. facility sketches ────────────────────────────────────────────────────────────────────────────────────────────
 create table if not exists public.home_sketch (

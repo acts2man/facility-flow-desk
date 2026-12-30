@@ -23,6 +23,7 @@ create function public.effective_actor_uuid(p uuid default null) returns uuid la
 create function public.overseer__is_leadership() returns boolean language sql stable as $$ select current_setting('test.role', true) = 'lead' $$;
 create function public.overseer__is_overseer() returns boolean language sql stable as $$ select current_setting('test.role', true) = 'overseer' $$;
 create function public.overseer__home_ok(p uuid) returns boolean language sql stable as $$ select true $$;
+create function public.overseer_lock_applies() returns boolean language sql stable as $$ select current_setting('test.role', true) = 'overseer' $$;
 create function public.can_change_resident_records() returns boolean language sql stable as $$ select false $$;
 grant execute on all functions in schema public to authenticated;
 insert into public.facility values ('aaaaaaaa-0000-0000-0000-000000000001'),('bbbbbbbb-0000-0000-0000-000000000002');

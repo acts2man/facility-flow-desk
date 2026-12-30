@@ -24,6 +24,7 @@ vi.mock("@/lib/supabaseClient", () => ({
     },
   },
 }));
+vi.mock("@/lib/AuthContext", () => ({ useReadOnlyMode: () => false }));
 import HomeRooms from "@/components/carehome/HomeRooms";
 
 let container; let root;

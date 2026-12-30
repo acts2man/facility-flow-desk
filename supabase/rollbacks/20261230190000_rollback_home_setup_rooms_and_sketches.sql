@@ -8,7 +8,7 @@ drop function if exists public.home_sketch_add(uuid, text, text, text);
 drop function if exists public.home_sketch_list(uuid);
 drop function if exists public.home_sketch_photo_ok(text);
 drop table if exists public.home_sketch;
-drop function if exists public.home_room_move(uuid, uuid, uuid, boolean, text);
+drop function if exists public.home_room_move(uuid, uuid, uuid, boolean, text, uuid, uuid);
 drop function if exists public.home_room_log(uuid, int);
 drop function if exists public.home_room_occupants(uuid);
 drop function if exists public.home_room_can_edit(uuid);

@@ -2,12 +2,14 @@ import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useReadOnlyMode } from "@/lib/AuthContext";
 import { readRoomOccupants, moveResident, readRoomLog, residentName } from "@/lib/homeRoomsApi";
 
 // Home Setup tab > Who is in each room. Pick a person from a bed's dropdown; the CRM shows what will happen (move or swap,
 // and any room-type warning) and only changes the room after Confirm. Rooms only: billing and move-in dates are not touched.
 export default function HomeRooms({ facilityId }) {
   const qc = useQueryClient();
+  const viewAs = useReadOnlyMode();
   const [pending, setPending] = useState(null); // { residentId, bedId, preview }
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,11 +40,11 @@ export default function HomeRooms({ facilityId }) {
   };
   const confirm = async () => {
     setBusy(true);
-    const r = await moveResident(facilityId, pending.residentId, pending.bedId, false, pending.preview.kind);
+    const r = await moveResident(facilityId, pending.residentId, pending.bedId, false, pending.preview);
     setBusy(false);
     setPending(null);
     setMsg(r.ok ? "Saved." : r.error);
-    if (r.ok) refresh();
+    refresh(); // also after a refusal, so the list shows what is true now
   };
 
   return (
@@ -61,7 +63,7 @@ export default function HomeRooms({ facilityId }) {
               {(room.beds || []).map((bed) => (
                 <label key={bed.id} className="text-sm flex items-center justify-between gap-2">
                   <span>{bed.label || "Bed"}</span>
-                  <select className="border rounded px-2 py-1 text-sm bg-background max-w-[60%]" disabled={!data.can_edit || busy}
+                  <select className="border rounded px-2 py-1 text-sm bg-background max-w-[60%]" disabled={!data.can_edit || viewAs || busy}
                     aria-label={`Room ${room.room_number} ${bed.label || "bed"}`}
                     value={bed.resident_id || ""} onChange={(e) => choose(bed.id, e.target.value)}>
                     <option value="">{bed.resident_id ? "" : "Empty"}</option>
