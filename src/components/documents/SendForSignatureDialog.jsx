@@ -14,7 +14,7 @@ const ROLE_LABEL = { resident: "Resident", responsible_party: "Responsible party
 const KIND_LABEL = { signature: "signature", date: "date", initials: "initials" };
 
 /** defaults: { resident?, responsible_party?, administrator? } each { name, email } to prefill. */
-export default function SendForSignatureDialog({ open, onClose, source, documentId, label, defaults = {}, onSent }) {
+export default function SendForSignatureDialog({ open, onClose, source, documentId, label, defaults = {}, onSent, generated }) {
   const { toast } = useToast();
   const [info, setInfo] = useState(null);
   const [error, setError] = useState("");
@@ -26,8 +26,8 @@ export default function SendForSignatureDialog({ open, onClose, source, document
     if (!open) return;
     setInfo(null); setError(""); setResend(false);
     setRec({ resident: { name: "", email: "" }, responsible_party: { name: "", email: "" }, administrator: { name: "", email: "" }, ...defaults });
-    previewSignature({ source, documentId }).then(setInfo).catch((e) => setError(e?.message || String(e)));
-  }, [open, source, documentId]);
+    previewSignature({ source, documentId, generated }).then(setInfo).catch((e) => setError(e?.message || String(e)));
+  }, [open, source, documentId, generated]);
 
   const set = (role, field, v) => setRec((r) => ({ ...r, [role]: { ...(r[role] || {}), [field]: v } }));
 
@@ -36,7 +36,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
     try {
       const recipients = {};
       for (const role of info.roles_present) recipients[role] = rec[role];
-      const res = await sendForSignature({ source, documentId, recipients, resend });
+      const res = await sendForSignature({ source, documentId, recipients, resend, generated });
       toast({ title: "Sent for signature", description: res.record_error || "Each person gets an email from PandaDoc. The signed copy files here when everyone has signed." });
       onSent?.();
       onClose();

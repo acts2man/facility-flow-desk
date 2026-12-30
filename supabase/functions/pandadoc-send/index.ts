@@ -74,7 +74,7 @@ async function syncRequests(payload: any) {
     if (up.error) { notes.push(`Could not store the signed copy: ${up.error.message}`); continue; }
     const fileUrl = supa.storage.from(BUCKET).getPublicUrl(objPath).data.publicUrl;
     const table = r.source_kind === "resident" ? "resident_document" : "lead_document";
-    const { data: src } = await supa.from(table).select("document_type").eq("id", r.source_document_id).maybeSingle();
+    const { data: src } = await supa.from(r.from_generated ? "generated_form" : table).select("document_type").eq("id", r.source_document_id).maybeSingle();
     const docRow: Record<string, unknown> = {
       document_type: src?.document_type || "other", document_name: `Signed - ${r.document_name}`, file_url: fileUrl, uploaded_at: now,
       ...(r.resident_id ? { resident_id: r.resident_id } : { lead_id: r.lead_id, storage_path: objPath }),
@@ -112,7 +112,9 @@ Deno.serve(async (req) => {
     const supa = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
     // 1. The document row, and the Word file it points to (this project's own bucket only).
-    const table = source === "resident" ? "resident_document" : "lead_document";
+    // generated: true = the form sits in public.generated_form (the Document Generator), not in Documents.
+    const generated = payload?.generated === true;
+    const table = generated ? "generated_form" : source === "resident" ? "resident_document" : "lead_document";
     const { data: row, error: rowErr } = await supa.from(table).select("*").eq("id", docId).maybeSingle();
     if (rowErr || !row) return json({ success: false, error: "Document not found." });
     const obj = parseOwnStorageObject(row.file_url, ownStorageHost(url));
@@ -180,7 +182,7 @@ Deno.serve(async (req) => {
     // 7. Record it. If this fails the document IS out, so say so.
     const ownerId = String(row[ownerCol] ?? "");
     const rec = {
-      provider_document_id: pdId, source_kind: source, source_document_id: docId, document_name: docName,
+      provider_document_id: pdId, source_kind: source, source_document_id: docId, from_generated: generated, document_name: docName,
       status: "sent", recipients: cleaned.recipients, sent_by: access.userId, [ownerCol]: ownerId,
     };
     const { error: insErr } = await supa.from("esign_request").insert(rec);
