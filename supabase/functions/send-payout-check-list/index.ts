@@ -8,9 +8,11 @@
 // FORMATS; it never computes or records a payout.
 //
 // TWO WAYS IN
-//   • SCHEDULED  — pg_cron 'payout-check-list-daily' at 07:05 PT posts
-//     { mode:'scheduled', cron_token }. The function finds every pay_period
-//     paying TOMORROW (Pacific) and sends each one's list. Idempotent: the
+//   • SCHEDULED  — pg_cron 'payout-check-list-daily' (18:00 and 19:00 UTC) posts
+//     { mode:'scheduled', cron_token }. At 11 AM Pacific only, the function finds
+//     every pay_period whose send day is today (the Wednesday of payout week,
+//     sendDateFor in _shared/payoutCheckListRules.ts) and sends each one's list
+//     to the accounting seat. Idempotent: the
 //     dispatch log's partial unique index means a period's scheduled send fires
 //     at most once, so the daily job is safe to run every day.
 //   • MANUAL     — the payroll-gated "Send now" button posts
@@ -20,10 +22,13 @@
 //     sends to the operator's own inbox for a safe test; 'accounting' sends to
 //     the seat.
 //
-// AUTH (verify_jwt = false — self-authenticated, like send-alert-task-emails)
+// AUTH
 //   • a valid cron_token authorises the scheduled path;
-//   • otherwise the caller's JWT must resolve to a user holding a payroll role
-//     (app_manager / executive_director / office_manager — the can_run_payout set).
+//   • otherwise the caller's JWT must resolve to a user for whom
+//     can_run_payout() is true (app_manager / executive_director / office_manager),
+//     and the list is read with the caller's token (see asCaller below).
+//   verify_jwt is ON in supabase/config.toml (declared 2026-12-30): the button
+//   sends the user's session. The scheduled path is refused for now.
 //
 // EMAIL — Resend directly with the CSV attached, mirroring send-invoices,
 // INCLUDING its sandbox guard: while app_config.email_sandbox is not 'off', a
@@ -35,6 +40,7 @@
 // logs nothing (per spec: send nothing rather than an empty file).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { addDaysISO, checkNote, laDate, laHour, sendDateFor, SEND_HOUR_PT } from "../_shared/payoutCheckListRules.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -50,23 +56,7 @@ const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 // The sandbox catch inboxes, identical to send-invoices, so a redirected send
 // lands where every other sandboxed email does.
 const SANDBOX_INBOX = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
-const PAYROLL_ROLES = ["app_manager", "executive_director", "office_manager"];
 
-// Pacific calendar date (YYYY-MM-DD) — never a UTC slice (CLAUDE.md §3.10).
-function laDate(d: Date): string {
-  const p = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(d);
-  const g = (t: string) => p.find((x) => x.type === t)?.value ?? "01";
-  return `${g("year")}-${g("month")}-${g("day")}`;
-}
-function addDaysISO(iso: string, days: number): string {
-  const [Y, M, D] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(Y, M - 1, D + days));
-  const mm = `${dt.getUTCMonth() + 1}`.padStart(2, "0");
-  const dd = `${dt.getUTCDate()}`.padStart(2, "0");
-  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
-}
 // Friendly date for humans, e.g. "Fri, Sep 11, 2026". Noon-PT anchor so the
 // wall-calendar day never slips across the date line.
 function humanDate(iso: string): string {
@@ -95,8 +85,13 @@ type ListRow = {
   note: string | null;
 };
 
+// OWNER RULE (2026-12-30): the accountant does not see pay. The list shows WHO,
+// the CHECK AMOUNT and WHICH LLC writes the check, nothing else: no rate, no
+// days, no gross, no deduction, no adjustment detail. checkNote() keeps only
+// the paperclip line from the database's note. Pinned by
+// src/lib/__tests__/payoutCheckListNoPay.test.js.
 const CSV_HEADER = [
-  "#", "Paying LLC", "Name", "Gross Amount", "Deduction", "Net Check Amount",
+  "#", "Write check from (LLC)", "Name", "Check Amount",
   "Pay Period Start", "Pay Period End", "Memo", "Check #", "Date Issued", "Notes",
 ];
 
@@ -120,9 +115,8 @@ function buildCsv(
   lines.push(csvRow(CSV_HEADER));
   checks.forEach((r, i) => {
     lines.push(csvRow([
-      i + 1, r.llc_label, r.worker,
-      Number(r.gross).toFixed(2), Number(r.deduction).toFixed(2), Number(r.net_check).toFixed(2),
-      periodStart, periodEnd, r.memo, "", "", r.note ?? "",
+      i + 1, r.llc_label, r.worker, Number(r.net_check).toFixed(2),
+      periodStart, periodEnd, r.memo, "", "", checkNote(r),
     ]));
   });
 
@@ -134,9 +128,8 @@ function buildCsv(
     lines.push(csvRow(CSV_HEADER));
     unset.forEach((r, i) => {
       lines.push(csvRow([
-        i + 1, r.llc_label, r.worker,
-        Number(r.gross).toFixed(2), Number(r.deduction).toFixed(2), Number(r.net_check).toFixed(2),
-        periodStart, periodEnd, "", "", "", r.note ?? "",
+        i + 1, r.llc_label, r.worker, Number(r.net_check).toFixed(2),
+        periodStart, periodEnd, "", "", "", "Payment method not set",
       ]));
     });
   }
@@ -163,6 +156,12 @@ Deno.serve(async (req) => {
 
   let actorId: string | null = null;
   let actorEmail: string | null = null;
+  // The list is read AS THE CALLER. payout_check_list reads
+  // get_period_payout_preview, which returns zero rows unless can_run_payout()
+  // is true for auth.uid(); the service client has no auth.uid(), so reading the
+  // list with it always came back empty ("no live checks") even when checks
+  // were owed. (Found 2026-12-30.)
+  let asCaller: any = null;
   if (!cronAuthed) {
     // Manual path: require a payroll-role user (the can_run_payout set).
     const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
@@ -170,26 +169,41 @@ Deno.serve(async (req) => {
     let user: any = null;
     try { const { data } = await supa.auth.getUser(jwt); user = data?.user ?? null; } catch { /* fallthrough */ }
     if (!user?.email) return json({ ok: false, error: "unauthorized" }, 401);
-    const { data: roles } = await supa
-      .from("functional_assignment")
-      .select("assigned_role")
-      .ilike("user_email", user.email);
-    const has = (roles ?? []).some((r: any) => PAYROLL_ROLES.includes(String(r.assigned_role).toLowerCase()));
-    if (!has) return json({ ok: false, error: "forbidden: payroll access required" }, 403);
+    asCaller = createClient(SUPA_URL, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      auth: { persistSession: false },
+      global: { headers: { Authorization: `Bearer ${jwt}` } },
+    });
+    // Same rule the database uses for the payout preview (primary or additional role).
+    const { data: allowed, error: gateErr } = await asCaller.rpc("can_run_payout");
+    if (gateErr || allowed !== true) return json({ ok: false, error: "forbidden: payroll access required" }, 403);
     actorId = user.id;
     actorEmail = user.email;
     if (mode === "scheduled") return json({ ok: false, error: "scheduled mode requires the cron token" }, 401);
+  } else if (mode !== "scheduled") {
+    // The cron token only runs the schedule; a manual send needs a person.
+    return json({ ok: false, error: "manual mode requires a signed-in payroll user" }, 401);
   }
+  // The scheduled path reads the list with the service client. Since migration
+  // 20261231143500 the payout preview answers the service role (it returned
+  // nothing to it before, so the list always looked empty).
 
   // ── Which periods to send ────────────────────────────────────────────────────
   let periods: Array<{ id: string; period_start: string; period_end: string; pay_date: string }> = [];
   if (mode === "scheduled") {
-    // Every period paying TOMORROW (Pacific).
-    const tomorrow = addDaysISO(laDate(new Date()), 1);
+    // OWNER RULE (2026-12-30): the list goes to the accountant at 11 AM Pacific
+    // on the Wednesday of payout week (sendDateFor). The cron fires at 18:00 and
+    // 19:00 UTC so one of them is 11 AM Pacific in both PST and PDT; the other
+    // is skipped here. body.ignore_hour lets a dry run be tried at any hour.
+    const now = new Date();
+    if (laHour(now) !== SEND_HOUR_PT && body?.ignore_hour !== true) {
+      return json({ ok: true, mode, note: `not ${SEND_HOUR_PT}:00 Pacific — nothing to do`, periods: 0 });
+    }
+    const today = laDate(now);
     const { data, error } = await supa
-      .from("pay_period").select("id, period_start, period_end, pay_date").eq("pay_date", tomorrow);
+      .from("pay_period").select("id, period_start, period_end, pay_date")
+      .gte("pay_date", today).lte("pay_date", addDaysISO(today, 7));
     if (error) return json({ ok: false, error: `pay_period lookup failed: ${error.message}` }, 500);
-    periods = data ?? [];
+    periods = (data ?? []).filter((pp: any) => sendDateFor(pp.pay_date) === today);
   } else {
     const ps = body?.period_start, pe = body?.period_end;
     if (!ps || !pe) return json({ ok: false, error: "period_start and period_end are required for a manual send" }, 400);
@@ -248,7 +262,7 @@ Deno.serve(async (req) => {
     }
 
     // The rows.
-    const { data: rows, error: listErr } = await supa
+    const { data: rows, error: listErr } = await (asCaller ?? supa)
       .rpc("payout_check_list", { p_period_start: pp.period_start, p_period_end: pp.period_end });
     if (listErr) { results.push({ period: pp.period_start, status: "list_error", error: listErr.message }); continue; }
 
@@ -261,6 +275,16 @@ Deno.serve(async (req) => {
       results.push({ period: pp.period_start, status: "no_live_checks", method_unset: unset.length });
       continue;
     }
+
+    // Days not yet in the amounts (no time report, or a report still pending).
+    // Counts only: nothing about pay leaves this block.
+    let notYetApproved = 0;
+    try {
+      const { data: pv } = await (asCaller ?? supa)
+        .rpc("get_period_payout_preview", { p_start: pp.period_start, p_end: pp.period_end });
+      notYetApproved = (pv ?? []).reduce(
+        (n: number, r: any) => n + Number(r.unconfirmed_days || 0) + Number(r.unapproved_days || 0), 0);
+    } catch { /* the warning is extra; the list is still right for what is approved */ }
 
     const { data: holidayName } = await supa.rpc("us_federal_banking_holiday_name", { d: pp.pay_date });
     const holiday = (typeof holidayName === "string" && holidayName) ? holidayName : null;
@@ -290,10 +314,11 @@ Deno.serve(async (req) => {
       (holiday ? "[HOLIDAY] " : "") +
       `Checks to cut — ${memo} · pay ${humanDate(pp.pay_date)}`;
 
-    const unsetNames = unset.map((r) => `${r.worker} (${r.llc_label}, $${Number(r.gross).toFixed(2)})`);
+    const unsetNames = unset.map((r) => `${r.worker} (${r.llc_label}, $${Number(r.net_check).toFixed(2)})`);
     const htmlParts: string[] = [
       `<p>Attached is the live-check prep list for the payout on <b>${esc(humanDate(pp.pay_date))}</b> — pay period ${esc(memo.replace(/^Pay period /, ""))}.</p>`,
-      `<p><b>${checks.length}</b> check${checks.length === 1 ? "" : "s"} to cut · gross total <b>$${totalGross.toFixed(2)}</b> · net total <b>$${totalNet.toFixed(2)}</b>, grouped by paying LLC.</p>`,
+      `<p><b>${checks.length}</b> check${checks.length === 1 ? "" : "s"} to cut · total <b>$${totalNet.toFixed(2)}</b>, grouped by the LLC that writes each check.</p>`,
+      `<p>Write this on the memo line of every check: <b>${esc(memo)}</b></p>`,
     ];
     if (holiday) {
       htmlParts.push(
@@ -305,6 +330,12 @@ Deno.serve(async (req) => {
         `<p style="color:#b91c1c;font-weight:600">⚠ ${unset.length} worker${unset.length === 1 ? " is" : "s are"} owed money with NO payment method set — ` +
         `DO NOT write checks for them; confirm with Leadership: ${esc(unsetNames.join("; "))}. They are listed in a separate section at the bottom of the CSV.</p>`);
     }
+    if (notYetApproved > 0) {
+      htmlParts.push(
+        `<p style="color:#b45309;font-weight:600">⚠ ${notYetApproved} worked day${notYetApproved === 1 ? " is" : "s are"} still waiting on an approved time report, ` +
+        `so ${notYetApproved === 1 ? "it is" : "they are"} not in these amounts yet. If they are approved later, a new list will be sent by hand from Payout Runs; ` +
+        `use the newest list and do not cut a second check for anyone already paid.</p>`);
+    }
     if (effectiveSandbox) {
       htmlParts.push(`<hr><p style="color:#888">SANDBOX — in production this would go to: ${esc(realTo)}</p>`);
     }
@@ -314,8 +345,8 @@ Deno.serve(async (req) => {
     if (dryRun) {
       results.push({
         period: pp.period_start, status: "would_send", to: actualTo, subject,
-        checks: checks.length, method_unset: unset.length,
-        total_gross: totalGross, total_net: totalNet, holiday, csv_preview: csv,
+        checks: checks.length, method_unset: unset.length, not_yet_approved_days: notYetApproved,
+        total_net: totalNet, holiday, csv_preview: csv,
       });
       continue;
     }
@@ -363,7 +394,9 @@ Deno.serve(async (req) => {
         (unset.length ? ` ⚠ NO payment method set for: ${unsetNames.join("; ")} — do NOT write checks; confirm with Leadership.` : "");
       const ac = `Checks prepared per LLC, dated on or before ${pp.pay_date}, memo "${memo}", recorded in the check registry, and the sign-in sheet prepped — all before end of day the day before payout.`;
       const title = `Checks to cut — ${memo} (pay ${pp.pay_date})`;
-      if (existing?.id) {
+      if (toSelf) {
+        // A test send to the operator's own inbox makes no accountant task.
+      } else if (existing?.id) {
         taskId = existing.id;
         await supa.from("task").update({
           description: descr, priority, due_date: pp.pay_date, last_activity_at: new Date().toISOString(),
@@ -406,7 +439,7 @@ Deno.serve(async (req) => {
     results.push({
       period: pp.period_start, status: "sent", to: actualTo, subject,
       checks: checks.length, method_unset: unset.length,
-      total_gross: totalGross, total_net: totalNet, holiday, task_id: taskId, resend_id: resendId,
+      total_net: totalNet, holiday, task_id: taskId, resend_id: resendId,
     });
   }
 
