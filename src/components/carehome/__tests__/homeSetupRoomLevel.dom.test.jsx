@@ -12,6 +12,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const calls = [];
 let missingNew = false;
+let failSave = null;
 const SETUP = {
   bathrooms: 2, living_rooms: 1, staff_rooms: 1, other_notes: null,
   hospice_waiver: "yes",
@@ -25,6 +26,7 @@ vi.mock("@/lib/supabaseClient", () => ({
     rpc: async (name, args) => {
       calls.push({ name, args });
       if (name === "home_setup_read") return { data: SETUP, error: null };
+      if (failSave && name === "home_setup_save_levels") return { data: null, error: failSave };
       if (missingNew && name === "home_setup_save_levels") return { data: null, error: { code: "PGRST202" } };
       return { data: { ok: true }, error: null };
     },
@@ -35,7 +37,7 @@ vi.mock("@/lib/AuthContext", () => ({ useReadOnlyMode: () => false }));
 import HomeSetupTab, { roomLevel } from "@/components/carehome/HomeSetupTab";
 
 let container; let root;
-beforeEach(() => { calls.length = 0; missingNew = false; container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
+beforeEach(() => { calls.length = 0; missingNew = false; failSave = null; container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
 const flush = async () => { for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
