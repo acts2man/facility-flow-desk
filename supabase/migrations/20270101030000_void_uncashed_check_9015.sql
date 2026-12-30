@@ -68,12 +68,12 @@ begin
     raise exception 'staff note already present';
   end if;
 
-  -- 1. void the check (its trigger also voids the check copy of the payment)
+  -- 1. void the check
   update public.check_register
      set status = 'void', voided_at = now(), voided_reason = c_why
    where id = c_chk;
 
-  -- 2. void both payment rows (the check copy may already be voided by step 1)
+  -- 2. void both payment rows
   update public.contractor_payment
      set status = 'voided',
          notes = btrim(coalesce(notes, '') || ' | Voided: ' || c_why)
