@@ -10,6 +10,7 @@ export default function AppUpdateBar() {
   if (!ready) return null;
   return (
     <div
+      data-print-hide=""
       role="status"
       className="fixed inset-x-0 bottom-0 z-[1000] flex justify-center px-3 pointer-events-none"
       style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))" }}

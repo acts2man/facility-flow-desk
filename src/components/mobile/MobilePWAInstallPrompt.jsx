@@ -76,6 +76,7 @@ export default function MobilePWAInstallPrompt() {
 
   return (
     <div
+      data-print-hide=""
       role="dialog"
       aria-label="Install Sacramento Senior Care"
       className="fixed inset-x-3 z-50 bg-card border border-border rounded-2xl shadow-2xl"
