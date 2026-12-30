@@ -193,6 +193,9 @@ begin
   end if;
 
   -- warnings only (never a block): a man in a women's room and the other way round; a person with no gender on file in a shared room
+  if exists (select 1 from public.lead l where l.target_bed_id = p_bed_id and l.status not in ('placed', 'closed_lost')) then
+    v_warn := v_warn || to_jsonb('A lead has a tentative hold on ' || t_label || '.'); -- warning only, never a block
+  end if;
   if t_rtype = 'shared_female' and a_g not like 'f%' then v_warn := v_warn || to_jsonb(a_name || ' would be in a women''s room (' || t_label || ').'); end if;
   if t_rtype = 'shared_male'   and a_g not like 'm%' then v_warn := v_warn || to_jsonb(a_name || ' would be in a men''s room (' || t_label || ').'); end if;
   if v_swap then

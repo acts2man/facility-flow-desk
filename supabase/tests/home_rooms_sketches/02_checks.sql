@@ -1,5 +1,5 @@
 -- Checks: dry run writes nothing; warning not block; swap; move to empty bed; wrong home refused; non-editor refused; assignment count unchanged.
-grant select, update on all tables in schema public to authenticated;
+grant select, update, insert, delete on all tables in schema public to authenticated;
 set role authenticated;
 select set_config('test.uid','99999999-0000-0000-0000-000000000001',false), set_config('test.role','lead',false);
 do $$
@@ -32,6 +32,11 @@ begin
   assert (r->>'ok')::boolean and (r->>'dry_run')::boolean, 'null dry run must preview '||r::text;
   r := public.home_room_move(fac,'20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000003',false,'swap','20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000002');
   assert not (r->>'ok')::boolean, 'wrong partner/from must be refused';
+  -- tentative lead hold on the target bed: warning, not a block
+  insert into public.lead(target_bed_id,status) values ('10000000-0000-0000-0000-000000000001','decision');
+  r := public.home_room_move(fac,'20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',true);
+  assert (r->>'ok')::boolean and r::text like '%tentative hold%', 'hold warning '||r::text;
+  delete from public.lead;
   -- reserved / out-of-service bed refused
   update public.bed set status='maintenance' where id='10000000-0000-0000-0000-000000000001';
   r := public.home_room_move(fac,'20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',true);

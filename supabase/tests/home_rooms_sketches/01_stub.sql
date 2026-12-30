@@ -44,3 +44,5 @@ insert into public.resident values
 insert into public.assignment values
  ('30000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','active',null),
  ('30000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','active',null);
+
+create table if not exists public.lead (id uuid primary key default gen_random_uuid(), target_bed_id uuid, status text);
