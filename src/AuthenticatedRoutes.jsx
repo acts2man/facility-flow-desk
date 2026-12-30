@@ -204,6 +204,7 @@ import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
 import WeeklyInsuranceCheck from '@/pages/WeeklyInsuranceCheck';
 import CheckDeposits from '@/pages/CheckDeposits';
+import AnthemClaims from '@/pages/AnthemClaims';
 import CivilPenalties from '@/pages/CivilPenalties';
 import OfficeFiles from '@/pages/OfficeFiles';
 import DropboxImport from '@/pages/DropboxImport';
@@ -592,6 +593,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
         <Route path="/weekly-insurance-check" element={<WeeklyInsuranceCheck />} />
         <Route path="/check-deposits" element={<CheckDeposits />} />
+        <Route path="/anthem-claims" element={<AnthemClaims />} />
         <Route path="/civil-penalties" element={<CivilPenalties />} />
         <Route path="/office-files" element={<OfficeFiles />} />
         <Route path="/dropbox-import" element={<DropboxImport />} />

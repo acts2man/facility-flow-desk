@@ -1090,6 +1090,17 @@ export function isCheckDepositsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
+// Anthem Claims (/anthem-claims): Recuperative Care claim batches downloaded as one 837P file (owner request 2026-12-30).
+// Same seats as Check Deposits (primary or backup role). Client twin of public.can_use_recup_claims() (migration
+// 20261231181500), which delegates to can_use_check_deposits(); recupClaims.test.js pins it.
+export const RECUP_CLAIMS_PATH = "/anthem-claims";
+export function canUseRecupClaims(functionalRole, additionalRoles = []) {
+  return canUseCheckDeposits(functionalRole, additionalRoles);
+}
+export function isRecupClaimsPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === RECUP_CLAIMS_PATH;
+}
+
 // Civil Penalties (/civil-penalties): civil penalties from licensing visits, paid by accounting once the invoice comes in
 // the mail (owner request 2026-12-29). By PRIMARY or backup role, the same seats as Check Deposits. Client twin of
 // public.can_pay_civil_penalties() (migration 20261230161500), which civil_penalty_list() / civil_penalty_mark_paid() and the
@@ -2394,6 +2405,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
   if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  if (isRecupClaimsPath(path)) return canUseRecupClaims(functionalRole, additionalRoles);
   // Civil Penalties — same shape, its own rule (canPayCivilPenalties).
   if (isCivilPenaltiesPath(path)) return canPayCivilPenalties(functionalRole, additionalRoles);
   // Office Files — same shape, its own rule (canUseOfficeFiles).

@@ -615,6 +615,32 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `can_use_recup_track()`; anon has nothing. **Not built yet:** billing to Anthem and payouts to homes (phase 4), daily
   wellness / PCP / ECM / supervisor duties, a stand-alone page for outside homes.
 
+#### Anthem claim batches (837P download; added 2026-12-30, switched OFF)
+
+`/anthem-claims` (not in the sidebar yet). Migration `20261231181500_recup_claim_batches.sql`, proof
+`runuser -u postgres -- bash scripts/verify-recup-claim-batches-sql.sh` (made-up people), tests `recupClaims.test.js`.
+Builds ONE 837P (005010X222A1) file of Recuperative Care days for someone to upload by hand in Availity. **Nothing is sent
+from the CRM, and nothing here touches invoices, billing profiles, payments, the billing schedule or Stripe.**
+
+- **Day rule (one place, `recup_claim_days()`):** a track whose lead is still Anthem Recup, from the move-in date, before
+  the discharge date (the discharge day only when setting `bill_discharge_day` is true), not after today (Pacific),
+  inside an APPROVED authorization with a number, inside the 180-day filing window, member ID (Medi-Cal CIN, else
+  insurance ID), date of birth and a diagnosis code present, not already on a live batch line (partial unique index).
+  Every other day is listed with why. One line per day, 1 unit, T2033 U6 at the daily rate; a claim per member per
+  authorization, split at 50 lines.
+- **Steps:** Check days -> Build batch (dry run first) -> a DIFFERENT person reviews (snapshot frozen then; the file is
+  built only from the snapshot) -> Download (browser builds the file with `build837()` and runs `validate837()`; only a
+  file that passes is marked downloaded). Void frees the days; a downloaded batch can be voided only by an executive
+  saying Availity rejected it.
+- **Settings** (`recup_claim_setting`, executives only): `enabled` ships `false`; `usage` T/P, and P is refused while
+  any required identifier is blank (submitter/receiver IDs, payer ID, billing NPI/TIN/address, contact, place of service).
+  Those values come from Availity and Anthem's EDI guide and are typed in on the screen, never committed.
+- **Access:** `can_use_recup_claims()` = `can_use_check_deposits()` seats (JS `canUseRecupClaims()`). Tables RLS on, no
+  client grant. Every read of member data writes `recup_claim_access_log` (append-only).
+- **Not built:** sending (SFTP), reading Availity acknowledgements (999/277CA) and the 835 payment file, paying homes.
+- **Open for Anthem's EDI guide:** payer ID, whether the member ID is the CIN or the Anthem ID, subscriber address
+  (today the billing address, per "servicing address = our billing address"), place of service code.
+
 ### 6.2 Recurring billing (automatic; do not change without Troy's approval)
 - **Daily at 13:00 UTC** pg_cron `run-recurring-billing-daily` runs `public.run_recurring_billing()`. It loops over every
   `billing_profile` with `recurring_enabled`, `status = 'active'`, `billing_active`, and `next_invoice_date <= today`
