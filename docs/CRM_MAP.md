@@ -1788,6 +1788,7 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
 
 ## 8. Business rules to apply when deciding how to build something
 
+0. **No company name on printouts (owner rule 2026-12-29).** The browser's print header and footer (date, tab title "Sacramento Senior Care | RCFE CRM", sacseniorcarecrm.com address, page number) are taken off every printout by `src/lib/printChrome.js`, installed once in `main.jsx`: an `@page` rule with empty margin boxes, and a plain tab title while printing (the printout's `data-print-title`, else its first heading, else "Printout"; the privacy policy keeps its title), which also keeps the company out of a saved PDF's file name. A document printed in its own window (`window.open` + `document.write`) puts `NO_BROWSER_HEADER_CSS` in its own `<style>`; `printChrome.test.js` fails on a new such document that is not listed.
 1. **Placement comes from Assignment -> Bed -> Room -> Facility.** Never from `resident.assigned_facility_id` or
    `bed.status`. LLC comes from `facility.llc_id`.
 2. **Billing never controls occupancy**, and billing is assignment-driven (profiles are not cloned on transfer).
