@@ -16,7 +16,13 @@ create function public.facility_visit_home_label(f uuid) returns text language s
 create function public.facility_visit_staff_login_any(s uuid) returns uuid language sql as $$ select case when s = '00000000-0000-0000-0000-0000000000b1' then '00000000-0000-0000-0000-0000000000c1'::uuid end $$;
 create function public.can_use_facility_visits(f uuid) returns boolean language sql as $$ select true $$;
 create function public.effective_actor_uuid(u uuid) returns uuid language sql as $$ select u $$;
+create table public.room(id uuid primary key default gen_random_uuid(), facility_id uuid);
+create table public.bed(id uuid primary key default gen_random_uuid(), room_id uuid);
+create table public.assignment(id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, start_date date, end_date date);
 create function public.placement_resident_home(r uuid) returns table(facility_id uuid) language sql as $$ select '00000000-0000-0000-0000-0000000000f1'::uuid $$;
+insert into public.room values ('00000000-0000-0000-0000-0000000000d1','00000000-0000-0000-0000-0000000000f1');
+insert into public.bed values ('00000000-0000-0000-0000-0000000000e1','00000000-0000-0000-0000-0000000000d1');
+insert into public.assignment(resident_id,bed_id,start_date,end_date) values ('00000000-0000-0000-0000-0000000000a1','00000000-0000-0000-0000-0000000000e1','2026-01-01',null);
 insert into public.facility values ('00000000-0000-0000-0000-0000000000f1','LLC-1');
 insert into public.staff(id,first_name,last_name,role,contact_email) values
  ('00000000-0000-0000-0000-0000000000b1','Ana','Login','Caregiver','a@x.test'),
@@ -40,7 +46,7 @@ begin
   assert not exists(select 1 from task where description ilike '%Jane%'), 'no resident in task';
   insert into resident_hold_event(resident_id,hold_reason) values (gen_random_uuid(),'emergency_room');
   select count(*) into n from training_assignment where source_kind='awol_hold'; assert n=0, 'ER hold no training';
-  insert into resident_hold_event(resident_id,hold_reason) values (gen_random_uuid(),'awol_elopement');
+  insert into resident_hold_event(resident_id,hold_reason) values ('00000000-0000-0000-0000-0000000000a1','awol_elopement');
   select count(*) into n from training_assignment where source_kind='awol_hold'; assert n=1, 'awol training';
   -- roster
   select id into a from training_assignment where source_kind='citation';
@@ -48,21 +54,53 @@ begin
   j := training_assignment_roster(a);
   assert jsonb_array_length(j)=2, 'roster: window staff only, no team lead, got '||jsonb_array_length(j)::text;
   -- launch
-  perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1','00000000-0000-0000-0000-0000000000b2']::uuid[]);
+  begin perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1']::uuid[],'[{"q":"x","options":["a"],"answer":0}]'::jsonb); assert false,'bad quiz'; exception when others then assert sqlerrm like 'The test questions%', sqlerrm; end;
+  perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array['00000000-0000-0000-0000-0000000000b1','00000000-0000-0000-0000-0000000000b2']::uuid[],
+    '[{"q":"First step?","options":["Call 911","Wait"],"answer":0},{"q":"Who?","options":["Nurse","Nobody","Cook"],"answer":2},{"q":"Where?","options":["Door","Roof"],"answer":0}]'::jsonb);
   select count(*) into n from training_assignment_person where assignment_id=a; assert n=2;
   assert (select status from task where task_type='training_launch' and source_entity_id=a)='approved', 'launch task closed';
   select count(*) into n from task where task_type='training_complete'; assert n=1, 'only login person gets a task';
   assert (select complete_due from training_assignment where id=a)=add_work_days((now() at time zone 'America/Los_Angeles')::date,7);
-  begin perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array[]::uuid[]); assert false,'relaunch'; exception when others then null; end;
-  -- sign-off by token
+  begin perform training_assignment_launch(a,'video','https://v.test/x',null,null,null,array[]::uuid[],null); assert false,'relaunch'; exception when others then null; end;
+  -- public page: no answers leak, first name only
   select token into tok from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2';
-  assert training_by_token(tok) is not null;
-  assert training_signoff_by_token(tok,'Ben Mail');
-  assert (select completed_at from training_assignment_person where token=tok) is not null;
-  assert not training_signoff_by_token('nope','x');
-  -- crm complete by login person
+  j := training_by_token(tok);
+  assert j->>'first_name'='Ben' and not (j ? 'last_name'), 'first name only';
+  assert not (j::text like '%"answer"%'), 'answers hidden';
+  assert not (j::text ilike '%Mail%'), 'no last name';
+  assert training_by_token('nope') is null;
+  -- expired link
+  update training_assignment_person set token_expires_at = now() - interval '1 hour' where token=tok;
+  assert training_by_token(tok) is null, 'expired shows nothing';
+  assert training_signoff_by_token(tok,'Ben Mail',array[0,2,0])->>'code'='invalid', 'expired cannot sign';
+  update training_assignment_person set token_expires_at = now() + interval '1 day' where token=tok;
+  -- wrong answers, five attempts lock, then reset gives a new link
+  assert training_signoff_by_token(tok,'Ben Mail',array[1,1,1])->>'code'='failed';
+  assert (training_signoff_by_token(tok,'Ben Mail',null)->>'code')='failed', 'missing answers fail';
+  assert (training_signoff_by_token(tok,'Ben Mail',array[0,1,0])->>'attempts_left')::int=2, 'two of three still fails at 80';
+  perform training_signoff_by_token(tok,'Ben Mail',array[1,1,1]); perform training_signoff_by_token(tok,'Ben Mail',array[1,1,1]);
+  assert training_signoff_by_token(tok,'Ben Mail',array[0,2,0])->>'code'='locked', 'locked after 5';
+  assert (select completed_at from training_assignment_person where token=tok) is null;
+  perform training_person_reset((select id from training_assignment_person where token=tok));
+  assert not exists(select 1 from training_assignment_person where token=tok), 'old link dead';
+  select token into tok from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2';
+  assert (select quiz_attempts from training_assignment_person where token=tok)=0;
+  -- pass once; second use refused
+  assert (training_signoff_by_token(tok,'Ben Mail',array[0,2,0])->>'ok')::boolean, 'pass signs';
+  assert training_signoff_by_token(tok,'Ben Mail',array[0,2,0])->>'code'='already', 'one use';
+  assert (select method from training_assignment_person where token=tok)='email_signoff' and (select completed_at from training_assignment_person where token=tok) is not null;
+  j := training_by_token(tok); assert j ? 'completed_at' and not (j ? 'video_url'), 'finished link shows no material';
+  assert training_signoff_by_token('nope','x',null)->>'code'='invalid';
+  -- claim once, second claim refused, unclaim restores
+  assert training_email_claim((select id from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2'));
+  assert not training_email_claim((select id from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2'));
+  perform training_email_unclaim((select id from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2'));
+  assert training_email_claim((select id from training_assignment_person where staff_id='00000000-0000-0000-0000-0000000000b2'));
+  update training_assignment_person set emailed_at=now() where staff_id='00000000-0000-0000-0000-0000000000b4';
+  -- crm complete by login person (with answers)
   perform set_config('test.uid','00000000-0000-0000-0000-0000000000c1',true);
-  perform training_my_complete((select id from training_assignment_person where user_id is not null),'Ana Login');
+  assert (training_my_complete((select id from training_assignment_person where user_id is not null),'Ana Login',array[0,1,0])->>'code')='failed';
+  assert (training_my_complete((select id from training_assignment_person where user_id is not null),'Ana Login',array[0,2,0])->>'ok')::boolean;
   assert (select status from training_assignment where id=a)='closed', 'all done closes';
   assert (select status from task where task_type='training_complete')='approved';
   -- delete cancels unlaunched

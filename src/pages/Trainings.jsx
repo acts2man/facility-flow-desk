@@ -3,20 +3,30 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  listTrainings, trainingRoster, launchTraining, markInPerson, myTrainings, completeMyTraining, notifyTraining,
+  listTrainings, trainingRoster, launchTraining, markInPerson, resetTrainingPerson, myTrainings, completeMyTraining, notifyTraining,
 } from "@/lib/trainingAssignmentsApi";
-import { trainingDueLabel, parseDocLinks } from "@/lib/trainingAssignments";
+import { trainingDueLabel, parseDocLinks, parseQuizText } from "@/lib/trainingAssignments";
+import QuizForm from "@/components/training/QuizForm";
 
 function MyTrainingRow({ t, onDone }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const qs = t.questions || [];
+  const [answers, setAnswers] = useState(() => qs.map(() => -1));
   const finished = !!t.completed_at;
+  const locked = qs.length > 0 && (t.attempts_left ?? 5) <= 0;
+  const incomplete = qs.length > 0 && answers.some((a) => a < 0);
   async function sign() {
     setBusy(true); setErr("");
-    const r = await completeMyTraining(t.person_id, name);
+    const r = await completeMyTraining(t.person_id, name, answers);
     setBusy(false);
-    if (r.ok) onDone(); else setErr(r.error);
+    if (!r.ok) { setErr(r.error); return; }
+    if (r.data?.ok) { onDone(); return; }
+    if (r.data?.code === "failed") setErr(`Not passed yet (you need ${t.pass_percent}%). ${r.data.attempts_left} tries left. Review the training and try again.`);
+    else if (r.data?.code === "locked") setErr("Too many tries. Ask your overseer to reset it.");
+    else setErr("This training is no longer open.");
+    onDone(true);
   }
   return (
     <Card className="p-4 space-y-2">
@@ -33,10 +43,14 @@ function MyTrainingRow({ t, onDone }) {
       {finished ? (
         <div className="text-sm text-emerald-700">Signed off.</div>
       ) : (
-        <div className="flex gap-2 items-center">
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Type your full name to sign" />
-          <Button onClick={sign} disabled={busy || name.trim().length < 3}>Sign and finish</Button>
-        </div>
+        <>
+          <QuizForm questions={qs} answers={answers} onChange={setAnswers} disabled={busy || locked} />
+          {locked && <div className="text-sm text-red-600">Too many tries. Ask your overseer to reset it.</div>}
+          <div className="flex gap-2 items-center">
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Type your full name to sign" />
+            <Button onClick={sign} disabled={busy || locked || incomplete || name.trim().length < 3}>Sign and finish</Button>
+          </div>
+        </>
       )}
       {err && <div className="text-sm text-red-600">{err}</div>}
     </Card>
@@ -52,6 +66,7 @@ function LaunchCard({ t, onChanged }) {
   const [docText, setDocText] = useState("");
   const [sessionDate, setSessionDate] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [quizText, setQuizText] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -64,9 +79,11 @@ function LaunchCard({ t, onChanged }) {
     } else setMsg(r.error);
   }
   async function launch() {
+    const quiz = delivery === "in_person" ? { questions: null, error: "" } : parseQuizText(quizText);
+    if (quiz.error) { setMsg(quiz.error); return; }
     setBusy(true); setMsg("");
     const staff = Object.keys(picked).filter((k) => picked[k]);
-    const r = await launchTraining(t.id, { delivery, videoUrl, docUrls: parseDocLinks(docText), instructions, sessionDate, staff });
+    const r = await launchTraining(t.id, { delivery, videoUrl, docUrls: parseDocLinks(docText), instructions, sessionDate, staff, questions: quiz.questions });
     if (!r.ok) { setBusy(false); setMsg(r.error); return; }
     let note = `Launched to ${r.data.people} people.`;
     if (r.data.to_email > 0) {
@@ -88,6 +105,9 @@ function LaunchCard({ t, onChanged }) {
               <span className="text-slate-500">
                 {p.completed_at ? "signed off" : p.has_login ? "in the CRM" : p.emailed ? "emailed" : "no email on file: collect a signed copy by hand"}
               </span>
+              {!p.completed_at && !p.has_login && t.status === "launched" && (
+                <Button size="sm" variant="outline" onClick={async () => { await resetTrainingPerson(p.id); const n = await notifyTraining(t.id); setMsg(n.ok ? "New link sent." : `New link made, email failed: ${n.error}`); onChanged(); }}>New link</Button>
+              )}
               {!p.completed_at && t.delivery === "in_person" && (
                 <Button size="sm" variant="outline" onClick={async () => { await markInPerson(p.id); onChanged(); }}>Mark attended</Button>
               )}
@@ -123,6 +143,10 @@ function LaunchCard({ t, onChanged }) {
           {delivery === "in_person" && <Input type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} />}
           <textarea className="w-full border rounded p-2 text-sm" rows={2} value={instructions} onChange={(e) => setInstructions(e.target.value)}
             placeholder="Notes for the team (optional)" />
+          {delivery !== "in_person" && (
+            <textarea className="w-full border rounded p-2 text-sm font-mono" rows={5} value={quizText} onChange={(e) => setQuizText(e.target.value)}
+              placeholder={"Short test (optional). Put a * after the right answer. Passing is 80%.\nQ: What do you do first?\n- Call 911 *\n- Wait and see"} />
+          )}
           <div className="text-sm font-medium">Who takes it</div>
           {roster.length === 0 && <div className="text-sm text-slate-500">No staff found on this home's roster for that window.</div>}
           <ul className="text-sm space-y-1">

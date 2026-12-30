@@ -11,6 +11,7 @@ export const TRAINING_FUNCTIONS = Object.freeze([
   "training_mark_in_person",
   "training_my_list",
   "training_my_complete",
+  "training_person_reset",
 ]);
 
 let transport = (name, args) => supabase.rpc(name, args);
@@ -40,10 +41,13 @@ export const launchTraining = (id, f) =>
     p_instructions: f.instructions || null,
     p_session_date: f.delivery === "in_person" ? f.sessionDate : null,
     p_staff: f.staff,
+    p_questions: f.delivery === "in_person" ? null : f.questions || null,
   });
 export const markInPerson = (personId) => call("training_mark_in_person", { p_person: personId });
 export const myTrainings = () => call("training_my_list", undefined);
-export const completeMyTraining = (personId, name) => call("training_my_complete", { p_person: personId, p_name: name });
+export const completeMyTraining = (personId, name, answers) =>
+  call("training_my_complete", { p_person: personId, p_name: name, p_answers: answers && answers.length ? answers : null });
+export const resetTrainingPerson = (personId) => call("training_person_reset", { p_person: personId });
 
 /** Emails the link to people with no login. Failure is reported, never thrown: the launch itself already succeeded. */
 export async function notifyTraining(id) {

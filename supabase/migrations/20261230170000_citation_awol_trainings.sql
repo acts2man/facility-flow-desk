@@ -21,9 +21,11 @@ create table if not exists public.training_assignment (
   status         text not null default 'needs_launch' check (status in ('needs_launch', 'launched', 'closed', 'cancelled')),
   delivery       text check (delivery in ('video', 'documents', 'in_person')),
   video_url      text check (video_url is null or video_url ~* '^https://'),
-  doc_urls       text[] not null default '{}',
+  doc_urls       text[] not null default '{}' check (array_position(doc_urls, null) is null),
   instructions   text,
   session_date   date,
+  questions      jsonb,
+  pass_percent   int not null default 80 check (pass_percent between 50 and 100),
   launched_at    timestamptz,
   launched_by    uuid,
   task_id        uuid,
@@ -44,6 +46,10 @@ create table if not exists public.training_assignment_person (
   completed_at   timestamptz,
   method         text check (method in ('crm', 'email_signoff', 'in_person')),
   signed_name    text,
+  token_expires_at timestamptz,
+  quiz_attempts  int not null default 0,
+  last_quiz_score int,
+  last_reminded_at timestamptz,
   unique (assignment_id, staff_id)
 );
 alter table public.training_assignment_person enable row level security;
@@ -124,7 +130,11 @@ declare v_fac uuid;
 begin
   begin
     if new.hold_reason = 'awol_elopement' then
-      select h.facility_id into v_fac from public.placement_resident_home(new.resident_id) h limit 1;
+      -- the home she is in NOW: the latest assignment (placement_resident_home returns the first ever, which is wrong after a transfer)
+      select rm.facility_id into v_fac from public.assignment a
+        join public.bed b on b.id = a.bed_id join public.room rm on rm.id = b.room_id
+       where a.resident_id = new.resident_id
+       order by (a.end_date is null) desc, a.start_date desc nulls last, a.id limit 1;
       perform public.training_assignment_make('awol_hold', new.id, v_fac,
         'Resident AWOL / elopement: prevention and what to do',
         'Train the team on resident AWOL / elopement',
@@ -215,12 +225,13 @@ begin
                'home', public.facility_visit_home_label(a.facility_id),
                'trigger_date', a.trigger_date, 'launch_due', a.launch_due, 'complete_due', a.complete_due,
                'delivery', a.delivery, 'video_url', a.video_url, 'doc_urls', a.doc_urls, 'instructions', a.instructions,
-               'session_date', a.session_date,
+               'session_date', a.session_date, 'question_count', coalesce(jsonb_array_length(a.questions), 0),
                'people', coalesce((select jsonb_agg(jsonb_build_object(
                           'id', p.id, 'staff_id', p.staff_id,
                           'name', nullif(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
                           'has_login', p.user_id is not null, 'emailed', p.emailed_at is not null,
-                          'completed_at', p.completed_at, 'method', p.method) order by s.last_name)
+                          'completed_at', p.completed_at, 'method', p.method,
+                          'quiz_attempts', p.quiz_attempts, 'last_quiz_score', p.last_quiz_score) order by s.last_name)
                         from public.training_assignment_person p join public.staff s on s.id = p.staff_id
                        where p.assignment_id = a.id), '[]'::jsonb)) as x
         from public.training_assignment a
@@ -231,9 +242,47 @@ $$;
 revoke all on function public.training_assignment_list() from public, anon;
 grant execute on function public.training_assignment_list() to authenticated;
 
+-- Quiz helpers: a quiz is up to 10 questions, each {q, options (2-5 strings), answer (0-based index)}. Staff see the quiz
+-- WITHOUT the answers; grading is only ever done here.
+create or replace function public.training_questions_ok(q jsonb) returns boolean
+language sql immutable set search_path = public, pg_temp as $$
+  select q is null or (
+    jsonb_typeof(q) = 'array' and jsonb_array_length(q) between 3 and 10
+    and not exists (
+      select 1 from jsonb_array_elements(q) e
+       where jsonb_typeof(e) <> 'object'
+          or length(btrim(coalesce(e->>'q', ''))) = 0 or length(e->>'q') > 300
+          or coalesce(jsonb_typeof(e->'options'), '') <> 'array'
+          or coalesce(jsonb_array_length(e->'options'), 0) not between 2 and 5
+          or exists (select 1 from jsonb_array_elements(e->'options') o where jsonb_typeof(o) <> 'string' or length(btrim(o #>> '{}')) = 0 or length(o #>> '{}') > 200)
+          or coalesce(jsonb_typeof(e->'answer'), '') <> 'number'
+          or coalesce((e->>'answer') !~ '^[0-9]+$', true)
+          or (e->>'answer')::int >= jsonb_array_length(e->'options')));
+$$;
+revoke all on function public.training_questions_ok(jsonb) from public, anon;
+
+create or replace function public.training_questions_public(q jsonb) returns jsonb
+language sql immutable set search_path = public, pg_temp as $$
+  select case when q is null then null else
+    (select jsonb_agg(jsonb_build_object('q', e->>'q', 'options', e->'options') order by n) from jsonb_array_elements(q) with ordinality t(e, n))
+  end;
+$$;
+revoke all on function public.training_questions_public(jsonb) from public, anon;
+
+-- Percent correct (0-100). A missing or short answer list counts the rest as wrong.
+create or replace function public.training_grade(q jsonb, p_answers int[]) returns int
+language sql immutable set search_path = public, pg_temp as $$
+  select case when q is null then 100 else
+    (select round(100.0 * count(*) filter (where (e->>'answer')::int = coalesce(p_answers[n::int], -1)) / count(*))::int
+       from jsonb_array_elements(q) with ordinality t(e, n))
+  end;
+$$;
+revoke all on function public.training_grade(jsonb, int[]) from public, anon;
+
 -- 5. Launch ---------------------------------------------------------------------------------------------------------------------
 create or replace function public.training_assignment_launch(
-  p_id uuid, p_delivery text, p_video_url text, p_doc_urls text[], p_instructions text, p_session_date date, p_staff uuid[])
+  p_id uuid, p_delivery text, p_video_url text, p_doc_urls text[], p_instructions text, p_session_date date, p_staff uuid[],
+  p_questions jsonb default null)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -264,7 +313,11 @@ begin
     raise exception 'Enter the date of the in-person training.' using errcode = '22023';
   end if;
   if coalesce(array_length(p_staff, 1), 0) = 0 then raise exception 'Pick at least one person.' using errcode = '22023'; end if;
-  if exists (select 1 from unnest(p_doc_urls) u where u !~* '^https://') then
+  if not public.training_questions_ok(p_questions) then
+    raise exception 'The test questions are not valid: each needs a question, 2 to 5 answers and the right answer (3 to 10 questions).' using errcode = '22023';
+  end if;
+  if p_delivery = 'in_person' then p_questions := null; end if;
+  if exists (select 1 from unnest(p_doc_urls) u where u is null or u !~* '^https://') then
     raise exception 'Document links must start with https://.' using errcode = '22023';
   end if;
 
@@ -275,6 +328,7 @@ begin
          doc_urls = case when p_delivery = 'documents' then p_doc_urls else '{}' end,
          instructions = nullif(btrim(coalesce(p_instructions, '')), ''),
          session_date = case when p_delivery = 'in_person' then p_session_date end,
+         questions = p_questions,
          complete_due = v_due, launched_at = now(), launched_by = public.effective_actor_uuid(auth.uid())
    where id = p_id;
   if a.task_id is not null then
@@ -284,10 +338,13 @@ begin
     values (a.task_id, 'completed', auth.uid(), 'Training launched to ' || array_length(p_staff, 1) || ' people');
   end if;
 
-  for s in select st.id, st.first_name from public.staff st where st.id = any (p_staff) and st.status = 'active' loop
+  -- only people the roster rule would suggest for this home (scheduled there in the window, or on site at the visit)
+  for s in select st.id, st.first_name from public.staff st
+            where st.id = any (p_staff) and st.status = 'active'
+              and st.id in (select (r->>'staff_id')::uuid from jsonb_array_elements(public.training_assignment_roster(p_id)) r) loop
     v_user := public.facility_visit_staff_login_any(s.id);
-    insert into public.training_assignment_person (assignment_id, staff_id, user_id)
-    values (p_id, s.id, v_user) on conflict (assignment_id, staff_id) do nothing;
+    insert into public.training_assignment_person (assignment_id, staff_id, user_id, token_expires_at)
+    values (p_id, s.id, v_user, ((v_due + 14)::timestamp at time zone 'America/Los_Angeles')) on conflict (assignment_id, staff_id) do nothing;
     v_n := v_n + 1;
     if v_user is not null then
       insert into public.task (
@@ -306,8 +363,8 @@ begin
   return jsonb_build_object('people', v_n, 'to_email', v_mail, 'complete_due', v_due);
 end;
 $$;
-revoke all on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[]) from public, anon;
-grant execute on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[]) to authenticated;
+revoke all on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb) from public, anon;
+grant execute on function public.training_assignment_launch(uuid, text, text, text[], text, date, uuid[], jsonb) to authenticated;
 
 -- 6. Finishing -----------------------------------------------------------------------------------------------------------------
 create or replace function public.training_person_finish(p_person uuid, p_method text, p_name text)
@@ -340,7 +397,9 @@ begin
     select jsonb_agg(jsonb_build_object(
              'person_id', p.id, 'topic', a.topic, 'delivery', a.delivery, 'video_url', a.video_url,
              'doc_urls', a.doc_urls, 'instructions', a.instructions, 'session_date', a.session_date,
-             'complete_due', a.complete_due, 'completed_at', p.completed_at) order by a.complete_due)
+             'complete_due', a.complete_due, 'completed_at', p.completed_at,
+             'questions', public.training_questions_public(a.questions), 'pass_percent', a.pass_percent,
+             'attempts_left', greatest(0, 5 - p.quiz_attempts)) order by a.complete_due)
       from public.training_assignment_person p join public.training_assignment a on a.id = p.assignment_id
      where p.user_id = auth.uid() and a.status in ('launched', 'closed')
        and (p.completed_at is null or p.completed_at > now() - interval '60 days')), '[]'::jsonb);
@@ -349,19 +408,70 @@ $$;
 revoke all on function public.training_my_list() from public, anon;
 grant execute on function public.training_my_list() to authenticated;
 
-create or replace function public.training_my_complete(p_person uuid, p_name text)
-returns void
+-- The one place a person finishes: grades the test (when the overseer made one), counts attempts, then signs. Five wrong
+-- attempts lock the person until the overseer resets them. Returns {ok, passed, score, attempts_left}.
+create or replace function public.training_submit(p_person uuid, p_method text, p_name text, p_answers int[])
+returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  p public.training_assignment_person;
+  a public.training_assignment;
+  v_score int;
 begin
   if nullif(btrim(coalesce(p_name, '')), '') is null then raise exception 'Type your name to sign off.' using errcode = '22023'; end if;
+  select * into p from public.training_assignment_person where id = p_person for update;
+  if not found then return jsonb_build_object('ok', false, 'code', 'not_found'); end if;
+  select * into a from public.training_assignment where id = p.assignment_id;
+  if a.status <> 'launched' then return jsonb_build_object('ok', false, 'code', 'closed'); end if;
+  if p.completed_at is not null then return jsonb_build_object('ok', false, 'code', 'already'); end if;
+  if a.questions is not null then
+    if p.quiz_attempts >= 5 then return jsonb_build_object('ok', false, 'code', 'locked', 'attempts_left', 0); end if;
+    v_score := public.training_grade(a.questions, p_answers);
+    update public.training_assignment_person set quiz_attempts = quiz_attempts + 1, last_quiz_score = v_score where id = p_person;
+    if v_score < a.pass_percent then
+      return jsonb_build_object('ok', false, 'code', 'failed', 'passed', false,
+                                'attempts_left', greatest(0, 4 - p.quiz_attempts));
+    end if;
+  end if;
+  perform public.training_person_finish(p_person, p_method, p_name);
+  return jsonb_build_object('ok', true, 'passed', true, 'score', v_score);
+end;
+$$;
+revoke all on function public.training_submit(uuid, text, text, int[]) from public, anon, authenticated;
+
+create or replace function public.training_my_complete(p_person uuid, p_name text, p_answers int[] default null)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
   if not exists (select 1 from public.training_assignment_person where id = p_person and user_id = auth.uid()) then
     raise exception 'Not allowed.' using errcode = '42501';
   end if;
-  perform public.training_person_finish(p_person, 'crm', p_name);
+  return public.training_submit(p_person, 'crm', p_name, p_answers);
 end;
 $$;
-revoke all on function public.training_my_complete(uuid, text) from public, anon;
-grant execute on function public.training_my_complete(uuid, text) to authenticated;
+revoke all on function public.training_my_complete(uuid, text, int[]) from public, anon;
+grant execute on function public.training_my_complete(uuid, text, int[]) to authenticated;
+
+-- The overseer gives a person a fresh start: a new link (the old one stops working), more time, five new test attempts, and
+-- the email goes out again. Never touches someone who already finished.
+create or replace function public.training_person_reset(p_person uuid)
+returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_fac uuid; v_due date;
+begin
+  select a.facility_id, a.complete_due into v_fac, v_due from public.training_assignment_person p
+    join public.training_assignment a on a.id = p.assignment_id
+   where p.id = p_person and a.status = 'launched' and p.completed_at is null;
+  if v_fac is null or not public.training_can_manage(v_fac) then raise exception 'Not allowed.' using errcode = '42501'; end if;
+  update public.training_assignment_person
+     set token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+         token_expires_at = ((greatest(v_due, (now() at time zone 'America/Los_Angeles')::date) + 14)::timestamp at time zone 'America/Los_Angeles'),
+         quiz_attempts = 0, emailed_at = null, last_reminded_at = null
+   where id = p_person;
+end;
+$$;
+revoke all on function public.training_person_reset(uuid) from public, anon;
+grant execute on function public.training_person_reset(uuid) to authenticated;
 
 -- An in-person training the overseer marks for people (the paper sign-in sheet stays with the visit).
 create or replace function public.training_mark_in_person(p_person uuid)
@@ -371,7 +481,7 @@ declare v_fac uuid;
 begin
   select a.facility_id into v_fac from public.training_assignment_person p
     join public.training_assignment a on a.id = p.assignment_id
-   where p.id = p_person and a.delivery = 'in_person';
+   where p.id = p_person and a.delivery = 'in_person' and a.status = 'launched';
   if v_fac is null or not public.training_can_manage(v_fac) then raise exception 'Not allowed.' using errcode = '42501'; end if;
   perform public.training_person_finish(p_person, 'in_person', null);
 end;
@@ -391,44 +501,137 @@ language sql stable security definer set search_path = public, pg_temp as $$
     join public.staff s on s.id = p.staff_id
     join public.facility f on f.id = a.facility_id
    where a.id = p_id and a.status = 'launched' and p.user_id is null and p.completed_at is null
-     and p.emailed_at is null and nullif(btrim(coalesce(s.contact_email, '')), '') is not null;
+     and p.emailed_at is null and (p.token_expires_at is null or p.token_expires_at > now())
+     and nullif(btrim(coalesce(s.contact_email, '')), '') is not null;
 $$;
 revoke all on function public.training_email_pending(uuid) from public, anon, authenticated;
 grant execute on function public.training_email_pending(uuid) to service_role;
 
-create or replace function public.training_email_mark(p_person uuid) returns void
-language sql security definer set search_path = public, pg_temp as $$
-  update public.training_assignment_person set emailed_at = now() where id = p_person;
+create or replace function public.training_email_claim(p_person uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v int;
+begin
+  update public.training_assignment_person set emailed_at = now() where id = p_person and emailed_at is null;
+  get diagnostics v = row_count;
+  return v = 1;
+end;
 $$;
-revoke all on function public.training_email_mark(uuid) from public, anon, authenticated;
-grant execute on function public.training_email_mark(uuid) to service_role;
+revoke all on function public.training_email_claim(uuid) from public, anon, authenticated;
+grant execute on function public.training_email_claim(uuid) to service_role;
 
+create or replace function public.training_email_unclaim(p_person uuid) returns void
+language sql security definer set search_path = public, pg_temp as $$
+  update public.training_assignment_person set emailed_at = null where id = p_person;
+$$;
+revoke all on function public.training_email_unclaim(uuid) from public, anon, authenticated;
+grant execute on function public.training_email_unclaim(uuid) to service_role;
+
+-- Public page side. The link is ONE person's ONE training: it shows the first name, the topic and the way to do it, nothing else
+-- (no last name, home, resident, citation or other person). A finished or expired link shows only that it is finished or
+-- invalid. Each token is 64 hex characters from two random UUIDs.
 create or replace function public.training_by_token(p_token text) returns jsonb
 language sql stable security definer set search_path = public, pg_temp as $$
-  select jsonb_build_object(
-           'first_name', s.first_name, 'topic', a.topic, 'delivery', a.delivery, 'video_url', a.video_url,
-           'doc_urls', a.doc_urls, 'instructions', a.instructions, 'session_date', a.session_date,
-           'complete_due', a.complete_due, 'completed_at', p.completed_at)
+  select case when p.completed_at is not null then
+           jsonb_build_object('first_name', s.first_name, 'topic', a.topic, 'completed_at', p.completed_at)
+         else
+           jsonb_build_object('first_name', s.first_name, 'topic', a.topic, 'delivery', a.delivery, 'video_url', a.video_url,
+             'doc_urls', a.doc_urls, 'instructions', a.instructions, 'session_date', a.session_date,
+             'complete_due', a.complete_due, 'completed_at', null,
+             'questions', public.training_questions_public(a.questions), 'pass_percent', a.pass_percent,
+             'attempts_left', greatest(0, 5 - p.quiz_attempts))
+         end
     from public.training_assignment_person p
     join public.training_assignment a on a.id = p.assignment_id
     join public.staff s on s.id = p.staff_id
-   where p.token = p_token and a.status in ('launched', 'closed');
+   where p.token = p_token and p.user_id is null and a.status in ('launched', 'closed')
+     and (p.completed_at is not null or p.token_expires_at is null or p.token_expires_at > now());
 $$;
 revoke all on function public.training_by_token(text) from public, anon, authenticated;
 grant execute on function public.training_by_token(text) to service_role;
 
-create or replace function public.training_signoff_by_token(p_token text, p_name text) returns boolean
+create or replace function public.training_signoff_by_token(p_token text, p_name text, p_answers int[] default null)
+returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare v_id uuid;
+declare v_id uuid; v_exp timestamptz;
 begin
-  if nullif(btrim(coalesce(p_name, '')), '') is null then raise exception 'Type your name to sign off.' using errcode = '22023'; end if;
-  select p.id into v_id from public.training_assignment_person p
+  select p.id, p.token_expires_at into v_id, v_exp from public.training_assignment_person p
     join public.training_assignment a on a.id = p.assignment_id
-   where p.token = p_token and a.status in ('launched', 'closed');
-  if v_id is null then return false; end if;
-  perform public.training_person_finish(v_id, 'email_signoff', p_name);
-  return true;
+   where p.token = p_token and p.user_id is null and a.status = 'launched';
+  if v_id is null or (v_exp is not null and v_exp <= now()) then return jsonb_build_object('ok', false, 'code', 'invalid'); end if;
+  return public.training_submit(v_id, 'email_signoff', p_name, p_answers);
 end;
 $$;
-revoke all on function public.training_signoff_by_token(text, text) from public, anon, authenticated;
-grant execute on function public.training_signoff_by_token(text, text) to service_role;
+revoke all on function public.training_signoff_by_token(text, text, int[]) from public, anon, authenticated;
+grant execute on function public.training_signoff_by_token(text, text, int[]) to service_role;
+
+-- 8. Reminders for people without a login (the login people and the overseer get task reminders from their tasks) ---------------
+-- Emailed, still not signed, due within 2 days or late, link still valid, not reminded in the last 2 days.
+create or replace function public.training_reminders_pending()
+returns table (person_id uuid, token text, first_name text, email text, topic text, complete_due date, llc_id text, overdue boolean)
+language sql stable security definer set search_path = public, pg_temp as $$
+  select p.id, p.token, s.first_name, s.contact_email, a.topic, a.complete_due, f.llc_id::text,
+         a.complete_due < (now() at time zone 'America/Los_Angeles')::date
+    from public.training_assignment_person p
+    join public.training_assignment a on a.id = p.assignment_id
+    join public.staff s on s.id = p.staff_id
+    join public.facility f on f.id = a.facility_id
+   where a.status = 'launched' and p.user_id is null and p.completed_at is null and p.emailed_at is not null
+     and a.complete_due <= (now() at time zone 'America/Los_Angeles')::date + 2
+     and (p.token_expires_at is null or p.token_expires_at > now())
+     and (p.last_reminded_at is null or p.last_reminded_at < now() - interval '2 days')
+     and nullif(btrim(coalesce(s.contact_email, '')), '') is not null;
+$$;
+revoke all on function public.training_reminders_pending() from public, anon, authenticated;
+grant execute on function public.training_reminders_pending() to service_role;
+
+create or replace function public.training_reminder_claim(p_person uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v int;
+begin
+  update public.training_assignment_person set last_reminded_at = now() where id = p_person and (last_reminded_at is null or last_reminded_at < now() - interval '2 days');
+  get diagnostics v = row_count;
+  return v = 1;
+end;
+$$;
+revoke all on function public.training_reminder_claim(uuid) from public, anon, authenticated;
+grant execute on function public.training_reminder_claim(uuid) to service_role;
+
+create or replace function public.training_reminder_unclaim(p_person uuid) returns void
+language sql security definer set search_path = public, pg_temp as $$
+  update public.training_assignment_person set last_reminded_at = null where id = p_person;
+$$;
+revoke all on function public.training_reminder_unclaim(uuid) from public, anon, authenticated;
+grant execute on function public.training_reminder_unclaim(uuid) to service_role;
+
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    if exists (select 1 from cron.job where jobname = 'training-reminders-daily') then
+      perform cron.unschedule('training-reminders-daily');
+    end if;
+    perform cron.schedule('training-reminders-daily', '11 16 * * 1-5', $cmd$
+  select net.http_post(
+    url := 'https://ntkmjjfjlipdqxkykrtw.supabase.co/functions/v1/training-notify',
+    headers := jsonb_build_object('Content-Type','application/json','Authorization','Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name='service_role_key')),
+    body := jsonb_build_object('action', 'remind',
+                               'cron_token', (select decrypted_secret from vault.decrypted_secrets where name='timesheet_cron_token')),
+    timeout_milliseconds := 120000);
+$cmd$);
+  end if;
+end
+$$;
+
+-- 9. A training task closes only through the training functions (not by the normal Mark done) ---------------------------------
+create or replace function public.training_task_guard() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if current_user = 'authenticated' and new.task_type in ('training_complete', 'training_launch')
+     and new.status is distinct from old.status then
+    raise exception 'Finish this from the Trainings page.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_training_task_guard on public.task;
+create trigger trg_training_task_guard before update on public.task
+  for each row when (old.task_type in ('training_complete', 'training_launch')) execute function public.training_task_guard();
