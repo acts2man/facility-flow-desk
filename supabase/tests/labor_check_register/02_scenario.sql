@@ -15,7 +15,7 @@
 
 insert into user_profile (id, email, department, is_active) values
   (:acct, 'acct@test', 'accounting', true),
-  (:pay,  'pay@test',  'admin', true),
+  (:pay,  'pay@test',  'accounting', true),
   (:cg,   'cg@test',   null, true),
   (:fin,  'fin@test',  'accounting', true);
 insert into functional_assignment (user_email, assigned_role, additional_roles) values
@@ -229,18 +229,38 @@ insert into check_register (check_number, bank_account_id, llc_id, vendor_id, am
 insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, allocations)
   values ('9102', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000006', 50, '2026-12-30',
           jsonb_build_array(jsonb_build_object('expense_category_id', (select id from expense_category where code = '320'), 'amount', 50)));
+\echo '11g: accountant inserts a payment row directly:'
+insert into contractor_payment (staff_id, llc_id, pay_date, method, net_amount, period_start, period_end)
+  values ('c0000000-0000-0000-0000-000000000009', 'LLC-A', '2026-12-30', 'check', 200, '2026-12-12', '2026-12-25');
+\echo '11h: accountant writes a plain check coded 320 to a worker (skips the list match):'
+insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, category_id)
+  values ('9104', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000009', 10, '2026-12-30', (select id from expense_category where code = '320'));
+\echo '11i: accountant recodes logged check 1003 away from 320:'
+update check_register set category_id = null, allocations = '[]' where check_number = '1003' and bank_account_id = :bA;
 \echo '11e: a finance login that may not log payouts voids check 1003:'
 select pg_temp.as_user(:fin);
 update check_register set status = 'void', voided_reason = 'x' where check_number = '1003' and bank_account_id = :bA;
 \set ON_ERROR_STOP 1
 select pg_temp.as_user(:acct);
 select 'W1 payment 1003 after 11a-11e' as what, status, net_amount, taxable_1099 from contractor_payment where reference = '1003';
-\echo '11f: a 320 check to a worker payee written as a plain check is still allowed (rolled back):'
+\echo '11f: payroll (Leadership override) may still write a plain 320 check to a worker (rolled back):'
+select pg_temp.as_user(:pay);
 begin;
 insert into check_register (check_number, bank_account_id, llc_id, vendor_id, amount, check_date, category_id)
   values ('9103', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000009', 10, '2026-12-30', (select id from expense_category where code = '320'));
 select 'allowed' as result;
 rollback;
+\echo '11j: an older check already coded 320 to a non-worker can still have its memo edited (rolled back):'
+reset role;
+insert into check_register (id, check_number, bank_account_id, llc_id, vendor_id, amount, check_date, category_id)
+  values ('cc000000-0000-0000-0000-000000000001', '9200', :bA, 'LLC-A', 'd0000000-0000-0000-0000-000000000006', 25, '2026-10-23', (select id from expense_category where code = '320'));
+set role authenticated;
+select pg_temp.as_user(:acct);
+update check_register set memo = 'edited', allocations = null where id = 'cc000000-0000-0000-0000-000000000001';
+select 'older 320 check memo edit' as what, memo from check_register where id = 'cc000000-0000-0000-0000-000000000001';
+reset role;
+delete from check_register where id = 'cc000000-0000-0000-0000-000000000001';
+set role authenticated;
 
 reset role;
 \echo

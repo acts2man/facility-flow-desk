@@ -82,4 +82,20 @@ describe("migration safety", () => {
   it("the Check Register void reverts the payout, deferred so a Payments-page void is not counted twice", () => {
     expect(MIG).toMatch(/create constraint trigger trg_check_register_labor_void[\s\S]*?deferrable initially deferred/);
   });
+  it("the Payments screen refuses a payout already logged as a check, under the same lock", () => {
+    expect(MIG).toMatch(/already logged as a check in Check Register/);
+    expect((MIG.match(/hashtextextended\('labor_check:'/g) || []).length).toBe(2);
+  });
+  it("one save at a time per bank and check number", () => {
+    expect(MIG).toMatch(/hashtextextended\('check_number:'/);
+  });
+  it("the database guards direct writes: payment rows, contractor checks, 320 coding, voids", () => {
+    expect(MIG).toMatch(/before insert or update or delete on public\.contractor_payment/);
+    expect(MIG).toMatch(/before insert or update or delete on public\.check_register/);
+    expect(MIG).toMatch(/Contract Labor checks must be paid to a worker/);
+    expect(MIG).toMatch(/Only the accountant or payroll can void a payout check/);
+  });
+  it("the Edit dialog keeps a payout check's own type", () => {
+    expect(PAGE).toMatch(/entry\.check_type === "payment" \|\| entry\.check_type === "refund"\) \? checkType : entry\.check_type/);
+  });
 });

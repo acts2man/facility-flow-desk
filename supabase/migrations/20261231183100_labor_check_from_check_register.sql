@@ -526,14 +526,22 @@ begin
        and (TG_OP = 'INSERT' or OLD.check_type is distinct from 'contractor') then
       raise exception 'A payout check is logged through Check Register''s worker payout path, never written directly.' using errcode = '42501';
     end if;
-    if coalesce(NEW.check_type, '') <> 'refund'
-       and (TG_OP = 'INSERT'
-            or NEW.category_id is distinct from OLD.category_id
-            or NEW.allocations is distinct from OLD.allocations
-            or NEW.vendor_id is distinct from OLD.vendor_id)
+    -- Only a check that BECOMES 320 Contract Labor, or changes payee while
+    -- coded 320, is judged. Editing the memo or date of an older check that
+    -- was already coded this way is left alone.
+    if coalesce(NEW.check_type, '') not in ('refund', 'contractor')
        and public.check_codes_contract_labor(NEW.category_id, NEW.allocations)
-       and not public.vendor_is_worker(NEW.vendor_id) then
-      raise exception 'Contract Labor checks must be paid to a worker. Pick the worker as the payee (their payee record must be linked to their staff profile).' using errcode = '42501';
+       and (TG_OP = 'INSERT'
+            or not public.check_codes_contract_labor(OLD.category_id, OLD.allocations)
+            or NEW.vendor_id is distinct from OLD.vendor_id) then
+      if not public.vendor_is_worker(NEW.vendor_id) then
+        raise exception 'Contract Labor checks must be paid to a worker. Pick the worker as the payee (their payee record must be linked to their staff profile).' using errcode = '42501';
+      end if;
+      -- A worker check coded 320 that skips the payout path settles no days
+      -- and never reaches the 1099, so only payroll may write one that way.
+      if not public.can_run_payout() then
+        raise exception 'A check to a worker coded Contract Labor is logged as a payout check, so it matches the checks-to-cut list and counts on their 1099.' using errcode = '42501';
+      end if;
     end if;
   end if;
   if TG_OP = 'INSERT' then
@@ -554,6 +562,9 @@ begin
      or NEW.check_type is distinct from OLD.check_type
      or NEW.check_date is distinct from OLD.check_date then
     raise exception 'The amount, payee, company, bank, check number and date of a payout check cannot be changed. Void it and log it again.' using errcode = '42501';
+  end if;
+  if v_direct and not public.check_codes_contract_labor(NEW.category_id, NEW.allocations) then
+    raise exception 'A payout check stays coded to 320 Contract Labor.' using errcode = '42501';
   end if;
   if OLD.status = 'void' and NEW.status is distinct from 'void' then
     raise exception 'A voided payout check cannot be restored. Log the check again.' using errcode = '42501';
@@ -622,6 +633,14 @@ security invoker
 set search_path to 'public', 'pg_temp'
 as $function$
 begin
+  -- No screen writes payment rows directly; every payout goes through a
+  -- payout function. A direct signed-in insert would reach the 1099 unchecked.
+  if TG_OP = 'INSERT' then
+    if current_user = 'authenticated' then
+      raise exception 'Payouts are recorded through the payout screens, never written directly.' using errcode = '42501';
+    end if;
+    return NEW;
+  end if;
   if current_user <> 'authenticated' or not public.labor_payment_is_logged(OLD.id) then
     return case when TG_OP = 'DELETE' then OLD else NEW end;
   end if;
@@ -646,5 +665,5 @@ revoke all on function public.tg_contractor_payment_labor_guard() from public, a
 
 drop trigger if exists trg_contractor_payment_labor_guard on public.contractor_payment;
 create trigger trg_contractor_payment_labor_guard
-  before update or delete on public.contractor_payment
+  before insert or update or delete on public.contractor_payment
   for each row execute function public.tg_contractor_payment_labor_guard();

@@ -1131,7 +1131,9 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    their own totals in `approval_pay_staff_rates` (same order; CHECK `task_approval_pay_workers_check`: pairs match, up
    to 25 workers, each total 0-5000, the main worker not repeated). Every rule above applies per worker with that
    worker's own total (`approval_pay_rate_for`); the extra lists are fixed once approved too. The request shows on each
-   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`.
+   listed worker's staff record. Rollback: `supabase/rollbacks/20261223101500_rollback_holiday_pay_several_workers.sql`. The database refuses a direct contractor-type check, a payment row written
+   directly, a 320 Contract Labor check to a payee who is not a worker, and a Payments-screen payout on top of a
+   logged check; details in `docs/PAYMENT_1099_ARCHITECTURE.md`.
 
 ### 6.6 Tasks and alerts
 - **New-task pop-ups (2026-12-30).** `NewTaskPopups` (mounted in Layout, rules in `src/lib/newTaskPopups.js`) toasts a task once per person when it is assigned to their REAL login (pending / rework, not snoozed, created in the last 3 days, not made by them). It reads the shared `["tasks"]` query (re-read every minute and on focus), so it fires on opening the CRM and through the day. More than 3 new at once collapse into one summary pop-up (the morning recurring job). Already-shown ids are remembered per person in the browser (`crm-task-popups-seen:<uid>`), so a different browser may show them once more. No database change.
