@@ -1,6 +1,6 @@
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import base44 from "@/api/base44Client";
+import { base44 } from "@/api/base44Client";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 
 // W-9: this home's W-9 form(s). A W-9 shows a tax ID, so it is stored as a facility_document of the private
