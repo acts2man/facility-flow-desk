@@ -1500,7 +1500,7 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   citation type list is Type A, Type B and **Technical violation** (`deficiency_type 'technical'`; its task is due the day before, like
   Type B). Take photo and Add files both take several files at once. "Who is responsible" lists the home's overseer and its administrators
   even while their login is set not to take tasks (`exclude_from_task_assignment`, the four overseers until they start); the option says
-  "not taking tasks yet" and that citation's task goes to the fallback (the Home Director) until it is switched off. **Repeat citation:** a
+  "not taking tasks yet" and that citation's task goes to the fallback until it is switched off. **Fallback = the Team Lead, not the Home Director (2026-12-30, migration `20261231235950`):** the Home Director is for escalation only; `facility_visit_fallback_director()` and `staff_onboarding_recipients()` try the named Team Lead (`staff_association_assignee`), then any Team Lead, and the Home Director is last for citations only. A home goes back to its overseer by itself once that person has a login that takes tasks. **Repeat citation:** a
   citation whose name matches one at the same home within the last 6 months (any section; `findRepeatCitation` on screen, the same match in
   `facility_visit_save`) is flagged on the form and counted in the save answer, because a repeat brings an immediate civil penalty; it does
   not create a penalty by itself. **Civil penalty:** every licensing visit asks "Was a civil penalty imposed?" (`facility_licensing_visit.civil_penalty_imposed`).

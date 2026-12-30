@@ -59,7 +59,7 @@ export const DOCUMENT_TYPES = [
   "meal_plan", "diet_order", "staff_association",
   "tax_return", "tax_payment", "tax_notice",
   "articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application",
-  "payment_proof",
+  "payment_proof", "w9",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -97,6 +97,7 @@ const DOCUMENT_TYPE_LABELS = {
   ein_letter: "EIN letter",
   operating_agreement: "Operating agreement",
   cdss_application: "CDSS application / submission",
+  w9: "W-9",
 };
 
 /**
@@ -153,7 +154,7 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   licensing_visit: ["inspection_report", "deficiency_notice", "plan_of_correction", "civil_penalty", "correspondence", "other"],
   fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
   tax: ["tax_return", "tax_payment", "tax_notice", "correspondence", "other"],
-  company_filing: ["articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application", "correspondence", "other"],
+  company_filing: ["articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application", "w9", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
 
