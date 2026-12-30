@@ -38,17 +38,27 @@ export default function HomeSetupTab({ facilityId }) {
     },
   });
   const [form, setForm] = useState(null);
+  const [baseline, setBaseline] = useState(null); // what the database holds, to tell whether there is anything unsaved
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   useEffect(() => {
     if (!data) return;
-    setForm({
+    const fresh = {
       bathrooms: data.bathrooms ?? "", living_rooms: data.living_rooms ?? "", staff_rooms: data.staff_rooms ?? "",
       hospice_waiver: data.hospice_waiver ?? "",
       levels: Object.fromEntries((data.rooms || []).map((r) => [r.id, roomLevel(r)])),
       other_notes: data.other_notes ?? "",
-    });
+    };
+    setForm(fresh); setBaseline(JSON.stringify(fresh));
   }, [data]);
+  const dirty = !!form && baseline !== null && JSON.stringify(form) !== baseline;
+  // Typed answers that were never saved are lost when the page closes or reloads: ask first.
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading...</p>;
   if (error) return <p className="text-sm text-muted-foreground">Home setup is not available for your role at this home.</p>;
@@ -71,7 +81,7 @@ export default function HomeSetupTab({ facilityId }) {
       }));
     }
     setSaving(false);
-    if (err) { setMsg("Could not save. Nothing was changed."); return; }
+    if (err) { setMsg(`Could not save. Nothing was changed. (${err.message || "unknown error"})`); return; }
     setMsg("Saved.");
     qc.invalidateQueries({ queryKey: ["home-setup", facilityId] });
   };
@@ -112,9 +122,10 @@ export default function HomeSetupTab({ facilityId }) {
         <label className="text-sm flex flex-col gap-1">Other notes about this home (anything unique we should know)
           <textarea className="border rounded px-2 py-1 text-sm bg-background min-h-[70px]" maxLength={2000} value={form.other_notes} onChange={(e) => setForm({ ...form, other_notes: e.target.value })} />
         </label>
-        <div className="flex items-center gap-3">
+        <div className="sticky bottom-0 z-10 -mx-4 px-4 py-2 border-t bg-background flex flex-wrap items-center gap-3" data-testid="home-setup-save-bar">
           <Button onClick={save} disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
-          {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+          {dirty && !saving && <span className="text-sm font-medium text-amber-700" role="status">You have changes that are not saved yet. Press Save.</span>}
+          {msg && <span className={`text-sm ${msg.startsWith("Could not") ? "text-red-600 font-medium" : "text-muted-foreground"}`} role="status">{msg}</span>}
         </div>
       </CardContent>
     </Card>
