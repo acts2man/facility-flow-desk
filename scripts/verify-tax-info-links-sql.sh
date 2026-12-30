@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run the tax info link migration and its behaviour proof against a throwaway
+# PostgreSQL cluster. Nothing here touches the live database.
+#
+#   bash scripts/verify-tax-info-links-sql.sh
+set -euo pipefail
+for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
+export PATH
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d)"
+PORT="${PGPORT:-55437}"
+trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+initdb -U postgres -A trust -E UTF8 --locale=C.UTF-8 -D "$WORK/data" >/dev/null
+mkdir -p "$WORK/run"
+pg_ctl -D "$WORK/data" -o "-k $WORK/run -p $PORT -c listen_addresses=''" -l "$WORK/data/log" start >/dev/null
+sleep 2
+run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+cd "$REPO"
+echo "→ fixture";   run -q -f supabase/tests/tax_info_links/01_fixture.sql >/dev/null
+echo "→ migration"; run -q -f supabase/migrations/20261231124500_tax_info_request_links.sql >/dev/null
+echo "→ re-apply";  run -q -f supabase/migrations/20261231124500_tax_info_request_links.sql >/dev/null
+echo "→ behaviour"; run -q -f supabase/tests/tax_info_links/02_behaviour.sql 2>&1 | sed -n 's/.*NOTICE:  //p;/ALL PASS/p;/ERROR/p'

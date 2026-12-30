@@ -18,10 +18,12 @@ import {
 } from "@/lib/form1099Filing";
 import { renderCopyBPdf, renderCompanyCopyBPdf, copyBFileName } from "@/lib/form1099CopyBPdf";
 import { fetchForm1099FilingRows, fetchIrisExportTins, PIN_ERROR_TEXT } from "@/lib/form1099FilingApi";
+import TaxInfoRequestsPanel from "@/components/payroll/TaxInfoRequestsPanel";
 
 // ── 1099 Filing ──────────────────────────────────────────────────────────────
 // Review each paying company's 1099s for a tax year, print recipient copies
-// (Copy B) and build the IRIS data file. Read-only: the page writes nothing.
+// (Copy B) and build the IRIS data file. The filing part writes nothing; the
+// "Missing tax info" panel makes one-time W-9 links (TaxInfoRequestsPanel).
 // Amounts come from form_1099_filing_rows(), which splits the shared 1099 sum
 // (form_1099_report_rows) by paying company and applies the reporting floor
 // per company. Full TINs only through form_1099_iris_export(), behind the
@@ -158,6 +160,8 @@ function Form1099FilingContent() {
           ))}
         </Tabs>
       )}
+
+      <TaxInfoRequestsPanel year={year} />
     </div>
   );
 }

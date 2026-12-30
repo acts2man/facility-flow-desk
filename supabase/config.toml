@@ -132,6 +132,13 @@ verify_jwt = false
 [functions.timesheet-portal]
 verify_jwt = false
 
+# tax-info-portal: the electronic W-9 page (/tax-info/<token>) for people paid on
+# a 1099 who have no CRM login. The one-time link token (only its sha256 is
+# stored) is checked by the database on every call; the person must also type
+# their last name (5 tries). Declared 2026-12-30 so a merge deploys it.
+[functions.tax-info-portal]
+verify_jwt = false
+
 # stripe-ping: read-only "is the Stripe key live or test" check. Live v72 was
 # hand-deployed with verify_jwt OFF and no check of its own, so anyone could call
 # it. Nothing in the CRM calls it. Declared 2026-12-16 so a merge deploys the
