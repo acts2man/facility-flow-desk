@@ -35,6 +35,14 @@ export const CARE_HOME_REPORT_TYPES = [
     roles: ["executive_director", "app_manager"],
     load: () => import("@/components/careHomeReports/OverseerAccountabilityReport"),
   },
+  {
+    id: "lic501_missing",
+    label: "Staff missing a LIC 501",
+    group: "Staff Records",
+    // Same seats as public.staff_lic501_report() for executives (is_exec(): executive_director, app_manager).
+    roles: ["executive_director", "app_manager"],
+    load: () => import("@/components/careHomeReports/Lic501Report"),
+  },
 ];
 
 /** Whether this PRIMARY functional role may open the report `entry`. */

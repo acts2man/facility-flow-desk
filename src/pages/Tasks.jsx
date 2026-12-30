@@ -59,7 +59,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
-import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
 import { markDatedTaskDone } from "@/lib/licensingItemsData";
@@ -1172,6 +1172,9 @@ export default function Tasks() {
         throw new Error(
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
+      }
+      if (task.task_type === "civil_penalty_payment") {
+        throw new Error("Record the payment with Mark paid on the Civil Penalties page (Payroll). That closes this task.");
       }
       // Same hole, same plug: an Error Found report also has no reviewer, so
       // the legacy self-close branch below would approve it on submit. The
@@ -3665,6 +3668,11 @@ function sourceEntityRoute(type, _id, task) {
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
   if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
+  // A civil penalty: accounting seats open it on Civil Penalties, everyone else on the home's visits tab.
+  if (type === "facility_visit_civil_penalty") {
+    if (task?.__canPayPenalties) return _id ? `${CIVIL_PENALTIES_PATH}?id=${_id}` : CIVIL_PENALTIES_PATH;
+    return task?.facility_id ? `/care-home?facility_id=${task.facility_id}&tab=visits` : null;
+  }
   return null;
 }
 
@@ -3688,6 +3696,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this check in Check Deposits",
     plain: "Mobile deposit a posted check",
   },
+  facility_visit_civil_penalty: {
+    label: "Civil penalty",
+    linked: "Open this civil penalty",
+    plain: "Civil penalty from a licensing visit",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3698,7 +3711,8 @@ function SourceChip({ task }) {
   const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
     || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
-    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id,
+      { ...task, __canPayPenalties: canPayCivilPenalties(functionalRole, additionalRoles) });
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
@@ -4535,7 +4549,15 @@ function StandardQueueCard({
                 </Button>
               </>
             )}
-            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
+            {task.task_type === "civil_penalty_payment" && (
+              <Button size="sm" asChild className="gap-1.5">
+                <Link to={task.source_entity_id ? `${CIVIL_PENALTIES_PATH}?id=${task.source_entity_id}` : CIVIL_PENALTIES_PATH}>
+                  <CheckCircle2 className="w-4 h-4" /> Record payment
+                </Link>
+              </Button>
+            )}
+            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval"
+              && task.task_type !== "civil_penalty_payment" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>

@@ -9,7 +9,8 @@ const LIMIT = 500;
 export async function listVisitsForHome(facilityId) {
   const { data: visits, error } = await supabase
     .from("facility_licensing_visit")
-    .select("id, facility_id, visit_date, visit_type, visit_agency, cited, outcome, notes, lpa_name, leadership_notified_at")
+    // "*" so civil_penalty_imposed (migration 20261230161500) is read once it is live, without breaking before.
+    .select("*")
     .eq("facility_id", facilityId)
     .order("visit_date", { ascending: false })
     .limit(LIMIT);
@@ -161,4 +162,82 @@ export async function attachUploadedVisitFiles({ visitId, uploads }) {
     else out.added += 1;
   }
   return out;
+}
+
+// ── Civil penalties (owner request 2026-12-29) ─────────────────────────────────────────────────────────────────────
+// The penalty rows have no direct client grant; every read and write is a database function.
+
+/** The civil penalties on this home's visits (Visits tab). Empty when the migration is not live yet. */
+export async function listPenaltiesForHome(facilityId) {
+  const { data, error } = await supabase.rpc("facility_visit_penalties_for_home", { p_facility: facilityId });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") return [];
+    throw error;
+  }
+  return data || [];
+}
+
+/**
+ * Upload photos of the penalty notice or invoice to <home>/civil_penalty/<penalty>/ in the private facility-documents
+ * bucket, then record each with facility_visit_penalty_attach(). kind = "notice" | "invoice" | "receipt".
+ * Returns { added, failed: [{ name, message }] }; one bad file never stops the others.
+ */
+export async function attachPenaltyFiles({ facilityId, penaltyId, kind, files }) {
+  const out = { added: 0, failed: [] };
+  for (const file of Array.from(files || [])) {
+    try {
+      const path = buildStoragePath(facilityId, `civil_penalty/${penaltyId}`, file.name || "photo.jpg");
+      const { error: upErr } = await supabase.storage.from(FACILITY_DOCUMENTS_BUCKET)
+        .upload(path, file, { upsert: false, contentType: file.type || "application/octet-stream" });
+      if (upErr) throw upErr;
+      const { error } = await supabase.rpc("facility_visit_penalty_attach", {
+        p_penalty: penaltyId, p_kind: kind, p_storage_path: path, p_file_name: file.name || "photo.jpg",
+        p_mime_type: file.type || null, p_file_size: Number.isFinite(file.size) ? file.size : null,
+      });
+      if (error) throw error;
+      out.added += 1;
+    } catch (e) {
+      out.failed.push({ name: file.name || "file", message: e?.message || String(e) });
+    }
+  }
+  return out;
+}
+
+/** Every civil penalty, for the Civil Penalties page (accounting, executives, office manager). */
+export async function listCivilPenalties() {
+  const { data, error } = await supabase.rpc("civil_penalty_list");
+  if (error) throw error;
+  return data || [];
+}
+
+/** Accounting records that a penalty was paid. A record only: no payment or check row is written. */
+export async function markCivilPenaltyPaid({ penaltyId, paidOn, note }) {
+  const { data, error } = await supabase.rpc("civil_penalty_mark_paid", { p_penalty: penaltyId, p_paid_on: paidOn, p_note: note });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Delete one visit through facility_visit_delete() (migration 20261230161700): licensing seats only, refused while its
+ * civil penalty is being paid. It cancels the visit's open tasks and removes its document rows; the files themselves are
+ * then removed from the private bucket here, best effort (a file that cannot be removed stays private and unlinked).
+ * Returns the function's answer: { ok, error?, tasks_cancelled, documents_removed, storage_paths, files_left }.
+ */
+export async function deleteVisit(visitId) {
+  const { data, error } = await supabase.rpc("facility_visit_delete", { p_visit: visitId });
+  if (error) throw error;
+  const out = { ...(data || {}), files_left: 0 };
+  const paths = Array.isArray(out.storage_paths) ? out.storage_paths.filter(Boolean) : [];
+  if (out.ok && paths.length) {
+    const { data: removed, error: rmErr } = await supabase.storage.from(FACILITY_DOCUMENTS_BUCKET).remove(paths);
+    out.files_left = rmErr ? paths.length : Math.max(0, paths.length - (removed?.length || 0));
+  }
+  return out;
+}
+
+/** Newest visit first; two visits on the same day keep the newer entry on top. */
+export function sortVisitsByDate(visits) {
+  return [...(visits || [])].sort((a, b) =>
+    String(b.visit_date || "").localeCompare(String(a.visit_date || "")) ||
+    String(b.created_at || "").localeCompare(String(a.created_at || "")));
 }
