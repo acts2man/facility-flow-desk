@@ -16,7 +16,6 @@ describe("restricted placement", () => {
 });
 
 import { requiredItemsFor, missingRequiredItems } from "../assessmentDraft";
-import { placementApprovalMissing } from "../restrictedPlacement";
 
 describe("prohibited condition needs a proposed rate and approval", () => {
   const OK = { weight_lbs: "150", fall_history: "no", elopement_risk: "no", ambulatory_status: "walks", oxygen_flow_rate: "N/A" };
