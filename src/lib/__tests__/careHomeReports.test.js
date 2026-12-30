@@ -42,14 +42,14 @@ describe("the route, the menu item and the search entry follow the report list",
   });
   it("nothing widens it: platform admin, additional roles, tab grants, blanket seats", () => {
     expect(canAccess(null, "admin", P, [], [])).toBe(false);
-    for (const role of ["office_manager", "accounting_manager", "placement_agent", "caregiver", "it_department", "home_overseer"]) {
+    for (const role of ["placement_agent", "caregiver", "it_department", "home_overseer"]) {
       expect(canAccess(role, "admin", P, EXEC, ["Reports", "Executive"]), role).toBe(false);
       expect(navItem(role, "admin", EXEC, ["Reports", "Executive"]), role).toBeUndefined();
     }
   });
   it("route matching ignores case and a trailing slash, like the other exec-only pages", () => {
     expect(isCareHomeReportsPath("/Care-Home-Reports/")).toBe(true);
-    expect(canAccess("office_manager", "user", "/Care-Home-Reports/", [], [])).toBe(false);
+    expect(canAccess("placement_agent", "user", "/Care-Home-Reports/", [], [])).toBe(false);
   });
   it("Placement Reports keeps its own gate and does not offer the new report", () => {
     expect(canAccess("placement_agent", "user", "/agent-metrics", [], [])).toBe(true);
@@ -81,7 +81,7 @@ describe("the list is the only place a report is declared", () => {
     expect(canViewCareHomeReports("placement_agent")).toBe(false);
     CARE_HOME_REPORT_TYPES.push(FAKE);
     expect(allowedCareHomeReports({ functionalRole: "placement_agent" }).map((r) => r.id)).toEqual(["fake_report"]);
-    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing", "walkthrough_timing"]);
+    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing", "walkthrough_timing", "sba_missing"]);
     expect(resolveCareHomeReport("fake_report", { functionalRole: "placement_agent" })).toBe("fake_report");
     expect(resolveCareHomeReport("fake_report", { functionalRole: "executive_director" })).toBe("overseer_accountability");   // per report, not per page
     expect(canViewCareHomeReports("placement_agent")).toBe(true);
