@@ -2,8 +2,9 @@
 // Nothing here runs unless the person pressed Confirm on the card.
 import { supabase } from "@/lib/supabaseClient";
 import { calendarEntrySave } from "@/lib/calendarApi";
+import { runAppointmentAdd } from "@/lib/askAiAppointmentRun";
 
-export const RUNNABLE_ACTIONS = ["calendar_event_add"];
+export const RUNNABLE_ACTIONS = ["calendar_event_add", "resident_appointment_add"];
 
 async function audit(action, entityType, entityId, detail) {
   const { error } = await supabase.rpc("ai_assistant_audit", {
@@ -20,6 +21,11 @@ export async function runProposal(proposal) {
       const res = await calendarEntrySave(proposal.args);
       const logged = await audit("calendar_event_add", "calendar_entry", res?.entry_id || "", proposal.audit || null);
       return { ok: true, message: "Done. It's on your calendar." + (res?.invited ? " I sent the request to join." : "") + (logged ? "" : " (I could not write the audit note.)") };
+    }
+    if (proposal.action === "resident_appointment_add") {
+      const row = await runAppointmentAdd(proposal.args);
+      const logged = await audit("resident_appointment_add", "resident_transportation", row?.id || "", proposal.audit || null);
+      return { ok: true, message: "Done. It's on the resident's PCP & Transportation tab, and the overseer's tasks follow as for any appointment." + (logged ? "" : " (I could not write the audit note.)") };
     }
   } catch (e) {
     return { ok: false, message: e?.message || "That did not work." };

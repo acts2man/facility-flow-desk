@@ -288,10 +288,20 @@ Keywords: caregiver, dashboard, overview, residents, schedule, daily operations,
 ## Ask AI can add an event to your calendar
 Gate: any
 Keywords: ask ai, assistant, add to my calendar, calendar, schedule a meeting, appointment, do it for me, microphone, voice
-Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar.
+Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar, and add an appointment to a resident (see the next guide).
 1. Open Ask AI (on a phone, the Ask AI button at the top).
 2. Type, or tap the microphone and say, what you want. Example: "Add to my calendar a meeting with a coworker from 9 to 11 AM tomorrow." Times are Pacific time.
 3. If it needs something you did not say (the end time, or which person when two share a name), it asks one short question.
 4. A card shows exactly what will be saved. Nothing is saved until you press Confirm. Press Cancel to drop it.
 5. After Confirm the event is on your calendar. A coworker you named gets a request to accept or decline.
 Only roles that have a calendar can do this (Administrator Overseers, Leadership, Placement, Office). If your role has no calendar, Ask AI says you do not have access. Ask AI cannot yet change billing, payments, medications, resident status, send email or delete anything.
+
+## Ask AI can add an appointment to a resident
+Keywords: ask ai, assistant, add an appointment, resident appointment, pcp appointment, doctor appointment, transportation, driver, lyft, ride, do it for me, microphone, voice
+Ask AI can put an appointment on a resident's PCP & Transportation tab for you, the same as filling in the form there.
+1. Open Ask AI. Type, or tap the microphone and say, what you want. Example: "Add an appointment for Pat Example on January 16 at 9 AM seeing the PCP. We are not charging the resident and the driver will be Lyft."
+2. Ask AI asks ONE short question for anything the form needs that you did not say (the date, the time, the kind of visit, how they get there, whether we pay the driver and how much).
+3. If two residents have the name, Ask AI shows each one's home and status so you can pick.
+4. A card shows the resident, home, date and time, kind of visit, doctor, driver and "Charge the resident: No". Press Confirm to save it, or Cancel.
+5. After Confirm it appears on the resident's tab, and the Administrator Overseer's get-ready and mark-completed tasks follow exactly as for an appointment typed on the form.
+Ask AI only adds rides with our driver (a named driver, Lyft and so on) or by family. It never charges a resident: if you ask for a charge, or for a Modivcare ride, it opens the resident's PCP & Transportation tab so you fill in the form yourself. You can only add appointments for residents your login can already open (an Administrator Overseer: residents in her own homes).
