@@ -161,18 +161,10 @@ export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }
         last_activity_at: now,
       };
 
-      let recheckDate = null;
-      if (screening_result === "prohibited_hold") {
-        const months = prohibitedChecked
-          .map((c) => Number(c.recheck_months))
-          .filter((n) => Number.isFinite(n) && n > 0);
-        const n = months.length ? Math.max(...months) : DEFAULT_RECHECK_MONTHS;
-        recheckDate = format(addMonths(new Date(), n), "yyyy-MM-dd");
-        leadUpdate.status = "on_hold_recheck";
-        leadUpdate.recheck_due_date = recheckDate;
-      } else {
-        leadUpdate.status = "full_assessment";
-      }
+      // Prohibited conditions no longer put the lead on hold (owner rule 2026-12-29): the lead goes on to the Full
+      // Assessment, where a proposed rate is required, and then to a Home Director / Executive Director for approval.
+      const recheckDate = null;
+      leadUpdate.status = "full_assessment";
 
       await base44.entities.Lead.update(lead.id, leadUpdate);
 
@@ -182,29 +174,27 @@ export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }
       const prohibitedLabels = prohibitedChecked.map((c) => c.label).join(", ");
       const restrictedLabels = restrictedChecked.map((c) => c.label).join(", ");
 
+      await base44.entities.LeadEvent.create({
+        ...actor,
+        event_type: "stage_change",
+        from_stage: fromStage,
+        to_stage: "full_assessment",
+      });
       if (screening_result === "prohibited_hold") {
         await base44.entities.LeadEvent.create({
           ...actor,
-          event_type: "hold",
-          reason_code: "prohibited_condition_pending",
+          event_type: "flag",
+          reason_code: "prohibited_condition_needs_rate_and_approval",
           detail: prohibitedLabels,
           severity: "high",
         });
-      } else {
+      } else if (screening_result === "restricted_flagged") {
         await base44.entities.LeadEvent.create({
           ...actor,
-          event_type: "stage_change",
-          from_stage: fromStage,
-          to_stage: "full_assessment",
+          event_type: "flag",
+          severity: "watch",
+          detail: restrictedLabels,
         });
-        if (screening_result === "restricted_flagged") {
-          await base44.entities.LeadEvent.create({
-            ...actor,
-            event_type: "flag",
-            severity: "watch",
-            detail: restrictedLabels,
-          });
-        }
       }
 
       return { screening_result, prohibitedLabels, recheckDate };
@@ -214,18 +204,14 @@ export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }
       qc.invalidateQueries({ queryKey: ["lead", lead.id] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
       qc.invalidateQueries({ queryKey: ["lead-conditions", lead.id] });
-      if (res.screening_result === "prohibited_hold") {
-        // Keep the screen open and show the agent what triggered the hold.
-        setResultBanner(res);
-        toast({ title: "Placed On Hold – Recheck", variant: "destructive" });
-      } else {
-        toast({
-          title: res.screening_result === "restricted_flagged"
-            ? "Pre-screen saved — flagged, advanced to Full Assessment"
+      toast({
+        title: res.screening_result === "prohibited_hold"
+          ? "Pre-screen saved: prohibited condition. Enter a proposed rate in the Full Assessment; it then goes to the Home Director for approval."
+          : res.screening_result === "restricted_flagged"
+            ? "Pre-screen saved: restricted condition, needs approval before placement. Advanced to Full Assessment."
             : "Pre-screen passed — advanced to Full Assessment",
-        });
-        onOpenChange(false);
-      }
+      });
+      onOpenChange(false);
     },
     onError: (err) => {
       console.error("Pre-screen save failed:", err);
@@ -273,7 +259,7 @@ export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }
           <DialogTitle>{viewOnly ? "Pre-Assessment (view only)" : "Pre-Assessment Pre-Screen"}</DialogTitle>
         </DialogHeader>
 
-        <fieldset disabled={viewOnly} className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 border-0 m-0">
+        <fieldset disabled={viewOnly} className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 min-h-0 border-0 m-0">
           {resultBanner && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-1">
               <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">

@@ -91,24 +91,39 @@ export const REQUIRED_ITEMS = [
   { key: "weight_lbs", label: "Weight", step: 0, stepName: "Demographics", message: "Weight is required to finish" },
   { key: "fall_history", label: "Fall history", step: 2, stepName: "Mobility & ADLs", message: "Fall history is required to finish" },
   { key: "elopement_risk", label: "Elopement risk", step: 5, stepName: "Psychiatric", message: "Elopement risk is required to finish" },
+  // Owner rule 2026-12-29: ambulatory status and oxygen are required too. "No oxygen" is an answer (stored as flow rate "N/A").
+  { key: "ambulatory_status", label: "Ambulatory status", step: 2, stepName: "Mobility & ADLs", message: "Ambulatory status is required to finish" },
+  { key: "oxygen_flow_rate", label: "Oxygen (yes or no)", step: 10, stepName: "Care & Transition", message: "Oxygen is required to finish: choose No oxygen, or enter the flow rate" },
 ];
 
+// Prohibited condition on the lead (owner rule 2026-12-29): the proposed monthly rate is required, so the approver
+// sees the rate together with the condition. Proposed only; nothing here touches billing.
+export const PROHIBITED_RATE_ITEM = {
+  key: "placement_rate_agreed", label: "Proposed monthly rate (prohibited condition)", step: 11, stepName: "Sign-off",
+  message: "A prohibited condition needs a proposed monthly rate to finish",
+};
+export function requiredItemsFor(ctx = {}) {
+  return ctx.prohibited ? [...REQUIRED_ITEMS, PROHIBITED_RATE_ITEM] : REQUIRED_ITEMS;
+}
+
 export function isRequiredItemMissing(item, form) {
+  if (item.key === "placement_rate_agreed") { const n = Number(form?.placement_rate_agreed); return !(Number.isFinite(n) && n > 0); }
   const v = form?.[item.key];
   if (item.key === "weight_lbs") return v === "" || v == null;
+  if (item.key === "oxygen_flow_rate") return !String(v ?? "").trim();
   return !v; // fall_history ("Yes"/"No" string) and elopement_risk
 }
 
-export function missingRequiredItems(form) {
-  return REQUIRED_ITEMS.filter((it) => isRequiredItemMissing(it, form));
+export function missingRequiredItems(form, ctx = {}) {
+  return requiredItemsFor(ctx).filter((it) => isRequiredItemMissing(it, form));
 }
 
-export function missingRequiredOnStep(form, step) {
-  return missingRequiredItems(form).filter((it) => it.step === step);
+export function missingRequiredOnStep(form, step, ctx = {}) {
+  return missingRequiredItems(form, ctx).filter((it) => it.step === step);
 }
 
 // Only the final step blocks completing; Save & Next never does.
-export const canComplete = (form) => missingRequiredItems(form).length === 0;
+export const canComplete = (form, ctx = {}) => missingRequiredItems(form, ctx).length === 0;
 
 // "Saving..." / "Saved just now" / "Saved 3 min ago"
 export function savedLabel(savedAt, now = Date.now()) {

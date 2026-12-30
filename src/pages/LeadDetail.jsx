@@ -31,11 +31,13 @@ import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard"
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
+import LeadCareRateWarning from "@/components/leads/LeadCareRateWarning";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import RecupCareCard from "@/components/leads/RecupCareCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { placementApprovalMissing, PLACEMENT_APPROVAL_REQUIRED_MESSAGE } from "@/lib/restrictedPlacement";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
@@ -145,6 +147,8 @@ export default function LeadDetail() {
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
+      const fresh = (await base44.entities.Lead.filter({ id }))?.[0];
+      if (placementApprovalMissing(fresh)) throw new Error(PLACEMENT_APPROVAL_REQUIRED_MESSAGE);
       await base44.entities.Lead.update(id, {
         status: "placed",
         stage_entered_at: new Date().toISOString(),
@@ -329,6 +333,7 @@ export default function LeadDetail() {
 
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
       <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
+      <LeadCareRateWarning lead={lead} preAssessment={preAssessment} inPersonAssessment={inPersonAssessment} />
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}

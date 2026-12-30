@@ -84,7 +84,7 @@ describe("steps", () => {
   it("the step list jumps to a step and flags missing-required with a red dot", async () => {
     await render();
     const rail = q("aside");
-    expect(rail.querySelectorAll('[aria-label="required field missing"]').length).toBe(3);
+    expect(rail.querySelectorAll('[aria-label="required field missing"]').length).toBe(4);
     await click([...rail.querySelectorAll("button")].find((b) => b.textContent.includes("Cognition")));
     expect(document.body.textContent).toContain("Step 4 of 13 - Cognition");
   });
@@ -162,7 +162,7 @@ describe("Save & Next order, autosave and drafts (device only)", () => {
 });
 
 describe("Review & Sign-off completes through the existing mutation", () => {
-  it("Complete is off until the 3 required items are filled; each missing item jumps to its step", async () => {
+  it("Complete is off until the 5 required items are filled; each missing item jumps to its step", async () => {
     await render();
     await click([...q("aside").querySelectorAll("button")].find((b) => b.textContent.includes("Review")));
     expect(btn("Complete assessment").disabled).toBe(true);
@@ -172,7 +172,7 @@ describe("Review & Sign-off completes through the existing mutation", () => {
   });
 
   it("with all three filled, Complete runs create(status complete) -> Lead to decision -> stage event -> onSaved, and clears the draft", async () => {
-    saveDraft("lead-1", { form: { weight_lbs: "150", fall_history: "No", elopement_risk: "Low" }, step: 12 });
+    saveDraft("lead-1", { form: { weight_lbs: "150", fall_history: "No", elopement_risk: "Low", ambulatory_status: "Independent", oxygen_flow_rate: "N/A" }, step: 12 });
     await render();
     const complete = btn("Complete assessment");
     expect(complete.disabled).toBe(false);

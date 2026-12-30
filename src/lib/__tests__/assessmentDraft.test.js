@@ -10,25 +10,27 @@ const memStore = () => {
   return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k), _m: m };
 };
 
-describe("required items are exactly the three owner-confirmed rules", () => {
+const OK = { ambulatory_status: "Independent", oxygen_flow_rate: "N/A" }; // "No oxygen" counts as an answer
+describe("required items: the three owner-confirmed rules plus ambulatory status and oxygen (2026-12-29)", () => {
   it("weight (Demographics), fall history (Mobility & ADLs), elopement (Psychiatric)", () => {
     expect(REQUIRED_ITEMS.map((i) => [i.key, i.step, i.stepName])).toEqual([
       ["weight_lbs", 0, "Demographics"], ["fall_history", 2, "Mobility & ADLs"], ["elopement_risk", 5, "Psychiatric"],
+      ["ambulatory_status", 2, "Mobility & ADLs"], ["oxygen_flow_rate", 10, "Care & Transition"],
     ]);
   });
   it("same semantics as before: weight blank/null missing, 0 and '0' present; fall 'No' and elopement any value present", () => {
     const base = { weight_lbs: "", fall_history: "", elopement_risk: "" };
-    expect(missingRequiredItems(base).map((i) => i.key)).toEqual(["weight_lbs", "fall_history", "elopement_risk"]);
+    expect(missingRequiredItems(base).map((i) => i.key)).toEqual(["weight_lbs", "fall_history", "elopement_risk", "ambulatory_status", "oxygen_flow_rate"]);
     expect(missingRequiredItems({ ...base, weight_lbs: null }).map((i) => i.key)).toContain("weight_lbs");
-    expect(missingRequiredItems({ weight_lbs: "0", fall_history: "No", elopement_risk: "Low" })).toEqual([]);
-    expect(missingRequiredItems({ weight_lbs: 0, fall_history: "Yes", elopement_risk: "High" })).toEqual([]);
+    expect(missingRequiredItems({ ...OK, weight_lbs: "0", fall_history: "No", elopement_risk: "Low" })).toEqual([]);
+    expect(missingRequiredItems({ ...OK, weight_lbs: 0, fall_history: "Yes", elopement_risk: "High" })).toEqual([]);
   });
   it("per-step lookup and canComplete", () => {
-    const f = { weight_lbs: "150", fall_history: "", elopement_risk: "" };
+    const f = { ...OK, weight_lbs: "150", fall_history: "", elopement_risk: "" };
     expect(missingRequiredOnStep(f, 0)).toEqual([]);
     expect(missingRequiredOnStep(f, 2).map((i) => i.message)).toEqual(["Fall history is required to finish"]);
     expect(canComplete(f)).toBe(false);
-    expect(canComplete({ weight_lbs: "150", fall_history: "No", elopement_risk: "Low" })).toBe(true);
+    expect(canComplete({ ...OK, weight_lbs: "150", fall_history: "No", elopement_risk: "Low" })).toBe(true);
   });
 });
 
@@ -67,5 +69,15 @@ describe("device draft storage", () => {
     expect(savedLabel(1000, 5000)).toBe("Saved just now");
     expect(savedLabel(1, 3 * 60 * 1000 + 1)).toBe("Saved 3 min ago");
     expect(savedLabel(null)).toBe("");
+  });
+});
+
+describe("oxygen and ambulatory answers", () => {
+  it("'No oxygen' (N/A) is an answer; blank is missing; a flow rate is an answer", () => {
+    const base = { weight_lbs: "1", fall_history: "No", elopement_risk: "Low", ambulatory_status: "Bedridden" };
+    expect(canComplete({ ...base, oxygen_flow_rate: "" })).toBe(false);
+    expect(canComplete({ ...base, oxygen_flow_rate: "N/A" })).toBe(true);
+    expect(canComplete({ ...base, oxygen_flow_rate: "2 L/min" })).toBe(true);
+    expect(canComplete({ ...base, ambulatory_status: "", oxygen_flow_rate: "N/A" })).toBe(false);
   });
 });
