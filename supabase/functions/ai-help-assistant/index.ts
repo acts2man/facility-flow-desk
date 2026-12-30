@@ -50,9 +50,9 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const NL = "\n";
 // The model can be changed without a deploy: app_config key ai_assistant_model. This is only the fallback.
-// Sonnet 5.5 ($2 in / $10 out per million tokens) replaced Sonnet 4.6 ($3 / $15) on 2026-12-30 to cut cost.
+// Sonnet 5.6 ($2 in / $10 out per million tokens) replaced Sonnet 4.6 ($3 / $15) on 2026-12-30 to cut cost.
 // To go back without a deploy: set app_config key ai_assistant_model to "claude-sonnet-4-6".
-const DEFAULT_MODEL = "claude-sonnet-5-5";
+const DEFAULT_MODEL = "claude-sonnet-5-6";
 
 // ── Who may see which resident (home-limited seats) ──────────────────────────
 
@@ -521,20 +521,20 @@ Deno.serve(async (req: Request) => {
     const ctx = { service, caller, canBilling, scope, gateResident };
 
     for (let turn = 0; turn < 6; turn++) {
-      // Version 5 models think before answering by default, which is billed as output. A help answer does not need it,
-      // so ask for the lowest setting. If the model refuses that setting, the same request is sent once without it.
+      // Version 5 models think before answering (billed as output) and 5.6 cannot turn that off. A help answer needs
+      // little, so ask for the lowest effort. If the model refuses that setting, the same request is sent once without it.
       const send = (withThinking: boolean) => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({
           model, max_tokens: 1500, system: systemBlocks, tools: TOOLS, messages: convo,
-          ...(withThinking ? { thinking: { type: "between_tools" } } : {}),
+          ...(withThinking ? { output_config: { effort: "low" } } : {}),
         }),
       });
       const wantsThinkingOff = /-5-/.test(model);
       let resp = await send(wantsThinkingOff);
       let out = await resp.json();
-      if (!resp.ok && wantsThinkingOff && resp.status === 400 && /thinking/i.test(JSON.stringify(out))) {
+      if (!resp.ok && wantsThinkingOff && resp.status === 400 && /thinking|effort|output_config/i.test(JSON.stringify(out))) {
         resp = await send(false);
         out = await resp.json();
       }
