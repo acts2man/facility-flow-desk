@@ -34,7 +34,7 @@ SELECT st.id AS staff_id,
  -- zero rows. Every SQL caller (generate_disbursement_batch,
  -- get_outstanding_payouts, get_period_payout_preview) is already tier-only.
  --
- -- current_user = 'postgres' (added 2026-11-04): the SECURITY DEFINER
+ -- current_user = 'postgres' (added 2026-11-04): the owner-rights
  -- functions that need a rate (create_extra_days_payout,
  -- check_orphaned_timesheet_links, check_ach_enrollment_gaps) run as their
  -- owner, postgres, and each does its own access check first. Before this they
@@ -47,3 +47,7 @@ SELECT st.id AS staff_id,
  -- bypasses row security on staff and staff_role_assignment.
  WHERE (SELECT public.can_run_payout()) OR current_user IN ('postgres', 'service_role');
 $function$;
+
+-- Same grants as live (CREATE OR REPLACE keeps them; restated for the guard).
+revoke all on function public.payout_rate_at_home() from public, anon;
+grant execute on function public.payout_rate_at_home() to authenticated, service_role;
