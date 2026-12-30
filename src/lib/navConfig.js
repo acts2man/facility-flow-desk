@@ -160,6 +160,7 @@ export const ALL_NAV_ITEMS = [
   // What is owed for each placement (Mike Her / Jose Aranda, outside companies,
   // placement fees). Phase A records no payment. PAYROLL_PATHS.
   { group: "Payroll", label: "Placement Payouts",      path: "/placement-payouts",             icon: HeartHandshake },
+  { group: "Payroll", label: "Maintenance Payouts",    path: "/maintenance-payouts",           icon: Wrench },
   // Per-person payout statement PDFs, one per paying company. PAYROLL_PATHS.
   { group: "Payroll", label: "1099 Payout Statements", path: "/payout-statements",            icon: FileText },
   // Grouped with Payroll because that is where the operator already is when pay

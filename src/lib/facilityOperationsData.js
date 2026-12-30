@@ -188,6 +188,8 @@ const FIELD_TYPES = {
     warranty_expiration: "t", approved_by: "t", paid: "b", payment_date: "t",
     payment_method: "t", funding_source: "t", repeat_issue: "b",
     next_preventive_date: "t", notes: "t",
+    // Added 2026-12-31 (migration 20261231063700). Sent only when filled in (see saveMaintenanceRecord).
+    maint_vendor_id: "t", pay_reference: "t",
   },
   facility_insurance_policy: {
     facility_id: "t", llc_id: "t", carrier: "t", policy_number: "t", coverage_type: "t",
