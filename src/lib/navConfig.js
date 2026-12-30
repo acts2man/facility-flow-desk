@@ -38,6 +38,7 @@ import {
   canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
   canViewOverseerCalendar,
+  hasPayoutPageGrant,
 } from "@/lib/permissions";
 import { CALENDAR_PATH, CALENDAR_OVERSEER_ROLE, isCalendarStaffSeat, isCalendarExec } from "@/lib/overseerCalendar";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
@@ -444,6 +445,8 @@ function itemHasTabAccess(item, tabAccess) {
   if (!group || !Array.isArray(tabAccess) || tabAccess.length === 0) return false;
   if (tabAccess.includes(group)) return true;
   const path = item.path.split("?")[0];
+  // A side payout page granted in the database (payout_page_grant) lights that one Payroll item only.
+  if (hasPayoutPageGrant(tabAccess, path)) return true;
   const childKey = findChildKeyForPath(group, path);
   if (!childKey) return false;
   if (tabAccess.includes(childToken(group, childKey))) return true;

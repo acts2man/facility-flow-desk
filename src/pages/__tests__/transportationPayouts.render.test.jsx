@@ -17,6 +17,7 @@ import React from "react";
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn(), from: vi.fn() } }));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: {} }, default: { entities: {} } }));
 vi.mock("@/components/PayrollAccessGuard", () => ({ default: ({ children }) => children }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: "executive_director" }) }));
 vi.mock("@/lib/dateLA", async (orig) => ({ ...(await orig()), todayLA: () => "2026-11-17" }));
 
 let renderToString;

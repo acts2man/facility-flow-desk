@@ -513,7 +513,29 @@ function canAccessBankImport(functionalRole) {
 }
 
 // Tab access path mappings — which routes are unlocked by each tab grant
+// Page key (payout_page_grant.page) -> route. Keep in step with the CHECK in
+// migration 20261231135500_payout_page_grants.sql (payoutPageGrants.test.js).
+export const PAYOUT_PAGE_PATHS = {
+  transportation: "/transportation-payouts",
+  placement: "/placement-payouts",
+  maintenance: "/maintenance-payouts",
+};
+export const payoutPageToken = (page) => `payout-page:${page}`;
+const PAYOUT_PAGE_TAB_TOKENS = Object.fromEntries(
+  Object.entries(PAYOUT_PAGE_PATHS).map(([page, path]) => [payoutPageToken(page), [path]]),
+);
+/** True when the caller's tab tokens include a database payout-page grant for this path. */
+export function hasPayoutPageGrant(tabAccess, path) {
+  if (!Array.isArray(tabAccess)) return false;
+  return Object.entries(PAYOUT_PAGE_PATHS).some(([page, p]) => p === path && tabAccess.includes(payoutPageToken(page)));
+}
+
 const TAB_ACCESS_PATHS = {
+  // Side payout pages granted to a named login (public.payout_page_grant, read
+  // through my_payout_pages()). AuthContext adds these tokens from the database
+  // answer only; they are not offered on Admin Users, and every function behind
+  // the pages checks can_use_payout_page() itself.
+  ...PAYOUT_PAGE_TAB_TOKENS,
   // Derived from TAB_CHILDREN (union of child paths) so the granular child
   // registry and the route gate cannot drift. Same paths as before, sourced
   // from one place.
