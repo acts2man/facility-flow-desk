@@ -39,3 +39,12 @@ describe("SBA missing report", () => {
     expect(filterSbaRows(rows, { view: "not_expected" }).map((r) => r.resident_id)).toEqual([3]);
   });
 });
+
+import { allowedCareHomeReports, resolveCareHomeReport } from "@/lib/careHomeReports";
+describe("new seats see only this report", () => {
+  it.each(["resident_services_coordinator", "accounting_manager", "office_manager"])("%s is offered only the SBA report, and a pasted link to another report falls back to it", (role) => {
+    const a = { functionalRole: role };
+    expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["sba_missing"]);
+    for (const id of ["overseer_accountability", "lic501_missing", "walkthrough_timing"]) expect(resolveCareHomeReport(id, a)).toBe("sba_missing");
+  });
+});
