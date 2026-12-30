@@ -22,6 +22,9 @@ begin
   assert jsonb_array_length(public.home_room_log(fac))=3, 'log rows (1 move + 2 swap)';
   assert (select count(*) from public.assignment)=n0, 'assignment rows changed';
   assert (select count(*) from public.assignment where status='active')=2, 'active count changed';
+  -- confirmed kind must still match: a stale 'move' preview against a now-occupied bed is refused, nothing written
+  r := public.home_room_move(fac,'20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000002',false,'move');
+  assert not (r->>'ok')::boolean, 'stale kind should be refused '||r;
   -- resident with no assignment, other-home bed, same bed
   r := public.home_room_move(fac,'20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000001',true);
   assert not (r->>'ok')::boolean, 'unplaced resident should be refused';

@@ -38,7 +38,7 @@ export default function HomeRooms({ facilityId }) {
   };
   const confirm = async () => {
     setBusy(true);
-    const r = await moveResident(facilityId, pending.residentId, pending.bedId, false);
+    const r = await moveResident(facilityId, pending.residentId, pending.bedId, false, pending.preview.kind);
     setBusy(false);
     setPending(null);
     setMsg(r.ok ? "Saved." : r.error);

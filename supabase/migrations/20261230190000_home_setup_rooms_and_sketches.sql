@@ -115,7 +115,7 @@ begin
 end $$;
 
 -- ── 4. move or swap ─────────────────────────────────────────────────────────────────────────────────────────────────
-create or replace function public.home_room_move(p_facility_id uuid, p_resident_id uuid, p_bed_id uuid, p_dry_run boolean default true)
+create or replace function public.home_room_move(p_facility_id uuid, p_resident_id uuid, p_bed_id uuid, p_dry_run boolean default true, p_expect_kind text default null)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   a_asg uuid; a_bed uuid; a_room uuid; a_rtype text; a_label text; a_name text; a_g text; a_fac uuid;
@@ -128,6 +128,8 @@ begin
   if auth.uid() is null or not coalesce(public.home_room_can_edit(p_facility_id), false) then
     raise exception 'Not allowed to change rooms in this home' using errcode = '42501';
   end if;
+  -- one room change per home at a time: two people editing at once cannot put two residents in one bed or deadlock
+  perform pg_advisory_xact_lock(hashtextextended('home_room_move:' || p_facility_id::text, 0));
 
   -- the resident: exactly one active assignment, in this home
   select a.id, a.bed_id, rm.id, rm.room_type, rm.room_number || ' / ' || b.bed_label, rm.facility_id,
@@ -164,6 +166,10 @@ begin
    where a.bed_id = p_bed_id and a.status = 'active'
    for update of a;
   v_swap := b_asg is not null;
+  -- what the person confirmed must still be what happens (a bed that was empty at preview may have been filled since)
+  if not p_dry_run and p_expect_kind is not null and (p_expect_kind <> (case when v_swap then 'swap' else 'move' end)) then
+    return jsonb_build_object('ok', false, 'error', 'Something changed in this home while you were choosing. Please pick again.');
+  end if;
   if v_swap and (select count(*) from public.assignment where resident_id = b_res and status = 'active') <> 1 then
     return jsonb_build_object('ok', false, 'error', 'The person in that bed has more than one active placement. Fix it on the Assignments page first.');
   end if;
@@ -204,10 +210,10 @@ end $$;
 
 revoke all on function public.home_room_occupants(uuid) from public, anon;
 revoke all on function public.home_room_log(uuid, int) from public, anon;
-revoke all on function public.home_room_move(uuid, uuid, uuid, boolean) from public, anon;
+revoke all on function public.home_room_move(uuid, uuid, uuid, boolean, text) from public, anon;
 grant execute on function public.home_room_occupants(uuid) to authenticated, service_role;
 grant execute on function public.home_room_log(uuid, int) to authenticated, service_role;
-grant execute on function public.home_room_move(uuid, uuid, uuid, boolean) to authenticated, service_role;
+grant execute on function public.home_room_move(uuid, uuid, uuid, boolean, text) to authenticated, service_role;
 
 -- ── 5. facility sketches ────────────────────────────────────────────────────────────────────────────────────────────
 create table if not exists public.home_sketch (

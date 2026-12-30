@@ -13,9 +13,9 @@ export async function readRoomOccupants(facilityId) {
 }
 
 /** Preview first (dryRun true, the default): says whether it is a move or a swap and lists any warnings. Nothing is written. */
-export async function moveResident(facilityId, residentId, bedId, dryRun = true) {
+export async function moveResident(facilityId, residentId, bedId, dryRun = true, expectKind = null) {
   const { data, error } = await supabase.rpc("home_room_move", {
-    p_facility_id: facilityId, p_resident_id: residentId, p_bed_id: bedId, p_dry_run: dryRun,
+    p_facility_id: facilityId, p_resident_id: residentId, p_bed_id: bedId, p_dry_run: dryRun, p_expect_kind: expectKind,
   });
   if (error) return { ok: false, error: error.message };
   return data?.ok ? data : { ok: false, error: data?.error || "Could not move." };
