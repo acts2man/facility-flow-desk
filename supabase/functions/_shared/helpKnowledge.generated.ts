@@ -483,10 +483,10 @@ export const GUIDES: Guide[] = [
 "`placement agent`, `home director`, `compliance manager` (Team Lead), `home overseer` (Administrator Overseer),",
 "`home admin`, `caregiver`, `it department`. Platform role `user profile.role = 'admin'` is separate. The full access",
 "rules are CLAUDE.md §10.",
-"",
-"**Email links open in a new tab (added 2026-12-21).** Links inside a rendered email body (`GHLThreadPanel`) go through `openEmailLinksInNewTab()` in `src/lib/emailLinks.js`: http(s) links get `target=\"_blank\" rel=\"noopener noreferrer\"`; mailto, tel, anchors and in-app links are untouched. **Installing the CRM as an app:** `public/manifest.webmanifest` (standalone, 512px icon) is linked from `index.html` on the live host, so Chrome/Edge show an Install icon on desktop and Safari offers Add to Dock / Home Screen; there is no offline cache (`/sw.js` is only the kill switch).",
 ].join("\n")},
 {"id":"m:crm-modules-notes:4","title":"CRM modules notes (part 4)","gate":"exec","keywords":"","source":"crm-map","body":[
+"**Email links open in a new tab (added 2026-12-21).** Links inside a rendered email body (`GHLThreadPanel`) go through `openEmailLinksInNewTab()` in `src/lib/emailLinks.js`: http(s) links get `target=\"_blank\" rel=\"noopener noreferrer\"`; mailto, tel, anchors and in-app links are untouched. **Installing the CRM as an app:** `public/manifest.webmanifest` (standalone, 512px icon) is linked from `index.html` on the live host, so Chrome/Edge show an Install icon on desktop and Safari offers Add to Dock / Home Screen; there is no offline cache (`/sw.js` is only the kill switch).",
+"",
 "**Staying on the newest deploy (added 2026-12-15).** A home-screen copy on an iPhone is resumed from memory, not reloaded, so it can keep running an old build. `src/lib/appUpdate.js` (started from `src/main.jsx` on the live host only) fetches `/` with no cache and compares its hashed entry script with the running one: at launch a newer build reloads the page once (a sessionStorage guard stops loops); later, on a return to the app or every 15 minutes, the next in-app navigation becomes a full page load and `AppUpdateBar` offers \"Refresh\". Nothing typed is thrown away. `public/_headers` keeps `/`, `/index.html`, `/sw.js` and the manifest uncached and the hashed `/assets/*` files cacheable. `/sw.js` is still only the kill switch for the retired offline cache.",
 "",
 "Below Tailwind's `md` (768px) `Layout.jsx` renders the phone shell instead of the sidebar: `MobileTopBar` (menu or Back,",
