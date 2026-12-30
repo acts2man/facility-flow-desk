@@ -27,6 +27,11 @@ export async function sendForSignature({ source, documentId, recipients, message
   }));
 }
 
+/** Ask PandaDoc where this person's requests stand and file any signed copy: { filed, updated, checked, note }. */
+export async function checkSignedCopies({ residentId, leadId }) {
+  return must(await base44.functions.invoke("pandadocSend", { action: "sync", resident_id: residentId || undefined, lead_id: leadId || undefined }));
+}
+
 /** The signing requests of a resident or a lead, newest first. */
 export async function listSignatureRequests({ residentId, leadId }) {
   const { data, error } = await supabase.rpc("esign_request_list", {
