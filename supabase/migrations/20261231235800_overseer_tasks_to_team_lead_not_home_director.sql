@@ -1,11 +1,13 @@
 -- Owner decision 2026-12-30: until every overseer is in the CRM, a task that would go to an overseer who cannot take
 -- it goes to the Team Lead, not the Home Director. The Home Director is for escalation only.
---  1. staff_onboarding_recipients: overseer-kind tasks fall back to the Team Lead (the named association Team Lead while
---     active, else every Team Lead), then the app manager. The Home Director branch is gone. A home still switches to its
+--  1. staff_onboarding_recipients: overseer-kind tasks fall back to EVERY active Team Lead (a shared task: the first to
+--     finish closes it for the others, as staff_onboarding_close_tasks already does), then the app manager. The association
+--     task keeps its one named Team Lead. The Home Director branch is gone. A home still switches to its
 --     overseer by itself the moment that person has a login that takes tasks.
 --  2. facility_visit_fallback_director (licensing citation tasks): same order, Team Lead first; the Home Director stays
 --     last so a citation task never goes to nobody.
---  3. The open onboarding tasks that sit with a Home Director are moved to that Team Lead, due Tuesday Jan 5 2027.
+--  3. The open onboarding tasks that sit with a Home Director are moved to the Team Leads (one shared copy each), due
+--     Tuesday Jan 5 2027. Titles gain the company name (trigger + backfill).
 --     Nothing is deleted, no alert or email is written (the reminder sweep reminds from the new due date).
 -- Body of staff_onboarding_recipients is the 20261230153000 function minus the Home Director branch.
 set local lock_timeout = '3s';
@@ -30,7 +32,7 @@ begin
          and p_facility in (select public.overseer__own_homes_of(up.id));
     if found then return; end if;
   end if;
-  if p_kind in ('team_lead', 'overseer') then
+  if p_kind = 'team_lead' then
     return query
       select up.id, 'team_lead'::text
         from public.staff_association_assignee sa
@@ -76,21 +78,43 @@ language sql stable security definer set search_path = public, pg_temp as $$
 $$;
 revoke all on function public.facility_visit_fallback_director() from public, anon, authenticated;
 
--- Move the open onboarding tasks that sit with a Home Director (health screening + TB, first 20 hours).
+-- The company name goes in the title of the health / TB / training tasks (one per company, so they no longer look like
+-- duplicates). A trigger does it for new tasks; the update below does it for open ones.
+create or replace function public.task_staff_onboarding_company_title()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare v_llc text;
+begin
+  select l.name into v_llc
+    from public.staff_llc_onboarding o join public.llc l on l.llc_id = o.llc_id
+   where o.id = new.source_entity_id;
+  if v_llc is not null and position(v_llc in new.title) = 0 then
+    new.title := new.title || ' - ' || v_llc;
+  end if;
+  return new;
+end $$;
+revoke all on function public.task_staff_onboarding_company_title() from public, anon, authenticated;
+drop trigger if exists trg_task_staff_onboarding_company_title on public.task;
+create trigger trg_task_staff_onboarding_company_title before insert on public.task
+  for each row when (new.task_type in ('staff_health_screen_tb', 'staff_training_first20', 'staff_training_next20'))
+  execute function public.task_staff_onboarding_company_title();
+
+update public.task t set title = t.title || ' - ' || l.name
+  from public.staff_llc_onboarding o join public.llc l on l.llc_id = o.llc_id
+ where o.id = t.source_entity_id
+   and t.task_type in ('staff_health_screen_tb', 'staff_training_first20', 'staff_training_next20')
+   and t.status in ('pending', 'rework', 'submitted')
+   and position(l.name in t.title) = 0;
+
+-- Move the open onboarding tasks that sit with a Home Director to every Team Lead (one copy each, shared).
 do $$
 declare
-  v_to uuid;
   r record;
+  rc record;
+  v_first boolean;
   n int := 0;
 begin
-  select user_id into v_to
-    from public.staff_onboarding_recipients(null, 'team_lead') limit 1;
-  if v_to is null then
-    raise notice 'no Team Lead found; nothing moved';
-    return;
-  end if;
   for r in
-    select t.id, t.assigned_to
+    select t.id
       from public.task t
       join public.user_profile up on up.id = t.assigned_to
      where t.task_type in ('staff_health_screen_tb', 'staff_training_first20', 'staff_training_next20')
@@ -100,15 +124,30 @@ begin
                       and public.normalize_role(fa.assigned_role) = 'home_director')
        and not exists (select 1 from public.task_comment c where c.task_id = t.id)
   loop
-    update public.task
-       set assigned_to = v_to, due_date = date '2027-01-05',
-           reminder_stage = null, last_reminder_at = null, last_activity_at = now()
-     where id = r.id;
-    update public.task set original_due_date = null where id = r.id and original_due_date is not null;
-    insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
-    values (r.id, 'reassigned', null, null, null,
-            'Moved from the Home Director to the Team Lead: the home overseer is not in the CRM yet (Home Director is for escalation only). Due Tue Jan 5 2027.');
+    v_first := true;
+    for rc in select user_id from public.staff_onboarding_recipients(null, 'overseer') loop
+      if v_first then
+        update public.task
+           set assigned_to = rc.user_id, due_date = date '2027-01-05',
+               reminder_stage = null, last_reminder_at = null, last_activity_at = now()
+         where id = r.id;
+        update public.task set original_due_date = null where id = r.id and original_due_date is not null;
+        insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+        values (r.id, 'reassigned', null, null, null,
+                'Moved from the Home Director to the Team Leads: the home overseer is not in the CRM yet (Home Director is for escalation only). Due Tue Jan 5 2027.');
+        v_first := false;
+      else
+        insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
+                                 assigned_to, assigned_by, reviewer_id, status, source_entity_type, source_entity_id,
+                                 facility_id, last_activity_at)
+        select t.title, t.description, t.acceptance_criteria, date '2027-01-05', t.priority, t.source, t.task_type,
+               rc.user_id, t.assigned_by, null, 'pending', t.source_entity_type, t.source_entity_id,
+               t.facility_id, now()
+          from public.task t where t.id = r.id
+        on conflict do nothing;
+      end if;
+    end loop;
     n := n + 1;
   end loop;
-  raise notice 'moved % onboarding tasks to the Team Lead', n;
+  raise notice 'moved % onboarding tasks to the Team Leads', n;
 end $$;
