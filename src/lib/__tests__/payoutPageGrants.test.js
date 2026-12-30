@@ -4,7 +4,7 @@ import path from "node:path";
 import { canAccess, PAYOUT_PAGE_PATHS, payoutPageToken, hasPayoutPageGrant } from "@/lib/permissions";
 
 const MIG = fs.readFileSync(
-  path.join(process.cwd(), "supabase/migrations/20261231110500_payout_page_grants.sql"), "utf8");
+  path.join(process.cwd(), "supabase/migrations/20261231135500_payout_page_grants.sql"), "utf8");
 const allTokens = Object.keys(PAYOUT_PAGE_PATHS).map(payoutPageToken);
 
 describe("side payout page grants", () => {

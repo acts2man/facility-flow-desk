@@ -514,7 +514,7 @@ function canAccessBankImport(functionalRole) {
 
 // Tab access path mappings — which routes are unlocked by each tab grant
 // Page key (payout_page_grant.page) -> route. Keep in step with the CHECK in
-// migration 20261231110500_payout_page_grants.sql (payoutPageGrants.test.js).
+// migration 20261231135500_payout_page_grants.sql (payoutPageGrants.test.js).
 export const PAYOUT_PAGE_PATHS = {
   transportation: "/transportation-payouts",
   placement: "/placement-payouts",
