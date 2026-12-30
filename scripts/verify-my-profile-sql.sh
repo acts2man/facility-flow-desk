@@ -22,3 +22,7 @@ echo "→ fixture 2";  run -q -f supabase/tests/my_profile/00_fixture.sql >/dev/
 echo "→ my profile"; run -q -f supabase/migrations/20261231131500_my_profile_contact_tax.sql >/dev/null
 echo "→ re-apply";  run -q -f supabase/migrations/20261231131500_my_profile_contact_tax.sql >/dev/null
 echo "→ behaviour"; run -q -f supabase/tests/my_profile/01_behaviour.sql 2>&1 | sed -n 's/.*NOTICE:  //p;/ALL PASS/p;/ERROR/p'
+echo "→ fixture 3"; run -q -f supabase/tests/my_profile/02_fixture_part2.sql >/dev/null
+echo "→ part 2";    run -q -f supabase/migrations/20261231162000_my_profile_start_days_off_unavailability_trainings.sql >/dev/null
+echo "→ re-apply";  run -q -f supabase/migrations/20261231162000_my_profile_start_days_off_unavailability_trainings.sql >/dev/null
+echo "→ behaviour 2"; run -q -f supabase/tests/my_profile/03_behaviour_part2.sql 2>&1 | sed -n 's/.*NOTICE:  //p;/ALL PASS/p;/ERROR/p'

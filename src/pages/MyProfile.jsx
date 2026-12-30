@@ -14,6 +14,8 @@ import { fetchMyProfile, saveMyContact, openMyW9Form } from "@/lib/myProfileApi"
 import { describeProfileError, missingSentence, saveArgs } from "@/lib/myProfile";
 import { canAdministerUserAccounts } from "@/lib/permissions";
 import LoginLinksAdmin from "@/components/profile/LoginLinksAdmin";
+import MyProfileExtras from "@/components/profile/MyProfileExtras";
+import OfficeProfileAdmin from "@/components/profile/OfficeProfileAdmin";
 
 const TAX_TYPE_LABEL = { ssn: "Social Security number", itin: "ITIN", ein: "EIN" };
 
@@ -178,12 +180,15 @@ export default function MyProfile() {
             </Card>
           )}
 
+          <MyProfileExtras disabled={isImpersonating} />
+
           {message && (
             <p className={message.type === "ok" ? "text-sm text-green-700" : "text-sm text-red-700"}>{message.text}</p>
           )}
         </>
       )}
 
+      {mayLink && <OfficeProfileAdmin disabled={isImpersonating} />}
       {mayLink && <LoginLinksAdmin disabled={isImpersonating} />}
     </div>
   );
