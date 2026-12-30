@@ -1332,6 +1332,11 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   `departure_at`; nothing stored) and the leadership walkthrough viewer shows it. Every greyed check-out button shows one plain
   reason line; the save before the departure stamp waits 20 seconds, then shows "Try again". The sign-in code screen's
   "Back to login" signs out this device only.
+- **Leadership walkthrough viewer: count chips filter (2026-12-29, owner ask).** On a home's Walkthrough tab (leadership,
+  `LeadershipWalkthroughs.jsx`) the chips above an opened walkthrough's answers (Met, Needs attention, Not met, Urgent, Tasks)
+  are buttons: a tap shows only those answers and scrolls to them, with "Showing N of M answers. Show all"; the same chip again
+  or "N answers" shows every answer. Rules `filterAnswers` / `nextAnswerFilter` (`overseerLeadershipWalkthroughLogic.js`).
+  Screen only; nothing is read or written differently.
 - **Guided visit steps can go back (2026-12-15).** "Previous step" on steps 2-5 returns one step on the screen only (no step
   time is saved or changed; `visit_step_mark` keeps each step's first start and first end, so tapping Next again is safe).
   A second Next tap within 1.5 seconds of a step change is ignored, so a double tap cannot skip a step.
@@ -1439,8 +1444,11 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   directly in that home's visit folder with an image or PDF extension, the object uploaded by the caller, at most 20 reads per login per
   hour and 200 a day for everyone), downloads it with the service role and asks the AI model (ANTHROPIC_API_KEY; model in
   `VISIT_REPORT_MODEL`, a code default otherwise) for the date, agency, inspector, cited yes / no and each citation (Type A / B, section,
-  what it said, plan of correction, correction due date). Rules: `supabase/functions/_shared/visitReportRead.ts`. The model is told to
-  copy no resident or staff names. The answer only FILLS the form (`applyReportRead` in `src/lib/facilityVisits.js`: blank fields only,
+  what it said, plan of correction, correction due date), and, for a complaint report (LIC 9099, owner report 2026-12-29), the kind of
+  visit, the complaint control number, the visit times, who the evaluator met with, each allegation and its finding, the overall result
+  and the evaluator's phone; those go into Notes as a short summary when Notes is blank (`reportNotesSummary`). Rules:
+  `supabase/functions/_shared/visitReportRead.ts`. The model is told to copy no resident names; the only staff name it returns is
+  "met with". The answer only FILLS the form (`applyReportRead` in `src/lib/facilityVisits.js`: blank fields only,
   a section is matched to the reason list, otherwise "Other"); nothing is saved until the person checks it, picks who is responsible
   and presses Save, and the scan is then attached to the visit through `facility_visit_attach_document`. `facility_visit_report_read`
   keeps who / which home / which file / ok or failed and the reason only, no report text (RLS on, service role only;
