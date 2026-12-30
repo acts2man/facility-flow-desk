@@ -160,7 +160,8 @@ describe("reassignment gate (canReassignTask)", () => {
     expect(canReassignTask("Executive_Director", [])).toBe(true);
     expect(canReassignTask("resident_services_coordinator")).toBe(false);
     expect(canReassignTask("accounting_manager", ["placement_agent"])).toBe(false);
-    expect(canReassignTask("home_director")).toBe(false);
+    expect(canReassignTask("home_director")).toBe(true); // owner decision 2026-12-30
+    expect(canReassignTask("home_admin")).toBe(false);
     expect(canReassignTask(null, null)).toBe(false);
   });
 
@@ -174,8 +175,8 @@ describe("reassignment gate (canReassignTask)", () => {
     const t = task();
     expect(canEditTask(t, { id: CREATOR }, "placement_agent")).toBe(true);
     expect(canReassignTask("placement_agent", [])).toBe(false);
-    expect(canEditTask(t, { id: REVIEWER }, "home_director")).toBe(true);
-    expect(canReassignTask("home_director", [])).toBe(false);
+    expect(canEditTask(t, { id: REVIEWER }, "caregiver")).toBe(true);
+    expect(canReassignTask("caregiver", [])).toBe(false);
   });
 });
 

@@ -37,6 +37,7 @@ import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import RecupCareCard from "@/components/leads/RecupCareCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { placementApprovalMissing, PLACEMENT_APPROVAL_REQUIRED_MESSAGE } from "@/lib/restrictedPlacement";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
@@ -146,6 +147,8 @@ export default function LeadDetail() {
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
+      const fresh = (await base44.entities.Lead.filter({ id }))?.[0];
+      if (placementApprovalMissing(fresh)) throw new Error(PLACEMENT_APPROVAL_REQUIRED_MESSAGE);
       await base44.entities.Lead.update(id, {
         status: "placed",
         stage_entered_at: new Date().toISOString(),

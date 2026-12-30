@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  canEditTask, canCancelTask, canDeleteTask, canEscalateTask, canReopenTask,
 } from "@/lib/permissions";
 
 // Who may edit / cancel / delete an assigned task (Tasks module).
@@ -50,9 +50,30 @@ describe("canEditTask — edit an assigned task", () => {
   });
 
   it("EXCLUDES an unrelated user, whatever their ordinary role", () => {
-    expect(canEditTask(task, asUser(BYSTANDER), "home_director")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "home_admin")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "home_overseer")).toBe(false);
+    expect(canEditTask(task, asUser(BYSTANDER), "caregiver")).toBe(false);
     expect(canEditTask(task, asUser(BYSTANDER), "accounting_manager")).toBe(false);
     expect(canEditTask(task, asUser(BYSTANDER), null)).toBe(false);
+  });
+
+  it("INCLUDES home_director on any ordinary task (owner decision 2026-12-30), but never delete / reassign", () => {
+    expect(canEditTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
+    expect(canCancelTask(task, asUser(BYSTANDER), "home_director")).toBe(true);
+    expect(canDeleteTask("home_director")).toBe(false);
+  });
+
+  it("home_director may reopen an ordinary task but not a money approval; delete stays executive-only", () => {
+    expect(canReopenTask(task, "home_director")).toBe(true);
+    expect(canReopenTask({ ...task, task_type: "approval_request" }, "home_director")).toBe(false);
+    expect(canReopenTask(task, "executive_director")).toBe(true);
+    expect(canReopenTask(task, "home_admin")).toBe(false);
+  });
+
+  it("EXCLUDES home_director on a money approval request", () => {
+    const approval = { ...task, task_type: "approval_request" };
+    expect(canEditTask(approval, asUser(BYSTANDER), "home_director")).toBe(false);
+    expect(canEditTask(approval, asUser(BYSTANDER), "executive_director")).toBe(true);
   });
 
   it("is case/whitespace tolerant on the role string", () => {
