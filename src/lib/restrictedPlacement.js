@@ -24,3 +24,13 @@ export function fullAssessmentRestricted(form) {
 export const PROHIBITED_LABEL = "Prohibited condition: rate and approval needed";
 export const PROHIBITED_EXPLANATION =
   "A prohibited condition is checked. Enter a proposed monthly rate in the Full Assessment; the Home Director approves the rate together with the condition. A state exception may also be needed: note it in a Working Update.";
+
+// Meeting 2026-12-30: a prohibited condition priced under $10,000 a month is a WARNING to the approver, not an
+// automatic decline (the "auto-decline" was said once and not repeated back; still an open question).
+export const PROHIBITED_MIN_RATE = 10000;
+export function prohibitedRateWarning(lead, rate) {
+  if (lead?.screening_result !== "prohibited_hold") return null;
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n <= 0 || n >= PROHIBITED_MIN_RATE) return null;
+  return `The proposed rate is under $${PROHIBITED_MIN_RATE.toLocaleString("en-US")} a month, which is usually too low for a prohibited condition. Nothing is declined automatically; the decision is yours.`;
+}

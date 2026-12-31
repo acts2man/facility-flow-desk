@@ -102,8 +102,18 @@ export const PROHIBITED_RATE_ITEM = {
   key: "placement_rate_agreed", label: "Proposed monthly rate (prohibited condition)", step: 11, stepName: "Sign-off",
   message: "A prohibited condition needs a proposed monthly rate to finish",
 };
+// Oxygen in use (meeting 2026-12-30): cognitive ability is asked and required next to the oxygen answer. It is the
+// same cognitive_status field as the Psychiatric step, so the two places always agree.
+export const OXYGEN_COGNITIVE_ITEM = {
+  key: "cognitive_status", label: "Cognitive ability (oxygen in use)", step: 10, stepName: "Care & Transition",
+  message: "Oxygen is in use, so cognitive ability is required to finish",
+};
 export function requiredItemsFor(ctx = {}) {
-  return ctx.prohibited ? [...REQUIRED_ITEMS, PROHIBITED_RATE_ITEM] : REQUIRED_ITEMS;
+  return [
+    ...REQUIRED_ITEMS,
+    ...(ctx.oxygen ? [OXYGEN_COGNITIVE_ITEM] : []),
+    ...(ctx.prohibited ? [PROHIBITED_RATE_ITEM] : []),
+  ];
 }
 
 export function isRequiredItemMissing(item, form) {

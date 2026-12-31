@@ -349,7 +349,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   // Required before submit, tracked per tab so we can show contextual markers
   // (inline note under the field, a dot on its tab) instead of a global banner.
-  const reqCtx = { prohibited: lead?.screening_result === "prohibited_hold" };
+  const oxygenInUse = !!String(form.oxygen_flow_rate ?? "").trim() && String(form.oxygen_flow_rate).trim().toUpperCase() !== "N/A";
+  const reqCtx = { prohibited: lead?.screening_result === "prohibited_hold", oxygen: oxygenInUse || oxygenYes };
   const missingItems = missingRequiredItems(form, reqCtx);
   const missingKeys = missingItems.map((it) => it.key);
   const weightMissing = missingKeys.includes("weight_lbs");
@@ -825,7 +826,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {dietNeedsInRateAnswer(form) && Chips({ label: "Is the special diet included in their rate?", field: "diet_in_rate", options: [["yes", "Yes"], ["no", "No"]], hint: "Yes means no separate diet fee. No means the diet fee rules apply once they are set. This only records the answer." })}
                 {Chips({ label: "Fluid consistency", field: "fluid_consistency", options: ["Thin", "Nectar thick", "Honey thick", "Pudding thick"] })}
                 {Toggle({ label: "Feeding assistance", field: "feeding_assistance", bool: true })}
-                {T({ label: "Dietary preferences", field: "dietary_preferences" })}
+                {T({ label: "Food or religious agreements made at admission (the home sees this at move-in)", field: "dietary_preferences" })}
                 {T({ label: "Food allergies", field: "food_allergies" })}
                 {Toggle({ label: "Recent weight loss", field: "weight_loss", bool: true })}
                 {form.weight_loss && T({ label: "Weight loss details", field: "weight_loss_details" })}
@@ -952,6 +953,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {showOxygen && Toggle({ label: "Oxygen self-managed", field: "oxygen_self_managed" })}
               {showOxygen && T({ label: "Oxygen company", field: "oxygen_company" })}
               {showOxygen && Plain({ label: "Oxygen company phone", field: "oxygen_company_phone" })}
+              {(oxygenYes || showOxygen) && Chips({ label: "Cognitive ability (needed because oxygen is used) *", field: "cognitive_status", options: ["Independent", "Mild impairment", "Moderate impairment", "Severe impairment"], hint: "Can they safely manage their own oxygen? Same answer as the Psychiatric step." })}
               {T({ label: "Long-term transition plan", field: "long_term_transition_plan", multiline: true })}
             </SectionCard>
           )}
