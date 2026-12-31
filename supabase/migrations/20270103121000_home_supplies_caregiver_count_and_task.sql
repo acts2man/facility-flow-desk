@@ -1,5 +1,5 @@
 -- Supplies, part 2: a caregiver of the home may COUNT stock (and nothing else), and a low count puts one
--- "Approve supply order" task on the home's overseer (Home Director etc. when it has none). Depends on 20261230150000_home_supplies.sql.
+-- "Approve supply order" task on the home's overseer (Home Director etc. when it has none). Depends on 20270103120000_home_supplies.sql.
 -- Who: count_scope_ok = the people maintenance_review_scope_ok already allows, plus an ACTIVE login that
 -- belongs to the home in user_facility_access. A counter sees only name / unit / last count (home_supply_count_list),
 -- never orders, minimums or maximums; approving stays with the overseer / leadership scope.

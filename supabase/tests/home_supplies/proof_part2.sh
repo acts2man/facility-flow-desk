@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PG16 proof for 20261230160000_home_supplies_caregiver_count_and_task.sql (on top of 20261230150000) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
+# Local PG16 proof for 20270103121000_home_supplies_caregiver_count_and_task.sql (on top of 20270103120000) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ]; then S="$(mktemp -d)"; chown nobody "$S"; exec runuser -u nobody -- env TMPDIR="$S" HOME="$S" bash "$0"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -23,13 +23,14 @@ alter table public.facility add column home_number text; update public.facility 
 create table public.task(id uuid primary key default gen_random_uuid(), title text, description text, acceptance_criteria text, due_date date,
   priority text, source text, task_type text, assigned_to uuid, assigned_by uuid, reviewer_id uuid, status text, source_entity_type text,
   source_entity_id uuid, facility_id uuid, last_activity_at timestamptz, closed_at timestamptz);
+create table if not exists public.overseer_rule(key text primary key, value jsonb not null, updated_at timestamptz default now());
 create function public.staff_onboarding_recipients(f uuid, k text) returns table(user_id uuid, routed_as text) language sql as \$\$ select 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'::uuid, 'overseer'::text union all select 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid, 'overseer'::text \$\$;
 insert into public.user_profile values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x',true),('dddddddd-dddd-dddd-dddd-dddddddddddd','other@x',true);
 insert into public.user_facility_access values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x','22222222-2222-2222-2222-222222222222');
 SQL
-R -f "$REPO/supabase/migrations/20261230150000_home_supplies.sql" >/dev/null
+R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql" >/dev/null
 # the stubbed maintenance scope only allows home 1111; make the caregiver's home 2222 count-only via user_facility_access
-R -f "$REPO/supabase/migrations/20261230160000_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20261230160000_home_supplies_caregiver_count_and_task.sql"
+R -f "$REPO/supabase/migrations/20270103121000_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20270103121000_home_supplies_caregiver_count_and_task.sql"
 R -c "insert into public.home_supply_item(facility_id,name,min_qty,max_qty) values ('22222222-2222-2222-2222-222222222222','Gloves',2,6)"
 R <<'SQL'
 set role authenticated;
