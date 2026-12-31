@@ -370,6 +370,25 @@ export default function IntercompanyTransfers() {
     onError: (err) => toast({ title: "Mark failed", description: err.message, variant: "destructive" }),
   });
 
+  // The invoice was already paid in full by an earlier payment (e.g. a check
+  // posted to this invoice but deposited into the other company's bank), so the
+  // transfer only moves cash. Confirms it with NO payment, so the money is not
+  // counted twice. Offered only from the drift dialog when the balance is $0.
+  const cashOnlyMutation = useMutation({
+    mutationFn: (ict) => confirmIntercompanyTransfer({ ict, cashOnlyAlreadyPaid: true }),
+    onSuccess: (res, ict) => {
+      setDriftBlock(null);
+      invalidateAll(ict.resident_id);
+      toast({
+        title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
+        description: res?.alreadyConfirmed
+          ? "This transfer was already confirmed. No payment was posted."
+          : `${fmt(ict.amount)} recorded as arrived. Invoice #${res?.alreadyPaidInvoice || ""} was already paid, so no payment was posted.`,
+      });
+    },
+    onError: (err) => toast({ title: "Confirm failed", description: err.message, variant: "destructive" }),
+  });
+
   // Confirm every line in a group sequentially, REUSING the shipped per-line
   // confirmIntercompanyTransfer (which stamps the shared check_group_id onto each
   // payment and runs the service-side balance-drift guard). NOT atomic — on the
@@ -898,11 +917,26 @@ export default function IntercompanyTransfers() {
               <span className="font-semibold">{fmt(driftBlock?.balance)}</span>
             </div>
           </div>
-          <p className="text-sm text-muted-foreground">
-            Edit the transfer to lower the amount, or review the invoice's payment history to see why the balance dropped.
-          </p>
+          {Number(driftBlock?.balance) <= 0.005 ? (
+            <p className="text-sm text-muted-foreground">
+              This invoice is already paid in full. If that payment is the same money this transfer is moving (for example a check that was deposited into the other company's bank), choose <span className="font-medium">Record arrival only</span>: the transfer is confirmed and no second payment is posted.
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Edit the transfer to lower the amount, or review the invoice's payment history to see why the balance dropped.
+            </p>
+          )}
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setDriftBlock(null)}>Close</Button>
+            {Number(driftBlock?.balance) <= 0.005 && (
+              <Button
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                disabled={cashOnlyMutation.isPending}
+                onClick={() => { const ict = driftBlock?.ict; if (ict) cashOnlyMutation.mutate(ict); }}
+              >
+                {cashOnlyMutation.isPending ? "Recording…" : "Record arrival only"}
+              </Button>
+            )}
             <Button
               className="bg-indigo-600 hover:bg-indigo-700 text-white"
               onClick={() => { const ict = driftBlock?.ict; setDriftBlock(null); if (ict) setEditTarget(ict); }}
