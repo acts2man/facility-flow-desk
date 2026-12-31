@@ -28,7 +28,8 @@ const orNull = (v) => (typeof v === "string" && v.trim() === "" ? null : v);
 // runs the Title 22 condition screen, syncs LeadCondition, computes
 // screening_result, and routes the lead (prohibited -> On Hold–Recheck;
 // restricted/pass -> Full Assessment). Mobile-first single column.
-export default function PreScreen({ open, onOpenChange, lead }) {
+// viewOnly: read the saved Pre-Assessment (the placement approval task). Everything is disabled and there is no Save.
+export default function PreScreen({ open, onOpenChange, lead, viewOnly = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actorUserId, actorRole } = useActor();
@@ -160,18 +161,10 @@ export default function PreScreen({ open, onOpenChange, lead }) {
         last_activity_at: now,
       };
 
-      let recheckDate = null;
-      if (screening_result === "prohibited_hold") {
-        const months = prohibitedChecked
-          .map((c) => Number(c.recheck_months))
-          .filter((n) => Number.isFinite(n) && n > 0);
-        const n = months.length ? Math.max(...months) : DEFAULT_RECHECK_MONTHS;
-        recheckDate = format(addMonths(new Date(), n), "yyyy-MM-dd");
-        leadUpdate.status = "on_hold_recheck";
-        leadUpdate.recheck_due_date = recheckDate;
-      } else {
-        leadUpdate.status = "full_assessment";
-      }
+      // Prohibited conditions no longer put the lead on hold (owner rule 2026-12-29): the lead goes on to the Full
+      // Assessment, where a proposed rate is required, and then to a Home Director / Executive Director for approval.
+      const recheckDate = null;
+      leadUpdate.status = "full_assessment";
 
       await base44.entities.Lead.update(lead.id, leadUpdate);
 
@@ -181,29 +174,27 @@ export default function PreScreen({ open, onOpenChange, lead }) {
       const prohibitedLabels = prohibitedChecked.map((c) => c.label).join(", ");
       const restrictedLabels = restrictedChecked.map((c) => c.label).join(", ");
 
+      await base44.entities.LeadEvent.create({
+        ...actor,
+        event_type: "stage_change",
+        from_stage: fromStage,
+        to_stage: "full_assessment",
+      });
       if (screening_result === "prohibited_hold") {
         await base44.entities.LeadEvent.create({
           ...actor,
-          event_type: "hold",
-          reason_code: "prohibited_condition_pending",
+          event_type: "flag",
+          reason_code: "prohibited_condition_needs_rate_and_approval",
           detail: prohibitedLabels,
           severity: "high",
         });
-      } else {
+      } else if (screening_result === "restricted_flagged") {
         await base44.entities.LeadEvent.create({
           ...actor,
-          event_type: "stage_change",
-          from_stage: fromStage,
-          to_stage: "full_assessment",
+          event_type: "flag",
+          severity: "watch",
+          detail: restrictedLabels,
         });
-        if (screening_result === "restricted_flagged") {
-          await base44.entities.LeadEvent.create({
-            ...actor,
-            event_type: "flag",
-            severity: "watch",
-            detail: restrictedLabels,
-          });
-        }
       }
 
       return { screening_result, prohibitedLabels, recheckDate };
@@ -213,18 +204,14 @@ export default function PreScreen({ open, onOpenChange, lead }) {
       qc.invalidateQueries({ queryKey: ["lead", lead.id] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
       qc.invalidateQueries({ queryKey: ["lead-conditions", lead.id] });
-      if (res.screening_result === "prohibited_hold") {
-        // Keep the screen open and show the agent what triggered the hold.
-        setResultBanner(res);
-        toast({ title: "Placed On Hold – Recheck", variant: "destructive" });
-      } else {
-        toast({
-          title: res.screening_result === "restricted_flagged"
-            ? "Pre-screen saved — flagged, advanced to Full Assessment"
+      toast({
+        title: res.screening_result === "prohibited_hold"
+          ? "Pre-screen saved: prohibited condition. Enter a proposed rate in the Full Assessment; it then goes to the Home Director for approval."
+          : res.screening_result === "restricted_flagged"
+            ? "Pre-screen saved: restricted condition, needs approval before placement. Advanced to Full Assessment."
             : "Pre-screen passed — advanced to Full Assessment",
-        });
-        onOpenChange(false);
-      }
+      });
+      onOpenChange(false);
     },
     onError: (err) => {
       console.error("Pre-screen save failed:", err);
@@ -269,10 +256,11 @@ export default function PreScreen({ open, onOpenChange, lead }) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[92vh] flex flex-col p-0">
         <DialogHeader className="px-4 pt-4">
-          <DialogTitle>Pre-Assessment Pre-Screen</DialogTitle>
+          <DialogTitle>{viewOnly ? "Pre-Assessment (view only)" : "Pre-Assessment Pre-Screen"}</DialogTitle>
         </DialogHeader>
 
-        <div className="overflow-y-auto flex-1 px-4 pb-2 space-y-6">
+        <fieldset disabled={viewOnly} className="contents">
+        <div className="overflow-y-auto flex-1 px-4 pb-2 space-y-6 min-w-0 min-h-0">
           {resultBanner && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-1">
               <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">
@@ -310,13 +298,15 @@ export default function PreScreen({ open, onOpenChange, lead }) {
               <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-base">
                 {sourceLabel(lead) || <span className="text-amber-700">Not set - set it on the lead card</span>}
               </div>
-              <Link
-                to={`/leads/${lead.id}`}
-                onClick={() => onOpenChange(false)}
-                className="mt-1 inline-block text-sm text-primary underline"
-              >
-                Change on lead card
-              </Link>
+              {!viewOnly && (
+                <Link
+                  to={`/leads/${lead.id}`}
+                  onClick={() => onOpenChange(false)}
+                  className="mt-1 inline-block text-sm text-primary underline"
+                >
+                  Change on lead card
+                </Link>
+              )}
             </Field>
           </section>
 
@@ -351,10 +341,11 @@ export default function PreScreen({ open, onOpenChange, lead }) {
             <Field label="Income Source"><Input className="h-12 text-base" value={identity.income_source} onChange={setId("income_source")} /></Field>
           </section>
         </div>
+        </fieldset>
 
         {/* Sticky footer */}
         <DialogFooter className="px-4 py-3 border-t border-border bg-background">
-          {resultBanner ? (
+          {resultBanner || viewOnly ? (
             <Button size="lg" className="h-12 w-full text-base" onClick={() => onOpenChange(false)}>Close</Button>
           ) : (
             <div className="flex gap-2 w-full">

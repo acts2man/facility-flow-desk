@@ -487,12 +487,12 @@
     {
      "path": "CLAUDE.md",
      "heading": "0A. DATABASE MIGRATIONS - MANDATORY (how deploys work, and the rules)",
-     "sha": "d68b4df4c79ba0aad3d83f2b170624ba7e9ebaef"
+     "sha": "fa74c6e72d4650cb9e3bb4ceb444cde31cdd8f1e"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
-   "repinned_at": "2026-12-02"
+   "repinned_at": "2026-12-29"
   },
   {
    "id": "task-rls-branches-on-task-type",

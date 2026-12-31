@@ -1,3 +1,4 @@
+import { scrubOwnerName } from "@/lib/userVisibility";
 import React from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -123,7 +124,7 @@ export default function BillingRateHistoryPanel({ profileId, open, onOpenChange 
                     <TableCell className="px-2 py-1.5 whitespace-nowrap text-muted-foreground">
                       {formatRateHistoryTimestamp(row.occurred_at)}
                     </TableCell>
-                    <TableCell className="px-2 py-1.5">{row.actor_name || "—"}</TableCell>
+                    <TableCell className="px-2 py-1.5">{scrubOwnerName(row.actor_name) || "—"}</TableCell>
                     <TableCell className="px-2 py-1.5">
                       <RateChangeCell row={row} />
                     </TableCell>

@@ -532,6 +532,15 @@ const FUNCTION_ROUTES = {
   // { success, error?, preview? ... }. Hand-deployed: not in supabase/config.toml.
   mcReferralSend: { edge: "mc-referral-send" },
 
+  // Send a generated admission form to PandaDoc for e-signature. Payload { action: "preview"|"send", source:
+  // "resident"|"lead", document_id, recipients?, message?, resend? }. Declared in supabase/config.toml.
+  pandadocSend: { edge: "pandadoc-send" },
+
+  // "Ask the Navigator for an update" email (lead card, after the Wrap packet is submitted). Payload
+  // { action: "preview"|"send", lead_id, send_id?, note?, test_mode? }; the recipient is the Navigator email saved on the
+  // track, never in the payload. Declared in supabase/config.toml (deployed on merge).
+  mcNavigatorUpdate: { edge: "mc-navigator-update" },
+
   // ── Stripe "Pay Online" payment links ─────────────────────────────────────
   // createInvoicePaymentLink — creates a one-off Stripe Payment Link for an
   // invoice's exact BALANCE (amount due), on that invoice's LLC connected

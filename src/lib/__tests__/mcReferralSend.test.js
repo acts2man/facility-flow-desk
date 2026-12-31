@@ -20,6 +20,7 @@ import { STAGES } from "@/lib/mcLongTermStages";
 import { ReferralPreviewBody, ReferralMarkedSentNotice } from "@/components/leads/ReferralSendDialog";
 import MasterCareReferralBlock, { SendLogGroup } from "@/components/leads/MasterCareReferralBlock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 
 // The dialog module imports the data layer; none of it is used by what is rendered here.
 vi.mock("@/api/base44Client", () => ({ base44: { functions: { invoke: vi.fn() } } }));
@@ -341,9 +342,20 @@ describe("the card's referral block, by stage", () => {
   const block = (stage) => renderToStaticMarkup(
     React.createElement(
       QueryClientProvider, { client: new QueryClient() },
-      React.createElement(MasterCareReferralBlock, { leadId: "l-1", track: { stage }, names: new Map() }),
+      React.createElement(MemoryRouter, null,
+        React.createElement(MasterCareReferralBlock, { leadId: "l-1", track: { stage }, names: new Map() })),
     ),
   );
+
+  it("the fill-out-the-form link stays in the same tab, and Save / Back on the form return to the lead", () => {
+    const html = block("referral_packet");
+    expect(html).toContain('href="/documents?generator=mc_ecm_referral&amp;lead=l-1"');
+    const link = html.slice(html.lastIndexOf("<a", html.indexOf("generator=mc_ecm_referral")), html.indexOf("generator=mc_ecm_referral"));
+    expect(link).not.toContain("_blank");
+    const docs = fs.readFileSync(path.resolve(__dirname, "../../pages/Documents.jsx"), "utf8");
+    expect(docs).toMatch(/data\?\.type === "mc_ecm_referral" && fromLead\) \{\s*navigate\(`\/leads\/\$\{fromLead\}`\)/);
+    expect(docs).toMatch(/onBack: \(\) => navigate\(`\/leads\/\$\{refLead\}`\)/);
+  });
 
   it("at Submit Referral Packet: the ADL requirement, the upload and the send button", () => {
     const html = block("referral_packet");

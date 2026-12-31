@@ -18,10 +18,10 @@
  */
 
 import { supabase } from "@/lib/supabaseClient";
-import { blankToNull } from "@/lib/adminCertificates";
+import { blankToNull, validateItemLabel } from "@/lib/adminCertificates";
 import {
   ADMIN_CERT_FILES_BUCKET, CERT_FILE_SIGNED_URL_SECONDS, buildCertFilePath, certFileType, validateCertFile,
-  certFileRecordFailureMessage,
+  certFileRecordFailureMessage, CERT_DOC_KINDS, validateDocNote, validateRemovalReason,
 } from "@/lib/adminCertFiles";
 
 export const ROW_LIMIT = 500;
@@ -228,31 +228,32 @@ export const ON_RECORD_CONFLICT = "23505";
 
 // ── Certificate files ────────────────────────────────────────────────────────
 
-const FILE_COLUMNS = "id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at";
+const FILE_COLUMNS = "id, certificate_id, storage_path, file_name, mime_type, size_bytes, uploaded_by, uploaded_at, is_current, replaced_at, kind, note, removed_at, removed_by, removed_reason";
 
 /** Every file ever uploaded for one certificate, newest first. */
 export const listCertificateFiles = async (certificateId) =>
   unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
     .eq("certificate_id", certificateId).order("uploaded_at", { ascending: false }).limit(ROW_LIMIT)) || [];
 
-/** The current file of each of these certificates (at most one per certificate). */
+/** The current CERTIFICATE file of each of these certificates (at most one per certificate; never a removed one). */
 export const listCurrentCertificateFiles = async (certificateIds) =>
   unwrap(await supabase.from("admin_cert_file").select(FILE_COLUMNS)
-    .in("certificate_id", certificateIds).eq("is_current", true).limit(ROW_LIMIT)) || [];
+    .in("certificate_id", certificateIds).eq("is_current", true).eq("kind", "certificate").is("removed_at", null).limit(ROW_LIMIT)) || [];
 
 /**
  * Step 1 of an upload: the bytes. Checks type and size first, then stores the file at
  * `<certificateId>/<timestamp>-<safe file name>`. Never overwrites (upsert false). Returns what the record needs.
  */
-export async function uploadCertificateObject(certificateId, file) {
-  const problem = validateCertFile(file);
+export async function uploadCertificateObject(certificateId, file, { kind = "certificate", note = "" } = {}) {
+  const problem = validateCertFile(file) || validateDocNote(note);
   if (problem) throw new Error(problem);
+  if (!CERT_DOC_KINDS.some((k) => k.value === kind)) throw new Error("Choose what kind of document this is.");
   const mimeType = certFileType(file);
   const storagePath = buildCertFilePath(certificateId, file.name);
   const { error } = await supabase.storage.from(ADMIN_CERT_FILES_BUCKET)
     .upload(storagePath, file, { upsert: false, contentType: mimeType });
   if (error) throw new Error(`The file did not upload: ${error.message}`);
-  return { certificateId, storagePath, fileName: file.name || "file", mimeType, sizeBytes: file.size };
+  return { certificateId, storagePath, fileName: file.name || "file", mimeType, sizeBytes: file.size, kind, note: String(note || "").trim() || null };
 }
 
 /**
@@ -265,6 +266,7 @@ export async function uploadCertificateObject(certificateId, file) {
  */
 export async function recordCertificateFile(pending) {
   const { certificateId, storagePath, fileName, mimeType, sizeBytes } = pending;
+  const kind = pending.kind || "certificate";
   const fail = (stage, reason, hadCurrent) => {
     const err = new Error(certFileRecordFailureMessage({ stage, storagePath, reason, hadCurrent }));
     err.storagePath = storagePath;
@@ -273,8 +275,9 @@ export async function recordCertificateFile(pending) {
   };
   let hadCurrent = !!pending.replacedPrevious;
   try {
-    const current = unwrap(await supabase.from("admin_cert_file").select("id")
-      .eq("certificate_id", certificateId).eq("is_current", true).maybeSingle());
+    // Only a certificate-kind file replaces the earlier one; other kinds simply add (many may be current).
+    const current = kind !== "certificate" ? null : unwrap(await supabase.from("admin_cert_file").select("id")
+      .eq("certificate_id", certificateId).eq("is_current", true).eq("kind", "certificate").is("removed_at", null).maybeSingle());
     if (current?.id) {
       // Only is_current may be sent: every other column is refused, and replaced_at is stamped by the database.
       const marked = unwrap(await supabase.from("admin_cert_file").update({ is_current: false })
@@ -289,11 +292,57 @@ export async function recordCertificateFile(pending) {
   try {
     return unwrap(await supabase.from("admin_cert_file").insert({
       certificate_id: certificateId, storage_path: storagePath, file_name: fileName, mime_type: mimeType, size_bytes: sizeBytes,
+      kind, note: pending.note || null,
     }).select(FILE_COLUMNS).single());
   } catch (e) {
     const reason = e.code === "23505" ? "someone else added a file for this certificate at the same moment" : e.message;
     throw fail("record", reason, hadCurrent);
   }
+}
+
+/**
+ * Removes (hides) a document. Executives only: the database refuses everyone else (42501, or a zero-row answer that is
+ * turned into an error here) and stamps who and when. Sends the reason only; the stored object is not touched.
+ */
+export async function removeCertificateFile(fileId, reason) {
+  const problem = validateRemovalReason(reason);
+  if (problem) throw new Error(problem);
+  const rows = unwrap(await supabase.from("admin_cert_file").update({ removed_reason: String(reason).trim() })
+    .eq("id", fileId).is("removed_at", null).select("id")) || [];
+  if (!rows.length) throw new Error("The document was not removed. You may not have permission, or it was already removed.");
+  return rows[0];
+}
+
+// ── Packet checklist template ────────────────────────────────────────────────
+
+const TEMPLATE_COLUMNS = "id, kind, item_key, label, sort_order, hidden";
+
+/** Every checklist item (hidden ones included; the screen filters). Ordered by list, then sort_order. */
+export const listPacketTemplate = async () =>
+  unwrap(await supabase.from("admin_cert_packet_template").select(TEMPLATE_COLUMNS)
+    .order("kind").order("sort_order").limit(ROW_LIMIT)) || [];
+
+/** Adds an item to the end of a list. The database makes the key from the label; the placeholders below are overwritten. */
+export async function addPacketTemplateItem(kind, label) {
+  const problem = validateItemLabel(label);
+  if (problem) throw new Error(problem);
+  return unwrap(await supabase.from("admin_cert_packet_template")
+    .insert({ kind, item_key: "x", label: String(label).trim(), sort_order: 0 }).select(TEMPLATE_COLUMNS).single());
+}
+
+/** Changes label, sort_order and/or hidden of one item (nothing else is allowed). Zero rows = refused. */
+export async function updatePacketTemplateItem(id, fields) {
+  const row = {};
+  if (fields.label !== undefined) {
+    const problem = validateItemLabel(fields.label);
+    if (problem) throw new Error(problem);
+    row.label = String(fields.label).trim();
+  }
+  if (fields.sort_order !== undefined) row.sort_order = fields.sort_order;
+  if (fields.hidden !== undefined) row.hidden = !!fields.hidden;
+  const rows = unwrap(await supabase.from("admin_cert_packet_template").update(row).eq("id", id).select(TEMPLATE_COLUMNS)) || [];
+  if (!rows.length) throw new Error("The checklist item was not changed. You may not have permission.");
+  return rows[0];
 }
 
 /** A 60-second signed link: the ONLY way a certificate file is opened. */

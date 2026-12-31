@@ -22,6 +22,7 @@ import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog"
 import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
 import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
 import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
+import MasterCareDepositsPanel from "@/components/billing/MasterCareDepositsPanel";
 import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
@@ -55,6 +56,7 @@ import {
   UNAMBIGUOUS_NEAR_DAYS,
   UNAMBIGUOUS_CLEAR_DAYS,
 } from "@/lib/reconcileGrouping";
+import { residentFullName } from "@/lib/residentName";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -550,7 +552,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   const residentName = (rid) => {
     const r = residentById?.[rid];
     if (!r) return "Unknown resident";
-    return `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unnamed resident";
+    return residentFullName(r) || "Unnamed resident";
   };
   const contextLabel = (p) => {
     const fac = facilityMap?.[p.facility_id];
@@ -1751,8 +1753,17 @@ export default function DepositMatching() {
             <Sparkles className="w-3.5 h-3.5" />
             Ready to reconcile ({isLoading || poolLoading || linksLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
           </TabsTrigger>
+          <TabsTrigger value="mastercare">MasterCare</TabsTrigger>
         </TabsList>
       </Tabs>
+
+      {view === "mastercare" && (
+        <Card>
+          <CardContent className="p-4">
+            <MasterCareDepositsPanel llcLabel={llcLabel} />
+          </CardContent>
+        </Card>
+      )}
 
       {view === "ready" && (
         <Card>
@@ -2018,7 +2029,7 @@ export default function DepositMatching() {
                   <SelectContent>
                     {sortedResidents.map(r => (
                       <SelectItem key={r.id} value={r.id}>
-                        {r.last_name}, {r.first_name}
+                        {r.last_name}, {[r.first_name, r.middle_name].filter(Boolean).join(" ")}
                       </SelectItem>
                     ))}
                   </SelectContent>

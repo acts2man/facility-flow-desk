@@ -1,3 +1,4 @@
+import { readyToPlace } from "@/lib/readyToPlace";
 import React from "react";
 import { useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
@@ -44,12 +45,16 @@ export default function PipelineCard({
     </Badge>
   );
 
+  const ready = readyToPlace(lead, { isMcLt, mcLtTrack: mcLtEntry });
+
   return (
     <Card
       draggable
       onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; onDragStart?.(lead); }}
       onDragEnd={() => onDragEnd?.()}
-      className="border-border hover:shadow-md transition-shadow cursor-pointer overflow-hidden"
+      className={ready
+        ? "border-2 border-green-500 bg-green-50 hover:shadow-md transition-shadow cursor-pointer overflow-hidden"
+        : "border-border hover:shadow-md transition-shadow cursor-pointer overflow-hidden"}
       onClick={() => navigate(buildReturnTo(`/leads/${lead.id}`))}
     >
       <CardContent className="p-3 space-y-2">
@@ -129,6 +134,7 @@ export default function PipelineCard({
           </Button>
           <MoveToMenu lead={lead} onMoveStage={onMoveStage} onMoveLane={onMoveLane} />
         </div>
+        {ready ? <p className="text-xs font-semibold text-green-800">Approved - ready to move to Placed</p> : null}
       </CardContent>
     </Card>
   );

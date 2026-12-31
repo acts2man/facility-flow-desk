@@ -55,7 +55,8 @@ export default function HoldEventDialog({
   const [statusChangeTime, setStatusChangeTime] = useState("");
   const [returnDate, setReturnDate] = useState("");
   const [returnNotes, setReturnNotes] = useState("");
-  const [dischargeUrl, setDischargeUrl] = useState("");
+  const [dischargeUrls, setDischargeUrls] = useState([]);
+  const dischargeUrl = dischargeUrls[0] || ""; // first file; kept in discharge_document_url for older screens
   const [uploading, setUploading] = useState(false);
   const [alreadyReturned, setAlreadyReturned] = useState(false);
 
@@ -122,6 +123,7 @@ export default function HoldEventDialog({
     holdStart: activeHoldEvent?.hold_start || new Date().toISOString(),
     holdEnd: null,
     daysOut,
+    holdReason: mode === "place" ? holdReason : activeHoldEvent?.hold_reason,
   });
 
   function toLocalDateTimeInput(date) {
@@ -137,7 +139,7 @@ export default function HoldEventDialog({
         setAlreadyReturned(false);
         setReturnDate(toLocalDateTimeInput(new Date()));
         setReturnNotes("");
-        setDischargeUrl("");
+        setDischargeUrls([]);
       } else if (mode === "update" && activeHoldEvent) {
         setHoldReason(activeHoldEvent.hold_reason || "emergency_room");
         setHoldNotes(activeHoldEvent.notes || "");
@@ -149,22 +151,28 @@ export default function HoldEventDialog({
       } else if (mode === "return") {
         setReturnDate(toLocalDateTimeInput(new Date()));
         setReturnNotes("");
-        setDischargeUrl("");
+        setDischargeUrls([]);
       }
     }
   }, [open, mode, activeHoldEvent]);
 
   const handleDischargeUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
     setUploading(true);
+    const added = [];
     try {
-      const res = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: resident?.id });
-      if (!res.success) throw new Error(res.error || 'Upload failed');
-      setDischargeUrl(res.file_url);
+      for (const file of files) {
+        const res = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: resident?.id });
+        if (!res.success) throw new Error(res.error || 'Upload failed');
+        added.push(res.file_url);
+      }
     } catch (err) {
       toast({ title: "Upload failed", description: err.message, variant: "destructive" });
     } finally {
+      // keep every file that did upload, even if a later one failed
+      if (added.length) setDischargeUrls((prev) => [...prev, ...added]);
       setUploading(false);
     }
   };
@@ -240,6 +248,7 @@ export default function HoldEventDialog({
           hold_end: new Date(returnDate).toISOString(),
           return_notes: returnNotes || null,
           discharge_document_url: dischargeUrl || null,
+          ...(dischargeUrls.length > 1 ? { discharge_document_urls: dischargeUrls } : {}), // only sent when there are several, so a single file works even before the column exists
           return_notification_sent: false,
           notification_sent: false,
           ...(dischargeUrl ? { discharge_doc_uploaded_at: new Date().toISOString() } : {}),
@@ -358,6 +367,7 @@ export default function HoldEventDialog({
         hold_end: new Date(returnDate || new Date()).toISOString(),
         return_notes: returnNotes || null,
         discharge_document_url: dischargeUrl || null,
+          ...(dischargeUrls.length > 1 ? { discharge_document_urls: dischargeUrls } : {}), // only sent when there are several, so a single file works even before the column exists
         return_notification_sent: false,
         ...(dischargeUrl ? { discharge_doc_uploaded_at: new Date().toISOString() } : {}),
       });
@@ -476,7 +486,7 @@ export default function HoldEventDialog({
                   <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-3">
                     <div>
                       <Label>Return Date & Time *</Label>
-                      <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                      <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1 w-full min-w-0 max-w-full" />
                     </div>
                     <div>
                       <Label>
@@ -487,11 +497,11 @@ export default function HoldEventDialog({
                         }
                       </Label>
                       <div className="mt-1 flex items-center gap-2">
-                        <input type="file" id="discharge-upload-place" className="hidden" onChange={handleDischargeUpload} />
+                        <input type="file" multiple id="discharge-upload-place" className="hidden" onChange={handleDischargeUpload} />
                         <Button size="sm" variant="outline" onClick={() => document.getElementById("discharge-upload-place").click()} disabled={uploading}>
-                          {uploading ? "Uploading..." : dischargeUrl ? "Replace File" : "Upload Document"}
+                          {uploading ? "Uploading..." : dischargeUrl ? "Add more files" : "Upload Document(s)"}
                         </Button>
-                        {dischargeUrl && <span className="text-xs text-emerald-600">✓ Uploaded</span>}
+                        {dischargeUrl && <span className="text-xs text-emerald-600">✓ {dischargeUrls.length} file{dischargeUrls.length === 1 ? "" : "s"} uploaded</span>}
                       </div>
                     </div>
                     <div>
@@ -597,7 +607,7 @@ export default function HoldEventDialog({
               <>
                 <div>
                   <Label>Return Date & Time *</Label>
-                  <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                  <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1 w-full min-w-0 max-w-full" />
                 </div>
                 <div>
                   <Label>
@@ -608,11 +618,11 @@ export default function HoldEventDialog({
                     }
                   </Label>
                   <div className="mt-1 flex items-center gap-2">
-                    <input type="file" id="discharge-upload" className="hidden" onChange={handleDischargeUpload} />
+                    <input type="file" multiple id="discharge-upload" className="hidden" onChange={handleDischargeUpload} />
                     <Button size="sm" variant="outline" onClick={() => document.getElementById("discharge-upload").click()} disabled={uploading}>
-                      {uploading ? "Uploading..." : dischargeUrl ? "Replace File" : "Upload Document"}
+                      {uploading ? "Uploading..." : dischargeUrl ? "Add more files" : "Upload Document(s)"}
                     </Button>
-                    {dischargeUrl && <span className="text-xs text-emerald-600">✓ Uploaded</span>}
+                    {dischargeUrl && <span className="text-xs text-emerald-600">✓ {dischargeUrls.length} file{dischargeUrls.length === 1 ? "" : "s"} uploaded</span>}
                   </div>
                 </div>
                 <div>

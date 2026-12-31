@@ -1,0 +1,20 @@
+Admin certificates: documents, removal, editable checklist (database part)
+Rolled-back live proof, run 2026-12-13 against the live project through the SQL tool (one statement: begin; do-block that always ends in RAISE EXCEPTION; rollback).
+
+Result text returned by the server (head):
+  DRY RUN (rolled back, nothing persisted)
+  migration text run on this server sha256=ddc43af6004ac740ede307337e531672b256562c3e6adfb9a398ce136fdd23fc
+  committed file                    sha256=ddc43af6004ac740ede307337e531672b256562c3e6adfb9a398ce136fdd23fc
+  identical=true
+  checks: 78 PASS, 0 FAIL
+
+Notes
+- The local throwaway-cluster run reports 79 checks; live reports 78. The batch only adds a seat check where that seat exists
+  on the server (no active login without a functional role exists on live, so the proof used a signed-in token with no profile instead).
+  Which check is absent was not read from the part of the live output that was cut for length. [INFERRED]
+- The sha256 above is computed by the server over the exact migration text it executed, and equals sha256sum of the committed file.
+- Live SELECT-only fingerprint (supabase/tests/admin_cert_docs_checklist/counts.sql) taken before and after: every line identical
+  (ledger 20261213063000 / 632; admin_cert_file 2 rows md5 3b9e220a...; admin_cert_packet_item 0 rows; template table does not exist;
+  policies 3, indexes 4, columns 10, trigger-function and gate-function md5s, 29 buckets, 2 objects, 62 storage.objects policies; 0 "zz dry run" rows).
+- Live holds 0 rows in admin_cert_packet_item, so "existing ticks are kept" is proven on live only as "0 ticks before, 0 after, 0 orphans";
+  the 3-tick case is proven on the local fixture and by the hide-leaves-tick check (inserted and undone inside the batch).

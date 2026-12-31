@@ -117,7 +117,7 @@ export function FixedByRow({ repair, vendors, onChanged }) {
           <SelectContent>
             <SelectItem value={SELF_VALUE}>I'll handle it</SelectItem>
             {(vendors || []).map((v) => (
-              <SelectItem key={v.id} value={`v:${v.id}`}>{v.name}{v.specialty ? ` (${v.specialty})` : ""}</SelectItem>
+              <SelectItem key={v.id} value={`v:${v.id}`}>{v.name}{v.specialty ? ` (${v.specialty})` : ""}{v.contact_phone ? ` - ${v.contact_phone}` : ""}</SelectItem>
             ))}
             <SelectItem value={OTHER_VALUE}>Other (type the name)</SelectItem>
           </SelectContent>
@@ -241,7 +241,7 @@ function WorkOrderDialog({ vendor, onClose, onDone }) {
     </>
   );
   return (
-    <Shell title={`Work order: ${vendor.vendor_name}`} subtitle={vendor.payment_note ? `How we pay them: ${vendor.payment_note}` : undefined}
+    <Shell title={`Work order: ${vendor.vendor_name}`} subtitle={[vendor.contact_phone && `Phone: ${vendor.contact_phone}`, vendor.payment_note && `How we pay them: ${vendor.payment_note}`].filter(Boolean).join(". ") || undefined}
       onClose={done ? onDone : onClose} busy={busy} footer={footer}>
       <div className="space-y-3">
         {loading && <p className="text-sm text-muted-foreground">Loading jobs...</p>}

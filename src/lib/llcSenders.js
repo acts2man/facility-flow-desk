@@ -37,7 +37,9 @@ export function useLlcSenders(enabled = true) {
   return useQuery({
     queryKey: ["llc-senders-active"],
     queryFn: () =>
-      base44.entities.LlcSender.filter({ is_active: true }, "display_name", 200).catch(() => []),
+      base44.entities.LlcSender.filter({ is_active: true }, "display_name", 200)
+        .then(withGeneralInboxes)
+        .catch(() => []),
     enabled: !!enabled,
     staleTime: 5 * 60 * 1000,
     refetchInterval: 60000,
@@ -56,6 +58,63 @@ const isBlank = (v) => v == null || String(v).trim() === "";
 // never be used as a From identity.
 const isPlaceholderAddress = (v) => /pending/i.test(String(v || ""));
 
+const GENERAL_LOCAL_PART = /^[a-z0-9._-]{1,40}$/;
+
+
+/** Suffix on `department_inbox_id` that marks a company's general inbox (the time report inbox has none). */
+export const GENERAL_INBOX_SUFFIX = ":general";
+
+/** The company id behind an inbox id, general or time report. */
+export function llcBaseId(inboxId) {
+  return String(inboxId || "").replace(GENERAL_INBOX_SUFFIX, "");
+}
+
+export function isGeneralInboxId(inboxId) {
+  return String(inboxId || "").endsWith(GENERAL_INBOX_SUFFIX);
+}
+
+/**
+ * A company's one general address (`llc_sender.general_local_parts[0]` at the domain of its time
+ * report address), or "" when none is set or the time report address is a placeholder. The names
+ * live only in the table, never in the code.
+ */
+export function llcGeneralAddress(sender) {
+  const base = String(sender?.from_address || "").trim();
+  const at = base.lastIndexOf("@");
+  if (at < 1 || isPlaceholderAddress(base)) return "";
+  const parts = Array.isArray(sender?.general_local_parts) ? sender.general_local_parts : [];
+  const lp = String(parts[0] || "").trim().toLowerCase();
+  if (!GENERAL_LOCAL_PART.test(lp)) return "";
+  return `${lp}@${base.slice(at + 1).toLowerCase()}`;
+}
+
+/**
+ * Adds one extra sender row per company that has a general address. It is its own inbox:
+ * `llc_id` is "<llc>:general", and both From and Reply-To are the general address, so answers come
+ * back to that inbox. Time report rows are left exactly as they were.
+ */
+export function withGeneralInboxes(senders) {
+  const out = [];
+  for (const s of senders || []) {
+    out.push(s);
+    const addr = llcGeneralAddress(s);
+    if (!addr) continue;
+    out.push({
+      ...s,
+      llc_id: `${s.llc_id}${GENERAL_INBOX_SUFFIX}`,
+      from_address: addr,
+      reply_to: addr,
+      inbox_label: `${s.display_name} - General`,
+    });
+  }
+  return out;
+}
+
+/** The sidebar and header label for an inbox. */
+export function llcInboxLabel(sender) {
+  return sender?.inbox_label || sender?.display_name || "";
+}
+
 /**
  * Resolve the outbound identity for an LLC inbox and whether it is safe to
  * send. Any missing or placeholder field disables sending with an explicit
@@ -73,7 +132,8 @@ export function resolveLlcSenderIdentity(sender) {
       replyTo: "",
     };
   }
-  const fromEmail = (sender.from_address || "").trim();
+  const timeReportEmail = (sender.from_address || "").trim();
+  const fromEmail = timeReportEmail;
   const fromName = (sender.display_name || "").trim();
   const replyTo = (sender.reply_to || "").trim();
 

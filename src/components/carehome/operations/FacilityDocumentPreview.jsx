@@ -10,6 +10,7 @@
  * so the file saves under its original name rather than its storage key.
  */
 
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -78,7 +79,7 @@ export default function FacilityDocumentPreview({ doc, onClose }) {
             {doc?.expiration_date && <span>Expires {fmtDate(doc.expiration_date)}</span>}
             <span>
               Uploaded {fmtDateTime(doc?.uploaded_at)}
-              {doc?.uploaded_by_email ? ` by ${doc.uploaded_by_email}` : ""}
+              {doc?.uploaded_by_email ? ` by ${displayLoginEmail(doc.uploaded_by_email)}` : ""}
             </span>
           </div>
         </DialogHeader>

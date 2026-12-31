@@ -412,7 +412,7 @@ function ActivationWizardBody() {
           || "standard",
         billing_contact_name: draft?.contact_name || selectedAlias?.alias || "MasterCare",
         billing_contact_phone: draft?.contact_phone,
-        // rate_type: only MC Recuperative is daily-rate. EVERY other payer
+        // rate_type: only MC Recuperative and A Voice for Seniors are daily-rate. EVERY other payer
         // (CalAIM, MC LT, Kaiser, Sutter, ILS, Alta, Private Pay, Charity) is
         // a flat MONTHLY rate. usage_based governs hold/absence adjustments,
         // not rate granularity. Delegates to the shared isDailyRateAlias so
@@ -1058,7 +1058,7 @@ function ActivationWizardBody() {
               <Step1PlacementDetails resident={resident} assignment={assignment} room={room} facility={facility} bed={bed} inPersonAssessment={inPersonAssessment} onNeedConvert={() => setConvertDialogOpen(true)} />
             )}
             {currentStep === 2 && (
-              <Step2BillingSetup residentId={residentId} effectiveResidentId={effectiveResidentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
+              <Step2BillingSetup residentId={residentId} effectiveResidentId={effectiveResidentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} lead={resolvedLead} />
             )}
             {currentStep === 3 && (
               <Step3BillingContact draft={draft} onDraftChange={handleDraftChange} inPersonAssessment={inPersonAssessment} selectedAlias={selectedAlias} />

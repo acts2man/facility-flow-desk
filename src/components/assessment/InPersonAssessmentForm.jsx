@@ -18,9 +18,11 @@ import {
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { PlacementReadOnly, PayerReadOnly } from "@/components/assessment/LeadFactsReadOnly";
+import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, dietNeedsInRateAnswer } from "@/lib/residentDiet";
+import { fullAssessmentRestricted } from "@/lib/restrictedPlacement";
 import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 import {
-  REQUIRED_ITEMS, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
+  requiredItemsFor, REVIEW_STEP_NAME, missingRequiredItems, missingRequiredOnStep,
   saveDraft, loadDraft, clearDraft, savedLabel,
 } from "@/lib/assessmentDraft";
 
@@ -52,7 +54,7 @@ const TAB_FIELDS = [
   ["cognitive_status", "cognition_diagnosis", "short_term_memory", "long_term_memory", "communication_ability", "orientation_person", "orientation_place", "orientation_time", "orientation_situation"],
   ["current_diagnoses", "medications_list", "medical_allergies", "physician_name", "physician_phone", "pcp_established_duration", "next_appointment_details", "chca_referral", "other_providers", "other_upcoming_appointments"],
   ["mental_health_history", "mental_health_diagnosis", "suicidal_ideation", "suicidal_attempts", "psych_most_recent_episode", "suicide_risk", "psych_behaviors_symptoms", "psych_meds_prescribed", "psych_prn_medications", "mental_health_agency_linked", "mental_health_agency_name", "psychiatrist_name", "psychiatrist_phone", "case_manager_name", "case_manager_phone", "psych_next_appointment", "emotional_status", "elopement_risk", "behavior_wandering", "behavior_aggression_verbal", "behavior_aggression_physical", "behavior_other"],
-  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wounds_present", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
+  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "diet_reason", "food_texture", "diet_extras", "diet_other_text", "diet_store_avoid", "diet_in_rate", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wounds_present", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
   ["substance_tobacco", "substance_tobacco_buyer", "substance_marijuana", "substance_alcohol", "substance_methadone", "substance_methadone_treatment", "substance_clinic_name", "substance_clinic_phone", "substance_other", "substance_other_frequency", "substance_history", "substance_sobriety_length", "smoking", "legal_history_when", "legal_conviction_type", "legal_current_status", "legal_other_details"],
   ["likes", "dislikes", "triggers", "what_helps", "preferred_activities", "social_history", "environmental_preference"],
   ["known_complainer", "owns_cell_phone", "cell_phone_number", "visitation_restrictions", "visitation_restricted_who", "can_leave_unassisted", "form_602a_marked_correctly", "transportation_form", "has_vehicle", "valid_drivers_license", "valid_vehicle_registration", "active_vehicle_insurance", "routine_appointments_outings"],
@@ -168,7 +170,7 @@ const emptyForm = {
   behavior_wandering: "", behavior_aggression_verbal: "", behavior_aggression_physical: "", behavior_other: "",
   // Conditions
   diabetes_insulin: "", diabetes_insulin_frequency: "", diabetes_self_managed: "", diabetes_care_plan: "",
-  diet_type: "", fluid_consistency: "", feeding_assistance: false, dietary_preferences: "", food_allergies: "",
+  diet_type: "", diet_reason: "", food_texture: "", diet_extras: [], diet_other_text: "", diet_store_avoid: "", diet_in_rate: "", fluid_consistency: "", feeding_assistance: false, dietary_preferences: "", food_allergies: "",
   weight_loss: false, weight_loss_details: "", history_of_choking: "",
   dialysis: false, dialysis_schedule: "", dialysis_chair_time: "", dialysis_clinic_name: "",
   dialysis_clinic_phone: "", dialysis_clinic_address: "", dialysis_transport_provider: "", dialysis_transport_phone: "",
@@ -203,8 +205,11 @@ const emptyForm = {
   // are deliberately NOT here: see IN_PERSON_PARKED_KEYS.
 };
 
-export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental }) {
+// viewOnly: open the saved assessment to READ it (the placement approval task). Nothing can be typed, no device
+// draft is read or written, and there is no Complete button.
+export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental, viewOnly = false }) {
   const [section, setSection] = useState(0);
+  const [oxygenYes, setOxygenYes] = useState(false);
   const [form, setForm] = useState(emptyForm);
   // What the form held when it was last loaded; differs from `form` = unsaved changes.
   const [baseline, setBaseline] = useState(emptyForm);
@@ -244,7 +249,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
     setBaseline(initial);
     baselineRef.current = initial;
     // A draft saved on this device wins over the database row and brings its step back.
-    const draft = loadDraft(leadId);
+    const draft = viewOnly ? null : loadDraft(leadId);
     if (draft) {
       const restored = { ...initial, ...draft.form };
       // The SSN is never kept in a draft; keep whatever the saved row had.
@@ -276,13 +281,14 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   const flushDraft = useCallback(() => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    if (viewOnly) return true;
     if (!leadId) return false;
     const dirty = formIsDirty(formRef.current, baselineRef.current);
     if (!dirty && sectionRef.current === 0) { clearDraft(leadId); setSaveState({ status: "idle", savedAt: null }); return true; }
     const r = saveDraft(leadId, { form: formRef.current, step: sectionRef.current });
     setSaveState(r.ok ? { status: "saved", savedAt: r.savedAt } : { status: "failed", savedAt: null });
     return r.ok;
-  }, [leadId]);
+  }, [leadId, viewOnly]);
 
   // A few seconds after typing stops.
   useEffect(() => {
@@ -343,14 +349,17 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   // Required before submit, tracked per tab so we can show contextual markers
   // (inline note under the field, a dot on its tab) instead of a global banner.
-  const missingItems = missingRequiredItems(form);
+  const oxygenInUse = !!String(form.oxygen_flow_rate ?? "").trim() && String(form.oxygen_flow_rate).trim().toUpperCase() !== "N/A";
+  const reqCtx = { prohibited: lead?.screening_result === "prohibited_hold", oxygen: oxygenInUse || oxygenYes };
+  const missingItems = missingRequiredItems(form, reqCtx);
   const missingKeys = missingItems.map((it) => it.key);
   const weightMissing = missingKeys.includes("weight_lbs");
   const fallMissing = missingKeys.includes("fall_history");
   const elopementMissing = missingKeys.includes("elopement_risk");
+  const oxygenMissing = missingKeys.includes("oxygen_flow_rate");
   const missingTabs = missingItems.map((it) => it.stepName);
   const allRequiredFilled = missingTabs.length === 0;
-  const stepMissing = missingRequiredOnStep(form, section);
+  const stepMissing = missingRequiredOnStep(form, section, reqCtx);
 
   // Conditional reveal triggers. Hidden fields keep their values (still in form
   // state) and save normally once revealed.
@@ -400,7 +409,19 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
         : await base44.entities.InPersonAssessment.create({ ...payload, resident_id: leadId, status: "complete", completed_at: now });
 
       // Advance the lead: full_assessment -> decision.
-      await base44.entities.Lead.update(leadId, { status: "decision", last_activity_at: now });
+      const leadPatch = { status: "decision", last_activity_at: now };
+      // Prohibited condition: the approver approved a specific rate. A new or changed rate (or any change after
+      // approval) must be approved again.
+      if (lead?.screening_result === "prohibited_hold" && lead?.approval_status === "approved") {
+        leadPatch.approval_status = null;
+      }
+      // Bedridden or oxygen: the lead is restricted and must be approved before it can be placed. A lead already
+      // marked prohibited keeps that result; an earlier approval no longer covers a newly found condition.
+      if (fullAssessmentRestricted(data) && lead?.screening_result !== "prohibited_hold" && lead?.screening_result !== "restricted_flagged") {
+        leadPatch.screening_result = "restricted_flagged";
+        if (lead?.approval_status === "approved") leadPatch.approval_status = null;
+      }
+      await base44.entities.Lead.update(leadId, leadPatch);
       const actor = { lead_id: leadId, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now };
       await base44.entities.LeadEvent.create({
         ...actor, event_type: "stage_change", from_stage: "full_assessment", to_stage: "decision",
@@ -451,14 +472,15 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const Chips = ({ label, field, options, hint }) => (
     <Field label={label} group>
       <div className="flex flex-wrap gap-2">
-        {options.map(o => {
+        {options.map(opt => {
+          const [o, shown] = Array.isArray(opt) ? opt : [opt, opt];
           const selected = form[field] === o;
           return (
             <button
               key={o} type="button" onClick={() => fs(field)(selected ? "" : o)} aria-pressed={selected}
               className={`px-4 min-h-[44px] rounded-full border text-sm transition-colors ${selected ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}
             >
-              {o}
+              {shown}
             </button>
           );
         })}
@@ -546,9 +568,9 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
       <DialogContent className="max-w-2xl md:max-w-5xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-[92vh] sm:max-h-[92vh]">
         <DialogHeader className="px-4 pt-4 pb-3 pr-12 shrink-0 space-y-2 border-b border-border">
           <div className="flex items-center justify-between gap-2">
-            <DialogTitle className="text-lg">Full Assessment</DialogTitle>
+            <DialogTitle className="text-lg">{viewOnly ? "Full Assessment (view only)" : "Full Assessment"}</DialogTitle>
             <Button type="button" variant="outline" size="sm" className="min-h-[44px] gap-1.5" onClick={closeWithDraft}>
-              <Save className="w-4 h-4" aria-hidden="true" />Save draft &amp; close
+              {viewOnly ? "Close" : <><Save className="w-4 h-4" aria-hidden="true" />Save draft &amp; close</>}
             </Button>
           </div>
           <p className="text-sm text-muted-foreground">{residentName}{age != null ? ` · ${age} yrs` : ""}</p>
@@ -570,7 +592,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">{answeredLabel}</span>
           </div>
           <p className="text-xs text-muted-foreground" aria-live="polite">
-            {statusText ? `${statusText} - ` : ""}Drafts stay on this phone/browser only. Nothing reaches the CRM until you complete the assessment.
+            {viewOnly ? "View only. Use Next and Back, or the step list, to read every step." : <>{statusText ? `${statusText} - ` : ""}Drafts stay on this phone/browser only. Nothing reaches the CRM until you complete the assessment.</>}
           </p>
           {under60 && (
             <Badge className="bg-amber-100 text-amber-800 border-0 gap-1 w-fit">
@@ -592,13 +614,15 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           <h2 ref={stepHeadingRef} tabIndex={-1} className="text-xl font-semibold flex items-center gap-2 outline-none">
             <StepIcon className="w-5 h-5 text-primary" aria-hidden="true" />{STEP_NAMES[section]}
           </h2>
+          {/* View only: every input, choice and button in the step is disabled by the fieldset. */}
+          <fieldset disabled={viewOnly} className="space-y-5 min-w-0 border-0 p-0 m-0">
           {restoredFrom && (
             <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 text-sky-900 px-3 py-2.5 text-sm flex flex-wrap items-center gap-2">
               <span className="flex-1">Restored your draft from this device ({savedLabel(restoredFrom).replace("Saved ", "saved ")}). SSN is never kept in a draft, so re-enter it if needed.</span>
               <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={discardDraft}>Discard draft</Button>
             </div>
           )}
-          {stepMissing.length > 0 && (
+          {!viewOnly && stepMissing.length > 0 && (
             <div role="status" className="rounded-lg border border-red-200 bg-red-50 text-red-800 px-3 py-2.5 text-sm">
               {stepMissing.map((it) => it.message).join(". ")}. You can keep going; it only blocks completing.
             </div>
@@ -666,7 +690,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           {section === 2 && (
             <>
               <SectionCard icon={Activity} title="Mobility & transfer">
-                {Chips({ label: "Ambulatory status", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
+                {Chips({ label: "Ambulatory status *", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
                 {Chips({ label: "Transfer ability", field: "transfer_ability", options: ["Independent", "SBA / stand-by assist", "1-person assist", "2-person assist", "Hoyer lift required"] })}
                 <div>
                   {Toggle({ label: "Fall history *", field: "fall_history" })}
@@ -783,10 +807,26 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {showInsulin && T({ label: "Care plan", field: "diabetes_care_plan", multiline: true })}
               </SectionCard>
               <SectionCard icon={ClipboardCheck} title="Diet & nutrition">
-                {Chips({ label: "Diet type", field: "diet_type", options: ["Regular", "Mechanical soft", "Pureed", "Liquid", "Diabetic", "Other"] })}
+                {Chips({ label: "Diet type", field: "diet_type", options: DIET_TYPES })}
+                {Chips({ label: "Why this diet", field: "diet_reason", options: DIET_REASONS, hint: "Doctor ordered is part of care. Religious or personal choice may be an optional paid service." })}
+                {Chips({ label: "Food texture", field: "food_texture", options: FOOD_TEXTURES })}
+                <Field label="Also (pick any)" group>
+                  <div className="flex flex-wrap gap-4">
+                    {DIET_EXTRAS.map(([v, l]) => (
+                      <label key={v} className="flex items-center gap-2 text-sm min-h-[44px]">
+                        <input type="checkbox" checked={(form.diet_extras || []).includes(v)}
+                          onChange={(e) => fs("diet_extras")(e.target.checked ? [...(form.diet_extras || []), v] : (form.diet_extras || []).filter((x) => x !== v))} />
+                        {l}
+                      </label>
+                    ))}
+                  </div>
+                </Field>
+                {(form.diet_extras || []).includes("other") && T({ label: "Other diet: what is it?", field: "diet_other_text" })}
+                {T({ label: "Won't eat food from this store (optional)", field: "diet_store_avoid", placeholder: "e.g. Walmart" })}
+                {dietNeedsInRateAnswer(form) && Chips({ label: "Is the special diet included in their rate?", field: "diet_in_rate", options: [["yes", "Yes"], ["no", "No"]], hint: "Yes means no separate diet fee. No means the diet fee rules apply once they are set. This only records the answer." })}
                 {Chips({ label: "Fluid consistency", field: "fluid_consistency", options: ["Thin", "Nectar thick", "Honey thick", "Pudding thick"] })}
                 {Toggle({ label: "Feeding assistance", field: "feeding_assistance", bool: true })}
-                {T({ label: "Dietary preferences", field: "dietary_preferences" })}
+                {T({ label: "Food or religious agreements made at admission (the home sees this at move-in)", field: "dietary_preferences" })}
                 {T({ label: "Food allergies", field: "food_allergies" })}
                 {Toggle({ label: "Recent weight loss", field: "weight_loss", bool: true })}
                 {form.weight_loss && T({ label: "Weight loss details", field: "weight_loss_details" })}
@@ -891,10 +931,29 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {Toggle({ label: "Incontinent supplies", field: "incontinent_supplies" })}
               {T({ label: "Supplies responsible party", field: "incontinent_supplies_responsible" })}
               {Plain({ label: "Supplies phone", field: "incontinent_supplies_phone" })}
-              {T({ label: "Oxygen flow rate", field: "oxygen_flow_rate", hint: "Oxygen company fields unlock when a flow rate is entered." })}
+              <Field label="Oxygen *" group>
+                <div className="flex flex-wrap gap-2">
+                  {[["no", "No oxygen"], ["yes", "Uses oxygen"]].map(([v, shown]) => {
+                    const sel = v === "no" ? form.oxygen_flow_rate === "N/A" : (oxygenYes || showOxygen);
+                    return (
+                      <button key={v} type="button" aria-pressed={sel}
+                        onClick={() => {
+                          if (v === "no") { setOxygenYes(false); fs("oxygen_flow_rate")("N/A"); }
+                          else { setOxygenYes(true); if (form.oxygen_flow_rate === "N/A") fs("oxygen_flow_rate")(""); }
+                        }}
+                        className={`px-4 min-h-[44px] rounded-full border text-sm transition-colors ${sel ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border text-foreground hover:border-primary"}`}>
+                        {shown}
+                      </button>
+                    );
+                  })}
+                </div>
+                {oxygenMissing && <p className="text-xs text-red-600 mt-1">Required: choose No oxygen, or enter the flow rate</p>}
+              </Field>
+              {(oxygenYes || showOxygen) && Plain({ label: "Oxygen flow rate", field: "oxygen_flow_rate", placeholder: "e.g. 2 L/min" })}
               {showOxygen && Toggle({ label: "Oxygen self-managed", field: "oxygen_self_managed" })}
               {showOxygen && T({ label: "Oxygen company", field: "oxygen_company" })}
               {showOxygen && Plain({ label: "Oxygen company phone", field: "oxygen_company_phone" })}
+              {(oxygenYes || showOxygen) && Chips({ label: "Cognitive ability (needed because oxygen is used) *", field: "cognitive_status", options: ["Independent", "Mild impairment", "Moderate impairment", "Severe impairment"], hint: "Can they safely manage their own oxygen? Same answer as the Psychiatric step." })}
               {T({ label: "Long-term transition plan", field: "long_term_transition_plan", multiline: true })}
             </SectionCard>
           )}
@@ -930,7 +989,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {T({ label: "Auth number", field: "auth_number" })}
                 {Plain({ label: "Auth start", field: "auth_start_date", type: "date" })}
                 {Plain({ label: "Auth end", field: "auth_end_date", type: "date" })}
-                {Plain({ label: "Agreed monthly rate ($)", field: "placement_rate_agreed", type: "number" })}
+                {Plain({ label: reqCtx.prohibited ? "Proposed monthly rate ($) *" : "Agreed monthly rate ($)", field: "placement_rate_agreed", type: "number" })}
               </SectionCard>
             </>
           )}
@@ -939,7 +998,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           {section === REVIEW_STEP && (
             <SectionCard icon={ListChecks} title="Required before completing">
               <ul className="space-y-2">
-                {REQUIRED_ITEMS.map((it) => {
+                {requiredItemsFor(reqCtx).map((it) => {
                   const missing = missingKeys.includes(it.key);
                   return (
                     <li key={it.key} className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 min-h-[56px]">
@@ -966,6 +1025,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               </p>
             </SectionCard>
           )}
+          </fieldset>
           </div>
         </div>
 
@@ -974,7 +1034,13 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <Button type="button" variant="outline" className="min-h-[48px] min-w-[48px] gap-1" onClick={goBack} disabled={section === 0}>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />Back
             </Button>
-            {section < REVIEW_STEP ? (
+            {viewOnly ? (
+              section < REVIEW_STEP - 1 ? (
+                <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={saveAndNext}>Next</Button>
+              ) : (
+                <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={closeWithDraft}>Close</Button>
+              )
+            ) : section < REVIEW_STEP ? (
               <Button type="button" className="flex-1 min-h-[48px] text-base" onClick={saveAndNext}>
                 {section === REVIEW_STEP - 1 ? "Review" : "Save & Next"}
               </Button>

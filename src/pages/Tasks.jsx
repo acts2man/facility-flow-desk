@@ -47,7 +47,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canReopenTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
   canAccessAchSetup, ACH_SETUP_PATH, canReassignTask, canViewLawsuits,
 } from "@/lib/permissions";
@@ -59,7 +59,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
-import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
 import { markDatedTaskDone } from "@/lib/licensingItemsData";
@@ -121,10 +121,12 @@ import PhoneCollapse from "@/components/mobile/PhoneCollapse";
 import GroupedTaskQueue from "@/components/tasks/GroupedTaskQueue";
 import { finishedForQueue } from "@/lib/taskQueueGrouping";
 import { supabase } from "@/lib/supabaseClient";
+import { listApproverOptions, mergeApproverOptions } from "@/lib/approverOptionsApi";
 import { getMaintenanceRequestOwner, MAINTENANCE_NO_OWNER_MESSAGE } from "@/lib/maintenanceRequestApi";
 import ExtensionRequestPanel, { useMyExtensionRequests } from "@/components/tasks/ExtensionRequestPanel";
 import ExtensionInboxCard from "@/components/tasks/ExtensionInboxCard";
 import { filterTasksByHome, homeFilterOptions, HOME_FILTER_ALL } from "@/lib/taskHomeFilter";
+import { isFilterTask, filterOutcomeArg, filterOutcomeLabel, FILTER_OUTCOMES } from "@/lib/filterTask";
 import { canAskForExtension, pendingRequestOf } from "@/lib/taskExtensions";
 import { decideExtensionRequest } from "@/lib/taskExtensionsApi";
 import {
@@ -139,6 +141,11 @@ import {
   parseApprovalAmount,
   approvalAmountRequired,
   formatApprovalAmount,
+  formatApprovalAsk,
+  isRateIncrease,
+  RATE_UNITS,
+  DEFAULT_RATE_UNIT,
+  rateUnitLabel,
   approvalFormValid,
   approvalAgeDays,
   // Aliased: the page-level memo below is itself called `approverOptions`
@@ -184,6 +191,8 @@ import {
   departmentByKey,
   configMapFromRows,
   resolveDepartmentAssignee,
+  resolveDepartmentRecipients,
+  DEPARTMENT_TASK_SOURCE,
   departmentFallbackDetail,
   taskRoutingHealth,
   taskRoutingIssueMessage,
@@ -252,6 +261,7 @@ import WalkthroughTaskPhotos from "@/components/tasks/WalkthroughTaskPhotos";
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import TaskAttachmentLink from "@/components/tasks/TaskAttachmentLink";
+import PlacementApprovalTaskPanel from "@/components/tasks/PlacementApprovalTaskPanel";
 import {
   CORRECTION_NEEDED_LABEL,
   ALREADY_DECIDED_MESSAGE,
@@ -472,7 +482,10 @@ export default function Tasks() {
     queryKey: ["task-metrics"],
     queryFn: async () => {
       try {
-        const rows = await base44.entities.VTaskMetrics.list();
+        // Paginated: v_task_metrics holds every task (2,398 on 2026-12-30) and a bare
+        // list() stops silently at 1,000, which made the per-person "Tasks" count too
+        // small. Sorted by task_id (the view has no `id` column) so pages are stable.
+        const rows = await listAll("VTaskMetrics", "task_id");
         return Array.isArray(rows) ? rows : [];
       } catch {
         return [];
@@ -629,10 +642,26 @@ export default function Tasks() {
   // the list approvalRecipients validates a named approver against — a Home
   // Director opted out of task assignment is still a valid approver. Computed
   // once here and threaded down so the picker and the routing can never drift.
+  // The same tier read on the server (task_approver_options): an overseer cannot read other logins' role rows, so without it
+  // her picker had nobody but "Any executive". Falls back to the page's own join while the function is not there yet.
+  const { data: approverTierRows = null } = useQuery({
+    queryKey: ["task-approver-options"],
+    queryFn: listApproverOptions,
+    staleTime: 5 * 60 * 1000,
+  });
   const approverOptions = useMemo(
-    () => approverTierOptions(activeUsers, vis.roleFor),
-    [activeUsers, vis],
+    () => mergeApproverOptions(activeUsers, approverTierRows, approverTierOptions(activeUsers, vis.roleFor)),
+    [activeUsers, vis, approverTierRows],
   );
+  // task.approval_rate_unit exists? (migration 20261230053500). Written only once it does.
+  const { data: rateUnitReady = false } = useQuery({
+    queryKey: ["task-has-approval-rate-unit"],
+    queryFn: async () => {
+      const { error } = await supabase.from("task").select("approval_rate_unit").limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
   // EVERY role a user holds — primary (vis.roleFor) plus
   // functional_assignment.additional_roles — for routing that keys on a role
   // TOKEN rather than a primary role. The Error Found flow routes to whoever
@@ -690,13 +719,28 @@ export default function Tasks() {
   // Where a department task would land RIGHT NOW — read by the create form's
   // hint and by createMutation, so the person sees exactly who will get it.
   const departmentPreview = useCallback(
-    (departmentKey) =>
-      resolveDepartmentAssignee({
+    (departmentKey) => {
+      // EVERY active holder of the department's role gets a shared copy; the
+      // old single default assignee is only the fallback when nobody holds it.
+      const recipients = resolveDepartmentRecipients({
         departmentKey,
         config: departmentConfig,
         users: activeUsers,
         rolesFor: rolesForRouting,
-      }),
+      });
+      if (recipients.length > 0) {
+        return { user: recipients[0], recipients, fallback: false, reason: null, configuredEmail: null };
+      }
+      return {
+        ...resolveDepartmentAssignee({
+          departmentKey,
+          config: departmentConfig,
+          users: activeUsers,
+          rolesFor: rolesForRouting,
+        }),
+        recipients: [],
+      };
+    },
     [departmentConfig, activeUsers, rolesForRouting],
   );
   // The open reassignment requests, oldest first — the Operations queue.
@@ -832,6 +876,8 @@ export default function Tasks() {
           `${departmentLabel(departmentKey)} has no default assignee and there is no platform owner to fall back to. Set one on Admin Users → Task routing, or assign a person.`,
         );
       }
+      const departmentRecipients = departmentRoute?.recipients || [];
+      const departmentGroup = departmentRecipients.length > 1 ? crypto.randomUUID() : null;
       const assigneeId = isApproval || isError
         ? user?.id || null
         : isMaintenance
@@ -860,6 +906,9 @@ export default function Tasks() {
         assigned_by: user?.id || null,
         // Set only when the task was handed to a department; null otherwise.
         department: departmentKey || null,
+        // Shared copies of one department hand-off carry one group id; the first
+        // copy done closes the rest (trigger task_close_department_task_siblings).
+        ...(departmentGroup ? { source_entity_type: DEPARTMENT_TASK_SOURCE, source_entity_id: departmentGroup } : {}),
         reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
@@ -874,7 +923,13 @@ export default function Tasks() {
               task_type: TASK_TYPE_APPROVAL,
               approval_category: form.approval_category,
               approval_amount: parseApprovalAmount(form.approval_amount),
-              approval_recurrence: form.approval_recurrence || DEFAULT_RECURRENCE,
+              approval_recurrence: isRateIncrease(form.approval_category)
+                ? DEFAULT_RECURRENCE
+                : form.approval_recurrence || DEFAULT_RECURRENCE,
+              // Only once the column exists (rateUnitReady probe): PostgREST refuses a write naming an unknown column.
+              ...(rateUnitReady && isRateIncrease(form.approval_category)
+                ? { approval_rate_unit: form.approval_rate_unit || DEFAULT_RATE_UNIT }
+                : {}),
               // "" from the Approver select means "any executive" — store NULL,
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
@@ -1036,7 +1091,7 @@ export default function Tasks() {
           event: "created",
           toStatus: "pending",
           actorId: user?.id,
-          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount, created.approval_recurrence)}${targetedName ? ` → ${targetedName}` : ""} · ${notifyFailed ? "the alert to the executives could not be sent" : `${execCount} executive(s) notified`}`,
+          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAsk(created)}${targetedName ? ` → ${targetedName}` : ""} · ${notifyFailed ? "the alert to the executives could not be sent" : `${execCount} executive(s) notified`}`,
         });
         return { created, execCount, targetedName, isApproval, notifyFailed };
       }
@@ -1061,6 +1116,31 @@ export default function Tasks() {
             ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
             : null,
       });
+      // Shared copies for every other holder of the department's role.
+      const extraRecipients = departmentGroup ? departmentRecipients.slice(1) : [];
+      const copyFailures = [];
+      for (const r of extraRecipients) {
+        try {
+          const { id: _id, created_at: _c, updated_at: _u, created_date: _cd, updated_date: _ud, attachments: _a, ...base } = created;
+          const copy = await base44.entities.Task.create({ ...base, assigned_to: r.id });
+          await createTaskAlert(base44, {
+            task: copy,
+            alertType: TASK_ALERT_TYPES.ASSIGNED,
+            severity: "info",
+            assignedToUserId: r.id,
+            actorName: displayName(user),
+          });
+          await writeTaskEvent(base44, {
+            taskId: copy.id,
+            event: "created",
+            toStatus: "pending",
+            actorId: user?.id,
+            detail: `department task · ${departmentLabel(departmentKey)} → ${nameFor(r.id)} (shared: the first person to finish closes it for everyone)`,
+          });
+        } catch {
+          copyFailures.push(displayName(r));
+        }
+      }
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
         // department is recorded loudly, not just toasted. System Health shows
@@ -1083,6 +1163,8 @@ export default function Tasks() {
         isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
+        departmentCopies: departmentRecipients.length,
+        copyFailures,
         assigneeName: nameFor(assigneeId),
       };
     },
@@ -1099,7 +1181,10 @@ export default function Tasks() {
         } else {
           toast({
             title: `Task created for ${departmentLabel(res.departmentKey)}`,
-            description: `Assigned to ${res.assigneeName}, the department's default. Only Operations or an Executive can redirect it.`,
+            description: res.departmentCopies > 1
+              ? `Sent to all ${res.departmentCopies} people who hold that role. The first to finish closes it for everyone.${res.copyFailures?.length ? ` Could not create a copy for: ${res.copyFailures.join(", ")}.` : ""}`
+              : `Assigned to ${res.assigneeName}. Only Operations or an Executive can redirect it.`,
+            variant: res.copyFailures?.length ? "destructive" : undefined,
           });
         }
       } else if (res?.isError) {
@@ -1124,7 +1209,14 @@ export default function Tasks() {
   });
 
   const submitMutation = useMutation({
-    mutationFn: async (task) => {
+    // Called with a task, or with { task, filterOutcome } from the monthly filter check's two buttons.
+    mutationFn: async (arg) => {
+      const task = arg && arg.task && arg.filterOutcome !== undefined ? arg.task : arg;
+      const filterNote = filterOutcomeLabel(arg?.filterOutcome);
+      // The monthly filter check closes only with an answer (Filters replaced / Not needed this month).
+      if (isFilterTask(task) && !filterNote) {
+        throw new Error('Choose "Filters replaced" or "Not needed this month" to close the monthly filter check.');
+      }
       // DEFENCE IN DEPTH. An approval request has no reviewer, so the else-branch
       // below would "self-close" it straight to status='approved' with no exec
       // involved — forging the approval. The submit control is already hidden for
@@ -1135,6 +1227,9 @@ export default function Tasks() {
         throw new Error(
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
+      }
+      if (task.task_type === "civil_penalty_payment") {
+        throw new Error("Record the payment with Mark paid on the Civil Penalties page (Payroll). That closes this task.");
       }
       // Same hole, same plug: an Error Found report also has no reviewer, so
       // the legacy self-close branch below would approve it on submit. The
@@ -1175,10 +1270,11 @@ export default function Tasks() {
           reviewed_at: nowIso,
           closed_at: nowIso,
           last_activity_at: nowIso,
+          ...(filterNote ? { review_note: filterNote } : {}),
           ...firstSubmit,
           ...CLEAR_SNOOZE,
         });
-        const who = `self-closed (assignee is the reviewer) by ${displayName(user)}`;
+        const who = `${filterNote ? `${filterNote} - ` : ""}self-closed (assignee is the reviewer) by ${displayName(user)}`;
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
           fromStatus: task.status, toStatus: "approved", actorId: user?.id,
@@ -2347,6 +2443,13 @@ export default function Tasks() {
             `amount ${formatApprovalAmount(task.approval_amount)} → ${formatApprovalAmount(nextAmount)}`,
           );
         }
+        if (rateUnitReady && isRateIncrease(nextCategory)) {
+          const nextUnit = form.approval_rate_unit || DEFAULT_RATE_UNIT;
+          if (nextUnit !== (task.approval_rate_unit || null)) {
+            patch.approval_rate_unit = nextUnit;
+            parts.push(`increase ${rateUnitLabel(task.approval_rate_unit) || "(no unit)"} → ${rateUnitLabel(nextUnit)}`);
+          }
+        }
         // Recurrence and the named approver are the TERMS the request was
         // routed on, so they freeze the moment it stops being pending: once a
         // decision is recorded, changing them would rewrite what was approved
@@ -3026,7 +3129,7 @@ export default function Tasks() {
                   })}
                   onAcknowledge={() => acknowledgeMutation.mutate(t)}
                   onRequestReassignment={(reason) => requestReassignMutation.mutate({ task: t, reason })}
-                  onSubmit={() => submitMutation.mutate(t)}
+                  onSubmit={(o) => submitMutation.mutate(filterOutcomeArg(o) ? { task: t, filterOutcome: filterOutcomeArg(o) } : t)}
                   onAttach={(file) => attachMutation.mutate({ task: t, file })}
                   onSnooze={(until) => snoozeMutation.mutate({ task: t, until })}
                   onOpen={() => setDetailTaskId(t.id)}
@@ -3326,7 +3429,10 @@ export default function Tasks() {
         onEditComment={(comment, body) =>
           editCommentMutation.mutateAsync({ comment, body, taskId: detailTaskId })
         }
-        onSubmit={() => submitMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onSubmit={(o) => {
+          const t = tasks.find((x) => x.id === detailTaskId);
+          submitMutation.mutate(filterOutcomeArg(o) ? { task: t, filterOutcome: filterOutcomeArg(o) } : t);
+        }}
         onApprove={() => approveMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSendBack={(note) =>
           sendBackMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), note })
@@ -3463,7 +3569,7 @@ function ApprovalBadge({ task }) {
       </Badge>
       <Badge className="border-0 bg-purple-50 text-purple-700">
         {approvalCategoryLabel(task.approval_category)} ·{" "}
-        {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+        {formatApprovalAsk(task)}
       </Badge>
     </>
   );
@@ -3617,6 +3723,11 @@ function sourceEntityRoute(type, _id, task) {
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
   if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
+  // A civil penalty: accounting seats open it on Civil Penalties, everyone else on the home's visits tab.
+  if (type === "facility_visit_civil_penalty") {
+    if (task?.__canPayPenalties) return _id ? `${CIVIL_PENALTIES_PATH}?id=${_id}` : CIVIL_PENALTIES_PATH;
+    return task?.facility_id ? `/care-home?facility_id=${task.facility_id}&tab=visits` : null;
+  }
   return null;
 }
 
@@ -3640,6 +3751,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this check in Check Deposits",
     plain: "Mobile deposit a posted check",
   },
+  facility_visit_civil_penalty: {
+    label: "Civil penalty",
+    linked: "Open this civil penalty",
+    plain: "Civil penalty from a licensing visit",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3650,7 +3766,8 @@ function SourceChip({ task }) {
   const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
     || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
-    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id,
+      { ...task, __canPayPenalties: canPayCivilPenalties(functionalRole, additionalRoles) });
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
@@ -4117,7 +4234,7 @@ function RecentlyDecidedSection({ tasks, nameFor, commentCounts = {}, onOpen }) 
           const approved = t.status === "approved";
           const deciderName = approved && t.approved_by ? nameFor(t.approved_by) : null;
           const amount =
-            t.approval_amount == null ? null : formatApprovalAmount(t.approval_amount);
+            t.approval_amount == null ? null : formatApprovalAsk({ ...t, approval_recurrence: null });
           const decidedAt = fmtDecided(t.closed_at || t.reviewed_at);
           const count = commentCounts[t.id] || 0;
           return (
@@ -4445,6 +4562,9 @@ function StandardQueueCard({
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
             <WalkthroughTaskPhotos task={task} />
+            {isFilterTask(task) && task.status === "approved" && task.review_note && (
+              <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
+            )}
             {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
               <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
             )}
@@ -4469,7 +4589,30 @@ function StandardQueueCard({
             <AttachmentsRow task={task} />
           </div>
           <div className="flex flex-col gap-2 flex-shrink-0 items-end max-md:w-full max-md:flex-row max-md:flex-wrap max-md:items-stretch max-md:[&>*]:flex-1">
-            {!approval && !errorReport && !verification && (
+            {task.task_type === "placement_approval" && (
+              <Button size="sm" onClick={onOpen} className="gap-1.5">
+                <CheckCircle2 className="w-4 h-4" /> Review &amp; decide
+              </Button>
+            )}
+            {isFilterTask(task) && !approval && !errorReport && !verification && (
+              <>
+                <Button size="sm" onClick={() => onSubmit("replaced")} disabled={busy} className="gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> {FILTER_OUTCOMES.replaced}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => onSubmit("not_needed")} disabled={busy} className="gap-1.5">
+                  {FILTER_OUTCOMES.not_needed}
+                </Button>
+              </>
+            )}
+            {task.task_type === "civil_penalty_payment" && (
+              <Button size="sm" asChild className="gap-1.5">
+                <Link to={task.source_entity_id ? `${CIVIL_PENALTIES_PATH}?id=${task.source_entity_id}` : CIVIL_PENALTIES_PATH}>
+                  <CheckCircle2 className="w-4 h-4" /> Record payment
+                </Link>
+              </Button>
+            )}
+            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval"
+              && task.task_type !== "civil_penalty_payment" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>
@@ -5354,7 +5497,7 @@ function ApprovalRequestCard({
             </div>
 
             <p className="text-2xl font-bold mt-2">
-              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+              {formatApprovalAsk(task)}
             </p>
 
             <p className="text-xs text-muted-foreground mt-1">
@@ -5772,6 +5915,7 @@ const EMPTY_TASK_FORM = {
   approval_category: "",
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
+  approval_rate_unit: DEFAULT_RATE_UNIT,
   requested_approver_id: "",
   // Approval requests only: who it is about, and holiday / special day pay.
   // "" / [] are stored as NULL (regardingPayload in src/lib/approvalHistory.js).
@@ -5994,6 +6138,7 @@ export function TaskFormFields({
   // blank is fine — but something typed and unparseable is still invalid, which
   // is why this checks a non-empty value rather than just the required flag.
   const amountRequired = approvalAmountRequired(form.approval_category);
+  const rateIncrease = isRateIncrease(form.approval_category);
   const amountTyped = String(form.approval_amount ?? "").trim() !== "";
   const amountUnusable = parseApprovalAmount(form.approval_amount) === null;
   const amountInvalid =
@@ -6124,9 +6269,19 @@ export function TaskFormFields({
           {chosenDepartment && departmentRoute && (
             departmentRoute.user && !departmentRoute.fallback ? (
               <p className="text-xs text-muted-foreground mt-1">
-                Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
-                the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
-                moment it is saved; only Operations or an Executive can redirect it.
+                {departmentRoute.recipients?.length > 1 ? (
+                  <>
+                    Goes to everyone who holds this role:{" "}
+                    <span className="font-medium text-foreground">{departmentRoute.recipients.map((u) => displayName(u)).join(", ")}</span>.
+                    Each gets a copy; the first person to finish it closes it for everyone.
+                  </>
+                ) : (
+                  <>
+                    Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
+                    the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
+                    moment it is saved; only Operations or an Executive can redirect it.
+                  </>
+                )}
               </p>
             ) : (
               <p className="text-xs text-red-600 mt-1">
@@ -6171,7 +6326,7 @@ export function TaskFormFields({
                 figure at all, so the asterisk and the error follow the category
                 rather than being permanent. */}
             <Label>
-              Amount{amountRequired && <span className="text-red-500"> *</span>}
+              {rateIncrease ? "Increase by" : "Amount"}{amountRequired && <span className="text-red-500"> *</span>}
             </Label>
             <Input
               type="number"
@@ -6190,12 +6345,37 @@ export function TaskFormFields({
                   : "Enter a usable dollar amount, or leave this blank."}
               </p>
             ) : (
-              !amountRequired && (
-                <p className="text-xs text-muted-foreground mt-1">Optional for this category.</p>
+              rateIncrease ? (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Only how much more you are asking for, not the current rate.
+                </p>
+              ) : (
+                !amountRequired && (
+                  <p className="text-xs text-muted-foreground mt-1">Optional for this category.</p>
+                )
               )
             )}
           </div>
 
+          {rateIncrease ? (
+          <div>
+            <Label>Per</Label>
+            <Select
+              value={form.approval_rate_unit || DEFAULT_RATE_UNIT}
+              onValueChange={(v) => set("approval_rate_unit", v)}
+            >
+              <SelectTrigger aria-label="Increase per"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {RATE_UNITS.map((u) => (
+                  <SelectItem key={u.value} value={u.value}>{u.label.replace(/^per /, "Per ")}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground mt-1">
+              Approving this does not change anyone's pay by itself.
+            </p>
+          </div>
+          ) : (
           <div>
             <Label>Recurrence</Label>
             <Select
@@ -6213,6 +6393,7 @@ export function TaskFormFields({
               How often this cost repeats. A $98/year membership is Annual.
             </p>
           </div>
+          )}
 
           <div>
             {/* The PICKER tier (approverOptions in taskApprovals.js):
@@ -6231,7 +6412,7 @@ export function TaskFormFields({
                   <SelectItem key={u.id} value={u.id}>
                     <div className="flex flex-col">
                       <span>{displayName(u)}</span>
-                      <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                      <span className="text-xs text-muted-foreground">{u.approver_role || roleFor(u)}</span>
                     </div>
                   </SelectItem>
                 ))}
@@ -6601,6 +6782,7 @@ function EditTaskDialog({
       // A row written before these columns existed has null recurrence, which
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
+      approval_rate_unit: task.approval_rate_unit || DEFAULT_RATE_UNIT,
       requested_approver_id: task.requested_approver_id || "",
       regarding_kind: task.regarding_kind || "",
       regarding_staff_id: task.regarding_staff_id || "",
@@ -7112,7 +7294,7 @@ function TaskDetailDialog({
   //
   // 'approved' ONLY. A cancelled task stays closed — cancellation is a decision
   // that the work is not happening, and restarting it is a NEW task.
-  const mayReopen = !legal && canDeleteTask(functionalRole) && task.status === "approved";
+  const mayReopen = !legal && canReopenTask(task, functionalRole) && task.status === "approved";
 
   // Manual escalation: the creator, the reviewer, or the task-admin tier, on
   // live work only. Once escalated, the button stays visible but disabled — the
@@ -7256,7 +7438,7 @@ function TaskDetailDialog({
         <div className="text-sm space-y-1">
           {approval && (
             <p className="text-lg font-bold">
-              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+              {formatApprovalAsk(task)}
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
@@ -7274,6 +7456,10 @@ function TaskDetailDialog({
           )}
           {approval && task.approval_day_rate != null && <DayPayStatus taskId={task.id} />}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
+          {/* Placement approval: the assessments, Approve / Deny and Ask a question, right in the task. */}
+          {task.task_type === "placement_approval" && (
+            <PlacementApprovalTaskPanel task={task} onPostUpdate={onPostUpdate} busy={busy} />
+          )}
           {/* Maintenance repair from a walkthrough: proof photos + approval. Draws nothing unless the server's switch is on and this is a repair. */}
           {task.task_type === "walkthrough_item" && (
             <MaintenanceProofPanel
@@ -7491,6 +7677,7 @@ function TaskDetailDialog({
           canAskExtension={mayAskExtensionBase}
           extensionTask={task}
           hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
+          filterTask={isFilterTask(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
           onApprove={onApprove}
@@ -7637,7 +7824,7 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
 // "submit with a comment attached" works in one click.
 function TaskComposer({
   taskId, canSubmit, canReview, canRequestChange, canAskExtension = false, extensionTask = null, hasReviewer,
-  onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
+  filterTask = false, onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
   onAttachToTask, uploadedBy, busy,
 }) {
   const { toast } = useToast();
@@ -7704,12 +7891,13 @@ function TaskComposer({
 
   // Submit for review / mark done. Posts the composer text as a comment first if
   // present (Step 2: "optionally with a comment attached").
-  const submit = async () => {
+  // outcome: the monthly filter check's answer ("replaced" / "not_needed"); undefined for every other task.
+  const submit = async (outcome) => {
     if (body.trim() || attachments.length > 0) {
       await onPostUpdate(body.trim(), attachments);
       reset();
     }
-    onSubmit();
+    onSubmit(outcome);
   };
 
   return (
@@ -7755,8 +7943,18 @@ function TaskComposer({
 
         <div className="flex-1" />
 
-        {canSubmit && (
-          <Button size="sm" disabled={busy || uploading} onClick={submit} className="gap-1.5">
+        {canSubmit && filterTask && (
+          <>
+            <Button size="sm" disabled={busy || uploading} onClick={() => submit("replaced")} className="gap-1.5">
+              <CheckCircle2 className="w-4 h-4" /> {FILTER_OUTCOMES.replaced}
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy || uploading} onClick={() => submit("not_needed")} className="gap-1.5">
+              {FILTER_OUTCOMES.not_needed}
+            </Button>
+          </>
+        )}
+        {canSubmit && !filterTask && (
+          <Button size="sm" disabled={busy || uploading} onClick={() => submit()} className="gap-1.5">
             {hasReviewer ? <><Send className="w-4 h-4" /> Submit for review</> : <><CheckCircle2 className="w-4 h-4" /> Mark done</>}
           </Button>
         )}

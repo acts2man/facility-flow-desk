@@ -97,7 +97,7 @@ export const TAB_CHILDREN = {
     { key: "overview",               label: "Overview",               paths: ["/bank-activity"] },
     { key: "bank-import",            label: "Import Bank CSV",        paths: ["/bank-import"] },
     { key: "expense-coding",         label: "Expense Coding",         paths: ["/expense-coding"] },
-    { key: "deposit-matching",       label: "Deposit Matching",       paths: ["/deposit-matching"] },
+    { key: "deposit-matching",       label: "Deposit Matching",       paths: ["/deposit-matching", "/checks-not-in-bank"] },
     { key: "receipts-review",        label: "Receipts Review",        paths: ["/receipts-review"] },
     { key: "reconciliation",         label: "Reconciliation",         paths: ["/transaction-reconciliation"] },
     { key: "check-register",         label: "Check Register",         paths: ["/check-register"] },

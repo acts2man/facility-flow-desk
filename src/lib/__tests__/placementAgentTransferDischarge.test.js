@@ -45,17 +45,22 @@ describe("canTransferOrDischargeResident: the role matrix", () => {
     }
   });
 
-  it("is false for placement_agent and for NO other role", () => {
-    const blocked = KNOWN_ROLES.filter((r) => !canTransferOrDischargeResident(r));
-    expect(blocked).toEqual(["placement_agent"]);
+  it("is false exactly for the roles that cannot change resident records (migration 20261227063000), and true for the rest", () => {
+    const ALLOWED = ["resident_services_coordinator", "accounting_manager", "executive_director", "app_manager", "office_manager", "home_director", "compliance_manager", "care_home_director"];
+    const blocked = KNOWN_ROLES.filter((r) => !canTransferOrDischargeResident(r)).sort();
+    expect(blocked).toEqual(expect.arrayContaining(["placement_agent", "caregiver", "home_admin", "home_overseer", "it_department"]));
+    for (const r of ALLOWED) expect(canTransferOrDischargeResident(r)).toBe(true);
+    for (const r of KNOWN_ROLES) if (!ALLOWED.includes(r)) expect(canTransferOrDischargeResident(r)).toBe(false);
   });
 
   it("is true for every role shape that carries no role at all (no behaviour change for them)", () => {
     for (const r of SHAPES_WITHOUT_A_ROLE) expect(canTransferOrDischargeResident(r)).toBe(true);
   });
 
-  it("the blocked list is exactly placement_agent (a second role cannot be added silently)", () => {
-    expect([...TRANSFER_DISCHARGE_BLOCKED_ROLES]).toEqual(["placement_agent"]);
+  it("the blocked list is exactly this set (a role cannot be added silently)", () => {
+    expect([...TRANSFER_DISCHARGE_BLOCKED_ROLES].sort()).toEqual(
+      ["care_home_admin", "care_home_staff", "caregiver", "home_admin", "home_overseer", "it_department", "placement_agent"],
+    );
   });
 
   it("every executive and finance seat keeps both controls", () => {

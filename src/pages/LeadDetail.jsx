@@ -1,4 +1,7 @@
+import { readyToPlace } from "@/lib/readyToPlace";
+import { useMcLtTrack } from "@/hooks/useMcLtTrack";
 import React, { useState, useEffect } from "react";
+import LeadStickyHeader from "@/components/leads/LeadStickyHeader";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -28,15 +31,20 @@ import LeadAdmissionPacketCard from "@/components/leads/LeadAdmissionPacketCard"
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
+import LeadCareRateWarning from "@/components/leads/LeadCareRateWarning";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
+import RecupCareCard from "@/components/leads/RecupCareCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced, canConvertToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertLeadToResident, canViewOutsidePlacements } from "@/lib/permissions";
+import { placementApprovalMissing, PLACEMENT_APPROVAL_REQUIRED_MESSAGE } from "@/lib/restrictedPlacement";
 import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadAction";
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { isRecupLead, canUseRecupTrack } from "@/lib/recupTrack";
+import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
@@ -123,7 +131,7 @@ export default function LeadDetail() {
   // effective, impersonation-aware role inputs — mirrors the Layout route guard).
   // A user who can't reach the wizard must never start a conversion.
   const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
-  const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
+  const canConvert = canConvertLeadToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
   // Outside Placements: a lead placed at a facility that is not ours. Only seats that can open that page ask.
   const canOutside = canViewOutsidePlacements(authFunctionalRole, authAdditionalRoles);
   const { data: outsideLink } = useQuery({
@@ -140,6 +148,8 @@ export default function LeadDetail() {
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
+      const fresh = (await base44.entities.Lead.filter({ id }))?.[0];
+      if (placementApprovalMissing(fresh)) throw new Error(PLACEMENT_APPROVAL_REQUIRED_MESSAGE);
       await base44.entities.Lead.update(id, {
         status: "placed",
         stage_entered_at: new Date().toISOString(),
@@ -222,6 +232,9 @@ export default function LeadDetail() {
   // rules itself on every RPC; this only decides what is shown.
   const mcLtEnabled =
     isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
+  const mcLtReady = useMcLtTrack(lead?.id, mcLtEnabled);
+  // Anthem Recuperative Care (contracted directly with Anthem, not MasterCare): same pattern, its own card.
+  const recupEnabled = isRecupLead(lead, payerAliases) && canUseRecupTrack(authFunctionalRole);
 
   const preAssessment = preAssessments[0];
   const inPersonAssessment = inPersonAssessments[0];
@@ -300,6 +313,7 @@ export default function LeadDetail() {
 
   return (
     <div>
+      <LeadStickyHeader lead={lead} stage={stage} />
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 max-md:hidden">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
@@ -312,12 +326,20 @@ export default function LeadDetail() {
         mcLtEnabled={mcLtEnabled}
       />
 
+      {readyToPlace(lead, { isMcLt: isMCLongTermLead(lead, payerAliases), mcLtTrack: mcLtReady.track }) && (
+        <div className="mb-4 rounded-lg border-2 border-green-500 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          Approved - ready to move to Placed.
+        </div>
+      )}
+
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
       <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
+      <LeadCareRateWarning lead={lead} preAssessment={preAssessment} inPersonAssessment={inPersonAssessment} />
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
       <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} preAssessmentDone={!!lead.pre_assessment_completed_at} />
+      <RecupCareCard leadId={id} enabled={recupEnabled} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">
@@ -415,6 +437,9 @@ export default function LeadDetail() {
             <Row label="Full Name" value={`${lead.first_name} ${lead.last_name}`} />
             <Row label="Date of Birth" value={lead.date_of_birth ? format(new Date(lead.date_of_birth + "T12:00:00"), "MMM d, yyyy") : null} />
             <Row label="Gender" value={lead.gender} capitalize />
+            {/* Saved by the pre-assessment, shown here so nobody has to open the form to read it. */}
+            {lead.medi_cal_cin && <Row label="Medi-Cal CIN (XDJ #)" value={lead.medi_cal_cin} />}
+            {lead.insurance_id && <Row label="Insurance ID" value={lead.insurance_id} />}
             {lead.care_level && (
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Care Level</span>
@@ -586,6 +611,14 @@ export default function LeadDetail() {
           </Card>
         )}
       </div>
+
+      {/* Emails linked to this lead (inbox details panel > Linked Lead). Each row opens that exact email. */}
+      <Card className="mt-4">
+        <CardContent className="p-4">
+          <p className="text-sm font-semibold mb-2">Emails</p>
+          <ResidentCommunicationsTab leadId={id} />
+        </CardContent>
+      </Card>
 
       {/* Supplemental assessments + Wrap Packet (show once in-person is done) */}
       {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (

@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
-import { canEditPCP } from "@/lib/permissions";
+import { isOverseerRole, overseerSaveResidentFields } from "@/lib/overseerResidentFieldsApi";
+import { canEditPCP, canEditResidentRecordFields } from "@/lib/permissions";
 
 /**
  * DentistSection — the resident's dentist, shown directly under the PCP block
@@ -27,7 +28,7 @@ const EMPTY = { dentist_name: "", dentist_address: "", dentist_phone: "", dentis
 
 export default function DentistSection({ resident, onUpdated, forceCanEdit = false }) {
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role) && canEditResidentRecordFields(actualFunctionalRole);
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
@@ -52,12 +53,14 @@ export default function DentistSection({ resident, onUpdated, forceCanEdit = fal
   const handleSave = async () => {
     setSaving(true);
     try {
-      await base44.entities.Resident.update(resident.id, {
+      const dentistFields = {
         dentist_name: form.dentist_name.trim() || null,
         dentist_address: form.dentist_address.trim() || null,
         dentist_phone: form.dentist_phone.trim() || null,
         dentist_notes: form.dentist_notes.trim() || null,
-      });
+      };
+      if (isOverseerRole(actualFunctionalRole)) await overseerSaveResidentFields(resident.id, "dentist", dentistFields);
+      else await base44.entities.Resident.update(resident.id, dentistFields);
       qc.invalidateQueries({ queryKey: ["residents"] });
       onUpdated?.();
       setOpen(false);

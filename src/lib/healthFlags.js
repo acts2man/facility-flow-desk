@@ -33,6 +33,13 @@ export const STANDARD_HEALTH_FLAGS = [
   { name: "Spanish",                             bg: "bg-green-600",   text: "text-white" },
   { name: "Wandering Behavior",                  bg: "bg-orange-700",  text: "text-white" },
   { name: "Sundowning Behavior",                 bg: "bg-purple-900",  text: "text-white" },
+  { name: "Self Neglect - Diet",                 bg: "bg-emerald-800", text: "text-white" },
+  // Self-neglect is a behavior; the flag says WHAT is neglected (meeting notes, Dec 2026). Migration 20270103121000.
+  { name: "Self Neglect - Medications",          bg: "bg-emerald-700", text: "text-white" },
+  { name: "Self Neglect - Mobility",             bg: "bg-emerald-600", text: "text-white" },
+  // Either one puts "Reposition every 2 hours" on the MAR (migration 20261230194700).
+  { name: "BEDRIDDEN",                           bg: "bg-stone-700",   text: "text-white" },
+  { name: "PRESSURE WOUND",                      bg: "bg-red-900",     text: "text-white" },
 ];
 
 export const STANDARD_HEALTH_FLAG_NAMES = STANDARD_HEALTH_FLAGS.map(f => f.name);

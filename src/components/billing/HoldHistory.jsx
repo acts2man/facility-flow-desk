@@ -228,16 +228,21 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
             )}
 
             {/* Discharge doc */}
-            {event.discharge_document_url && (
-              <div className="flex items-center gap-2">
+            {(event.discharge_document_url || event.discharge_document_urls?.length > 0) && (
+              <div className="flex items-center gap-2 flex-wrap">
                 {event.discharge_doc_uploaded_at && (
                   <span className="flex items-center gap-1 text-xs text-emerald-600">
                     <CheckCircle className="w-3 h-3" /> Discharge doc uploaded · {format(new Date(event.discharge_doc_uploaded_at), "MMM d, yyyy")}
                   </span>
                 )}
-                <StorageLink value={event.discharge_document_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
-                  View Discharge Document
-                </StorageLink>
+                {(() => {
+                  const urls = event.discharge_document_urls?.length ? event.discharge_document_urls : [event.discharge_document_url];
+                  return urls.map((u, i) => (
+                    <StorageLink key={u} value={u} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                      {urls.length > 1 ? `View Discharge Document ${i + 1}` : "View Discharge Document"}
+                    </StorageLink>
+                  ));
+                })()}
               </div>
             )}
 

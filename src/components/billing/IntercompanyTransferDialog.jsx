@@ -15,6 +15,7 @@ import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/in
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
 import { ictBankMemo, ictBankMemoMeta } from "@/lib/ictBankMemo";
 import { genCheckGroupId, needsCheckGroupId } from "@/lib/checkGroupPosting";
+import { residentFullName } from "@/lib/residentName";
 
 // Reason categories are now a structured entity (intercompany_reason). The
 // picker below writes reason_id; the free-text `reason` column becomes an
@@ -1191,7 +1192,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                 <SelectContent>
                   {residentOptions.map(r => (
                     <SelectItem key={r.id} value={r.id}>
-                      {`${r.first_name || ""} ${r.last_name || ""}`.trim() || r.id}
+                      {residentFullName(r) || r.id}
                     </SelectItem>
                   ))}
                 </SelectContent>

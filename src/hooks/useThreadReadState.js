@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import { INBOX_UNREAD_14D_KEY } from "@/hooks/useInboxUnreadCounts";
 
 /**
  * Per-user thread read/unread state.
@@ -51,7 +52,10 @@ export function useThreadReadState() {
       });
       base44.functions
         .invoke("markThreadRead", { thread_id: threadId })
-        .then(() => qc.invalidateQueries({ queryKey: readKey }))
+        .then(() => {
+          qc.invalidateQueries({ queryKey: readKey });
+          qc.invalidateQueries({ queryKey: [INBOX_UNREAD_14D_KEY] });
+        })
         .catch(() => {});
     },
     [qc, userId, isImpersonating]

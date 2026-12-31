@@ -54,7 +54,7 @@ const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundatio
 const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
   "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision",
-  "mc_lt_track_list", "mc_lt_record_mc_score",
+  "mc_lt_track_list", "mc_lt_record_mc_score", "mc_lt_record_anthem_result",
 ];
 
 // Real alias rows (ids and canonicals read from live 2026-11-18).
@@ -468,7 +468,9 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
 
   it("says the right step per track stage", () => {
     const ctx = (track) => mcLtActionContext({ isMcLt: true, track });
-    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Verify Anthem is active");
+    expect(nextBestAction({ ...leadAt("lead"), pre_assessment_completed_at: "2026-12-28T20:00:00Z" }, ctx(trackAt("verify_eligibility"))))
+      .toBe("Verify Anthem is active");
+    expect(nextBestAction(leadAt("lead"), ctx(trackAt("verify_eligibility")))).toBe("Complete pre-assessment");
     expect(nextBestAction(leadAt("lead"), ctx(trackAt("referral_packet")))).toBe("Send referral packet to MasterCare");
     expect(nextBestAction(leadAt("full_assessment"), ctx(trackAt("wrap_packet"))))
       .toBe("Send Wrap packet and get the Navigator's contact");
@@ -482,8 +484,10 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
     expect(nextBestAction(leadAt("decision"), waiting)).toBe(MC_LT_WAITING_ACTION);
   });
 
-  it("falls back to the ordinary action with no track, and once approved", () => {
+  it("says to start the track when there is none, the ordinary action while loading and once approved", () => {
     expect(nextBestAction(leadAt("lead"), mcLtActionContext({ isMcLt: true, track: null })))
+      .toBe("Start MasterCare Long-Term track");
+    expect(nextBestAction(leadAt("lead"), { ...mcLtActionContext({ isMcLt: true, track: null }), loading: true }))
       .toBe("Call to verify eligibility");
     const approved = mcLtActionContext({
       isMcLt: true,
@@ -597,5 +601,14 @@ import { describe as __d, it as __i, expect as __e } from "vitest";
 __d("wrapTurnaround with null timestamps", () => {
   __i("returns null, never 1969-12-31, before the wrap packet is submitted", () => {
     __e(__wrapTurnaroundNullGuard({ wrap_submitted_at: null, wrap_approved_at: null })).toBeNull();
+  });
+});
+
+describe("Anthem result gates leaving Verify Anthem Eligibility", () => {
+  it("blocks unless anthem_result is active (when the track carries the field)", () => {
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: null })).allowed).toBe(false);
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: "not_active" })).allowed).toBe(false);
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: "active" })).allowed).toBe(true);
+    expect(advanceOption(trackAt("referral_packet", { anthem_result: "not_active" })).allowed).toBe(true);
   });
 });

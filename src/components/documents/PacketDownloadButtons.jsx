@@ -4,14 +4,23 @@
 import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { Download, FileDown, Loader2 } from "lucide-react";
+import { Download, FileDown, Loader2, PenLine } from "lucide-react";
+import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
+import SendForSignatureDialog from "@/components/documents/SendForSignatureDialog";
+import { checkSignedCopies } from "@/lib/esignApi";
 import { downloadCombinedPdf, downloadDocx } from "@/lib/packetPdf";
 
-/** results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names. */
-export default function PacketDownloadButtons({ results, labels = {}, name }) {
+/**
+ * results: the edge function's per-form results; labels: form key -> label; name: person's name for the file names.
+ * source ("resident" | "lead") + signDefaults ({ responsible_party?: {name,email}, ... }) turn on "Send for signature".
+ */
+export default function PacketDownloadButtons({ results, labels = {}, name, source, signDefaults, ownerId }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(null);
-  const ok = (results || []).filter((r) => r.status === "generated" && r.file_url);
+  const [signing, setSigning] = useState(null);
+  const canSign = useCanSendWrapPacket() && !!source;
+  // A saved form from the list has no status: only a failed or skipped run result is left out.
+  const ok = (results || []).filter((r) => (r.status === undefined || r.status === "generated") && r.file_url);
   if (ok.length === 0) return null;
 
   const run = async (key, fn) => {
@@ -48,6 +57,25 @@ export default function PacketDownloadButtons({ results, labels = {}, name }) {
           {labels[r.form] || r.form} (Word)
         </Button>
       ))}
+      {canSign && ok.map((r) => {
+        const docId = r.generated_form_id || r.id;
+        return docId ? (
+          <Button key={`sign-${r.form}`} size="sm" variant="outline" disabled={!!busy} onClick={() => setSigning({ id: docId, label: r.label || labels[r.form] || r.form })}>
+            <PenLine className="w-3 h-3 mr-1" /> Send for signature: {labels[r.form] || r.form}
+          </Button>
+        ) : null;
+      })}
+      {canSign && ownerId && (
+        <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run("check-signed", async () => {
+          const res = await checkSignedCopies(source === "lead" ? { leadId: ownerId } : { residentId: ownerId });
+          toast({ title: res.filed ? `Signed copy filed (${res.filed})` : "Nothing signed yet", description: res.note || (res.checked ? "Checked PandaDoc." : "No documents are waiting for signatures.") });
+        })}>
+          {busy === "check-signed" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <PenLine className="w-3 h-3 mr-1" />} Check for signed copy
+        </Button>
+      )}
+      {signing && (
+        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} generated label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
+      )}
     </div>
   );
 }

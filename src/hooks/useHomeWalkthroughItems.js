@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
-import { bedroomCount, itemsForHome, setupCount } from "@/lib/walkthroughSections";
+import { bedCount, bedroomCount, fireExtinguisherOnFile, itemsForHome, setupCount } from "@/lib/walkthroughSections";
+import { todayLA } from "@/lib/dateLA";
 
 /**
  * The walkthrough items for ONE home, shared by the plain walkthrough (WalkthroughForm) and the guided visit (GuidedVisit) so both
  * show the same list (owner decisions 2026-12-18):
  *   - bedroom sections follow the home's own room list (the Vacancy Tracker's rooms);
  *   - Home Setup: two or more living rooms draw the second one from the start; the caregiver-room count gives the caregiver-room rows;
- *   - "+ Add a second living room" draws it later (setLivingRoom2), and a restored draft that answered it draws it too.
+ *   - "+ Add a second living room" draws it later (setLivingRoom2), and a restored draft that answered it draws it too;
+ *   - the fire extinguisher service-date item (KD07) is left out while the CRM has a current expiration date for the home (2026-12-29);
+ *   - the food supply item (P25) adds this home's meal numbers from its bed count (2026-12-29).
  * rawItems: walkthrough_items_list's items (null while loading). Practice and "no home" read nothing and use the defaults.
  * Returns { items, knownItems, setup, bedrooms, livingRoom2, setLivingRoom2 }.
  *   items      null until the room list has answered; the list never waits for Home Setup (only the room rows do: useSeedSetupRows).
@@ -18,6 +21,7 @@ import { bedroomCount, itemsForHome, setupCount } from "@/lib/walkthroughSection
 export default function useHomeWalkthroughItems({ rawItems, facilityId, isPractice, answers }) {
   const noHome = isPractice || !facilityId;
   const [bedrooms, setBedrooms] = useState(noHome ? null : undefined);
+  const [beds, setBeds] = useState(null);
   const [livingRoom2, setLivingRoom2] = useState(false);
   const [setup, setSetup] = useState(noHome ? null : undefined);
 
@@ -27,7 +31,17 @@ export default function useHomeWalkthroughItems({ rawItems, facilityId, isPracti
     (async () => {
       try {
         const rooms = await base44.entities.Room.filter({ facility_id: facilityId });
-        if (live) setBedrooms(bedroomCount(rooms));
+        if (!live) return;
+        setBedrooms(bedroomCount(rooms));
+        setBeds(bedCount(rooms));
+        // The bed rows give the real count (two homes' room capacity is higher than their beds, read 2026-12-30); unreadable keeps the capacity.
+        const roomIds = (rooms || []).map((r) => r.id).filter(Boolean);
+        if (roomIds.length) {
+          try {
+            const bedRows = await base44.entities.Bed.filter({ room_id: { $in: roomIds } });
+            if (live) setBeds(bedCount(rooms, bedRows));
+          } catch { /* keep the capacity count */ }
+        }
       } catch { if (live) setBedrooms(null); } // unreadable: the default count, never a blank walkthrough
     })();
     return () => { live = false; };
@@ -61,9 +75,11 @@ export default function useHomeWalkthroughItems({ rawItems, facilityId, isPracti
   );
   const items = useMemo(
     () => (rawItems && bedrooms !== undefined
-      ? itemsForHome(rawItems, { bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms) })
+      ? itemsForHome(rawItems, {
+        bedrooms, livingRoom2, caregiverRooms: setupCount(setup?.staff_rooms), fireExtinguisherOnFile: fireExtinguisherOnFile(setup, todayLA()), beds,
+      })
       : null),
-    [rawItems, bedrooms, livingRoom2, setup],
+    [rawItems, bedrooms, livingRoom2, setup, beds],
   );
   return { items, knownItems, setup, bedrooms, livingRoom2, setLivingRoom2 };
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -134,6 +134,7 @@ const typeToView = {
 
 export default function Documents() {
    const location = useLocation();
+   const navigate = useNavigate();
    const [view, setView] = useState("list");
    const [editingDocument, setEditingDocument] = useState(null);
    const [viewingDocument, setViewingDocument] = useState(null);
@@ -176,8 +177,14 @@ export default function Documents() {
     }
     setDocuments(updated);
     saveToStorage(updated);
-    setView("list");
     setEditingDocument(null);
+    // The referral form opened from a lead card goes back to that lead once it is saved.
+    const fromLead = new URLSearchParams(location.search).get("lead");
+    if (data?.type === "mc_ecm_referral" && fromLead) {
+      navigate(`/leads/${fromLead}`);
+      return;
+    }
+    setView("list");
   };
 
   const handleDocumentDelete = (id) => {
@@ -188,9 +195,16 @@ export default function Documents() {
 
   const handleDocumentView = (doc) => setViewingDocument(doc);
 
+  // A stored file (an upload, or a generated PDF such as the MasterCare ECM Referral, whose record keeps the
+  // file's link as its content) opens the real file. Only plain-text documents show their text.
+  const isStoredFile = (doc) =>
+    typeof doc?.content === "string" &&
+    /^https?:\/\//.test(doc.content.trim()) &&
+    (doc.type === "uploaded" || !!doc.metadata?.file_url || !/\s/.test(doc.content.trim()));
+
   const handleDocumentDownload = (doc) => {
-    if (doc.type === "uploaded" && doc.content?.startsWith("http")) {
-      openStorageFile(doc.content);
+    if (isStoredFile(doc)) {
+      openStorageFile(doc.content.trim());
     } else {
       const blob = new Blob([doc.content || ""], { type: "text/plain" });
       const url = URL.createObjectURL(blob);
@@ -246,6 +260,8 @@ export default function Documents() {
 
   // Generator routing
   if (view !== "list") {
+    // Opened from a lead card: Back goes to that lead, not the generator list.
+    const refLead = new URLSearchParams(location.search).get("lead");
     const genProps = {
       onBack: () => { setView("list"); setEditingDocument(null); },
       editingDocument,
@@ -262,7 +278,7 @@ export default function Documents() {
       preplacement_appraisal_generator: <PreplacementAppraisalGenerator {...genProps} />,
       admission_agreement_generator: <AdmissionAgreement604Generator {...genProps} />,
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
-      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} initialLeadId={new URLSearchParams(location.search).get("lead")} />,
+      mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} {...(refLead ? { onBack: () => navigate(`/leads/${refLead}`) } : {})} initialLeadId={refLead} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
       ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
       autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
@@ -474,10 +490,10 @@ export default function Documents() {
           </DialogHeader>
           <div className="flex-grow overflow-y-auto overscroll-contain bg-gray-100 p-8 max-md:p-3">
             <div className="max-w-3xl mx-auto bg-white shadow-lg p-12 max-md:p-5">
-              {viewingDocument?.type === "uploaded" && viewingDocument.content?.startsWith("http") ? (
+              {isStoredFile(viewingDocument) ? (
                 <div className="text-center space-y-4">
                   <p className="text-gray-500">This document is stored as an uploaded file.</p>
-                  <Button onClick={() => openStorageFile(viewingDocument.content)}>Open File</Button>
+                  <Button onClick={() => openStorageFile(viewingDocument.content.trim())}>Open File</Button>
                 </div>
               ) : (
                 <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed">

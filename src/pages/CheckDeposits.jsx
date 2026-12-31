@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { format, parseISO } from "date-fns";
-import { AlertTriangle, Camera, CheckCircle2, Landmark, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, ImagePlus, Landmark, Loader2, RefreshCw, X } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import SignedImage from "@/components/ui/SignedImage";
 import StorageLink from "@/components/ui/StorageLink";
 import { toast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
+import { imagesFromClipboard } from "@/lib/clipboardImages";
 import {
   TABS, STATUS_LABEL, CHECK_DEPOSIT_RECEIPT_BUCKET, money, cleanLast4, parseAmount, amountsMatch, depositFlags,
   countsByTab, itemsForTab, approvableMatchedIds, checkWho, companyNames, accountLabel, explainDepositError,
@@ -88,6 +89,11 @@ function CheckFacts({ item }) {
           <li key={p.payment_id} className={p.voided ? "line-through text-muted-foreground" : ""}>
             {p.resident || "No resident"}{p.payer ? ` · ${p.payer}` : ""}{p.invoice_number ? ` · ${p.invoice_number}` : " · on account"}
             {" · "}{money(p.amount)}{p.voided ? " (voided)" : ""}
+          </li>
+        ))}
+        {(item.pni_rows || []).map((r) => (
+          <li key={r.pni_transaction_id} className={r.voided ? "line-through text-muted-foreground" : ""}>
+            {r.resident || "No resident"}{r.source ? ` · ${r.source}` : ""}{" · PNI · "}{money(r.amount)}{r.voided ? " (voided)" : ""}
           </li>
         ))}
       </ul>
@@ -211,14 +217,26 @@ function DepositForm({ item, onDone }) {
     }
   };
 
-  const pick = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
+  const accept = (f) => {
     if (!f) return;
     setFile(f);
     setPreview(URL.createObjectURL(f));
     setError("");
     readPhoto(f);
+  };
+
+  const pick = (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    accept(f);
+  };
+
+  // Ctrl+V of a screenshot takes the same path as a picked photo (upload, then the AI read).
+  const onPaste = (e) => {
+    const images = imagesFromClipboard(e.clipboardData);
+    if (!images.length) return;
+    e.preventDefault();
+    accept(images[0]);
   };
 
   const save = async () => {
@@ -241,7 +259,7 @@ function DepositForm({ item, onDone }) {
   };
 
   return (
-    <div className="space-y-3 border-t pt-3">
+    <div className="space-y-3 border-t pt-3" onPaste={onPaste}>
       <p className="text-sm font-medium">After the mobile deposit, add the bank&apos;s confirmation screen:</p>
       <input ref={fileRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
       {preview ? (
@@ -256,6 +274,14 @@ function DepositForm({ item, onDone }) {
           <Camera className="w-5 h-5 mr-2" /> Photo or screenshot of the receipt
         </Button>
       )}
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label="Paste screenshot here"
+        className="flex min-h-[44px] items-center gap-2 rounded-md border-2 border-dashed border-muted-foreground/30 px-3 py-2 text-sm text-muted-foreground outline-none focus:border-primary focus:bg-primary/5"
+      >
+        <ImagePlus className="w-4 h-4" /> Paste: click here, then press Ctrl+V to paste a screenshot
+      </div>
       {reading && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="w-4 h-4 animate-spin" /> Reading the photo…

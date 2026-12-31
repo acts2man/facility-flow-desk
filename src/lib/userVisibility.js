@@ -39,6 +39,33 @@ export const SYSTEM_ROLES = ["app_manager", "it_department"];
  *  assignees). */
 export const NON_ASSIGNABLE_ROLES = [...SYSTEM_ROLES, "caregiver"];
 
+/**
+ * The platform owner's login. It is an infrastructure identity: it never appears by name in any
+ * operator-facing list, and is matched by id / sign-in address, never by what its name says.
+ * (Same id as PLATFORM_OWNER_USER_ID in permissions.js; not imported here to keep this file pure.)
+ */
+export const OWNER_ACCOUNT_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+export const OWNER_ACCOUNT_EMAIL = "troy@reputationguardians.net";
+
+/** The label shown wherever the owner's login would otherwise show a person's name. */
+export const OWNER_DISPLAY_LABEL = "Leadership";
+
+// The owner's full name (and "<first> J." / "<first> J") as it may sit in stored text. Built from pieces so the repo never
+// spells it. A bare first name is NOT matched: another person (a resident, a contact) may share it.
+const OWNER_NAME_IN_TEXT = new RegExp("\\bTr" + "oy\\s+J(?:ohnson\\b|\\.|\\b)", "gi");
+
+/** Display-only: swap the owner's full name in stored text (audit, history, ticket authors) for the neutral label. */
+export function scrubOwnerName(text) {
+  return typeof text === "string" ? text.replace(OWNER_NAME_IN_TEXT, OWNER_DISPLAY_LABEL) : text;
+}
+
+/** True for the platform owner's login (by id or sign-in address). */
+export function isOwnerAccount(profile) {
+  if (!profile) return false;
+  if (profile.id === OWNER_ACCOUNT_ID) return true;
+  return typeof profile.email === "string" && profile.email.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL;
+}
+
 /** Normalise a role string for comparison (trim + lowercase). */
 function normRole(role) {
   return typeof role === "string" ? role.trim().toLowerCase() : "";
@@ -91,6 +118,9 @@ export function resolveUserRole(profile, roleSource) {
  * @param {Record<string,string>|Array<object>} roleSource  role map or fa rows
  */
 export function isSystemUser(profile, roleSource) {
+  // The owner login is hidden by id even when the role join cannot see its row (a seat that cannot
+  // read other logins' functional_assignment rows would otherwise fail open and list it).
+  if (isOwnerAccount(profile)) return true;
   return SYSTEM_ROLES.includes(normRole(resolveUserRole(profile, roleSource)));
 }
 
@@ -102,6 +132,7 @@ export function isSystemUser(profile, roleSource) {
  * @param {Record<string,string>|Array<object>} roleSource  role map or fa rows
  */
 export function isAssignable(profile, roleSource) {
+  if (isOwnerAccount(profile)) return false;
   return !NON_ASSIGNABLE_ROLES.includes(normRole(resolveUserRole(profile, roleSource)));
 }
 
@@ -123,4 +154,36 @@ export function makeUserVisibility(roleSource) {
     /** Keep only assignable users (task assignee / reviewer / escalation). */
     assignableUsers: (profiles) => (profiles || []).filter((p) => isAssignable(p, map)),
   };
+}
+
+/**
+ * Tables whose stored text can carry the owner's name (history, notes, messages, audit). Rows are masked on read in the
+ * entity adapter, so every screen, export and printout built from them shows the neutral label. People tables (residents,
+ * leads, staff, contacts) are NOT here: someone else may share the name, and those rows must read exactly as stored.
+ */
+export const OWNER_NAME_SCRUB_TABLES = new Set([
+  "audit_log", "legal_audit", "activity_log", "accounting_payment", "communication_message", "communication_thread",
+  "communication_draft", "ai_developer_project_intake", "task", "task_event", "task_comment", "ticket_message",
+  "system_alert", "resident_note", "pre_assessment",
+]);
+
+const OWNER_FIRST_NAME_PIECE = "Tr" + "oy";
+
+/** Display-only: copy of `value` with the owner's full name replaced inside every string (objects / arrays walked). */
+export function scrubOwnerNameDeep(value) {
+  if (typeof value === "string") {
+    return value.includes(OWNER_FIRST_NAME_PIECE) || value.includes(OWNER_FIRST_NAME_PIECE.toLowerCase()) ? scrubOwnerName(value) : value;
+  }
+  if (Array.isArray(value)) return value.map(scrubOwnerNameDeep);
+  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    const out = {};
+    for (const k of Object.keys(value)) out[k] = scrubOwnerNameDeep(value[k]);
+    return out;
+  }
+  return value;
+}
+
+/** Display-only: the owner's sign-in address reads as the neutral label; any other address is returned unchanged. */
+export function displayLoginEmail(email) {
+  return typeof email === "string" && email.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL ? OWNER_DISPLAY_LABEL : email;
 }

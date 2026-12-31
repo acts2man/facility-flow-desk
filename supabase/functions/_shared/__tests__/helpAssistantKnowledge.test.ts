@@ -108,7 +108,7 @@ beforeEach(() => {
   st.prompts = []; st.toolResults = []; st.kbCalls = 0;
   vi.stubGlobal("fetch", async (_u: string, init: any) => {
     const body = JSON.parse(init.body);
-    st.prompts.push(body.system);
+    st.prompts.push(Array.isArray(body.system) ? body.system.map((b: { text: string }) => b.text).join("\n") : body.system);
     const last = body.messages[body.messages.length - 1];
     if (last.role === "user" && Array.isArray(last.content)) {
       st.toolResults.push(...last.content.map((c: any) => JSON.parse(c.content)));

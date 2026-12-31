@@ -1,3 +1,4 @@
+import { scrubOwnerName } from "@/lib/userVisibility";
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -269,7 +270,7 @@ export default function LoanDetail({ loan, onChanged, showActions = true }) {
                   <span className="tabular-nums text-muted-foreground">{e.from_value} → {e.to_value}</span>
                 )}
                 <span className="text-muted-foreground">
-                  {e.actor_name || "no recorded actor"} ·{" "}
+                  {scrubOwnerName(e.actor_name) || "no recorded actor"} ·{" "}
                   {new Date(e.occurred_at).toLocaleString("en-US", { timeZone: "America/Los_Angeles" })}
                 </span>
                 {e.reason && <span className="w-full text-xs text-muted-foreground">{e.reason}</span>}

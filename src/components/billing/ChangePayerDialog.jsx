@@ -48,8 +48,8 @@ const CANONICAL_TO_PAYER_TYPE = {
   'sutter': 'Other',
 };
 
-const DAILY_RATE_CANONICALS = ['mastercare_recuperative'];
-const REQUIRES_SECONDARY_CANONICALS = ['mastercare_long_term', 'ils', 'asc', 'alta', 'kaiser'];
+const DAILY_RATE_CANONICALS = ['mastercare_recuperative', 'a_voice_for_seniors'];
+const REQUIRES_SECONDARY_CANONICALS = ['mastercare_long_term', 'ils', 'asc', 'alta', 'kaiser', 'a_voice_for_seniors'];
 const REQUIRES_AUTH_CANONICALS = ['mastercare_long_term', 'mastercare_recuperative'];
 
 export default function ChangePayerDialog({ open, onOpenChange, profile, payerAliases = [], residentId, activeProfiles = [] }) {
@@ -160,6 +160,7 @@ export default function ChangePayerDialog({ open, onOpenChange, profile, payerAl
       // late-fee config, next_invoice_date) into the new profile. Contact fields
       // (billing_contact_*, payer_email) DO carry forward; schedule fields do not.
       const aliasDefaults = scheduleFieldsFromAlias(newAlias);
+      const newPayerHasOwnForm = !!newAlias?.invoice_form_template;
 
       const payload = {
         resident_id: residentId,
@@ -168,13 +169,15 @@ export default function ChangePayerDialog({ open, onOpenChange, profile, payerAl
         payer_type: CANONICAL_TO_PAYER_TYPE[newAlias?.canonical] || profile.payer_type,
         rate_type: newRateType,
         rate_amount: Number(newRateAmount),
-        payer_email: profile.payer_email || undefined,
+        // A payer with its own invoice form gets it at its own address: the old
+        // payer's contacts must never receive it.
+        payer_email: newPayerHasOwnForm ? undefined : (profile.payer_email || undefined),
         billing_entity_id: profile.billing_entity_id || undefined,
         billing_type: aliasDefaults.billing_type || newAlias?.billing_type || undefined,
-        billing_contact_id: profile.billing_contact_id || undefined,
-        billing_contact_name: profile.billing_contact_name || undefined,
-        billing_contact_email: profile.billing_contact_email || undefined,
-        billing_contact_phone: profile.billing_contact_phone || undefined,
+        billing_contact_id: newPayerHasOwnForm ? undefined : (profile.billing_contact_id || undefined),
+        billing_contact_name: newPayerHasOwnForm ? undefined : (profile.billing_contact_name || undefined),
+        billing_contact_email: newPayerHasOwnForm ? undefined : (profile.billing_contact_email || undefined),
+        billing_contact_phone: newPayerHasOwnForm ? undefined : (profile.billing_contact_phone || undefined),
         is_primary: profile.is_primary ?? false,
         hold_services: profile.hold_services ?? false,
         // Schedule fields — derived from new alias, NOT old profile

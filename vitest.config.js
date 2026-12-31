@@ -5,10 +5,14 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(process.cwd(), "src"),
+      // The edge functions import this by URL; the same version is a dev dependency so tests fill a real PDF.
+      "https://esm.sh/pdf-lib@1.17.1": "pdf-lib",
     },
   },
   test: {
     environment: "node",
+    // Refuses any request to the live Supabase project from a test (see the file).
+    setupFiles: ["./src/test/blockLiveSupabase.js"],
     include: [
       "src/**/__tests__/**/*.{test,spec}.{js,jsx}",
       // Edge-function logic that is pure enough to test. The Deno functions

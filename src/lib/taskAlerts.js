@@ -17,7 +17,7 @@
 // same key — matching the "already processed" guard the SQL generators use.
 
 import { sendTaskAlertEmail } from "./taskAlertEmails";
-import { approvalCategoryLabel, formatApprovalAmount } from "./taskApprovals";
+import { approvalCategoryLabel, formatApprovalAsk } from "./taskApprovals";
 
 // Alert types owned by this module (alert_domain='task').
 export const TASK_ALERT_TYPES = {
@@ -94,7 +94,7 @@ function copyFor(alertType, task) {
   // approval branches below never run anyway.
   const category = approvalCategoryLabel(task.approval_category);
   const amount =
-    task.approval_amount == null ? "" : formatApprovalAmount(task.approval_amount);
+    task.approval_amount == null ? "" : formatApprovalAsk({ ...task, approval_recurrence: null });
   switch (alertType) {
     case TASK_ALERT_TYPES.ASSIGNED:
       return {

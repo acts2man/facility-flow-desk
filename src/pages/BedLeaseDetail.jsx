@@ -606,7 +606,7 @@ export default function BedLeaseDetail() {
                     : isLongTerm
                       ? `$${rate.toLocaleString(undefined, { minimumFractionDigits: 0 })}/mo`
                       : `$${rate.toLocaleString()}`;
-                const recupExpired = isRecup && p?.status === "inactive";
+                const recupExpired = isRecup && (p?.status === "inactive" || p?.status === "ended");
                 return (
                   <div key={r.id} className="flex items-center justify-between gap-4 py-3">
                     <div className="min-w-0">

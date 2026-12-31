@@ -1,3 +1,4 @@
+import { normalizeLegacyDiet } from "@/lib/residentDiet";
 // Lead-card facts shown read-only on the assessment forms.
 //
 // RULE (owner, 2026-11-15): a lead-card fact is edited ONLY on the lead card.
@@ -110,6 +111,11 @@ export function buildInPersonPayload(data) {
   for (const key of IN_PERSON_BOOLEAN_KEYS) {
     if (key in payload) payload[key] = toBooleanOrNull(payload[key]);
   }
+  // Text columns with a CHECK that allows only a fixed list or NULL: an unanswered "" is rejected
+  // (in_person_assessment_diet_in_rate_check, 2026-12-29), so send NULL instead.
+  for (const key of IN_PERSON_NULL_IF_BLANK_KEYS) {
+    if (key in payload && (payload[key] === "" || payload[key] === undefined)) payload[key] = null;
+  }
   return payload;
 }
 
@@ -128,6 +134,8 @@ export const IN_PERSON_BOOLEAN_KEYS = [
   "valid_drivers_license", "valid_vehicle_registration", "weight_loss", "wounds_present",
 ];
 
+export const IN_PERSON_NULL_IF_BLANK_KEYS = ["diet_in_rate", "diet_reason", "food_texture"];
+
 // "Yes" / true -> true, "No" / false -> false, anything else (blank, "N/A",
 // undefined) -> null (not answered).
 export function toBooleanOrNull(v) {
@@ -142,5 +150,6 @@ export function inPersonFormFromRow(existing, defaults) {
   if (!existing) return defaults;
   const merged = { ...defaults, ...existing };
   if (typeof existing.fall_history === "boolean") merged.fall_history = existing.fall_history ? "Yes" : "No";
+  Object.assign(merged, normalizeLegacyDiet(existing)); // old label values -> shared diet codes
   return merged;
 }

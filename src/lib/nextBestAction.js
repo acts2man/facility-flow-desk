@@ -31,11 +31,23 @@ export const MC_LT_STAGE_ACTION = Object.freeze({
 // back: there is nothing to send, only to chase.
 export const MC_LT_WAITING_ACTION = "Follow up with MasterCare";
 
+// Said at Verify Anthem Eligibility while the lead's pre-assessment is not saved:
+// the track cannot move on until it is (mc_lt_track_advance reads
+// lead.pre_assessment_completed_at), so that is the real next step.
+export const MC_LT_PRE_ASSESSMENT_ACTION = "Complete pre-assessment";
+
+// Said on a MasterCare Long-Term lead whose track has not been started yet.
+export const MC_LT_START_ACTION = "Start MasterCare Long-Term track";
+
 // The MC-LT label, or null to fall through to the ordinary stage action
 // (no track started yet, the track is already Approved, or not an MC-LT lead).
-function mcLtOverride(mcLt) {
-  if (!mcLt?.isMcLt || !mcLt.stage) return null;
+function mcLtOverride(mcLt, lead) {
+  if (!mcLt?.isMcLt) return null;
+  // MasterCare Long-Term lead with no track yet: starting it is the next step
+  // (it is what makes the RSC's eligibility task possible).
+  if (!mcLt.stage) return mcLt.loading ? null : MC_LT_START_ACTION;
   if (mcLt.waiting) return MC_LT_WAITING_ACTION;
+  if (mcLt.stage === "verify_eligibility" && !lead?.pre_assessment_completed_at) return MC_LT_PRE_ASSESSMENT_ACTION;
   return MC_LT_STAGE_ACTION[mcLt.stage] || null;
 }
 
@@ -51,7 +63,7 @@ export function nextBestAction(lead, mcLt = null) {
   const stage = normalizeStatus(lead.status);
   const ordinary = STAGE_ACTION[stage];
   if (!ordinary) return null; // placed / closed_lost -> no action, MC-LT or not
-  const base = mcLtOverride(mcLt) || ordinary;
+  const base = mcLtOverride(mcLt, lead) || ordinary;
 
   const sla = calcSlaStatus(lead);
   if (sla?.status === "red") return `Overdue — ${base}`;

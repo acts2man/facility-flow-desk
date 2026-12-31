@@ -42,14 +42,14 @@ describe("the route, the menu item and the search entry follow the report list",
   });
   it("nothing widens it: platform admin, additional roles, tab grants, blanket seats", () => {
     expect(canAccess(null, "admin", P, [], [])).toBe(false);
-    for (const role of ["office_manager", "compliance_manager", "accounting_manager", "home_director", "placement_agent", "caregiver", "it_department", "home_overseer"]) {
+    for (const role of ["placement_agent", "caregiver", "it_department", "home_overseer"]) {
       expect(canAccess(role, "admin", P, EXEC, ["Reports", "Executive"]), role).toBe(false);
       expect(navItem(role, "admin", EXEC, ["Reports", "Executive"]), role).toBeUndefined();
     }
   });
   it("route matching ignores case and a trailing slash, like the other exec-only pages", () => {
     expect(isCareHomeReportsPath("/Care-Home-Reports/")).toBe(true);
-    expect(canAccess("office_manager", "user", "/Care-Home-Reports/", [], [])).toBe(false);
+    expect(canAccess("placement_agent", "user", "/Care-Home-Reports/", [], [])).toBe(false);
   });
   it("Placement Reports keeps its own gate and does not offer the new report", () => {
     expect(canAccess("placement_agent", "user", "/agent-metrics", [], [])).toBe(true);
@@ -64,7 +64,7 @@ describe("the route, the menu item and the search entry follow the report list",
 });
 
 describe("the list is the only place a report is declared", () => {
-  const FAKE = { id: "fake_report", label: "Fake", group: "Fake Group", roles: ["home_director"], load: () => Promise.resolve({ default: () => null }) };
+  const FAKE = { id: "fake_report", label: "Fake", group: "Fake Group", roles: ["placement_agent"], load: () => Promise.resolve({ default: () => null }) };
   afterEach(() => { const i = CARE_HOME_REPORT_TYPES.indexOf(FAKE); if (i >= 0) CARE_HOME_REPORT_TYPES.splice(i, 1); });
 
   it("every entry has an id, label, group, roles and a loader; ids are unique", () => {
@@ -78,15 +78,15 @@ describe("the list is the only place a report is declared", () => {
     expect(new Set(CARE_HOME_REPORT_TYPES.map((r) => r.id)).size).toBe(CARE_HOME_REPORT_TYPES.length);
   });
   it("one new entry is enough: the picker, the page gate and the menu item all pick it up", () => {
-    expect(canViewCareHomeReports("home_director")).toBe(false);
+    expect(canViewCareHomeReports("placement_agent")).toBe(false);
     CARE_HOME_REPORT_TYPES.push(FAKE);
-    expect(allowedCareHomeReports({ functionalRole: "home_director" }).map((r) => r.id)).toEqual(["fake_report"]);
-    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability"]);
-    expect(resolveCareHomeReport("fake_report", { functionalRole: "home_director" })).toBe("fake_report");
+    expect(allowedCareHomeReports({ functionalRole: "placement_agent" }).map((r) => r.id)).toEqual(["fake_report"]);
+    expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing", "walkthrough_timing", "sba_missing"]);
+    expect(resolveCareHomeReport("fake_report", { functionalRole: "placement_agent" })).toBe("fake_report");
     expect(resolveCareHomeReport("fake_report", { functionalRole: "executive_director" })).toBe("overseer_accountability");   // per report, not per page
-    expect(canViewCareHomeReports("home_director")).toBe(true);
-    expect(canAccess("home_director", "user", P, [], [])).toBe(true);
-    expect(careHomeReportRoles("fake_report")).toEqual(["home_director"]);
+    expect(canViewCareHomeReports("placement_agent")).toBe(true);
+    expect(canAccess("placement_agent", "user", P, [], [])).toBe(true);
+    expect(careHomeReportRoles("fake_report")).toEqual(["placement_agent"]);
   });
   it("the page does not name any report", () => {
     const page = fs.readFileSync(path.join(root, "src/pages/CareHomeReports.jsx"), "utf8");

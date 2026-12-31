@@ -118,6 +118,9 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
       : base44.entities.Lead.create(data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["leads"] });
+      // The lead page reads ["lead", id]; without this the card showed old values until it was reopened.
+      if (lead?.id) qc.invalidateQueries({ queryKey: ["lead", lead.id] });
+      qc.invalidateQueries({ queryKey: ["lead-events"] });
       toast({ title: lead ? "Lead updated" : "Lead created" });
       onOpenChange(false);
     },

@@ -33,8 +33,8 @@ const FROM = "Sacramento Senior Care <billing@sacseniorcarecrm.com>";
 
 /** Primary roles canAccess lets through on functional role alone ("blanket" seats). */
 export const BLANKET_ROLES = ["app_manager", "executive_director", "office_manager", "compliance_manager"] as const;
-/** The only role whose ROLE_NAV_ACCESS allow-list names /activation/:residentId. */
-export const ACTIVATION_ROLE = "resident_services_coordinator";
+/** The roles whose ROLE_NAV_ACCESS allow-list names /activation/:residentId (placement_agent since 2026-12-28). */
+export const ACTIVATION_ROLES = ["resident_services_coordinator", "placement_agent"] as const;
 /** The only tab_access token that unlocks the route (checked against all 48 tokens; see the drift test). */
 export const ACTIVATION_TAB_TOKEN = "Placement";
 
@@ -65,7 +65,7 @@ export function canReachActivationWizard(i: RoleInputs): boolean {
   if (primary && (BLANKET_ROLES as readonly string[]).includes(primary)) return true;
   if (!primary) return i.platformRole === "admin";
   if (strings(i.tabAccess).includes(ACTIVATION_TAB_TOKEN)) return true;
-  return [primary, ...strings(i.additionalRoles)].includes(ACTIVATION_ROLE);
+  return [primary, ...strings(i.additionalRoles)].some((r) => (ACTIVATION_ROLES as readonly string[]).includes(r));
 }
 
 // ── Recipients ────────────────────────────────────────────────────────────────────────────────────────────────────────

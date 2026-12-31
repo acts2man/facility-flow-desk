@@ -14,6 +14,7 @@
  * expiring inside 60 days is amber, one already past is red.
  */
 
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -262,7 +263,7 @@ function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWork
           <span>{formatFileSize(doc.file_size_bytes)}</span>
           <span>
             {fmtDateTime(doc.uploaded_at)}
-            {doc.uploaded_by_email ? ` · ${doc.uploaded_by_email}` : ""}
+            {doc.uploaded_by_email ? ` · ${displayLoginEmail(doc.uploaded_by_email)}` : ""}
           </span>
         </div>
         <div className="mt-1">

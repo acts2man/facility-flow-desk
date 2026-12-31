@@ -19,6 +19,7 @@ import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { openBalanceOf, OPEN_BALANCE_EPSILON } from "@/lib/openBalance";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
+import { isBadDebtInvoice, isLegacyBadDebtMemo, badDebtWriteOffAmount } from "@/lib/badDebt";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +48,7 @@ import LIC603Report from "@/components/finance/LIC603Report.jsx";
 import LIC625Report from "@/components/finance/LIC625Report.jsx";
 import ResidentsByBillingContact from "@/components/finance/ResidentsByBillingContact";
 import ResidentsByLlcReport from "@/components/finance/ResidentsByLlcReport.jsx";
+import ResidentsByPcpPharmacyReport from "@/components/finance/ResidentsByPcpPharmacyReport.jsx";
 import CollectionsReviewReport from "@/components/finance/CollectionsReviewReport";
 import { readReviewState, writeReviewState } from "@/lib/collectionsReviewState";
 import ReportSmartFilter from "@/components/finance/ReportSmartFilter";
@@ -54,6 +56,8 @@ import ReportDateFilter, { getReportDateMode } from "@/components/finance/Report
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
 import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
 import { isCarePayment } from "@/lib/paymentKind";
+import { useTableSort } from "@/lib/tableSort";
+import SortableHead from "@/components/finance/SortableHead";
 
 // ─── constants ────────────────────────────────────────────────────────────────
 
@@ -299,12 +303,22 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
     payments.filter(p => p.status === "completed" && scopeLLCIds.includes(p.llc_id) && (!startDate || p.payment_date >= startDate) && (!endDate || p.payment_date <= endDate)),
     [payments, startDate, endDate, scopeLLCIds]);
   const total = filtered.reduce((s, p) => s + (p.amount || 0), 0);
+  const sortCols = useMemo(() => ({
+    date: { filter: false, get: p => p.payment_date },
+    resident: { get: p => { const r = residentMap[p.resident_id]; return r ? `${r.last_name || ""} ${r.first_name || ""}`.trim() : null; } },
+    payer: { get: p => aliasMap[p.payer_alias_id]?.alias },
+    method: { get: p => p.method },
+    reference: { get: p => p.reference_number },
+    amount: { filter: false, get: p => p.amount },
+  }), [residentMap, aliasMap]);
+  const tbl = useTableSort(filtered, sortCols);
+  const sortedPayments = tbl.sorted;
 
   return (
     <div className="p-4">
       <div className="flex items-center justify-between mb-3">
         <p className="text-sm text-muted-foreground">{filtered.length} payments · <span className="font-semibold text-emerald-700">{formatCurrency(total)}</span></p>
-        <Button size="sm" variant="outline" onClick={() => exportToCSV(filtered.map(p => {
+        <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedPayments.map(p => {
           const r = residentMap[p.resident_id]; const a = aliasMap[p.payer_alias_id];
           return { date: p.payment_date, resident: r ? `${r.first_name} ${r.last_name}` : "—", payer: a?.alias || "—", method: p.method, amount: p.amount, ref: p.reference_number };
         }), "payment_summary.csv")}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
@@ -312,12 +326,12 @@ function PaymentSummaryReport({ payments, residents, facilities, aliasMap, scope
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Date</TableHead><TableHead>Resident</TableHead><TableHead>Payer</TableHead>
-            <TableHead>Method</TableHead><TableHead>Reference</TableHead><TableHead className="text-right">Amount</TableHead>
+            <SortableHead id="date" {...tbl}>Date</SortableHead><SortableHead id="resident" {...tbl}>Resident</SortableHead><SortableHead id="payer" {...tbl}>Payer</SortableHead>
+            <SortableHead id="method" {...tbl}>Method</SortableHead><SortableHead id="reference" {...tbl}>Reference</SortableHead><SortableHead id="amount" {...tbl} className="text-right">Amount</SortableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {filtered.map(p => {
+          {sortedPayments.map(p => {
             const r = residentMap[p.resident_id]; const a = aliasMap[p.payer_alias_id];
             return (
               <TableRow key={p.id}>
@@ -765,19 +779,20 @@ function FinanceReportsInner() {
   const isARReport           = ["ar_aging","ar_detail"].includes(reportType);
   const isBadDebtReport      = reportType === "bad_debt";
   const isResidentsByLlc     = reportType === "residents_by_llc";
+  const isResidentsPcpPharmacy = reportType === "residents_pcp_pharmacy";
   const isInsuranceReport    = reportType === "insurance_policies";
   const isTransportationReport = reportType === "transportation";
   const isLIC602Report       = reportType === "lic_602_compliance";
   const isLIC603Report       = reportType === "lic_603_compliance";
   const isLIC625Report       = reportType === "lic_625_compliance";
   // Reports whose component narrows its rows by the typed `search` text.
-  const isResidentSearchReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isLIC602Report || isLIC603Report || isLIC625Report;
-  const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport || isResidentsByLlc;
+  const isResidentSearchReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isResidentsPcpPharmacy || isLIC602Report || isLIC603Report || isLIC625Report;
+  const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport || isResidentsByLlc || isResidentsPcpPharmacy;
   // LIC compliance reports take the Status filter.
   const isLICComplianceReport = isLIC602Report || isLIC603Report || isLIC625Report;
   // Reports that render one row per resident and accept an external home filter.
   // (Residents by Billing Contact is excluded — it ships its own Facility select.)
-  const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isLICComplianceReport;
+  const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isResidentsByLlc || isResidentsPcpPharmacy || isLICComplianceReport;
   // Reports rendered as a plain invoice table (mirrors the render gate below) —
   // where "Open only" applies. Excludes bad debt (already write-offs, not opens).
   const isInvoiceTableReport = !!reportType && !isPLReport && !isPaymentSummary && !isResidentsByPayerType
@@ -822,12 +837,9 @@ function FinanceReportsInner() {
     else if (reportType === "overdue_invoices")     result = result.filter(i => isCollectibleInvoice(i) && isOverdue(i, aliasMap[i.payer_alias_id], asOf));
     else if (reportType === "ar_aging")             result = result.filter(i => isCollectibleInvoice(i));
     else if (reportType === "ar_detail")            result = result.filter(i => isCollectibleInvoice(i));
-    else if (reportType === "bad_debt")             result = result.filter(i => {
-      // Include BOTH new write_off type AND legacy credit memos used as bad debt
-      const isNewWriteOff = i.invoice_type === "write_off" || i.status === "write_off";
-      const isLegacyBadDebt = (i.invoice_type === "credit_memo" || i.status === "credit_memo") && i.credit_reason === "bad_debt_write_off";
-      return (isNewWriteOff || isLegacyBadDebt) && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate);
-    });
+    else if (reportType === "bad_debt")             result = result.filter(i =>
+      // Any invoice with a written-off part (see lib/badDebt.js), incl. partial write-offs on paid invoices
+      isBadDebtInvoice(i) && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate));
     else if (reportType === "all_invoices" && (startDate || endDate)) result = result.filter(i => (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate));
     // Smart filter — auto-populated from resident/facility/payer/invoice selection
     if (smartFilter?.resident_id)    result = result.filter(i => i.resident_id === smartFilter.resident_id);
@@ -873,6 +885,50 @@ function FinanceReportsInner() {
     return result.sort((a, b) => (b.balance_due || 0) - (a.balance_due || 0));
   }, [collectionCases, scopeLLCIds, reportType, ptpByCase, smartFilter, residentMap]);
 
+  // ── click-to-sort headers (display order only; no number changes) ──
+  const nameOf = (r) => (r ? `${r.last_name || ""} ${r.first_name || ""}`.trim() : null);
+  const BUCKET_ORDER = ["current", "0-30", "31-60", "61-90", "91-120", "120+"];
+  const invoiceSortCols = useMemo(() => ({
+    number: { get: i => i.number },
+    resident: { get: i => nameOf(residentMap[i.resident_id]) },
+    facility: { get: i => facilityMap[i.facility_id]?.name },
+    payer: { get: i => aliasMap[i.payer_alias_id]?.alias },
+    date: { filter: false, get: i => i.date },
+    dueDate: { filter: false, get: i => i.due_date },
+    balance: { filter: false, get: i => i.balance || 0 },
+    writeOffDate: { filter: false, get: i => (i.voided_at ? i.voided_at.slice(0, 10) : (i.updated_date ? i.updated_date.slice(0, 10) : i.date)) },
+    original: { filter: false, get: i => Math.abs(i.total || 0) },
+    writeOff: { filter: false, get: i => badDebtWriteOffAmount(i) },
+    aging: { get: i => BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf)), filterText: i => BUCKET_ORDER[BUCKET_ORDER.indexOf(getBucket(i, aliasMap[i.payer_alias_id], asOf))] },
+    status: { get: i => getPaymentStatus(i) },
+    delivery: { get: i => i.delivery_status },
+    lastActivity: { filter: false, get: i => {
+      const cc = caseByResident[i.resident_id];
+      return getLastActivity(i, paymentsByResident[i.resident_id] || [], cc ? (effortsByCase[cc.id] || []) : [])?.date;
+    } },
+    followUp: { filter: false, get: i => caseByResident[i.resident_id]?.next_follow_up_date },
+    ptp: { get: i => {
+      const cc = caseByResident[i.resident_id];
+      const ptp = (cc ? ptpByCase[cc.id] : null) || ptpByResident[i.resident_id] || null;
+      return computePTPStatus(ptp, paymentsByResident[i.resident_id] || [], asOf);
+    } },
+  }), [residentMap, facilityMap, aliasMap, caseByResident, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
+  const invTbl = useTableSort(filteredInvoices, invoiceSortCols);
+  const sortedInvoices = invTbl.sorted;
+
+  const caseSortCols = useMemo(() => ({
+    resident: { get: c => nameOf(residentMap[c.resident_id]) },
+    facility: { get: c => facilityMap[c.facility_id]?.name },
+    payer: { get: c => aliasMap[c.payer_alias_id]?.alias || c.payer_name },
+    status: { get: c => c.status },
+    balance: { filter: false, get: c => c.balance_due || 0 },
+    lastContact: { filter: false, get: c => getLastActivity(null, paymentsByResident[c.resident_id] || [], effortsByCase[c.id] || [])?.date },
+    followUp: { filter: false, get: c => c.next_follow_up_date },
+    ptp: { get: c => computePTPStatus(ptpByCase[c.id] || ptpByResident[c.resident_id] || null, paymentsByResident[c.resident_id] || [], asOf) },
+  }), [residentMap, facilityMap, aliasMap, ptpByCase, ptpByResident, paymentsByResident, effortsByCase, asOf]);
+  const caseTbl = useTableSort(filteredCases, caseSortCols);
+  const sortedCases = caseTbl.sorted;
+
   // ── outstanding by payer groups ──
   const outstandingGroups = useMemo(() => {
     if (reportType !== "outstanding_by_payer") return [];
@@ -885,9 +941,9 @@ function FinanceReportsInner() {
     return Object.values(groups).sort((a, b) => b.total - a.total);
   }, [filteredInvoices, reportType, aliasMap]);
 
-  // For bad debt report, show total write-off amount (invoice.total); for all others use invoice.balance.
+  // For bad debt report, show the written-off amount (lib/badDebt.js); for all others use invoice.balance.
   const totalBalance = isBadDebtReport
-    ? filteredInvoices.reduce((s, i) => s + (i.total || 0), 0)
+    ? filteredInvoices.reduce((s, i) => s + badDebtWriteOffAmount(i), 0)
     : filteredInvoices.reduce((s, i) => s + (i.balance || 0), 0);
   const totalCasesBalance= filteredCases.reduce((s, c) => s + (c.balance_due || 0), 0);
   const reportInfo       = REPORT_TYPES.find(r => r.id === reportType);
@@ -1052,10 +1108,10 @@ function FinanceReportsInner() {
                 <CardTitle className="text-base">{reportInfo?.label}</CardTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">{filteredInvoices.length} {isBadDebtReport ? "write-offs" : "invoices"} · {formatCurrency(totalBalance)} {isBadDebtReport ? "written off" : "balance"}</p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => exportToCSV(filteredInvoices.map(i => {
+              <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedInvoices.map(i => {
               const r = residentMap[i.resident_id]; const a = aliasMap[i.payer_alias_id]; const f = facilityMap[i.facility_id];
               return isBadDebtReport 
-              ? { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", writeoff_date: i.voided_at ? i.voided_at.slice(0,10) : (i.updated_date ? i.updated_date.slice(0,10) : i.date), original_amount: i.total || 0, writeoff_amount: i.total || 0, status: i.status }
+              ? { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", writeoff_date: i.voided_at ? i.voided_at.slice(0,10) : (i.updated_date ? i.updated_date.slice(0,10) : i.date), original_amount: i.total || 0, writeoff_amount: badDebtWriteOffAmount(i), status: i.status }
               : { invoice: i.number, resident: r ? `${r.first_name} ${r.last_name}` : "—", facility: f?.name || "—", payer: a?.alias || "—", date: i.date, due_date: i.due_date, total: i.total, balance: i.balance, status: i.status, aging: getBucket(i, aliasMap[i.payer_alias_id], asOf) };
               }), `${reportType}.csv`)}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
             </div>
@@ -1082,22 +1138,22 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <TableHead>Invoice #</TableHead><TableHead>Resident</TableHead><TableHead>Facility</TableHead>
-                         <TableHead>Payer</TableHead>
-                         {isBadDebtReport ? <><TableHead>Invoice Date</TableHead><TableHead>Write-Off Date</TableHead><TableHead className="text-right">Original Amount</TableHead><TableHead className="text-right">Write-Off Amount</TableHead></> : <><TableHead>Invoice Date</TableHead><TableHead>Due Date</TableHead><TableHead className="text-right">Balance</TableHead><TableHead>Aging</TableHead><TableHead>Status</TableHead><TableHead>Delivery</TableHead><TableHead>Last Activity</TableHead><TableHead>Follow-Up</TableHead><TableHead>PTP Status</TableHead></>}
+                    <SortableHead id="number" {...invTbl}>Invoice #</SortableHead><SortableHead id="resident" {...invTbl}>Resident</SortableHead><SortableHead id="facility" {...invTbl}>Facility</SortableHead>
+                         <SortableHead id="payer" {...invTbl}>Payer</SortableHead>
+                         {isBadDebtReport ? <><SortableHead id="date" {...invTbl}>Invoice Date</SortableHead><SortableHead id="writeOffDate" {...invTbl}>Write-Off Date</SortableHead><SortableHead id="original" {...invTbl} className="text-right">Original Amount</SortableHead><SortableHead id="writeOff" {...invTbl} className="text-right">Write-Off Amount</SortableHead></> : <><SortableHead id="date" {...invTbl}>Invoice Date</SortableHead><SortableHead id="dueDate" {...invTbl}>Due Date</SortableHead><SortableHead id="balance" {...invTbl} className="text-right">Balance</SortableHead><SortableHead id="aging" {...invTbl}>Aging</SortableHead><SortableHead id="status" {...invTbl}>Status</SortableHead><SortableHead id="delivery" {...invTbl}>Delivery</SortableHead><SortableHead id="lastActivity" {...invTbl}>Last Activity</SortableHead><SortableHead id="followUp" {...invTbl}>Follow-Up</SortableHead><SortableHead id="ptp" {...invTbl}>PTP Status</SortableHead></>}
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredInvoices.length === 0 ? (
                     <TableRow><TableCell colSpan={isBadDebtReport ? 9 : 14} className="text-center text-sm text-muted-foreground py-8">No results for the selected filters.</TableCell></TableRow>
-                  ) : filteredInvoices.map(inv => {
+                  ) : sortedInvoices.map(inv => {
                     if (isBadDebtReport) {
                       const r = residentMap[inv.resident_id];
                       const a = aliasMap[inv.payer_alias_id];
                       const f = facilityMap[inv.facility_id];
                       const writeOffDate = inv.voided_at ? inv.voided_at.slice(0, 10) : (inv.updated_date ? inv.updated_date.slice(0, 10) : inv.date);
-                      const isLegacy = (inv.invoice_type === "credit_memo" || inv.status === "credit_memo") && inv.credit_reason === "bad_debt_write_off";
+                      const isLegacy = isLegacyBadDebtMemo(inv);
                       return (
                         <TableRow key={inv.id} className="hover:bg-muted/30">
                           <TableCell className="w-8 pr-0" />
@@ -1108,7 +1164,7 @@ function FinanceReportsInner() {
                           <TableCell className="text-xs">{safeFormat(inv.date)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{safeFormat(writeOffDate)}</TableCell>
                           <TableCell className="text-right font-mono text-xs font-semibold">{formatCurrency(Math.abs(inv.total || 0))}</TableCell>
-                          <TableCell className="text-right font-mono text-xs font-semibold text-red-600">{formatCurrency(Math.abs(inv.total || 0))}</TableCell>
+                          <TableCell className="text-right font-mono text-xs font-semibold text-red-600">{formatCurrency(badDebtWriteOffAmount(inv))}</TableCell>
                           <TableCell>
                             <Badge variant="outline" className="text-xs bg-red-100 text-red-800 border-red-300">
                               Bad Debt{isLegacy ? " (legacy)" : ""}
@@ -1164,6 +1220,19 @@ function FinanceReportsInner() {
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <ResidentsByLlcReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Resident Data — Residents by PCP and Pharmacy */}
+      {isResidentsPcpPharmacy && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Residents by PCP and Pharmacy</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">The PCP (Cheema, an existing doctor or clinic, Medicare, Bypass) and the pharmacy recorded for each resident, with a count for each</p>
+          </CardHeader>
+          <CardContent className="p-0 pb-2">
+            <ResidentsByPcpPharmacyReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
@@ -1271,7 +1340,7 @@ function FinanceReportsInner() {
                 <CardTitle className="text-base">{reportInfo?.label}</CardTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">{filteredCases.length} cases · {formatCurrency(totalCasesBalance)} outstanding</p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => exportToCSV(filteredCases.map(c => {
+              <Button size="sm" variant="outline" onClick={() => exportToCSV(sortedCases.map(c => {
                 const r = residentMap[c.resident_id]; const a = aliasMap[c.payer_alias_id]; const ptp = ptpByCase[c.id];
                 return { resident: r ? `${r.first_name} ${r.last_name}` : "—", payer: a?.alias || c.payer_name, status: c.status, balance: c.balance_due, last_contact: c.last_attempt_date, next_followup: c.next_follow_up_date, ptp_status: ptp?.status || "—" };
               }), "collections.csv")}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
@@ -1288,16 +1357,16 @@ function FinanceReportsInner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8"></TableHead>
-                    <TableHead>Resident</TableHead><TableHead>Facility</TableHead><TableHead>Payer</TableHead>
-                    <TableHead>Status</TableHead><TableHead className="text-right">Balance</TableHead>
-                    <TableHead>Last Contact</TableHead><TableHead>Next Follow-Up</TableHead><TableHead>PTP</TableHead>
+                    <SortableHead id="resident" {...caseTbl}>Resident</SortableHead><SortableHead id="facility" {...caseTbl}>Facility</SortableHead><SortableHead id="payer" {...caseTbl}>Payer</SortableHead>
+                    <SortableHead id="status" {...caseTbl}>Status</SortableHead><SortableHead id="balance" {...caseTbl} className="text-right">Balance</SortableHead>
+                    <SortableHead id="lastContact" {...caseTbl}>Last Contact</SortableHead><SortableHead id="followUp" {...caseTbl}>Next Follow-Up</SortableHead><SortableHead id="ptp" {...caseTbl}>PTP</SortableHead>
                     <TableHead className="w-10"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredCases.length === 0 ? (
                     <TableRow><TableCell colSpan={10} className="text-center text-sm text-muted-foreground py-8">No cases match the current filters.</TableCell></TableRow>
-                  ) : filteredCases.map(c => (
+                  ) : sortedCases.map(c => (
                     <CollectionRow
                       key={c.id} c={c}
                       resident={residentMap[c.resident_id]}

@@ -190,3 +190,32 @@ export function sendBlocker({ preview, testMode, resendConfirmed, pending, word 
   }
   return null;
 }
+
+// ── Saved referral-form answers (2026-12-28) ────────────────────────────────
+// The filled PDF is flattened, so the answers cannot be read back from it. "Generate & Save" from a lead also
+// stores the answers on the new mc_referral row (lead_document.key_findings.mc_referral_form), and the next
+// open of the form starts from the newest saved answers instead of the assessments. Each save is still a new
+// row (older versions are kept, the newest is current).
+export const REFERRAL_ANSWERS_KEY = "mc_referral_form";
+
+/** The jsonb to store with a generated referral: only plain text and yes/no answers. */
+export function referralAnswersRecord(values, savedAt = new Date().toISOString()) {
+  const out = {};
+  for (const [k, v] of Object.entries(values || {})) {
+    if (typeof v === "boolean") out[k] = v;
+    else if (typeof v === "string" && v.length <= 5000) out[k] = v;
+  }
+  return { [REFERRAL_ANSWERS_KEY]: { version: 1, saved_at: savedAt, values: out } };
+}
+
+/** Saved answers on one referral document row, or null (an uploaded file has none). */
+export function savedReferralAnswers(doc) {
+  const rec = doc?.key_findings?.[REFERRAL_ANSWERS_KEY];
+  if (!rec || typeof rec.values !== "object" || rec.values === null) return null;
+  return { values: rec.values, saved_at: rec.saved_at || doc.uploaded_at || null };
+}
+
+/** True when the lead's CURRENT referral was made by the form, so the button reads "Edit". */
+export function canEditReferralForm(documents) {
+  return !!savedReferralAnswers(currentReferralDoc(documents));
+}

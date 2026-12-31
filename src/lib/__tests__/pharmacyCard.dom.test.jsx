@@ -16,6 +16,15 @@ const auth = vi.hoisted(() => ({ value: {} }));
 const store = vi.hoisted(() => ({ pharmacies: [], residents: {}, calls: [] }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => auth.value }));
 vi.mock("@/components/ui/use-toast", () => ({ useToast: () => ({ toast: () => {} }) }));
+vi.mock("@/lib/pharmacyApi", () => ({
+  overseerSetResidentPharmacy: async (id, choice, other) => {
+    store.calls.push(["overseer_set_resident_pharmacy", id, choice, choice === "__other__" ? other?.name ?? null : null]);
+    const r = store.residents[id];
+    if (choice === "__other__") Object.assign(r, { pharmacy_id: null, pharmacy_other_name: other.name });
+    else Object.assign(r, { pharmacy_id: choice || null, pharmacy_other_name: null });
+    return { ok: true };
+  },
+}));
 vi.mock("@/api/base44Client", () => ({
   base44: { entities: {
     Pharmacy: {
@@ -196,7 +205,29 @@ describe("Pharmacy card: who may edit", () => {
     expect(host.querySelector("#pharmacy-desktop-fax")).toBeTruthy();   // empty boxes still shown
     expect(saveBtn()).toBeUndefined();
   }
-  it("the Administrator Overseer sees it read-only (canOverseerEditMar() is false)", () => expectReadOnly("home_overseer"));
+  it("the Administrator Overseer picks her resident's pharmacy through the overseer function, never a direct resident write", async () => {
+    setAuth("home_overseer");
+    store.pharmacies[0].phone = "916-555-0111";
+    await mount(<PharmacyCard residentId="r1" />);
+    expect(host.querySelector("select").disabled).toBe(false);
+    expect(host.textContent).not.toContain("(view only)");
+    await choose("p-kaiser");
+    // the shared list's contact boxes stay locked for her
+    expect(host.querySelector("#pharmacy-desktop-phone").disabled).toBe(true);
+    await save();
+    expect(store.calls).toEqual([["overseer_set_resident_pharmacy", "r1", "p-kaiser", null]]);
+    await unmount();
+    await mount(<PharmacyCard residentId="r1" />);
+    expect(host.querySelector("select").value).toBe("p-kaiser");
+  });
+  it("the Administrator Overseer can write in an Other pharmacy for her resident", async () => {
+    setAuth("home_overseer");
+    await mount(<PharmacyCard residentId="r1" />);
+    await choose("__other__");
+    await type("pharmacy-desktop-other-name", "Corner Drug");
+    await save();
+    expect(store.calls).toEqual([["overseer_set_resident_pharmacy", "r1", "__other__", "Corner Drug"]]);
+  });
   it("a caregiver sees it read-only", () => expectReadOnly("caregiver"));
   it("a placement agent sees it read-only", () => expectReadOnly("placement_agent"));
   it("an accounting manager sees it read-only (not in the medication-edit rule)", () => expectReadOnly("accounting_manager"));

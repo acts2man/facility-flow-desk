@@ -1,0 +1,11 @@
+Practice run of 20261227223500_payouts_1099_batch_dw.sql on local PostgreSQL 16, 2026-12-27 (revised after
+the independent review found checks 1048 / 1128 already backed by disbursement backfill rows 91020b34 / 56f7cd82).
+Fixture: the live rows the migration reads (two payments, two bank lines, homes), loaded by plain SELECT from live.
+
+Run 1: NOTICE "2 payments stamped with checks 1048 and 1128, 2 bank lines coded, no new payment"
+  - 91020b34 -> method check, reference 1048, bank account set, amount unchanged 139.01
+  - 56f7cd82 -> method check, reference 1128, bank account set, amount unchanged 694.01
+  - bank lines 1048 / 1128 -> coded; one allocation each, 320, staff set, homes #4 / #30 (139.07 / 694.07)
+  - the staff member's payment count is unchanged (no insert); check 1866 is not touched
+Run 2: NOTICE "already applied, nothing changed"
+Broken precondition (91020b34 already has a reference): WARNING "the two payments are not as planned (1 of 2)", nothing kept

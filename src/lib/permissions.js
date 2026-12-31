@@ -254,6 +254,7 @@ export const ROLE_NAV_ACCESS = {
     "/expense-coding",
     "/coded-transactions",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/expense-categories",
     "/vendor-rules",
     "/check-register",
@@ -375,6 +376,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-connections",
     "/bank-activity",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/daily-operations",
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
@@ -407,6 +409,9 @@ export const ROLE_NAV_ACCESS = {
     "/",
     "/pipeline",
     "/leads/:id",
+    // Owner decision 2026-12-28: placement agents convert a placed lead and finish the activation wizard.
+    "/activation/:residentId",
+    "/pending-activations",
     "/residents",
     "/residents/:id",
     "/residents/:id/face-sheet",
@@ -486,6 +491,7 @@ const PAYROLL_PATHS = new Set([
   // Aranda, outside companies, placement fees). Records NO payment. Same
   // pay-rate tier; every placement_* function re-checks can_run_payout().
   "/placement-payouts",
+  "/maintenance-payouts",
   // 1099 payout statements: per-person, per-company statement PDFs from the
   // 1099 ledger. Same pay-rate tier, no wider.
   "/payout-statements",
@@ -509,7 +515,38 @@ function canAccessBankImport(functionalRole) {
 }
 
 // Tab access path mappings — which routes are unlocked by each tab grant
+// Page key (payout_page_grant.page) -> route. Keep in step with the CHECK in
+// migration 20261231135500_payout_page_grants.sql (payoutPageGrants.test.js).
+export const PAYOUT_PAGE_PATHS = {
+  transportation: "/transportation-payouts",
+  placement: "/placement-payouts",
+  maintenance: "/maintenance-payouts",
+};
+export const payoutPageToken = (page) => `payout-page:${page}`;
+const PAYOUT_PAGE_TAB_TOKENS = Object.fromEntries(
+  Object.entries(PAYOUT_PAGE_PATHS).map(([page, path]) => [payoutPageToken(page), [path]]),
+);
+// Full Payroll for one named login (public.payroll_full_grant, migration 20270103010000): my_payout_pages() returns
+// 'payroll' for it, which opens every PAYROLL_PATHS page. ACH Setups is not in PAYROLL_PATHS and stays closed.
+export const FULL_PAYROLL_GRANT_TOKEN = payoutPageToken("payroll");
+/** True when the caller's tab tokens carry the database's full-Payroll grant. */
+export function hasFullPayrollGrant(tabAccess) {
+  return Array.isArray(tabAccess) && tabAccess.includes(FULL_PAYROLL_GRANT_TOKEN);
+}
+/** True when the caller's tab tokens include a database payout-page grant for this path. */
+export function hasPayoutPageGrant(tabAccess, path) {
+  if (!Array.isArray(tabAccess)) return false;
+  if (hasFullPayrollGrant(tabAccess) && PAYROLL_PATHS.has(path)) return true;
+  return Object.entries(PAYOUT_PAGE_PATHS).some(([page, p]) => p === path && tabAccess.includes(payoutPageToken(page)));
+}
+
 const TAB_ACCESS_PATHS = {
+  // Side payout pages granted to a named login (public.payout_page_grant, read
+  // through my_payout_pages()). AuthContext adds these tokens from the database
+  // answer only; they are not offered on Admin Users, and every function behind
+  // the pages checks can_use_payout_page() itself.
+  ...PAYOUT_PAGE_TAB_TOKENS,
+  [FULL_PAYROLL_GRANT_TOKEN]: [...PAYROLL_PATHS],
   // Derived from TAB_CHILDREN (union of child paths) so the granular child
   // registry and the route gate cannot drift. Same paths as before, sourced
   // from one place.
@@ -572,6 +609,7 @@ const TAB_ACCESS_PATHS = {
     "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
+    "/checks-not-in-bank",
   ],
   "Compliance": [
     "/compliance-reports",
@@ -1064,6 +1102,26 @@ export function isCheckDepositsPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === CHECK_DEPOSITS_PATH;
 }
 
+// Civil Penalties (/civil-penalties): civil penalties from licensing visits, paid by accounting once the invoice comes in
+// the mail (owner request 2026-12-29). By PRIMARY or backup role, the same seats as Check Deposits. Client twin of
+// public.can_pay_civil_penalties() (migration 20261230161500), which civil_penalty_list() / civil_penalty_mark_paid() and the
+// <home>/civil_penalty/ storage folder enforce; civilPenalties.test.js checks this list matches the migration's array.
+export const CIVIL_PENALTIES_PATH = "/civil-penalties";
+export const CIVIL_PENALTY_ROLES = new Set([
+  "accounting_manager", "office_manager", "executive_director", "app_manager",
+]);
+
+/** Whether this seat may open Civil Penalties. */
+export function canPayCivilPenalties(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .some((r) => CIVIL_PENALTY_ROLES.has(r));
+}
+
+/** True when `path` is the Civil Penalties route (case-insensitive, trailing slash ignored). */
+export function isCivilPenaltiesPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === CIVIL_PENALTIES_PATH;
+}
+
 // Office Files (/office-files): office-wide documents that belong to no home and no one person (imported Trello office
 // boards). By PRIMARY functional role OR a backup role in additional_roles; tab_access and platform 'admin' do not widen
 // it. Client twin of public.can_use_office_files() (migration 20261222144500), which the table and the private
@@ -1083,6 +1141,15 @@ export function canUseOfficeFiles(functionalRole, additionalRoles = []) {
 // PRIMARY functional role executive_director or app_manager only; tab_access, backup roles and platform 'admin' do not
 // widen it. Client twin of public.can_use_dropbox_import() (migration 20261224171500); dropboxImport.test.js compares them.
 export const DROPBOX_IMPORT_PATH = "/dropbox-import";
+
+// Recurring Tasks settings (/settings/recurring-tasks, Executive group): edit a recurring task template's instructions and
+// pause or unpause it. PRIMARY functional role executive_director or app_manager only, the client twin of
+// public.can_manage_recurring_tasks() (the table's own policies). tab_access, backup roles and platform 'admin' never widen it.
+export const RECURRING_TASKS_PATH = "/settings/recurring-tasks";
+export const RECURRING_TASKS_ROLES = new Set(["executive_director", "app_manager"]);
+export function canManageRecurringTasks(functionalRole) {
+  return RECURRING_TASKS_ROLES.has(functionalRole);
+}
 export const DROPBOX_IMPORT_ROLES = new Set(["executive_director", "app_manager"]);
 
 /** Whether this seat may open the Dropbox import page (and delete its files). */
@@ -1459,6 +1526,8 @@ export const BILLING_WRITE_ROLES = [
   "app_manager",
   "accounting_manager",
   "resident_services_coordinator",
+  // Back in since 2026-12-28 (migration 20261229004000): the activation wizard writes billing profiles.
+  "placement_agent",
 ];
 
 /**
@@ -1473,7 +1542,12 @@ export const BILLING_WRITE_ROLES = [
  * So the controls are hidden for this role. This is a UI control, not a database one: the RPCs are still
  * executable by any signed-in login. Every other role (and no role) is unaffected.
  */
-export const TRANSFER_DISCHARGE_BLOCKED_ROLES = ["placement_agent"];
+// Owner decision 2026-12-27 (resident records, migration 20261227063000): transfer_resident / discharge_resident write
+// assignment, bed, resident and hold rows as the caller, and only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead may change those records. Every other role is blocked so a click cannot half-finish.
+export const TRANSFER_DISCHARGE_BLOCKED_ROLES = [
+  "placement_agent", "caregiver", "home_admin", "care_home_admin", "care_home_staff", "home_overseer", "it_department",
+];
 
 /**
  * Returns false only for a role in TRANSFER_DISCHARGE_BLOCKED_ROLES; true for every other value, including null.
@@ -1772,14 +1846,28 @@ export function canSwapBeds(functionalRole, platformRole) {
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
  */
-export function canVerifyInsuranceAddress(functionalRole, platformRole) {
-  if (
-    functionalRole === "resident_services_coordinator" ||
-    functionalRole === "accounting_manager" ||
-    functionalRole === "home_admin"
-  ) return true;
+export const INSURANCE_ADDRESS_ROLES = [
+  "resident_services_coordinator",
+  "accounting_manager",
+  "home_admin",
+  "executive_director",
+  "app_manager",
+];
+// Leadership seats: their saves are recorded as "Leadership", never by name (owner rule 2026-12-16).
+export const INSURANCE_ADDRESS_LEADERSHIP_ROLES = ["executive_director", "app_manager"];
+// Primary role OR a backup role in additional_roles (owner decision 2026-12-23: Julie is a Team Lead
+// with Resident Services as an additional role and must get the same button).
+export function canVerifyInsuranceAddress(functionalRole, platformRole, additionalRoles = []) {
+  const roles = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])].filter(Boolean);
+  if (roles.some((r) => INSURANCE_ADDRESS_ROLES.includes(r))) return true;
   if (!functionalRole && platformRole === "admin") return true;
   return false;
+}
+export function insuranceAddressSavedByLabel(functionalRole, platformRole, fallbackName) {
+  if (INSURANCE_ADDRESS_LEADERSHIP_ROLES.includes(functionalRole) || (!functionalRole && platformRole === "admin")) {
+    return "Leadership";
+  }
+  return fallbackName || "Unknown user";
 }
 
 // Functional roles permitted to fast-track a lead straight to "Placed" — and,
@@ -1834,6 +1922,29 @@ const ACTIVATION_PROBE_PATH = "/activation/__probe__";
  */
 export function canConvertToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   return canAccess(functionalRole, platformRole, ACTIVATION_PROBE_PATH, additionalRoles, tabAccess);
+}
+
+/**
+ * May this login change a lead? Twin of public.can_write_leads() (migration 20261227050000, owner decision 2026-12-26):
+ * primary OR additional role placement_agent / resident_services_coordinator / executive_director / app_manager /
+ * office_manager, the "Placement" tab grant, or a platform admin with no functional role.
+ * Team Leads, Home Directors and accounting READ leads but cannot change them.
+ */
+export const LEAD_WRITE_ROLES = ["placement_agent", "resident_services_coordinator", "executive_director", "app_manager", "office_manager"];
+export function canWriteLeads(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  if ([functionalRole, ...(additionalRoles || [])].some((r) => LEAD_WRITE_ROLES.includes(r))) return true;
+  if ((tabAccess || []).includes("Placement")) return true;
+  return !functionalRole && platformRole === "admin";
+}
+
+/**
+ * Converting a lead updates the lead (converted_resident_id, status "placed") after it creates the resident, so the
+ * seat needs BOTH the activation route and lead write access. Without the second, a Team Lead would create a resident
+ * and then be refused on the lead, leaving a half-converted record.
+ */
+export function canConvertLeadToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canConvertToResident(functionalRole, platformRole, additionalRoles, tabAccess)
+    && canWriteLeads(functionalRole, platformRole, additionalRoles, tabAccess);
 }
 
 /**
@@ -1945,6 +2056,15 @@ export function canEditPCP(functionalRole, platformRole) {
   return false;
 }
 
+// Resident row writes (PCP, dentist, language, alerts) are refused by the database for these seats since the
+// 2026-12-27 resident-records lock (migration 20261227063000: only RSC, accounting, executives, Operations Manager,
+// Home Director and Team Lead change resident records). Their Edit buttons are hidden so a save cannot fail.
+// home_overseer is deliberately NOT here: her PCP edit was an earlier explicit decision and is an open question.
+export const RESIDENT_RECORD_EDIT_BLOCKED_ROLES = ["it_department", "home_admin"];
+export function canEditResidentRecordFields(functionalRole) {
+  return !RESIDENT_RECORD_EDIT_BLOCKED_ROLES.includes(functionalRole);
+}
+
 /**
  * Scoped predicate for managing a resident's health flags (creating a new flag
  * TYPE and removing a flag from a resident) on the resident profile.
@@ -2029,6 +2149,11 @@ export function canSetDoNotRehire(functionalRole, platformRole) {
 /** Roles that may administer ANY task regardless of their relationship to it. */
 const TASK_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
 
+/** Roles that may edit / cancel ANY task (not delete, reopen or reassign): the home_director, whose database read standing is already all tasks. */
+function isTaskEditAllRole(functionalRole) {
+  return (typeof functionalRole === "string" ? functionalRole.trim().toLowerCase() : "") === "home_director";
+}
+
 /** True when the functional role administers every task (edit/cancel/delete). */
 function isTaskAdminRole(functionalRole) {
   return TASK_ADMIN_ROLES.has(
@@ -2055,6 +2180,10 @@ function isTaskAdminRole(functionalRole) {
 export function canEditTask(task, user, functionalRole) {
   if (!task || !user?.id) return false;
   if (isTaskAdminRole(functionalRole)) return true;
+  // Home Director (owner decision 2026-12-30): sees every task (public.can_see_task) and may now edit / cancel any of them, but NOT
+  // a money approval request (task_type 'approval_request', which also carries the extension requests): those stay with the
+  // executive tier and their named approvers. Delete, reopen and reassign are unchanged (canDeleteTask / canReassignTask).
+  if (isTaskEditAllRole(functionalRole) && task.task_type !== "approval_request") return true;
   return task.assigned_by === user.id || task.reviewer_id === user.id;
 }
 
@@ -2081,6 +2210,15 @@ export function canDeleteTask(functionalRole) {
 }
 
 /**
+ * Who may REOPEN an approved task: the executive tier, plus the Home Director (owner decision 2026-12-30) on anything but a money
+ * approval request. Delete stays executive-only. The database still refuses reopening a recurring copy for non-executives.
+ */
+export function canReopenTask(task, functionalRole) {
+  if (isTaskAdminRole(functionalRole)) return true;
+  return isTaskEditAllRole(functionalRole) && task?.task_type !== "approval_request";
+}
+
+/**
  * Who may CHANGE A TASK'S ASSIGNEE — the executive_director / app_manager
  * tier, or the holder of the operations routing token (OPERATIONS_ROLE, held
  * as an ADDITIONAL role on functional_assignment — see
@@ -2103,6 +2241,7 @@ export function canDeleteTask(functionalRole) {
  */
 export function canReassignTask(functionalRole, additionalRoles = []) {
   if (isTaskAdminRole(functionalRole)) return true;
+  if (isTaskEditAllRole(functionalRole)) return true; // Home Director (owner decision 2026-12-30)
   const held = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
     .map((r) => (typeof r === "string" ? r.trim().toLowerCase() : ""))
     .filter(Boolean);
@@ -2135,6 +2274,8 @@ const TASK_REASSIGN_TOKEN = "operations";
  * @returns {boolean}
  */
 export function canEscalateTask(task, user, functionalRole) {
+  // Unchanged by the 2026-12-30 Home Director edit standing: she edits and cancels, escalation stays with creator / reviewer / exec tier.
+  if (isTaskEditAllRole(functionalRole) && !(task && user?.id && (task.assigned_by === user.id || task.reviewer_id === user.id))) return false;
   return canEditTask(task, user, functionalRole);
 }
 
@@ -2258,6 +2399,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
   // Dropbox import — same shape, its own rule (canUseDropboxImport).
   if (isDropboxImportPath(path)) return canUseDropboxImport(functionalRole);
+  // Recurring Tasks settings — same shape (canManageRecurringTasks).
+  if (String(path || "").toLowerCase().replace(/\/+$/, "") === RECURRING_TASKS_PATH) return canManageRecurringTasks(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
@@ -2274,6 +2417,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Check Deposits — same shape, its own rule (canUseCheckDeposits).
   if (isCheckDepositsPath(path)) return canUseCheckDeposits(functionalRole, additionalRoles);
+  // Civil Penalties — same shape, its own rule (canPayCivilPenalties).
+  if (isCivilPenaltiesPath(path)) return canPayCivilPenalties(functionalRole, additionalRoles);
   // Office Files — same shape, its own rule (canUseOfficeFiles).
   if (isOfficeFilesPath(path)) return canUseOfficeFiles(functionalRole, additionalRoles);
   // Outside Placements — same shape, its own rule (canViewOutsidePlacements).

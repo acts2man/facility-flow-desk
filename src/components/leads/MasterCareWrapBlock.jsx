@@ -7,13 +7,13 @@ import StorageLink from "@/components/ui/StorageLink";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 import { useActor } from "@/hooks/useActor";
 import { fetchSendLog } from "@/lib/mcReferralSendApi";
-import { recordMcScore } from "@/lib/mcLongTermTrackApi";
+import { recordDecision, recordMcScore } from "@/lib/mcLongTermTrackApi";
 import { mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { canOfferReferralTestMode, groupSends, lastRealSend, sendsOfKind } from "@/lib/mcReferralSend";
 import {
   APPROVED_SBA_DOC_TYPE, isWrapStep, missingWrapDocs, wrapApprovalChecklist, wrapDocsOfType, pacificLocalInputNow, pacificLocalToIso, wrapBlockVisible, wrapSlots,
 } from "@/lib/leadWrapPacket";
-import { explainTrackError, formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
+import { decisionStates, explainTrackError, formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
 import ReferralSendDialog from "@/components/leads/ReferralSendDialog";
 import { SendLogGroup } from "@/components/leads/MasterCareReferralBlock";
 
@@ -119,11 +119,13 @@ export function McScoreCheckOff({ track, names, editable, pending, error, onReco
   );
 }
 
-function ApprovalChecklist({ track, documents, uploading, onUpload }) {
+function ApprovalChecklist({ track, documents, uploading, onUpload, onWrapApproved, wrapApprovedPending, wrapApprovedError }) {
   const ref = useRef(null);
   const rows = wrapApprovalChecklist(track, documents);
   const sbaDocs = wrapDocsOfType(documents, APPROVED_SBA_DOC_TYPE);
   const approvedRecorded = !!track?.wrap_approved_at;
+  // The same "Wrap approved" decision as the button near the top of the card, repeated here where people look for it.
+  const wrapApproval = decisionStates(track).find((d) => d.kind === "wrap_approved");
   return (
     <div className="space-y-1.5 rounded-md bg-teal-50 px-3 py-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-teal-900">What is left</p>
@@ -135,6 +137,15 @@ function ApprovalChecklist({ track, documents, uploading, onUpload }) {
               {r.label}
             </span>
             {!r.done && <span className="block pl-5 text-xs text-muted-foreground">{r.hint}</span>}
+            {!r.done && r.key === "approved" && wrapApproval && !wrapApproval.recordedAt && onWrapApproved && (
+              <span className="mt-1 flex flex-wrap items-center gap-2 pl-5">
+                <Button size="sm" disabled={!wrapApproval.allowed || wrapApprovedPending} onClick={onWrapApproved}>
+                  {wrapApprovedPending ? "Recording..." : "Wrap approved"}
+                </Button>
+                {wrapApproval.reason && <span className="text-xs text-muted-foreground">{wrapApproval.reason}</span>}
+                {wrapApprovedError && <span className="text-xs text-red-700">{wrapApprovedError}</span>}
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -175,6 +186,14 @@ export default function MasterCareWrapBlock({ leadId, track, names }) {
     onMutate: () => setScoreError(null),
     onSuccess: () => qc.invalidateQueries({ queryKey: mcLtTrackQueryKey(leadId) }),
     onError: (e) => setScoreError(explainTrackError(e)),
+  });
+
+  const [wrapApprovedError, setWrapApprovedError] = useState(null);
+  const wrapApprovedM = useMutation({
+    mutationFn: () => recordDecision(leadId, "wrap_approved"),
+    onMutate: () => setWrapApprovedError(null),
+    onSuccess: () => qc.invalidateQueries({ queryKey: mcLtTrackQueryKey(leadId) }),
+    onError: (e) => setWrapApprovedError(explainTrackError(e)),
   });
 
   if (!wrapBlockVisible(track)) return null;
@@ -240,6 +259,9 @@ export default function MasterCareWrapBlock({ leadId, track, names }) {
         track={track} documents={documents}
         uploading={uploadingType === APPROVED_SBA_DOC_TYPE}
         onUpload={(file) => onPick({ type: APPROVED_SBA_DOC_TYPE }, [file])}
+        onWrapApproved={() => wrapApprovedM.mutate()}
+        wrapApprovedPending={wrapApprovedM.isPending}
+        wrapApprovedError={wrapApprovedError}
       />
 
       {groups.length > 0 && (

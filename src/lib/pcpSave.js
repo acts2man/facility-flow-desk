@@ -149,8 +149,10 @@ export async function dialogPcpUpdates(client, resident, pcpForm) {
 }
 
 /** The dialog's whole save: resident update, then the alert resolve passes. */
-export async function saveDialogPcp(client, resident, pcpForm) {
-  await client.entities.Resident.update(resident.id, await dialogPcpUpdates(client, resident, pcpForm));
+export async function saveDialogPcp(client, resident, pcpForm, saveResident = null) {
+  const updates = await dialogPcpUpdates(client, resident, pcpForm);
+  if (saveResident) await saveResident(updates);
+  else await client.entities.Resident.update(resident.id, updates);
 
   // Medicare needs no PCP, so an open bypass alert no longer applies.
   if (pcpForm.pcp_status === PCP_STATUS_MEDICARE) {

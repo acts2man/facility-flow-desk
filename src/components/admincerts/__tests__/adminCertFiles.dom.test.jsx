@@ -186,11 +186,11 @@ describe("certificate card: uploading and replacing", () => {
     expect(calls("listAuthorDirectory")[0][1]).toEqual(["uploader-1"]);
   });
 
-  it("there is no control that removes a file", async () => {
+  it("there is no control that deletes a file (an executive can only Remove, which hides it)", async () => {
     db.files = [currentRow(), replacedRow()];
     await mount(<CertificateFiles person={STAFF_PERSON} certificate={CERT} />);
     const labels = [...section().querySelectorAll("button")].map((b) => b.textContent.trim().toLowerCase());
-    expect(labels.some((l) => /delete|remove|trash/.test(l))).toBe(false);
+    expect(labels.some((l) => /delete|trash/.test(l))).toBe(false);
   });
 });
 

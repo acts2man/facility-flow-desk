@@ -1,3 +1,4 @@
+import { leadActivationPrefill } from "@/lib/leadToActivation.js";
 import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -39,6 +40,7 @@ import {
   isKaiser,
   isSutter,
   isCalAIM,
+  isAVoiceForSeniors,
   isAlta,
   isCharity,
   findAliasByPayerText,
@@ -375,7 +377,7 @@ function AuthorizationFields({ alias, draft, onDraftChange, showErrors }) {
   );
 }
 
-export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident, showErrors }) {
+export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident, showErrors, lead }) {
   const [selectedPayer, setSelectedPayer] = useState(draft?.payer_alias_id || "");
   const selectedAlias = payerAliases.find(a => a.id === selectedPayer);
   const [showRateWarning, setShowRateWarning] = useState(false);
@@ -400,7 +402,8 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     // the latter ambiguously matches "private" against either Private Pay
     // (Full) or Private Pay (Resident's Portion) and silently picks whichever
     // is first in the array.
-    if (inPersonAssessment?.payer_type_confirmed && !draft?.payer_alias_id) {
+    // The lead card's payer wins over the assessment's text (effect below); skip the text when the lead names one.
+    if (inPersonAssessment?.payer_type_confirmed && !draft?.payer_alias_id && !lead?.payer_alias_id) {
       const alias = findAliasByPayerText(inPersonAssessment.payer_type_confirmed, payerAliases);
       if (alias) { setSelectedPayer(alias.id); onDraftChange({ payer_alias_id: alias.id }); }
     }
@@ -411,6 +414,21 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
       if (cin) onDraftChange({ cin_number: cin });
     }
   }, []);
+
+  // Fill the payers the agent already picked on the lead card (owner ask 2026-12-28). Waits until the lead and the payer
+  // list are loaded, runs once, and never overwrites a payer already in the draft. The person only checks them.
+  const hasLeadPrefilled = useRef(false);
+  useEffect(() => {
+    if (hasLeadPrefilled.current || !lead || !payerAliases?.length) return;
+    hasLeadPrefilled.current = true;
+    const fromLead = leadActivationPrefill(lead, payerAliases);
+    // One draft write only: the wizard's onDraftChange spreads the current draft, so two calls in a row lose the first.
+    const extra = fromLead.resident_portion_payer_type && !draft?.resident_portion_payer_type
+      ? { resident_portion_payer_type: fromLead.resident_portion_payer_type } : null;
+    if (fromLead.payer_alias_id && !draft?.payer_alias_id) handlePagerChange(fromLead.payer_alias_id, extra);
+    else if (extra) onDraftChange(extra);
+  }, [lead?.id, payerAliases?.length]);
+  const payerFromLead = !!lead?.payer_alias_id && draft?.payer_alias_id === lead.payer_alias_id;
 
   // Seed the secondary "Resident's Portion Billing Start Date" with a sensible
   // default the first time a Private Pay secondary is selected, and only if the
@@ -432,7 +450,7 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     onDraftChange({ resident_portion_billing_start_date: seed });
   }, [draft?.resident_portion_payer_type, draft?.activation_mode, draft?.billing_start_date, draft?.resident_portion_billing_start_date]);
 
-  const handlePagerChange = (aliasId) => {
+  const handlePagerChange = (aliasId, extraUpdates = null) => {
     setSelectedPayer(aliasId);
     const alias = payerAliases.find(a => a.id === aliasId);
     if (!alias) return;
@@ -444,6 +462,7 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     if (aliasId === draft?.payer_alias_id) return;
 
     const updates = {
+      ...(extraUpdates || {}),
       payer_alias_id: aliasId,
       // Only clear stale rate/type/terms when genuinely switching to a different payer.
       rate_amount: null,
@@ -461,6 +480,7 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     };
     if (alias.rate_type) updates.rate_type = alias.rate_type === "flat_period" ? "monthly" : alias.rate_type;
     if (alias.default_rate !== null && alias.default_rate !== undefined) updates.rate_amount = alias.default_rate;
+    if (isAVoiceForSeniors(alias)) updates.rate_type = "daily";
     if (isMCRecup(alias)) {
       updates.rate_type = "daily";
       updates.pay_terms = "net_45";
@@ -655,6 +675,16 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
       );
     }
 
+    if (isAVoiceForSeniors(selectedAlias)) {
+      return (
+        <div>
+          <Label>Daily Rate *</Label>
+          <Input type="number" min="0" step="0.01" value={draft?.rate_amount || ""} onChange={e => onDraftChange({ rate_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" />
+          <p className="text-xs text-muted-foreground mt-1">The amount this payer pays per day. Full days in the hospital are not billed. The resident&apos;s own share goes on a separate Private Pay (Resident&apos;s Portion) profile.</p>
+        </div>
+      );
+    }
+
     if (isCharity(selectedAlias)) {
       const displayRate = selectedAlias?.default_rate ?? 0;
       return (
@@ -686,7 +716,13 @@ export function Step2BillingSetup({ residentId, effectiveResidentId, moveInDate,
     <div className="space-y-6">
       <div>
         <Label>Select Payer *</Label>
-        <Select value={selectedPayer} onValueChange={handlePagerChange}>
+        {payerFromLead && (
+          <p className="mt-1 text-xs text-blue-700">Filled in from the lead card. Check it is right.</p>
+        )}
+        {lead?.is_transition && (
+          <p className="mt-1 text-xs text-muted-foreground">Transition on the lead card: {lead.transition_from || "?"} → {lead.transition_to || "?"}</p>
+        )}
+        <Select value={selectedPayer} onValueChange={(v) => handlePagerChange(v)}>
           <SelectTrigger className="mt-1"><SelectValue placeholder="Select payer..." /></SelectTrigger>
           <SelectContent>
             {payerAliases.map(a => (<SelectItem key={a.id} value={a.id}>{a.alias}</SelectItem>))}
@@ -1412,7 +1448,7 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
   // "Minimal" doc list applies to portal/calendar payers without payer-specific
   // requirements: ASC, CalAIM, Alta, ILS. Charity also fits but had no branch
   // before — leaving it routed to the "default" doc list to preserve behavior.
-  const isMinimal = isASC(selectedAlias) || isCalAIM(selectedAlias) || isAlta(selectedAlias) || isILS(selectedAlias);
+  const isMinimal = isASC(selectedAlias) || isCalAIM(selectedAlias) || isAlta(selectedAlias) || isILS(selectedAlias) || isAVoiceForSeniors(selectedAlias);
   const payeeMethod = draft?.payee_method || "";
 
   return (

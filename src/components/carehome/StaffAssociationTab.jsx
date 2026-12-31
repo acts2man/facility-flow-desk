@@ -1,5 +1,6 @@
 import React from "react";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
+import ScheduledStaffCard from "@/components/carehome/ScheduledStaffCard";
 
 // Staff Association: this home's staff association confirmations and LIC 500 personnel reports
 // (facility_document, entity_type 'general'). It used to read the retired ComplianceTask table and always
@@ -13,6 +14,8 @@ export default function StaffAssociationTab({ careHome }) {
     return <p className="text-sm text-muted-foreground py-6 text-center">This home is not linked to a facility.</p>;
   }
   return (
+    <div className="space-y-4">
+    <ScheduledStaffCard careHome={careHome} />
     <FacilityDocuments
       facilityId={facilityId}
       entityType="general"
@@ -23,5 +26,6 @@ export default function StaffAssociationTab({ careHome }) {
       careHomeId={careHome?.id || null}
       emptyText="No staff association documents uploaded for this home yet."
     />
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLink, Plus, Edit2, Check, XCircle, X, Phone, MessageSquare,
@@ -186,9 +187,7 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
   const qc = useQueryClient();
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignSearch, setReassignSearch] = useState("");
-  // Lead linking is local-only — CommunicationThread has no `lead_id` field
-  // in the schema. Resident linking is persisted via thread.resident_id.
-  const [leadLink, setLeadLink] = useState(null);
+  // Resident linking is persisted via thread.resident_id, lead linking via thread.lead_id (migration 20270103110500).
   const [linkSearch, setLinkSearch] = useState("");
   const [linkResults, setLinkResults] = useState([]);
   const [searchType, setSearchType] = useState(null);
@@ -227,9 +226,12 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
 
   const reassignMutation = useMutation({
     mutationFn: async (userId) => {
-      await base44.entities.CommunicationThread.update(thread.id, {
-        assigned_to: userId, inbox_type: "personal",
+      // Goes through the database function: a direct update would hide the row from the person
+      // reassigning it, which row security cannot return (migration 20261227060000).
+      const { error } = await supabase.rpc("communication_thread_reassign", {
+        p_thread_id: thread.id, p_user_id: String(userId),
       });
+      if (error) throw error;
     },
     onSuccess: () => {
       toast({ title: "Thread reassigned" });
@@ -297,8 +299,29 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
     enabled: !!thread?.resident_id,
   });
 
-  // Reset transient lead link when switching threads.
-  useEffect(() => { setLeadLink(null); }, [thread?.id]);
+  const { data: linkedLead } = useQuery({
+    queryKey: ["leads", "by-thread", thread?.id, thread?.lead_id],
+    queryFn: async () => {
+      const res = await base44.entities.Lead.filter({ id: thread.lead_id });
+      return res?.[0] || null;
+    },
+    enabled: !!thread?.lead_id,
+  });
+
+  const linkLeadMutation = useMutation({
+    mutationFn: async (leadId) => {
+      await base44.entities.CommunicationThread.update(thread.id, { lead_id: leadId });
+    },
+    onSuccess: (_data, leadId) => {
+      toast({ title: leadId ? "Lead linked" : "Lead unlinked" });
+      qc.invalidateQueries({ queryKey: ["comm-threads-main"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-personal"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-team"] });
+      qc.invalidateQueries({ queryKey: ["lead-threads"] });
+      if (onThreadUpdated) onThreadUpdated();
+    },
+    onError: err => toast({ title: "Failed to update lead link", description: err.message, variant: "destructive" }),
+  });
 
   const linkResidentMutation = useMutation({
     mutationFn: async (residentId) => {
@@ -331,11 +354,44 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
     onError: err => toast({ title: "Failed to unlink", description: err.message, variant: "destructive" }),
   });
 
-  // Unified view of "what's linked" — prefer the persisted resident, fall
-  // back to the transient lead link (kept in local state until lead_id is
-  // added to the CommunicationThread schema).
-  const linkedRecord = linkedResident || leadLink?.record || null;
-  const linkedType = linkedResident ? "resident" : (leadLink ? "lead" : null);
+
+  // Linked home (care home / facility). Persisted in communication_thread.facility_id, the same column the visit-correction
+  // emails and the timesheet threads already stamp, so the home's Emails tab lists all of them together.
+  const [homeSearch, setHomeSearch] = useState("");
+  const [homePicking, setHomePicking] = useState(false);
+  const { data: allFacilities = [] } = useQuery({
+    queryKey: ["facilities", "comm-link-picker"],
+    queryFn: () => base44.entities.Facility.list("-created_date", 500).catch(() => []),
+    enabled: !!thread && homePicking,
+    staleTime: 5 * 60 * 1000,
+  });
+  const { data: linkedHome } = useQuery({
+    queryKey: ["facilities", "by-thread", thread?.facility_id],
+    queryFn: async () => {
+      const r = await base44.entities.Facility.filter({ id: thread.facility_id });
+      return r?.[0] || null;
+    },
+    enabled: !!thread?.facility_id,
+  });
+  const homeLabel = (f) => `${f.home_number ? `#${f.home_number} ` : ""}${(f.name || "").replace(/^#\d+\s*/, "").trim()}`;
+  const linkHomeMutation = useMutation({
+    mutationFn: async (facilityId) => {
+      await base44.entities.CommunicationThread.update(thread.id, { facility_id: facilityId });
+    },
+    onSuccess: (_d, facilityId) => {
+      toast({ title: facilityId ? "Home linked" : "Home unlinked" });
+      qc.invalidateQueries({ queryKey: ["comm-threads-main"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-personal"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-team"] });
+      qc.invalidateQueries({ queryKey: ["facility-threads"] });
+      if (onThreadUpdated) onThreadUpdated();
+    },
+    onError: err => toast({ title: "Failed to update home link", description: err.message, variant: "destructive" }),
+  });
+
+  // Unified view of "what's linked": the persisted resident, else the persisted lead.
+  const linkedRecord = linkedResident || linkedLead || null;
+  const linkedType = linkedResident ? "resident" : (linkedLead ? "lead" : null);
 
   useEffect(() => {
     if (!linkSearch.trim() || !searchType) { setLinkResults([]); return; }
@@ -621,10 +677,10 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                   if (linkedType === "resident") {
                     unlinkResidentMutation.mutate();
                   } else {
-                    setLeadLink(null);
+                    linkLeadMutation.mutate(null);
                   }
                 }}
-                disabled={linkedType === "resident" && unlinkResidentMutation.isPending}
+                disabled={linkedType === "resident" ? unlinkResidentMutation.isPending : linkLeadMutation.isPending}
                 style={{ padding: "0.25rem", borderRadius: "0.25rem", color: "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}
               >
                 <X style={{ width: "0.8125rem", height: "0.8125rem" }} />
@@ -676,8 +732,7 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                             // re-running once the mutation invalidates.
                             linkResidentMutation.mutate(r.id);
                           } else {
-                            // Lead linking is local-only — no schema field yet.
-                            setLeadLink({ record: r });
+                            linkLeadMutation.mutate(r.id);
                           }
                           setLinkSearch(""); setLinkResults([]); setSearchType(null);
                         }}
@@ -694,6 +749,81 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* LINKED HOME */}
+        <SectionLabel>Linked Home</SectionLabel>
+        {thread?.facility_id ? (
+          <div style={{
+            padding: "0.5rem 0.75rem", borderRadius: "0.5rem",
+            background: "hsl(var(--muted)/0.4)", border: "1px solid hsl(var(--border))",
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem",
+          }}>
+            <p style={{ margin: 0, flex: 1, minWidth: 0, fontSize: "0.8125rem", fontWeight: "600", color: "hsl(var(--foreground))" }}>
+              {linkedHome ? homeLabel(linkedHome) : "Home"}
+            </p>
+            <a
+              href={`/care-home?facility_id=${encodeURIComponent(thread.facility_id)}&tab=emails`}
+              style={{ padding: "0.25rem", borderRadius: "0.25rem", color: "hsl(var(--muted-foreground))", textDecoration: "none" }}
+              title="Open this home's emails"
+            >
+              <ExternalLink style={{ width: "0.8125rem", height: "0.8125rem" }} />
+            </a>
+            <button
+              onClick={() => linkHomeMutation.mutate(null)}
+              disabled={linkHomeMutation.isPending}
+              title="Unlink home"
+              style={{ padding: "0.25rem", borderRadius: "0.25rem", color: "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}
+            >
+              <X style={{ width: "0.8125rem", height: "0.8125rem" }} />
+            </button>
+          </div>
+        ) : !homePicking ? (
+          <button onClick={() => setHomePicking(true)}
+            style={{ width: "100%", padding: "0.4rem", border: "1px dashed hsl(var(--border))", borderRadius: "0.3rem", background: "none", cursor: "pointer", fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))" }}>
+            + Home
+          </button>
+        ) : (
+          <div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.3rem" }}>
+              <span style={{ fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))" }}>Search homes</span>
+              <button onClick={() => { setHomePicking(false); setHomeSearch(""); }}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "hsl(var(--muted-foreground))" }}>
+                <X style={{ width: "0.7rem", height: "0.7rem" }} />
+              </button>
+            </div>
+            <input
+              autoFocus
+              value={homeSearch}
+              onChange={e => setHomeSearch(e.target.value)}
+              placeholder="Home name or number…"
+              style={{
+                width: "100%", padding: "0.3rem 0.5rem", fontSize: "0.6875rem",
+                border: "1px solid hsl(var(--border))", borderRadius: "0.3rem",
+                background: "hsl(var(--background))", outline: "none", boxSizing: "border-box",
+                color: "hsl(var(--foreground))",
+              }}
+            />
+            {homeSearch.trim() && (
+              <div style={{ marginTop: "0.25rem", border: "1px solid hsl(var(--border))", borderRadius: "0.3rem", overflow: "hidden", maxHeight: "10rem", overflowY: "auto" }}>
+                {allFacilities
+                  .filter(f => f.is_active !== false && homeLabel(f).toLowerCase().includes(homeSearch.trim().toLowerCase().replace(/^#/, "")))
+                  .slice(0, 8)
+                  .map(f => (
+                    <button key={f.id}
+                      onClick={() => { linkHomeMutation.mutate(String(f.id)); setHomePicking(false); setHomeSearch(""); }}
+                      style={{
+                        display: "block", width: "100%", textAlign: "left", padding: "0.4rem 0.5rem",
+                        fontSize: "0.6875rem", borderBottom: "1px solid hsl(var(--border)/0.5)",
+                        background: "none", border: "none", cursor: "pointer", color: "hsl(var(--foreground))",
+                      }}
+                    >
+                      {homeLabel(f)}
+                    </button>
+                  ))}
               </div>
             )}
           </div>

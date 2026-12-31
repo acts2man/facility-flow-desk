@@ -31,6 +31,7 @@ vi.mock("@/lib/supabaseClient", () => {
       update: (p) => { q.op = "update"; q.payload = p; return api; },
       eq: (c, v) => { q.filters.push(["eq", c, v]); return api; },
       in: (c, v) => { q.filters.push(["in", c, v]); return api; },
+      is: (c, v) => { q.filters.push(["is", c, v]); return api; },
       order: () => api, limit: () => api,
       maybeSingle: () => run(), single: () => run(),
       then: (res, rej) => run().then(res, rej),
@@ -148,7 +149,7 @@ describe("upload: the bytes", () => {
     expect(up.bucket).toBe("admin-certificate-files");
     expect(up.opts).toEqual({ upsert: false, contentType: "application/pdf" });
     expect(up.path).toMatch(new RegExp(`^${CERT}/\\d{13}-Cert_One\\.pdf$`));
-    expect(pending).toEqual({ certificateId: CERT, storagePath: up.path, fileName: "Cert One.pdf", mimeType: "application/pdf", sizeBytes: 2000 });
+    expect(pending).toEqual({ certificateId: CERT, storagePath: up.path, fileName: "Cert One.pdf", mimeType: "application/pdf", sizeBytes: 2000, kind: "certificate", note: null });
   });
   it("a wrong type or an oversize file never reaches storage", async () => {
     await expect(uploadCertificateObject(CERT, file("a.gif", "image/gif", 10))).rejects.toThrow(/not allowed/);
@@ -165,13 +166,13 @@ describe("upload: the bytes", () => {
 describe("upload: the record", () => {
   const pending = () => ({ certificateId: CERT, storagePath: `${CERT}/1765600000000-a.pdf`, fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 2000 });
 
-  it("first file: one insert, carrying only the five columns the browser may set", async () => {
+  it("first file: one insert, carrying only the seven columns the browser may set (the five file facts, kind and note)", async () => {
     await recordCertificateFile(pending());
     const ops = fake.log.filter((l) => l.table === "admin_cert_file").map((l) => l.op);
     expect(ops).toEqual(["select", "insert"]);
     const ins = fake.log.find((l) => l.op === "insert");
-    expect(ins.payload).toEqual({ certificate_id: CERT, storage_path: `${CERT}/1765600000000-a.pdf`, file_name: "a.pdf", mime_type: "application/pdf", size_bytes: 2000 });
-    for (const k of ["uploaded_by", "uploaded_at", "is_current", "replaced_at", "id"]) expect(ins.payload).not.toHaveProperty(k);
+    expect(ins.payload).toEqual({ certificate_id: CERT, storage_path: `${CERT}/1765600000000-a.pdf`, file_name: "a.pdf", mime_type: "application/pdf", size_bytes: 2000, kind: "certificate", note: null });
+    for (const k of ["uploaded_by", "uploaded_at", "is_current", "replaced_at", "id", "removed_at", "removed_by", "removed_reason"]) expect(ins.payload).not.toHaveProperty(k);
   });
 
   it("replacing: marks the old file replaced FIRST, sending is_current only, then inserts the new one", async () => {
@@ -182,6 +183,8 @@ describe("upload: the record", () => {
     expect(ops.map((l) => l.op)).toEqual(["select", "update", "insert"]);
     expect(ops[1].payload).toEqual({ is_current: false });
     expect(ops[1].filters).toEqual([["eq", "id", "old-file"], ["eq", "is_current", true]]);
+    // the lookup of the old file is limited to the certificate kind that is not removed
+    expect(ops[0].filters).toEqual([["eq", "certificate_id", CERT], ["eq", "is_current", true], ["eq", "kind", "certificate"], ["is", "removed_at", null]]);
     expect(p.replacedPrevious).toBe(true);
   });
 
@@ -269,11 +272,11 @@ describe("opening a file", () => {
 });
 
 describe("reads", () => {
-  it("history is asked for one certificate; current files for a list of certificates, current only", async () => {
+  it("history is asked for one certificate; current files for a list of certificates: current, certificate kind, not removed", async () => {
     await listCertificateFiles(CERT);
     await listCurrentCertificateFiles([CERT, "other"]);
     expect(fake.log[0].filters).toEqual([["eq", "certificate_id", CERT]]);
-    expect(fake.log[1].filters).toEqual([["in", "certificate_id", [CERT, "other"]], ["eq", "is_current", true]]);
+    expect(fake.log[1].filters).toEqual([["in", "certificate_id", [CERT, "other"]], ["eq", "is_current", true], ["eq", "kind", "certificate"], ["is", "removed_at", null]]);
   });
 });
 

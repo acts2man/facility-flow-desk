@@ -130,7 +130,8 @@ export function canUseFacilityVisits(functionalRole) {
   return canViewFacilityLicensing(functionalRole) || functionalRole === "home_overseer";
 }
 
-/** Document upload on a visit stays with the licensing seats (the database refuses an overseer). */
+/** Changing or removing an attached document stays with the licensing seats. Adding one is open to everyone who can use
+ * the tab, the overseer included for her homes (facility_visit_attach_document, 2026-12-29). */
 export function canAttachVisitDocuments(functionalRole) {
   return canViewFacilityLicensing(functionalRole);
 }
@@ -144,8 +145,77 @@ export function canRemoveCitation(functionalRole) {
 export function emptyCitation() {
   return {
     id: null, choice: "", other: "", section_cited: "", deficiency_text: "", poc_text: "",
-    poc_due_date: "", responsible: "", responsible_name: "", status: "open",
+    poc_due_date: "", responsible: "", responsible_name: "", status: "open", deficiency_type: "",
   };
+}
+
+/** Citation types (the existing deficiency_type column). Type A tasks are due ON the correction date (Type A is
+ * usually due the next business day); Type B and technical violation tasks the day before (owner rules 2026-12-29). */
+export const CITATION_TYPES = [
+  { value: "type_a", label: "Type A" },
+  { value: "type_b", label: "Type B" },
+  { value: "technical", label: "Technical violation" },
+];
+const CITATION_TYPE_VALUES = CITATION_TYPES.map(t => t.value);
+export const isCitationType = (v) => CITATION_TYPE_VALUES.includes(v);
+
+/** Label for a saved deficiency_type ("other" and blank were allowed before these three). */
+export function citationTypeLabel(v) {
+  return CITATION_TYPES.find(t => t.value === v)?.label || "";
+}
+
+/** Repeat violations (owner rule 2026-12-29): the same "cited for" at the same home on an earlier visit within 6 months,
+ * whatever code section it was under, brings an immediate civil penalty. Mirrors the check in facility_visit_save().
+ * `earlier` = [{ visit_id, visit_date, regulation_title }]. Returns the newest earlier match, or null. */
+export function findRepeatCitation(title, visitDate, visitId, earlier) {
+  const key = String(title || "").trim().toLowerCase();
+  if (!key || !visitDate) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(visitDate));
+  if (!m) return null;
+  // Six months back, the day clamped to the month's end (Aug 31 -> Feb 28), as Postgres' "- interval '6 months'" does.
+  const back = new Date(Date.UTC(+m[1], +m[2] - 1 - 6, 1));
+  const last = new Date(Date.UTC(back.getUTCFullYear(), back.getUTCMonth() + 1, 0)).getUTCDate();
+  back.setUTCDate(Math.min(+m[3], last));
+  const fromIso = back.toISOString().slice(0, 10);
+  const hits = (earlier || []).filter(c => c.visit_id !== visitId && c.visit_date
+    && String(c.regulation_title || "").trim().toLowerCase() === key
+    && c.visit_date <= visitDate && c.visit_date >= fromIso);
+  hits.sort((a, b) => (a.visit_date < b.visit_date ? 1 : -1));
+  return hits[0] || null;
+}
+
+/** The civil penalty part of the visit form. Returns { value } for facility_visit_save, or { error }. */
+export function penaltyPayload(p, agency) {
+  if (!p || p.imposed === "") return { value: undefined };
+  if (p.imposed === "no") return { value: { imposed: false } };
+  if (agency !== "licensing") return { error: "Only a licensing visit can carry a civil penalty." };
+  // Commas only as thousands separators ("1,250.00"); "12,50" is refused rather than read as 1250.
+  const raw = String(p.amount || "").replace(/[$\s]/g, "");
+  if (!/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(raw)) return { error: "Enter the civil penalty amount, for example 500 or 1,250.00." };
+  const amt = raw.replace(/,/g, "");
+  if (Number(amt) <= 0 || Number(amt) >= 1000000) return { error: "Enter the civil penalty amount (more than $0 and under $1,000,000)." };
+  if (!p.due_date) return { error: "Enter the civil penalty due date." };
+  return { value: { imposed: true, amount: amt, due_date: p.due_date, notes: p.notes || "" } };
+}
+
+export const PENALTY_STATUS_LABEL = {
+  awaiting_invoice: "Waiting for the invoice in the mail",
+  ready_to_pay: "Invoice delivered, waiting for accounting to pay",
+  paid: "Paid",
+  cancelled: "Taken off",
+};
+
+/** The day a citation's correction task is due, or "" when there is no correction date. */
+export function citationTaskDue(deficiencyType, pocDueDate) {
+  if (!pocDueDate) return "";
+  return deficiencyType === "type_a" ? pocDueDate : dayBefore(pocDueDate);
+}
+
+/** Select value for a Responsible pick: "u:<login id>" or "s:<staff id>" (an administrator with no CRM login). */
+export function responsibleKey(p) {
+  if (p?.user_id) return `u:${p.user_id}`;
+  if (p?.staff_id) return `s:${p.staff_id}`;
+  return "";
 }
 
 /** Form state from a saved citation row. */
@@ -155,8 +225,11 @@ export function citationToForm(c) {
     id: c.id, choice, other: choice === OTHER_REASON ? c.regulation_title || "" : "",
     section_cited: c.section_cited || "", deficiency_text: c.deficiency_text || "", poc_text: c.poc_text || "",
     poc_due_date: c.poc_due_date || "",
-    responsible: c.responsible_user_id || (c.responsible_name ? "__typed__" : ""),
+    responsible: c.responsible_user_id ? `u:${c.responsible_user_id}`
+      : c.responsible_staff_id ? `s:${c.responsible_staff_id}`
+      : (c.responsible_name ? "__typed__" : ""),
     responsible_name: c.responsible_name || "", status: c.status || "open",
+    deficiency_type: isCitationType(c.deficiency_type) ? c.deficiency_type : "",
   };
 }
 
@@ -164,7 +237,9 @@ export function citationToForm(c) {
 export function citationPayload(f) {
   const reason = resolveReason(f.choice, f.other, f.section_cited);
   if (!reason) return { error: "Choose what the home was cited for (or write it in under Other)." };
+  if (!isCitationType(f.deficiency_type)) return { error: "Choose Type A, Type B or Technical violation for each citation." };
   const typed = f.responsible === "__typed__";
+  const r = String(f.responsible || "");
   return {
     value: {
       ...(f.id ? { id: f.id } : {}),
@@ -173,9 +248,87 @@ export function citationPayload(f) {
       deficiency_text: f.deficiency_text,
       poc_text: f.poc_text,
       poc_due_date: f.poc_due_date || "",
-      responsible_user_id: f.responsible && !typed ? f.responsible : "",
+      deficiency_type: f.deficiency_type,
+      responsible_user_id: r.startsWith("u:") ? r.slice(2) : "",
+      responsible_staff_id: r.startsWith("s:") ? r.slice(2) : "",
+      // A name typed before 2026-12-29 is sent back unchanged so it is kept; no new typed names.
       responsible_name: typed ? f.responsible_name : "",
       status: f.status || "open",
     },
   };
+}
+
+/** The reason in the list whose section number matches a section printed on a report ("87303(a)" matches "87303"), or null. */
+export function reasonForSection(section) {
+  const base = String(section || "").match(/\d{4,5}(?:\.\d+)?/)?.[0];
+  if (!base) return null;
+  return CITATION_REASONS.find(r => r.section && r.section === base) || null;
+}
+
+/**
+ * Fill the visit form from an AI read of a scanned report (edge function read-visit-report). Only empty boxes are filled,
+ * so nothing a person already typed is overwritten; each citation on the report is added as a new citation box (an empty
+ * box opened by choosing "Cited" is replaced). Returns { form, cites, added }. The person still checks it and presses Save.
+ */
+const VISIT_KIND_LABEL = {
+  complaint: "Complaint investigation", annual: "Annual / required inspection", case_management: "Case management visit",
+  follow_up: "Follow-up visit", other: "Visit",
+};
+const FINDING_LABEL = {
+  substantiated: "Substantiated", unsubstantiated: "Unsubstantiated", inconclusive: "Inconclusive",
+  needs_further_investigation: "Needs further investigation",
+};
+
+/**
+ * The short summary a scanned report puts in Notes (only when Notes is blank): what kind of visit, the complaint number,
+ * the times, who they met with, each allegation and its finding, the overall result and the evaluator's phone.
+ * Empty string when the read has none of these (an older read, or a plain inspection with only citations).
+ */
+export function reportNotesSummary(read) {
+  if (!read) return "";
+  const lines = [];
+  const head = [];
+  if (read.visitKind) head.push(VISIT_KIND_LABEL[read.visitKind] || "Visit");
+  if (read.complaintNumber) head.push(`complaint #${read.complaintNumber}`);
+  if (head.length) lines.push(head.join(", "));
+  if (read.timeBegan || read.timeCompleted) lines.push(`Time: ${read.timeBegan || "?"} to ${read.timeCompleted || "?"}`);
+  if (read.metWith) lines.push(`Met with: ${read.metWith}`);
+  (read.allegations || []).forEach((a, i) => {
+    lines.push(`Allegation ${i + 1}: ${a.text}${a.finding ? ` (${FINDING_LABEL[a.finding] || a.finding})` : ""}`);
+  });
+  if (read.overallFinding) lines.push(`Result: ${read.overallFinding}`);
+  if (read.inspectorPhone) lines.push(`Evaluator phone: ${read.inspectorPhone}`);
+  return lines.join("\n");
+}
+
+export function applyReportRead(form, cites, read) {
+  if (!read || read.isReport === false) return { form, cites, added: 0 };
+  const next = { ...form };
+  if (!next.visit_date && read.visitDate) next.visit_date = read.visitDate;
+  if (read.agency && !form.visit_date) next.visit_agency = read.agency; // "Who visited" always has a value; a new form takes the report's
+  if (!next.lpa_name && read.inspector) next.lpa_name = read.inspector;
+  const summary = reportNotesSummary(read);
+  if (summary && !String(next.notes || "").trim()) next.notes = summary;
+  const found = (read.citations || []).map(c => {
+    const hit = reasonForSection(c.section);
+    return {
+      ...emptyCitation(),
+      choice: hit ? hit.title : OTHER_REASON,
+      other: hit ? "" : (c.title || (c.section ? `Section ${c.section}` : "Citation from the report")),
+      section_cited: c.section || "",
+      deficiency_text: c.whatItSaid || "",
+      poc_text: c.plan || "",
+      poc_due_date: c.dueDate || "",
+      deficiency_type: isCitationType(c.type) ? c.type : "",
+    };
+  });
+  if (!next.cited) {
+    if (found.length || read.cited === true) next.cited = "yes";
+    else if (read.cited === false) next.cited = "no";
+  }
+  const isBlank = (c) => !c.id && !c.choice && !c.deficiency_text && !c.poc_text && !c.poc_due_date && !c.responsible;
+  const kept = (cites || []).filter(c => !isBlank(c));
+  let outCites = [...kept, ...found];
+  if (next.cited === "yes" && outCites.length === 0) outCites = [emptyCitation()];
+  return { form: next, cites: outCites, added: found.length };
 }

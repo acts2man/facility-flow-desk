@@ -11,8 +11,9 @@ import StampPanel from "../StampPanel";
 import OverReasonPanel from "../OverReasonPanel";
 import WalkthroughForm from "../WalkthroughForm";
 import BlockerList from "../BlockerList";
+import RoomsNotCheckedNote from "../RoomsNotCheckedNote";
 import { scrollToBlocker } from "@/lib/blockerJump";
-import { orderSections, setupCount } from "@/lib/walkthroughSections";
+import { orderSections, setupCount, roomsNotChecked } from "@/lib/walkthroughSections";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
 import useSeedSetupRows from "@/hooks/useSeedSetupRows";
 import useHomeWalkthroughItems from "@/hooks/useHomeWalkthroughItems";
@@ -158,7 +159,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const home = useHomeWalkthroughItems({ rawItems, facilityId, isPractice, answers: restored?.answers });
   const items = home.items;
   const {
-    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, reset: resetAnswers,
+    answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet, reset: resetAnswers,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet, loadServerAnswers,
   } = useWalkthroughAnswers({
     walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, knownItemIds: home.knownItems ? home.knownItems.map((i) => i.id) : undefined,
@@ -188,9 +189,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  const roomsUnchecked = useMemo(() => roomsNotChecked(home.knownItems, answers, home.setup), [home.knownItems, answers, home.setup]);
   const noAnswers = answeredCount(counts) === 0;
   const mapApi = {
-    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet,
+    change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet,
     residentAnswer, residentAll, residentFillRest, residentClear, fillItemsMet,
   };
   const rowsForMap = useMemo(() => mapRows(sections, answers), [sections, answers]);
@@ -762,6 +764,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           )}
           {saveNote && <p data-testid="save-note" role="status" className="text-sm text-green-700">{saveNote}</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
+          <RoomsNotCheckedNote rooms={roomsUnchecked} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
           {wrapDone && wrap.wrapList.length > 0 && (
             <div className="space-y-2">

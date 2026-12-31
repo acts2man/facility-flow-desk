@@ -1,3 +1,4 @@
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -165,7 +166,7 @@ export function StaffLockedList({ docs, status, label, onChanged }) {
           <span className="text-xs text-foreground flex-1 min-w-0 truncate">
             Locked file
             <span className="text-muted-foreground">
-              {" "}· added {fmtDate(d.created_at)}{(d.uploaded_by_name || d.uploaded_by_email) ? ` by ${d.uploaded_by_name || d.uploaded_by_email}` : ""}
+              {" "}· added {fmtDate(d.created_at)}{(d.uploaded_by_name || displayLoginEmail(d.uploaded_by_email)) ? ` by ${d.uploaded_by_name || displayLoginEmail(d.uploaded_by_email)}` : ""}
             </span>
           </span>
           <PinLockedDocActions

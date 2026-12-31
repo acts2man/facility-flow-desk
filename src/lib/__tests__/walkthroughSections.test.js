@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { bedroomCount, itemsForHome, barState, orderSections, DEFAULT_BEDROOMS, MAX_BEDROOMS } from "@/lib/walkthroughSections";
+import { bedroomCount, itemsForHome, barState, orderSections, DEFAULT_BEDROOMS, MAX_BEDROOMS, fireExtinguisherOnFile, FIRE_EXTINGUISHER_DATE_ITEM } from "@/lib/walkthroughSections";
 
 const room = (room_type, status = "active") => ({ room_type, status });
 
@@ -64,5 +64,22 @@ describe("orderSections", () => {
     const out = orderSections([mk("resident_care"), mk("exterior_rear"), mk("hallways"), mk("living_room"), mk("exterior_front"), mk("staff_room", "Staff Room"), mk("zzz")]);
     expect(out.map((s) => s.section)).toEqual(["exterior_front", "living_room", "hallways", "staff_room", "resident_care", "exterior_rear", "zzz"]);
     expect(out.find((s) => s.section === "staff_room").label).toBe("Caregiver room");
+  });
+});
+
+describe("fire extinguisher date on file (owner ask 2026-12-29)", () => {
+  const items = [{ id: 1, code: "P29", section: "kitchen_dining" }, { id: 2, code: "KD07", section: "kitchen_dining" }];
+  it("leaves out only the service-date item while the date is on file and current", () => {
+    expect(FIRE_EXTINGUISHER_DATE_ITEM).toBe("KD07");
+    expect(itemsForHome(items, { bedrooms: 1, fireExtinguisherOnFile: true }).map((i) => i.code)).toEqual(["P29"]);
+    expect(itemsForHome(items, { bedrooms: 1 }).map((i) => i.code)).toEqual(["P29", "KD07"]);
+  });
+  it("counts a date today or later as current, and nothing else", () => {
+    expect(fireExtinguisherOnFile({ fire_extinguisher_expires: "2027-03-01" }, "2026-12-29")).toBe(true);
+    expect(fireExtinguisherOnFile({ fire_extinguisher_expires: "2026-12-29" }, "2026-12-29")).toBe(true);
+    expect(fireExtinguisherOnFile({ fire_extinguisher_expires: "2026-12-28" }, "2026-12-29")).toBe(false);
+    expect(fireExtinguisherOnFile({ fire_extinguisher_expires: null }, "2026-12-29")).toBe(false);
+    expect(fireExtinguisherOnFile(null, "2026-12-29")).toBe(false);
+    expect(fireExtinguisherOnFile({ fire_extinguisher_expires: "soon" }, "2026-12-29")).toBe(false);
   });
 });
