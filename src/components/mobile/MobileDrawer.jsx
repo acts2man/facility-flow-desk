@@ -1,6 +1,4 @@
 import { useMemo, useState } from "react";
-import { useOverseerRules } from "@/hooks/useOverseerRules";
-import { pageOpen } from "@/lib/overseerAccess";
 import ThemeToggle from "@/components/ThemeToggle";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search, LinkIcon } from "lucide-react";
@@ -490,8 +488,6 @@ function DrawerNavItem({ item, active, onNavigate }) {
 }
 
 function CaregiverDrawerNav({ location, onNavigate }) {
-  const { rules: supplyRules } = useOverseerRules();
-  const suppliesOpen = pageOpen(supplyRules, "supplies");
   const currentSection = new URLSearchParams(location.search).get("section") || "overview";
   const linksActive = location.pathname.startsWith("/links");
   return (
@@ -515,7 +511,7 @@ function CaregiverDrawerNav({ location, onNavigate }) {
         <span className="flex-1 truncate">Links</span>
         <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
       </Link>
-      {CAREGIVER_NAV.filter(item => item.id !== "supplies" || suppliesOpen).map(item => {
+      {CAREGIVER_NAV.map(item => {
         const Icon = item.icon;
         const active = currentSection === item.id;
         return (

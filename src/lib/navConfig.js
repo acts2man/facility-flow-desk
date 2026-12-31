@@ -373,7 +373,6 @@ export const CAREGIVER_NAV = [
   { id: "daily",        label: "Daily Operations",     icon: Zap },
   { id: "photos",       label: "Photos & Activities",  icon: Camera },
   { id: "todo",         label: "To-Do",                icon: CheckCircle },
-  { id: "supplies",     label: "Count Supplies",       icon: ClipboardList },
   { id: "training",     label: "Training",             icon: Award },
 ];
 

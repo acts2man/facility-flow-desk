@@ -1,6 +1,4 @@
 import React, { useState, useEffect, useRef } from "react";
-import { useOverseerRules } from "@/hooks/useOverseerRules";
-import { pageOpen } from "@/lib/overseerAccess";
 import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { AssistantProvider } from "@/components/assistant/AssistantContext";
@@ -104,8 +102,6 @@ function CaregiverRouteLink({ to, label, icon: Icon, onNavigate }) {
 
 
 function CaregiverSidebarNav({ facilityName, onNavigate }) {
-  const { rules: supplyRules } = useOverseerRules();
-  const suppliesOpen = pageOpen(supplyRules, "supplies");
   const location = useLocation();
   const navigate = useNavigate();
   const currentSection = new URLSearchParams(location.search).get("section") || "overview";
@@ -138,7 +134,7 @@ function CaregiverSidebarNav({ facilityName, onNavigate }) {
       <CaregiverRouteLink to="/links" label="Links" icon={LinkIcon} onNavigate={onNavigate} />
 
       {/* Nav items */}
-      {CAREGIVER_NAV.filter(item => item.id !== "supplies" || suppliesOpen).map(item => {
+      {CAREGIVER_NAV.map(item => {
         const Icon = item.icon;
         const active = currentSection === item.id;
         return (

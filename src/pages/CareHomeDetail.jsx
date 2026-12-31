@@ -119,7 +119,6 @@ export default function CareHomeDetail() {
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
   // The page switches (overseer_rules_public). Asked only for the overseer; every other role makes no request.
   // A failed or missing answer is null, and null keeps the MAR Check and Scorecard tabs closed.
-  const { rules: suppliesRules } = useOverseerRules();
   const { rules: overseerRules } = useOverseerRules({ enabled: needsOverseerRules({ role: functionalRole, access: overseerAccess }) });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const backLink = careHomeBackLink(functionalRole);
@@ -335,7 +334,7 @@ export default function CareHomeDetail() {
   // A company office (facility_type 'office') shows only its operations / documents / filings tabs; the care-home tabs about
   // residents, staff and walkthroughs do not apply to it. Role rules above still decide which of those the person may open.
   const visibleTabIds = isOfficeFacility(facility) ? officeTabIds(roleTabIds) : roleTabIds;
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "w9" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)) && (t.id !== "supplies" || pageOpen(suppliesRules, "supplies")));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "w9" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)) && (t.id !== "supplies" || pageOpen(overseerRules, "supplies")));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
