@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { AlertTriangle, CheckCircle2, XCircle, Clock, Plus, RefreshCw, FileUp, ExternalLink } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import ScanDocumentButton from "@/components/scan/ScanDocumentButton";
 import StorageLink from "@/components/ui/StorageLink";
 
 function getExpirationStatus(dateStr) {
@@ -222,6 +223,7 @@ export default function LIC603Section({ residentId }) {
                 className="mt-1"
                 onChange={e => setRenewForm(f => ({ ...f, file: e.target.files?.[0] || null }))}
               />
+              <ScanDocumentButton label="LIC 603" onFile={(file) => setRenewForm(f => ({ ...f, file }))} />
               {renewForm.file && (
                 <p className="text-xs text-muted-foreground mt-1">{renewForm.file.name}</p>
               )}

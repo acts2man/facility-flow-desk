@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, RefreshCw, FileUp, ExternalLink } from "lucide-react";
 import StorageLink from "@/components/ui/StorageLink";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import ScanDocumentButton from "@/components/scan/ScanDocumentButton";
 import { useToast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
 import { tbExpirationStatus, tbFormError, tbSortedRecords, tbResultLabel, tbResultOptions, tbOneYearLater } from "@/lib/tbTest";
@@ -157,6 +158,8 @@ export default function TbTestSection({ residentId }) {
               <Label>Scanned TB test document{renewing ? " *" : ""}</Label>
               <Input type="file" accept=".pdf,.jpg,.jpeg,.png" className="mt-1"
                 onChange={(e) => setForm((f) => ({ ...f, file: e.target.files?.[0] || null }))} />
+              <ScanDocumentButton label="TB test" onFile={(file) => setForm((f) => ({ ...f, file }))} />
+              {form.file && <p className="text-xs text-muted-foreground mt-1">{form.file.name}</p>}
             </div>
             <div>
               <Label>Date TB Test Read *</Label>
