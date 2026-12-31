@@ -856,7 +856,8 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `bank_transaction_id`), the sender's `intercompany_send` task (`intercompany_send_assignee()`), and audit
   `mc_deposit_transfer_started`; it posts no payment. Confirm on Intercompany Transfers posts the payment when the
   money arrives. The queue (`mc_deposit_queue_row`) then shows the deposit as **Transfer started** and drops it once
-  every transfer for it is confirmed; a canceled transfer brings the button back. A split ("Sent in more than one
+  every transfer for it is confirmed; a canceled transfer brings the button back. `mc_deposit_apply__impl` (Post, Tie, picks, the automatic run)
+  refuses any deposit with a live transfer, so that money can never also be posted in its first company. A split ("Sent in more than one
   deposit") carries `bank_transaction_id` onto each part. The deposit's bank line in the first company is not coded
   by this; it stays on Expense Coding.
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor

@@ -89,7 +89,17 @@ select pg_temp.ok((select e->>'action' from jsonb_array_elements(mc_deposit_queu
 select pg_temp.ok(mc_deposit_apply('00000000-0000-0000-0000-0000000d0005', coalesce(mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'plan_key', 'x'), false)->>'ok' = 'false',
                   'apply: the deposit still cannot be posted from the MasterCare tab');
 
+-- Even if the plan flips to post_new (a same-company invoice of the same amount appears), the deposit cannot be posted.
+insert into accounting_invoice (id, number, resident_id, payer_alias_id, total, balance, status, period_start, period_end, llc_id) values
+ ('00000000-0000-0000-0000-00000000d0b1', 'B-INV-2026-0001', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-0000000000a1', 2500.00, 2500.00, 'open', '2026-11-01', '2026-11-30', 'LLC-B');
+select pg_temp.ok(mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'action' = 'post_new', 'flip: the plan now says post_new');
+select pg_temp.ok(mc_deposit_apply('00000000-0000-0000-0000-0000000d0005', mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'plan_key', false)->>'error' like '%intercompany transfer was started%',
+                  'flip: Post is refused while the transfer is pending');
 update intercompany_transfer set status = 'confirmed' where bank_transaction_id = '00000000-0000-0000-0000-0000000d0005';
+select pg_temp.ok(mc_deposit_apply('00000000-0000-0000-0000-0000000d0005', mc_deposit_plan('00000000-0000-0000-0000-0000000d0005')->>'plan_key', false)->>'error' like '%intercompany transfer was started%',
+                  'flip: Post is refused after the transfer is confirmed');
+select pg_temp.ok((select pays from _before) = (select count(*) from accounting_payment), 'flip: no payment was posted');
+delete from accounting_invoice where id = '00000000-0000-0000-0000-00000000d0b1';
 select pg_temp.ok((select e->>'action' from jsonb_array_elements(mc_deposit_queue(date '2026-01-01')) e
                     where e->>'bank_transaction_id' = '00000000-0000-0000-0000-0000000d0005') = 'done',
                   'queue: once confirmed the deposit is done (not shown)');
