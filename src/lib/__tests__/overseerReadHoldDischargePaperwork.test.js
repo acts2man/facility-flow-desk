@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const sql = readFileSync(join(process.cwd(), 'supabase/migrations/20270103051300_overseer_read_hold_discharge_paperwork.sql'), 'utf8');
+const sql = readFileSync(join(process.cwd(), 'supabase/migrations/20270103080500_overseer_read_hold_discharge_paperwork.sql'), 'utf8');
 
 describe('overseer may open hold-event discharge paperwork', () => {
   it('adds a hold-event arm gated on the same resident check as the document arm', () => {
