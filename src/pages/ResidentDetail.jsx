@@ -7,6 +7,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw, FileText } from "lucide-react";
+import { format, parseISO } from "date-fns";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -202,6 +203,17 @@ function FullResidentDetail() {
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
 
+  // Open backfill plan(s) naming this resident as the one moving out. Display only.
+  const { data: movingOutPlans = [] } = useQuery({
+    queryKey: ["resident-backfill-plans", id],
+    queryFn: () => base44.entities.BackfillPlan.filter({ outgoing_resident_id: id }, "-created_date", 20),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  const movingOutPlan = movingOutPlans
+    .filter(p => (p.status === "planned" || p.status === "pending") && p.expected_vacancy_date)
+    .sort((a, b) => String(a.expected_vacancy_date).localeCompare(String(b.expected_vacancy_date)))[0];
+
   // Condensed sticky identity bar. An IntersectionObserver (NOT a scroll
   // listener) watches a zero-height sentinel that ResidentOverviewCard renders
   // at the bottom edge of its IDENTITY ROW — see useScrolledPast.
@@ -346,6 +358,8 @@ function FullResidentDetail() {
       });
     },
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-backfill-plans", id] });
+      qc.invalidateQueries({ queryKey: ["backfill-plans"] });
       toast({ title: "Backfill plan created" });
       setVacatingOpen(false); setVacateDate(""); setVacateNotes("");
     },
@@ -438,6 +452,16 @@ function FullResidentDetail() {
         holdEvent={activeHoldEvent}
         onViewHistory={() => setActiveTab("holds")}
       />
+
+      {movingOutPlan && (
+        <Link
+          to={`/backfill/${movingOutPlan.id}`}
+          className="mb-4 inline-flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-800 hover:bg-amber-100"
+        >
+          <CalendarOff className="w-4 h-4" />
+          Moving out {format(parseISO(movingOutPlan.expected_vacancy_date), "MMM d, yyyy")}
+        </Link>
+      )}
 
       {/* Quick Actions Bar. On phones it is a grid of small tiles, four
           across (phone-action-grid in mobile.css), so every action shows. */}
