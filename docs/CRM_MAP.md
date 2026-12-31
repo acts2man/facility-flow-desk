@@ -300,6 +300,18 @@ On `/payout-statements`, "Single pay period" lists only pay periods that have st
   accounting) for the oldest active primary `accounting_manager`, due the transfer's `expected_by` (today when blank). A new
   expected date moves it; `confirmed` closes it as approved; `canceled` or back to `pending` cancels it. One open task per
   transfer; a fault only warns and never blocks the save. Transfers already in transit then were not backfilled.
+- **Sort, company filter, split, waiting for payee (2026-12-31, migrations `20270103022500` + `20270103023500`).** Every tab's
+  column headers sort (click again to reverse), and From company / To company pickers above the tabs narrow every tab at once
+  (with the filtered pending and in-transit totals), so one company's transfers can be worked together
+  (`src/lib/intercompanyTransferList.js`). The Transfer dialog has **Sent in more than one deposit** (Wells Fargo allows $5,000 a
+  day): the parts must add up to the transfer to the cent; the first part keeps the row, each other part becomes its own row
+  (same companies, accounts, resident, invoice and reason; reference ends "(deposit i of n)"), and every part goes in transit
+  with its own expected date, so each gets its own Confirm-arrived task. **Waiting for payee** (hourglass on a pending row)
+  is for a transfer that cannot be sent until the receiving account is added at the bank: `intercompany_transfer_set_payee_wait()`
+  (billing money seats, pending only) stamps `waiting_for_payee_at / _by`, cancels any open send task and gives accounting
+  (`intercompany_transit_assignee()`) the transfer's one `intercompany_send` task, due 3 business days later. It closes by itself
+  when the transfer goes in transit, like every send task; the mark clears on any status change, and clicking again takes it off
+  (the task stays).
 - **Back to pending (2026-12-31, migration `20270103021500`).** An In Transit row has **Back to pending** (for a
   transfer marked in transit before the money was really sent): `moveIntercompanyTransferBackToPending` sets it `pending`,
   clears `transfer_started_date`, keeps `expected_by`, writes a billing-audit row. The triggers cancel the "Confirm arrived"
