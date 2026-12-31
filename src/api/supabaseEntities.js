@@ -16,6 +16,7 @@
 // is not yet migrated reads as empty ([] / null) and throws on write, so the
 // boundary of the migration is explicit and loud rather than silent.
 
+import { isOwnerAccount, OWNER_DISPLAY_LABEL, OWNER_NAME_SCRUB_TABLES, scrubOwnerNameDeep } from "@/lib/userVisibility";
 import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
 import { readTableFor, writeTableFor, sanitizeWritePayload } from "@/lib/staffTables";
 
@@ -157,6 +158,8 @@ function tableFor(name) {
 
 // Tables that actually exist in Supabase today. Keep table names (snake_case).
 const KNOWN_TABLES = new Set([
+  // Recurring task templates (Setup > Recurring Tasks screen). Row security: can_manage_recurring_tasks() only.
+  "recurring_task_template",
   "accounting_customer",
   "accounting_invoice",
   "accounting_payment",
@@ -682,6 +685,18 @@ const ENTITY_FIELD_MAP = {
     },
     mapRead(row) {
       if (!row) return row;
+      // The owner's login never shows a person's name: every screen that resolves a name from this table
+      // (histories, "created by", pickers that still list it) reads the neutral label instead.
+      if (isOwnerAccount(row)) {
+        return {
+          ...row,
+          first_name: OWNER_DISPLAY_LABEL,
+          last_name: "",
+          display_name: OWNER_DISPLAY_LABEL,
+          profile_picture_url: row.profile_photo_url ?? null,
+          full_name: OWNER_DISPLAY_LABEL,
+        };
+      }
       const first = (row.first_name || "").trim();
       const last = (row.last_name || "").trim();
       const fullName = `${first} ${last}`.trim() || row.email || "";
@@ -725,14 +740,15 @@ export function mapEntityWrite(table, data) {
 export function mapEntityRead(table, row) {
   const m = ENTITY_FIELD_MAP[table];
   const mapped = m && m.mapRead ? m.mapRead(row) : row;
-  return stripPayFields(table, mapped);
+  return stripPayFields(table, OWNER_NAME_SCRUB_TABLES.has(table) ? scrubOwnerNameDeep(mapped) : mapped);
 }
 
 // Apply a table's inbound read mapping across an array of rows, then strip
 // pay-rate / payout columns for unauthorized viewers (see mapEntityRead).
 function mapReadList(table, rows) {
   const m = ENTITY_FIELD_MAP[table];
-  const mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  let mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  if (OWNER_NAME_SCRUB_TABLES.has(table)) mapped = mapped.map(scrubOwnerNameDeep);
   return stripPayList(table, mapped);
 }
 

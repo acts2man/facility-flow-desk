@@ -104,7 +104,7 @@ describe("the existing tier is untouched", () => {
     expect(m[1]).toMatch(/!isRecurringTask\(task\)/);
     expect(m[1]).toMatch(/canDeleteTask\(functionalRole\)/);
     expect(m[1]).toMatch(/canOverseerDeleteTask\(task, currentUser\?\.id, functionalRole, isLoading \? null : thread\.comments\)/);
-    expect(TASKS_PAGE).toMatch(/const mayReopen = !legal && canDeleteTask\(functionalRole\)/);   // reopen did not widen
+    expect(TASKS_PAGE).toMatch(/const mayReopen = !legal && canReopenTask\(task, functionalRole\)/);   // reopen did not widen to overseers: canReopenTask is executive tier + home_director only (permissions.tasks.test.js)
   });
 });
 

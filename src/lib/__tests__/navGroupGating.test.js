@@ -21,7 +21,8 @@ const TEAM_LEAD_TOKENS = [
   "Workforce:pto", "Workforce:pto-balances", "Workforce:training", "Workforce:attendance-exceptions",
 ];
 
-const UNGATED_FOR_TEAM_LEAD = ["Billing", "Bank Activity", "Reports", "Setup", "System", "System Settings"];
+// "Reports" is no longer here: since 2026-12-30 Team Leads open Care Home Reports (the Walkthrough timing report), role-locked.
+const UNGATED_FOR_TEAM_LEAD = ["Billing", "Bank Activity", "Setup", "System", "System Settings"];
 
 describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default deny)", () => {
   const groups = buildNavGroups("compliance_manager", "user", [], TEAM_LEAD_TOKENS);
@@ -32,7 +33,9 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
     // Communications leads the named groups: it is the first collapsible group
     // in the sidebar as of 2026-11-24 (see communicationsNavOrder.test.js).
     // The SET granted by the tokens is unchanged — only its position moved.
-    expect(labels).toEqual([null, "Communications", "Residents", "Facilities", "Workforce", "Documents"]);
+    expect(labels).toEqual([null, "Communications", "Residents", "Facilities", "Workforce", "Reports", "Documents"]);
+    // Reports holds only the role-locked Care Home Reports item (Walkthrough timing, 2026-12-30), never a finance report.
+    expect(labelsFor(groups, "Reports")).toEqual(["Care Home Reports"]);
   });
 
   it("does NOT render any of the previously-ungated finance/admin groups", () => {
@@ -66,8 +69,9 @@ describe("compliance_manager with NO tab_access sees only the universal top-leve
     const groups = buildNavGroups("compliance_manager", "user", [], []);
     // Administrator Certificates is a role-locked item inside the Workforce group (canViewAdminCertificates), so a Team Lead
     // with no grant gets that single item and nothing else from Workforce; every other operational group stays hidden.
-    expect(groupLabels(groups)).toEqual([null, "Facilities", "Workforce"]);
+    expect(groupLabels(groups)).toEqual([null, "Facilities", "Workforce", "Reports"]);
     expect(labelsFor(groups, "Facilities")).toEqual(["Overseer Calendar"]);
+    expect(labelsFor(groups, "Reports")).toEqual(["Care Home Reports"]);
     expect(labelsFor(groups, "Workforce")).toEqual(["Administrator Certificates"]);
   });
 });

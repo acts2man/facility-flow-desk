@@ -120,6 +120,15 @@ export async function logAttempt(leadId, notes) {
 }
 
 /**
+ * Record the result of the Anthem check at Verify Anthem Eligibility: 'active' or 'not_active'.
+ * 'active' needs the Availity screenshot and lets the track move on; 'not_active' records who and
+ * when and keeps the track here. It can be changed after a new check.
+ */
+export async function recordAnthemResult(leadId, result) {
+  return dryThenReal("mc_lt_record_anthem_result", { p_lead_id: leadId, p_result: result });
+}
+
+/**
  * Record a decision: 'referral_accepted', 'wrap_submitted' or 'wrap_approved'.
  * Either Resident Services or placement may record any of them; the database
  * stamps who and when, and refuses one recorded out of order or twice.

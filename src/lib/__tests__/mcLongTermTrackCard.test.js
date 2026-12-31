@@ -54,7 +54,7 @@ const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundatio
 const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
   "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision",
-  "mc_lt_track_list", "mc_lt_record_mc_score",
+  "mc_lt_track_list", "mc_lt_record_mc_score", "mc_lt_record_anthem_result",
 ];
 
 // Real alias rows (ids and canonicals read from live 2026-11-18).
@@ -601,5 +601,14 @@ import { describe as __d, it as __i, expect as __e } from "vitest";
 __d("wrapTurnaround with null timestamps", () => {
   __i("returns null, never 1969-12-31, before the wrap packet is submitted", () => {
     __e(__wrapTurnaroundNullGuard({ wrap_submitted_at: null, wrap_approved_at: null })).toBeNull();
+  });
+});
+
+describe("Anthem result gates leaving Verify Anthem Eligibility", () => {
+  it("blocks unless anthem_result is active (when the track carries the field)", () => {
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: null })).allowed).toBe(false);
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: "not_active" })).allowed).toBe(false);
+    expect(advanceOption(trackAt("verify_eligibility", { anthem_result: "active" })).allowed).toBe(true);
+    expect(advanceOption(trackAt("referral_packet", { anthem_result: "not_active" })).allowed).toBe(true);
   });
 });

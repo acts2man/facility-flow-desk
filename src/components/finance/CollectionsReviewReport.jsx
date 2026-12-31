@@ -1,3 +1,4 @@
+import { NO_BROWSER_HEADER_CSS } from "@/lib/printChrome";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -590,7 +591,7 @@ function printHtml(model, namesOf, filterLine, payerOf, invoicesForPrint = []) {
       <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
       ${effortRows(acc.efforts, acc)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>Collections Review ${escapeHtml(model.today)}</title>
-    <style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:2px solid #333}
+    <style>${NO_BROWSER_HEADER_CSS}body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:2px solid #333}
     h3{font-size:12px;margin:0 0 2px}.sub{color:#555;margin:2px 0}.acc{border:1px solid #ccc;padding:6px 8px;margin:6px 0;page-break-inside:avoid}
     table{border-collapse:collapse;width:100%;margin-top:4px}th,td{border:1px solid #ddd;padding:2px 4px;text-align:left;vertical-align:top}
     td.notes{white-space:pre-wrap;width:45%}.flag{display:inline-block;background:#b91c1c;color:#fff;padding:0 4px;font-size:10px;border-radius:2px}

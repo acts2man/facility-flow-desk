@@ -9,6 +9,7 @@ import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
 import PharmacyCard from "@/components/care/PharmacyCard";
 import MedListImportCard from "@/components/care/MedListImportCard";
+import RepositioningCard from "@/components/care/RepositioningCard";
 import { useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
 import { draftKey, isDirty, loadDraft } from "@/lib/formDraft";
@@ -112,6 +113,7 @@ export default function MARTab({ resident }) {
     <>
       <PharmacyCard residentId={residentId} variant="mobile" />
       <MedListImportCard residentId={residentId} variant="mobile" />
+      <RepositioningCard residentId={residentId} variant="mobile" />
     </>
   );
 

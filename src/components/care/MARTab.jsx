@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import PharmacyCard from "@/components/care/PharmacyCard";
 import MedListImportCard from "@/components/care/MedListImportCard";
+import RepositioningCard from "@/components/care/RepositioningCard";
 import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
 import { draftKey, isDirty } from "@/lib/formDraft";
@@ -420,6 +421,7 @@ export default function MARTab({ residentId }) {
     <div className="space-y-4">
       <PharmacyCard residentId={residentId} />
       <MedListImportCard residentId={residentId} />
+      <RepositioningCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
         {canAddMed && (

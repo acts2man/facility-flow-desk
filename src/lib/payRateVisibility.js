@@ -38,9 +38,20 @@ let _canViewPayRates = false;
 // default (false = strip).
 let _canViewAdjustmentAmounts = false;
 
-/** Set by AuthContext whenever the effective functional role changes. */
-export function setPayRateVisibility(canView) {
+// THIRD flag: does the viewer WRITE the real pay-bearing staff tables (staffTables.js)? Normally the same as the read
+// flag. A login with the database's full-Payroll grant (payroll_full_grant) reads the real tables but may not update
+// them, so its staff saves keep going through the editor views. Defaults to the read flag; fail-closed false.
+let _writesPayTables = false;
+
+/** Set by AuthContext whenever the effective functional role changes. canWrite defaults to canView. */
+export function setPayRateVisibility(canView, canWrite = canView) {
   _canViewPayRates = !!canView;
+  _writesPayTables = !!canWrite;
+}
+
+/** True when the current viewer writes the real staff tables (pay columns included). */
+export function getPayRateWriteAccess() {
+  return _writesPayTables;
 }
 
 /** True when the current viewer may receive pay-rate / payout columns. */

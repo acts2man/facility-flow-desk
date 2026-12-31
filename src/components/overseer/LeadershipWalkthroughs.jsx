@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, ChevronDown, ChevronRight, ImageOff } from "lucide-react";
 import { listForHome, getWalkthrough, overseerToday } from "@/lib/overseerPortalApi";
@@ -6,7 +6,7 @@ import { lateEntryLine } from "@/lib/checkoutReasons";
 import { signedPhotoUrl, loadHomeOverseers } from "@/lib/overseerLeadershipWalkthroughApi";
 import {
   rowHeading, rowCountsLine, indexOpenTasks, describeAnswers, summarizeAnswers, formatClock,
-  PHOTO_FAILED_TEXT, OVERSEER_SOURCE_NOTE,
+  PHOTO_FAILED_TEXT, OVERSEER_SOURCE_NOTE, filterAnswers, nextAnswerFilter,
 } from "@/lib/overseerLeadershipWalkthroughLogic";
 import { ROUTE_LABELS, NOT_AVAILABLE } from "@/lib/overseerWalkthroughLogic";
 
@@ -83,8 +83,32 @@ function AnswerCard({ a }) {
   );
 }
 
+/** A count chip that filters the answers below it. aria-pressed tells which one is on. */
+function CountChip({ filterKey, current, onPick, className = "", variant = "outline", disabled = false, children }) {
+  const on = current === filterKey && filterKey !== "all";
+  return (
+    <button
+      type="button"
+      data-testid={`lw-chip-${filterKey}`}
+      aria-pressed={on}
+      disabled={disabled}
+      onClick={() => onPick(filterKey)}
+      className={`rounded-md ${LEADERSHIP_TAP_44} disabled:cursor-default ${on ? "ring-2 ring-offset-1 ring-slate-900" : ""}`}
+    >
+      <Badge variant={variant} className={`${className} ${disabled ? "" : "cursor-pointer hover:opacity-80"}`}>{children}</Badge>
+    </button>
+  );
+}
+
 function WalkthroughDetail({ id, overseers }) {
   const [state, setState] = useState({ phase: "loading" });
+  const [filter, setFilter] = useState("all");
+  const listRef = useRef(null);
+  const pick = (key) => {
+    setFilter((cur) => nextAnswerFilter(cur, key));
+    // Jump to the answers once the filtered list has drawn.
+    setTimeout(() => { try { listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); } catch { /* old browser */ } }, 0);
+  };
   const load = useCallback(async () => {
     setState({ phase: "loading" });
     const w = await getWalkthrough(id);
@@ -118,16 +142,24 @@ function WalkthroughDetail({ id, overseers }) {
       {lateEntryLine(state.late) && (
         <p data-testid="lw-late-entry" className="rounded-md border border-amber-400 bg-amber-50 p-2 text-sm text-amber-900">{lateEntryLine(state.late)}</p>
       )}
-      <div className="flex flex-wrap gap-2 text-xs">
-        <Badge variant="outline">{s.total} answers</Badge>
-        <Badge variant="outline" className={STATUS_STYLE.met}>Met {s.met}</Badge>
-        <Badge variant="outline" className={STATUS_STYLE.needs_attention}>Needs attention {s.needsAttention}</Badge>
-        <Badge variant="outline" className={STATUS_STYLE.not_met}>Not met {s.notMet}</Badge>
-        {s.urgent > 0 && <Badge className="bg-red-600 text-white">Urgent {s.urgent}</Badge>}
-        <Badge variant="outline">Tasks {s.tasks} ({s.openTasks} open)</Badge>
+      <div className="flex flex-wrap gap-2 text-xs" data-testid="lw-chips">
+        <CountChip filterKey="all" current={filter} onPick={pick}>{s.total} answers</CountChip>
+        <CountChip filterKey="met" current={filter} onPick={pick} className={STATUS_STYLE.met} disabled={!s.met}>Met {s.met}</CountChip>
+        <CountChip filterKey="needs_attention" current={filter} onPick={pick} className={STATUS_STYLE.needs_attention} disabled={!s.needsAttention}>Needs attention {s.needsAttention}</CountChip>
+        <CountChip filterKey="not_met" current={filter} onPick={pick} className={STATUS_STYLE.not_met} disabled={!s.notMet}>Not met {s.notMet}</CountChip>
+        {s.urgent > 0 && <CountChip filterKey="urgent" current={filter} onPick={pick} variant="default" className="bg-red-600 text-white">Urgent {s.urgent}</CountChip>}
+        <CountChip filterKey="tasks" current={filter} onPick={pick} disabled={!s.tasks}>Tasks {s.tasks} ({s.openTasks} open)</CountChip>
       </div>
       {described.length === 0 && <p className="text-sm text-muted-foreground">No answers were recorded.</p>}
-      <div className="space-y-2">{described.map((a) => <AnswerCard key={a.id} a={a} />)}</div>
+      <div ref={listRef} className="space-y-2 scroll-mt-4" data-testid="lw-answers">
+        {filter !== "all" && (
+          <p className="text-xs text-muted-foreground" data-testid="lw-filter-note">
+            Showing {filterAnswers(described, filter).length} of {described.length} answers.{" "}
+            <button type="button" className={`underline ${LEADERSHIP_TAP_44}`} onClick={() => setFilter("all")}>Show all</button>
+          </p>
+        )}
+        {filterAnswers(described, filter).map((a) => <AnswerCard key={a.id} a={a} />)}
+      </div>
     </div>
   );
 }

@@ -316,7 +316,7 @@ insert into _r (test, expected, actual)
 select 'E2 backups OFF: RSC template goes to main role only', 'Sophia Castro',
        string_agg(recipient_name, ',' order by recipient_name) from _run1 where template_title = 'ZZ RSC backups off'
 union all
-select 'E3 nobody holds the role: platform owner + routing_warning', 'Troy Johnson | created | routing_warning=1',
+select 'E3 nobody holds the role: platform owner + routing_warning', 'the owner | created | routing_warning=1',
        (select string_agg(r.recipient_name || ' | ' || r.action, ',') from _run1 r where r.template_title = 'ZZ nobody')
        || ' | routing_warning=' ||
        (select count(*) from public.task_event e join _run1 r on r.task_id = e.task_id
@@ -688,7 +688,7 @@ create temp table _re3 as
 select * from public.recurring_task_reassign_open(
   (select id from public.recurring_task_template where title = 'ZZ RSC backups off'), '2026-11-09');
 insert into _r (test, expected, actual)
-select 'E15 reassign to nobody: result + routing_warning', 'moved → Troy Johnson | routing_warning=1',
+select 'E15 reassign to nobody: result + routing_warning', 'moved → the owner | routing_warning=1',
        (select string_agg(action || ' → ' || coalesce(recipient_name, '-'), ', ') from _re3) || ' | routing_warning=' ||
        (select count(*) from public.task_event e where e.task_id = (select task_id from _re3 limit 1) and e.event = 'routing_warning')::text;
 
@@ -903,7 +903,7 @@ begin
   execute 'reset role';
   insert into _r (test, expected, actual)
   values ('F15 manager adds a holiday; it stops being a work day; created_by stamped',
-          'allowed | false | Troy Johnson',
+          'allowed | false | the owner',
           v || ' | ' || public.is_work_day('2026-11-11')::text || ' | ' ||
           coalesce((select public.recurring_task_person_name(created_by) from public.holidays where holiday_date = '2026-11-11'), '-'));
 

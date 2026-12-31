@@ -35,6 +35,30 @@ export const CARE_HOME_REPORT_TYPES = [
     roles: ["executive_director", "app_manager"],
     load: () => import("@/components/careHomeReports/OverseerAccountabilityReport"),
   },
+  {
+    id: "lic501_missing",
+    label: "Staff missing a LIC 501",
+    group: "Staff Records",
+    // Same seats as public.staff_lic501_report() for executives (is_exec(): executive_director, app_manager).
+    roles: ["executive_director", "app_manager"],
+    load: () => import("@/components/careHomeReports/Lic501Report"),
+  },
+  {
+    id: "walkthrough_timing",
+    label: "Walkthrough timing",
+    group: "Overseer Accountability",
+    // Same list as public.can_view_walkthrough_timing() (its /* timing_roles */ array) and WALKTHROUGH_TIMING_ROLES.
+    roles: ["executive_director", "app_manager", "home_director", "compliance_manager"],
+    load: () => import("@/components/careHomeReports/WalkthroughTimingReport"),
+  },
+  {
+    id: "sba_missing",
+    label: "Residents missing an SBA",
+    group: "Resident Records",
+    // Same list as public.can_view_sba_report() (its /* sba_report_roles */ array). The report shows billing rates.
+    roles: ["resident_services_coordinator", "accounting_manager", "executive_director", "app_manager", "office_manager"],
+    load: () => import("@/components/careHomeReports/SbaMissingReport"),
+  },
 ];
 
 /** Whether this PRIMARY functional role may open the report `entry`. */

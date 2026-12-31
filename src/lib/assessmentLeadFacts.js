@@ -111,6 +111,11 @@ export function buildInPersonPayload(data) {
   for (const key of IN_PERSON_BOOLEAN_KEYS) {
     if (key in payload) payload[key] = toBooleanOrNull(payload[key]);
   }
+  // Text columns with a CHECK that allows only a fixed list or NULL: an unanswered "" is rejected
+  // (in_person_assessment_diet_in_rate_check, 2026-12-29), so send NULL instead.
+  for (const key of IN_PERSON_NULL_IF_BLANK_KEYS) {
+    if (key in payload && (payload[key] === "" || payload[key] === undefined)) payload[key] = null;
+  }
   return payload;
 }
 
@@ -128,6 +133,8 @@ export const IN_PERSON_BOOLEAN_KEYS = [
   "mental_health_history", "owns_cell_phone", "oxygen_self_managed", "smoking",
   "valid_drivers_license", "valid_vehicle_registration", "weight_loss", "wounds_present",
 ];
+
+export const IN_PERSON_NULL_IF_BLANK_KEYS = ["diet_in_rate", "diet_reason", "food_texture"];
 
 // "Yes" / true -> true, "No" / false -> false, anything else (blank, "N/A",
 // undefined) -> null (not answered).

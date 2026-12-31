@@ -1,3 +1,4 @@
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { loadHomeTasks } from "@/lib/careHomeTasksApi";
@@ -116,7 +117,7 @@ function FacilityDocumentsSummary({ facilityId, onOpenDocuments }) {
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {fmtDateTime(doc.uploaded_at)}
-                        {doc.uploaded_by_email ? ` · ${doc.uploaded_by_email}` : ""}
+                        {doc.uploaded_by_email ? ` · ${displayLoginEmail(doc.uploaded_by_email)}` : ""}
                       </p>
                     </div>
                     <div className="shrink-0">

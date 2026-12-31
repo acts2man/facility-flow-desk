@@ -98,8 +98,8 @@ describe("Care Home Reports page (jsdom)", () => {
     const listbox = document.body.querySelector('[role="listbox"]');
     expect(listbox, "dropdown opened").toBeTruthy();
     expect(listbox.textContent).toContain("Overseer Accountability");
-    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(1);
-    expect(listbox.querySelector('[role="option"]').textContent).toBe("Overseer accountability");
+    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(4);
+    expect(listbox.querySelectorAll('[role="option"]')[0].textContent).toBe("Overseer accountability");
   });
 
   it("the Home picker lists numbered active homes only (no home 5, no numberless home) and narrows the report", async () => {
@@ -117,7 +117,24 @@ describe("Care Home Reports page (jsdom)", () => {
     expect(state.rpc).toHaveLength(1);   // narrowing is on screen only; the week alone goes to the database
   });
 
-  it.each(["office_manager", "placement_agent", "home_director", "compliance_manager", "accounting_manager", "caregiver"])(
+  it.each(["home_director", "compliance_manager"])(
+    "%s: only Walkthrough timing is offered; it is the one database call (never the accountability report)", async (role) => {
+      state.role = role;
+      state.rows = { first_week: "2026-11-09", last_week: "2026-12-28", weeks: 8, tracked_since: "2026-12-10", enforced: true,
+        steps: [{ step_no: 1, title: "Greeting" }],
+        visits: [{ visit_id: "v1", overseer_id: "o1", overseer_name: "Ana Alvarez", week_start: "2026-12-28", visit_date: "2026-12-28",
+          home_number: "12", home_name: "Twelve Oaks", checked_out: true, active_minutes: 85, over: true, over_reason: "Staff shortage - two out",
+          interruptions: [{ kind: "pause", reason: "Other", reason_text: "Family visit", started_at: "2026-12-28T17:20:00Z", ended_at: "2026-12-28T17:25:00Z", minutes: 5, open: false }],
+          steps: [{ step_no: 1, minutes: 5 }] }] };
+      await mount();
+      expect(container.querySelector('[data-testid="overseer-block"]')).toBeNull();
+      expect(state.rpc.map((c) => c.name)).toEqual(["walkthrough_timing_report"]);
+      expect(container.querySelector('[data-testid="walkthrough-timing-weekly"]')).toBeTruthy();
+      expect(container.textContent).toContain("Ana Alvarez");
+      expect(container.textContent).toContain("Family visit");
+    });
+
+  it.each(["placement_agent", "caregiver", "it_department"])(
     "%s: no report in the dropdown, and the database function is never called", async (role) => {
       state.role = role;
       await mount();
@@ -127,7 +144,7 @@ describe("Care Home Reports page (jsdom)", () => {
     });
 
   it("a pasted ?report= link to a report the seat cannot run shows nothing for that seat", async () => {
-    state.role = "office_manager";
+    state.role = "placement_agent";
     window.history.replaceState(null, "", "/care-home-reports?report=overseer_accountability");
     await mount();
     expect(container.querySelector('[data-testid="overseer-block"]')).toBeNull();

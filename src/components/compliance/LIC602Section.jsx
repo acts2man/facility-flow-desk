@@ -12,6 +12,7 @@ import { AlertTriangle, CheckCircle2, XCircle, Clock, Plus, RefreshCw, FileUp, E
 import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import StorageLink from "@/components/ui/StorageLink";
+import { ensureBedriddenFlag } from "@/lib/careOrdersApi";
 
 function getExpirationStatus(dateStr) {
   if (!dateStr) return null;
@@ -31,6 +32,7 @@ export default function LIC602Section({ residentId }) {
   const [renewOpen, setRenewOpen]   = useState(false);
   const [editForm, setEditForm]     = useState({ expiration_date: "" });
   const [renewForm, setRenewForm]   = useState({ expiration_date: "", file: null });
+  const [saysBedridden, setSaysBedridden] = useState(false);
   const [uploading, setUploading]   = useState(false);
 
   const { data: records = [] } = useQuery({
@@ -108,11 +110,22 @@ export default function LIC602Section({ residentId }) {
         renewed_at: new Date().toISOString(),
       });
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       qc.invalidateQueries({ queryKey: ["lic602", residentId] });
       setRenewOpen(false);
       setRenewForm({ expiration_date: "", file: null });
       toast({ title: "LIC 602 renewed and document uploaded" });
+      if (saysBedridden) {
+        setSaysBedridden(false);
+        try {
+          const added = await ensureBedriddenFlag(residentId);
+          qc.invalidateQueries({ queryKey: ["resident-health-flags", residentId] });
+          qc.invalidateQueries({ queryKey: ["care-orders", residentId] });
+          toast({ title: added ? "BEDRIDDEN flag added" : "Already flagged BEDRIDDEN", description: "The MAR now shows repositioning every 2 hours." });
+        } catch (e) {
+          toast({ title: "Could not add the BEDRIDDEN flag", description: e.message, variant: "destructive" });
+        }
+      }
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -205,7 +218,7 @@ export default function LIC602Section({ residentId }) {
       </Card>
 
       {/* Renew + Upload Dialog */}
-      <Dialog open={renewOpen} onOpenChange={(v) => { setRenewOpen(v); if (!v) setRenewForm({ expiration_date: "", file: null }); }}>
+      <Dialog open={renewOpen} onOpenChange={(v) => { setRenewOpen(v); if (!v) { setRenewForm({ expiration_date: "", file: null }); setSaysBedridden(false); } }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Renew LIC 602</DialogTitle>
@@ -235,6 +248,13 @@ export default function LIC602Section({ residentId }) {
                 onChange={e => setRenewForm(f => ({ ...f, expiration_date: e.target.value }))}
               />
             </div>
+            <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={saysBedridden} onChange={e => setSaysBedridden(e.target.checked)} />
+              <span>
+                This LIC 602 says the resident is <strong>bedridden</strong>.
+                <span className="block text-xs text-muted-foreground">Adds the BEDRIDDEN health flag, which puts repositioning every 2 hours on the MAR.</span>
+              </span>
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRenewOpen(false)}>Cancel</Button>

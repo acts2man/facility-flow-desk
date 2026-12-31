@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
-import { barState, orderSections, BAR_CLASS, setupCount } from "@/lib/walkthroughSections";
+import { barState, orderSections, BAR_CLASS, setupCount, roomsNotChecked } from "@/lib/walkthroughSections";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import { useAuth } from "@/lib/AuthContext";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
@@ -11,6 +11,7 @@ import PracticeBanner from "./PracticeBanner";
 import StampPanel from "./StampPanel";
 import OverReasonPanel from "./OverReasonPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
+import RoomsNotCheckedNote from "./RoomsNotCheckedNote";
 import BlockerList from "./BlockerList";
 import { scrollToBlocker } from "@/lib/blockerJump";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
@@ -140,6 +141,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  const roomsUnchecked = useMemo(() => roomsNotChecked(knownItems, answers, setup), [knownItems, answers, setup]);
   // The wrap-up (owner decisions 2026-12-18): who fixes each finding, the caregiver list's day, its own lines. Kept with the draft.
   const wrap = useWalkthroughWrap({ restored, persist, sections, answers, walkDate: date });
   const { today, listDue, extras, wrapList, resolved, wrapTally, pickFix, toggleCaregiver, dueFor, changeListDue, changeExtras } = wrap;
@@ -552,6 +554,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           )}
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
+          <RoomsNotCheckedNote rooms={roomsUnchecked} />
           <div className="flex gap-2">
             {wrapList.length > 0
               ? <Button variant="outline" onClick={() => setStep("carelist")} disabled={busy} className="h-12 text-base">Back to caregiver list</Button>

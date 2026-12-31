@@ -239,10 +239,13 @@ export function orphanTombstones(snapshot, currentMap) {
 //   "required_if_problem"  a photo is needed only while the answer is Needs attention or Not met. Met and N/A are
 //                          exempt, so changing a problem answer to Met lifts the requirement - photos already taken are
 //                          kept, because nothing here removes a path from photo_paths.
+//   "always"               a photo is needed on EVERY answer, N/A included, and the item must be answered before Submit (owner
+//                          rule 2026-12-29: the main front and back photos of the home, "no matter what, met or not met").
 export const PHOTO_OPTIONAL = "optional";
 export const PHOTO_REQUIRED = "required";
 export const PHOTO_REQUIRED_IF_PROBLEM = "required_if_problem";
-export const PHOTO_REQUIREMENTS = [PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM];
+export const PHOTO_ALWAYS = "always";
+export const PHOTO_REQUIREMENTS = [PHOTO_OPTIONAL, PHOTO_REQUIRED, PHOTO_REQUIRED_IF_PROBLEM, PHOTO_ALWAYS];
 /** The two answers that count as a problem. Same pair as walkthrough_submit and the force_urgent trigger. */
 export const PROBLEM_STATUSES = ["needs_attention", "not_met"];
 /** The stored value of the N/A answer. The server skips every photo check for it. */
@@ -254,6 +257,7 @@ export const PHOTO_BLOCKER_MESSAGE = "This item needs a photo before you can mov
 /** Does this item need a photo for the answer it carries right now? */
 export function photoRequired(item, answer) {
   const req = item?.photo_requirement;
+  if (req === PHOTO_ALWAYS) return true;
   if (req === PHOTO_REQUIRED) return answer?.status !== NOT_APPLICABLE;
   if (req === PHOTO_REQUIRED_IF_PROBLEM) return PROBLEM_STATUSES.includes(answer?.status);
   return false;
@@ -265,6 +269,19 @@ export function photoMissing(item, answer) {
 /** The label on the camera button: "(required)" only while a photo is actually needed for the current answer. */
 export const photoButtonLabel = (item, answer) =>
   photoRequired(item, answer) ? "Take photo (required)" : "Take photo (optional)";
+
+/** An "always" item (the main front / back photo) that has no answer yet: it still stops Continue and Submit. */
+export const ALWAYS_PHOTO_MISSING_MESSAGE = "The main photo of this side of the home is needed on every visit. Answer this item and take the photo.";
+/** A whole-room photo item (owner rule 2026-12-29: one whole-room picture in every room section) with no answer yet. */
+export const ROOM_PHOTO_MISSING_MESSAGE = "A whole-room photo of this room is needed on every visit. Answer this item and take the photo.";
+/** The front (EF00) and back (RX00) photos keep their own wording; every other "always" item is a room photo. */
+export const SIDE_OF_HOME_PHOTO_ITEMS = ["EF00", "RX00"];
+function unansweredAlways(item, answer) {
+  return item?.photo_requirement === PHOTO_ALWAYS && !answer?.status;
+}
+function alwaysMissingMessage(item) {
+  return SIDE_OF_HOME_PHOTO_ITEMS.includes(item?.code) ? ALWAYS_PHOTO_MISSING_MESSAGE : ROOM_PHOTO_MISSING_MESSAGE;
+}
 
 /** What stops someone moving on from this item, or null. */
 export function itemBlocker(item, answer) {
@@ -317,7 +334,8 @@ export function firstBlocker(items, map) {
       }
       continue;
     }
-    const b = itemBlocker(it, (map || {})[it.id]);
+    const a = (map || {})[it.id];
+    const b = unansweredAlways(it, a) ? alwaysMissingMessage(it) : itemBlocker(it, a);
     if (b) return { item: it, message: b };
   }
   return null;
@@ -338,7 +356,8 @@ export function allBlockers(items, map) {
       }
       continue;
     }
-    const b = itemBlocker(it, (map || {})[it.id]);
+    const a = (map || {})[it.id];
+    const b = unansweredAlways(it, a) ? alwaysMissingMessage(it) : itemBlocker(it, a);
     if (b) out.push({ item: it, rowKey: null, rowLabel: "", message: b });
   }
   return out;

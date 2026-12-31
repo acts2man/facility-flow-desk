@@ -367,7 +367,7 @@ describe("escalation configuration", () => {
     ]);
   });
 
-  it("Troy Johnson is in no tier", () => {
+  it("the owner is in no tier", () => {
     const ins = /insert into public\.mc_lt_escalation_rule[\s\S]*?on conflict/.exec(sql)[0];
     expect(ins).not.toContain("41e48971-5109-4b7f-b81c-02177f6cf06a");
   });

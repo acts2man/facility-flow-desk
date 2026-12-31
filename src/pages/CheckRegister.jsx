@@ -31,6 +31,8 @@ import {
   matchesCheckSearch, findDuplicateCheck, findDuplicateCheckDifferentAccount,
 } from "@/lib/checkRegisterSearch";
 import { checkVerifyKey } from "@/lib/paymentDecisions";
+import { contractLaborPayeeError, formatPayPeriod, periodKey } from "@/lib/laborCheck";
+import { fetchLaborCheckPeriods, recordLaborCheck } from "@/lib/laborCheckApi";
 import {
   groupCodingCategories, workerAdvanceRowMissingStaff, workerAdvanceStaffError,
   staffPickerOptions, staffOptionLabels, isWorkerAdvanceCategoryId,
@@ -246,22 +248,55 @@ function DifferentAccountDuplicateWarning({ dupe, bankAccountById, vendorById })
  * office_manager) and requires a typed reason, persisted onto the memo for an
  * audit trail.
  */
+// A check to a worker is their payout. It is coded to 320 Contract Labor and
+// recorded by record_labor_check() for the days, adjustments and advance the
+// checks-to-cut list used, so it reaches their 1099. Only the pay period is
+// asked for; no rate, day count or gross is ever shown here.
+function LaborPayoutPanel({ periods, loading, error, value, onChange }) {
+  return (
+    <div className="rounded-md border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-2">
+      <div className="flex items-start gap-2">
+        <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span>
+          This payee is a worker, so this check is logged as their payout: coded to 320 Contract
+          Labor and counted on their 1099. The amount must match the checks-to-cut list for this
+          worker, company and pay period.
+        </span>
+      </div>
+      <div>
+        <label className="block font-medium mb-1">Pay period *</label>
+        <Select value={value} onValueChange={onChange} disabled={loading || !!error}>
+          <SelectTrigger className="bg-background"><SelectValue placeholder={loading ? "Loading…" : "Select pay period…"} /></SelectTrigger>
+          <SelectContent>
+            {(periods || []).map(p => (
+              <SelectItem key={periodKey(p)} value={periodKey(p)}>
+                {formatPayPeriod(p)}{p.pay_date ? ` (payout ${format(parseISO(p.pay_date), "MMM d")})` : ""}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {error && <p className="mt-1 text-red-700">{error}</p>}
+      </div>
+    </div>
+  );
+}
+
 function PayrollGuardBanner({ canOverride, overrideChecked, onOverrideChange, overrideReason, onReasonChange }) {
   return (
     <div className="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800 space-y-2">
       <div className="flex items-start gap-2">
         <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <span>
-          This payee is linked to a staff/worker record. Payroll checks must be recorded from the
-          payout screen so the payout is marked paid.{" "}
-          <Link to="/payments" className="underline font-medium">Go to the payout screen</Link>
+          Leadership only: record this worker check as a plain check, NOT as their payout. Nothing is
+          marked paid and it does not reach their 1099 through a payout.{" "}
+          <Link to="/payments" className="underline font-medium">Payout screen</Link>
         </span>
       </div>
       {canOverride && (
         <div className="space-y-2 pt-1 border-t border-red-200">
           <label className="flex items-start gap-2 cursor-pointer font-medium">
             <Checkbox checked={overrideChecked} onCheckedChange={(v) => onOverrideChange(v === true)} className="mt-0.5" />
-            <span>Override — I am recording this payroll check here on purpose.</span>
+            <span>Override — record it as a plain check on purpose.</span>
           </label>
           {overrideChecked && (
             <div>
@@ -1577,6 +1612,7 @@ function AddCheckDialog({
   // override decision.
   const [payrollOverride, setPayrollOverride] = useState(false);
   const [payrollOverrideReason, setPayrollOverrideReason] = useState("");
+  const [laborPeriod, setLaborPeriod] = useState("");
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
@@ -1594,6 +1630,14 @@ function AddCheckDialog({
 
   // Rule 3 — is the current payee a payroll payee (Vendor.staff_id set)?
   const payeeIsPayroll = !isRefund && !!selectedVendor?.staff_id;
+  // A worker check goes through record_labor_check unless Leadership overrides.
+  const laborMode = payeeIsPayroll && !(canOverridePayrollGuard && payrollOverride);
+  const laborPeriodsQ = useQuery({
+    queryKey: ["labor-check-periods"],
+    queryFn: fetchLaborCheckPeriods,
+    enabled: !!open && payeeIsPayroll,
+    staleTime: 5 * 60 * 1000,
+  });
 
   // Reset verify + payroll-override state whenever check number, payee, or
   // amount changes (checkVerifyKey — same key logic RecordPaymentDialog uses).
@@ -1691,24 +1735,51 @@ function AddCheckDialog({
     if (!(amountNum > 0)) return toast({ title: "Amount must be a positive number", variant: "destructive" });
     if (!verified) return toast({ title: "Verify the check against the physical check first", variant: "destructive" });
 
-    // Rule 3 — payroll guard. A vendor linked to staff is a payroll payee;
-    // this check must come from the payout screen instead. Leadership may
-    // override, but only with a typed reason.
-    if (payeeIsPayroll && !canOverridePayrollGuard) {
-      return toast({
-        title: "Payroll checks must be recorded from the payout screen",
-        description: "So the payout is marked paid. Use the payout screen (/payments) instead.",
-        variant: "destructive",
-      });
-    }
-    if (payeeIsPayroll && canOverridePayrollGuard) {
-      if (!payrollOverride) {
-        return toast({ title: "Confirm the payroll-check override before saving", variant: "destructive" });
+    // Rule 3 — a worker's check is their payout. It is saved by the database
+    // (record_labor_check), which codes it to 320, records the payout and
+    // refuses any amount that is not the checks-to-cut list's. A dry run goes
+    // first, so a refusal is shown before anything is written.
+    if (laborMode) {
+      const period = (laborPeriodsQ.data || []).find(p => periodKey(p) === laborPeriod);
+      if (!period) return toast({ title: "Pick the pay period this check pays", variant: "destructive" });
+      const args = {
+        vendorId: form.vendor_id,
+        bankAccountId: form.bank_account_id,
+        checkNumber: form.check_number.trim(),
+        checkDate: form.check_date,
+        amount: Math.round(amountNum * 100) / 100,
+        periodStart: period.period_start,
+        periodEnd: period.period_end,
+      };
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        const preview = await recordLaborCheck({ ...args, dryRun: true });
+        if (!preview.ok) return toast({ title: "Payout check not saved", description: preview.error, variant: "destructive" });
+        const done = await recordLaborCheck({ ...args, dryRun: false });
+        if (!done.ok) return toast({ title: "Payout check not saved", description: done.error, variant: "destructive" });
+        toast({
+          title: `Check #${done.check_number} logged as ${done.worker}'s payout`,
+          description: `${fmtMoney(done.amount)} from ${done.llc_name || done.llc_id}. Memo: ${done.memo}`,
+        });
+        onCreated?.();
+        onOpenChange(false);
+      } catch (err) {
+        toast({ title: "Save failed", description: err.message, variant: "destructive" });
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
       }
-      if (!payrollOverrideReason.trim()) {
-        return toast({ title: "A reason is required to override the payroll guard", variant: "destructive" });
-      }
+      return;
     }
+    if (payeeIsPayroll && canOverridePayrollGuard && !payrollOverrideReason.trim()) {
+      return toast({ title: "A reason is required to override the payroll guard", variant: "destructive" });
+    }
+
+    // 320 Contract Labor needs a worker as the payee, so the payment reaches
+    // that worker's 1099 (owner rule 2026-12-30).
+    const laborPayeeError = contractLaborPayeeError({ allocations, gridCategories, vendor: selectedVendor, isRefund });
+    if (laborPayeeError) return toast({ title: laborPayeeError, variant: "destructive" });
 
     // Allocation split validation (shared with Edit): facility + category +
     // positive amount per line, lines sum to the check amount, refund lines income.
@@ -1876,7 +1947,17 @@ function AddCheckDialog({
             onRefundPayeeChange={(v) => set("refund_payee", v)}
           />
 
-          {payeeIsPayroll && (
+          {laborMode && (
+            <LaborPayoutPanel
+              periods={laborPeriodsQ.data}
+              loading={laborPeriodsQ.isLoading}
+              error={laborPeriodsQ.error ? "Could not load pay periods. You may not have access to log payout checks." : null}
+              value={laborPeriod}
+              onChange={setLaborPeriod}
+            />
+          )}
+
+          {payeeIsPayroll && canOverridePayrollGuard && (
             <PayrollGuardBanner
               canOverride={canOverridePayrollGuard}
               overrideChecked={payrollOverride}
@@ -1909,28 +1990,37 @@ function AddCheckDialog({
             />
           </div>
 
-          <CheckAllocationGrid
-            isRefund={isRefund}
-            derivedLlc={derivedLlc}
-            allocations={allocations}
-            setAllocations={setAllocations}
-            gridCategories={gridCategories}
-            llcFacilities={llcFacilities}
-            companyLabel={companyLabel}
-            residents={residents}
-            staff={staff}
-            amountNum={amountNum}
-          />
-
-          <div>
-            <label className="text-sm font-medium">Memo</label>
-            <Input
-              value={form.memo}
-              onChange={(e) => set("memo", e.target.value)}
-              className="mt-1"
-              placeholder="Optional"
+          {!laborMode && (
+            <CheckAllocationGrid
+              isRefund={isRefund}
+              derivedLlc={derivedLlc}
+              allocations={allocations}
+              setAllocations={setAllocations}
+              gridCategories={gridCategories}
+              llcFacilities={llcFacilities}
+              companyLabel={companyLabel}
+              residents={residents}
+              staff={staff}
+              amountNum={amountNum}
             />
-          </div>
+          )}
+
+          {!laborMode && (
+            <div>
+              <label className="text-sm font-medium">Memo</label>
+              <Input
+                value={form.memo}
+                onChange={(e) => set("memo", e.target.value)}
+                className="mt-1"
+                placeholder="Optional"
+              />
+            </div>
+          )}
+          {laborMode && laborPeriod && (
+            <p className="text-xs text-muted-foreground">
+              Memo will read "Pay period {formatPayPeriod((laborPeriodsQ.data || []).find(p => periodKey(p) === laborPeriod))}".
+            </p>
+          )}
 
           <DifferentAccountDuplicateWarning
             dupe={differentAccountDupe}
@@ -1945,9 +2035,9 @@ function AddCheckDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button
             onClick={handleSave}
-            disabled={saving || !verified || (payeeIsPayroll && !canOverridePayrollGuard)}
+            disabled={saving || !verified || (laborMode && !laborPeriod)}
           >
-            {saving ? "Saving…" : `Create ${isRefund ? "Refund" : "Check"}`}
+            {saving ? "Saving…" : laborMode ? "Log payout check" : `Create ${isRefund ? "Refund" : "Check"}`}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2175,7 +2265,9 @@ function EditCheckDialog({
         // null (not undefined) actively clears vendor_id when a payment becomes a
         // non-vendor refund; check_register has no default-to-existing mapWrite.
         vendor_id: vendor_id || null,
-        check_type: checkType,
+        // A worker payout check keeps its own type ("contractor"); the dialog's
+        // toggle only knows payment / refund, and the database refuses a change.
+        check_type: (entry.check_type === "payment" || entry.check_type === "refund") ? checkType : entry.check_type,
         allocations: cleanAllocations,
         // Keep category_id synced to the first allocation for back-compat display.
         category_id: cleanAllocations[0]?.expense_category_id || null,
