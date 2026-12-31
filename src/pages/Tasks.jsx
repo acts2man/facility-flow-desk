@@ -136,6 +136,7 @@ import {
   DEFAULT_RECURRENCE,
   approvalCategoryLabel,
   isExtensionApproval,
+  duplicateReimbursements,
   recurrenceLabel,
   isApprovalRequest,
   parseApprovalAmount,
@@ -3217,6 +3218,7 @@ export default function Tasks() {
           <TabsContent value="approvals" className="mt-4">
             <ApprovalsQueue
               approvals={pendingApprovals}
+              allTasks={tasks}
               generalTier={isApprovalGeneralTier}
               canDecide={mayDecideApproval}
               nameFor={nameFor}
@@ -3403,6 +3405,7 @@ export default function Tasks() {
         }}
       />
       <TaskDetailDialog
+        siblingTasks={tasks}
         legalNameFor={legalNameFor}
         task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t) && !isLicensingTask(t)) || null}
         open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && (isPermitTask(t) || isLicensingTask(t)))}
@@ -5474,7 +5477,7 @@ function InsuranceVerificationTab({ tasks, nameFor, residentNameFor, defaultAssi
 }
 
 function ApprovalsQueue({
-  approvals, generalTier = true, canDecide, nameFor, focusTaskId,
+  approvals, allTasks = [], generalTier = true, canDecide, nameFor, focusTaskId,
   onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   if (approvals.length === 0) {
@@ -5491,6 +5494,7 @@ function ApprovalsQueue({
         <ApprovalRequestCard
           key={t.id}
           task={t}
+          duplicates={duplicateReimbursements(t, allTasks)}
           requesterName={nameFor(t.assigned_to)}
           targetedApproverName={t.requested_approver_id ? nameFor(t.requested_approver_id) : null}
           canDecide={canDecide ? canDecide(t) : true}
@@ -5507,7 +5511,7 @@ function ApprovalsQueue({
 }
 
 function ApprovalRequestCard({
-  task, requesterName, targetedApproverName, canDecide = true, focused,
+  task, duplicates = [], requesterName, targetedApproverName, canDecide = true, focused,
   onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   const age = approvalAgeDays(task);
@@ -5538,6 +5542,13 @@ function ApprovalRequestCard({
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} old`}`}
               {task.due_date ? ` · needed by ${task.due_date}` : ""}
             </p>
+
+            {duplicates.length > 0 && (
+              <p className="text-xs text-amber-700 mt-1" data-testid="reimbursement-duplicate-warning">
+                Heads up: {duplicates.length === 1 ? "another reimbursement request points" : `${duplicates.length} other reimbursement requests point`} at
+                the same earlier purchase approval ({duplicates.map((d) => d.title).join("; ")}). Check this is not a double claim.
+              </p>
+            )}
 
             {/* Who the requester asked for. A named request is THEIRS to
                 decide; the general tier still sees it here and may also act. */}
@@ -7262,7 +7273,7 @@ function eventLine(ev, nameOf, { showCorrected = false } = {}) {
 }
 
 function TaskDetailDialog({
-  task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
+  siblingTasks = [], task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
   roleFor, approverOptions, residents, facilities, facilityForResident,
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
@@ -7552,6 +7563,12 @@ function TaskDetailDialog({
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
+            </p>
+          )}
+          {approval && duplicateReimbursements(task, siblingTasks).length > 0 && (
+            <p className="text-xs text-amber-700" data-testid="reimbursement-duplicate-warning-detail">
+              Heads up: another reimbursement request points at the same earlier purchase approval (
+              {duplicateReimbursements(task, siblingTasks).map((d) => d.title).join("; ")}). Check this is not a double claim.
             </p>
           )}
           {approval && (
