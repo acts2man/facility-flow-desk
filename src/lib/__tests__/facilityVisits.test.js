@@ -73,12 +73,12 @@ describe("who sees it", () => {
 describe("payload", () => {
   it("requires a reason and sends the person and date", () => {
     expect(citationPayload(emptyCitation()).error).toBeTruthy();
-    const p = citationPayload({ ...emptyCitation(), choice: "Fire clearance", deficiency_type: "type_b", responsible: "u:u1", poc_due_date: "2027-01-15" });
+    const p = citationPayload({ ...emptyCitation(), violation: "No clearance", choice: "Fire clearance", deficiency_type: "type_b", responsible: "u:u1", poc_due_date: "2027-01-15" });
     expect(p.value).toMatchObject({ regulation_title: "Fire clearance", section_cited: "87202", deficiency_type: "type_b", responsible_user_id: "u1", responsible_staff_id: "", responsible_name: "" });
-    const s = citationPayload({ ...emptyCitation(), choice: "Fire clearance", deficiency_type: "type_a", responsible: "s:st1" });
+    const s = citationPayload({ ...emptyCitation(), violation: "No clearance", choice: "Fire clearance", deficiency_type: "type_a", responsible: "s:st1" });
     expect(s.value).toMatchObject({ responsible_user_id: "", responsible_staff_id: "st1", responsible_name: "" });
     // A name typed before the list was narrowed is kept as it was.
-    const t = citationPayload({ ...emptyCitation(), choice: OTHER_REASON, other: "x", deficiency_type: "type_a", responsible: "__typed__", responsible_name: "Pat" });
+    const t = citationPayload({ ...emptyCitation(), violation: "x", choice: OTHER_REASON, other: "x", deficiency_type: "type_a", responsible: "__typed__", responsible_name: "Pat" });
     expect(t.value).toMatchObject({ responsible_user_id: "", responsible_staff_id: "", responsible_name: "Pat" });
   });
 });

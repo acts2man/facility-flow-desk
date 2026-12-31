@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CIVIL_PENALTY_ROLES, canPayCivilPenalties, isCivilPenaltiesPath, canAccess } from "@/lib/permissions";
 import {
-  CITATION_TYPES, isCitationType, citationTypeLabel, findRepeatCitation, penaltyPayload, citationTaskDue,
+  CITATION_TYPES, isCitationType, citationTypeLabel, findRepeatCitation, repeatWindowMonths, emptyCitation, citationPayload, penaltyPayload, citationTaskDue,
 } from "@/lib/facilityVisits";
 
 const root = path.resolve(__dirname, "../../..");
@@ -48,9 +48,9 @@ describe("citation types", () => {
 
 describe("repeat citations", () => {
   const earlier = [
-    { visit_id: "v1", visit_date: "2026-09-01", regulation_title: "TB test", id: "c1" },
-    { visit_id: "v2", visit_date: "2026-05-01", regulation_title: "TB test", id: "c2" },
-    { visit_id: "v3", visit_date: "2026-10-01", regulation_title: "Fire clearance", id: "c3" },
+    { visit_id: "v1", visit_date: "2026-09-01", violation: "TB test", id: "c1" },
+    { visit_id: "v2", visit_date: "2026-05-01", violation: "TB test", id: "c2" },
+    { visit_id: "v3", visit_date: "2026-10-01", violation: "Fire clearance", id: "c3" },
   ];
   it("same citation within 6 months, any section, case-insensitive; newest first", () => {
     expect(findRepeatCitation("tb TEST ", "2027-01-15", "new", earlier)?.id).toBe("c1");
@@ -60,9 +60,28 @@ describe("repeat citations", () => {
     expect(findRepeatCitation("Medications", "2027-01-15", "new", earlier)).toBeNull();
     expect(findRepeatCitation("TB test", "2026-09-01", "v1", earlier)?.id).toBe("c2");
   });
+  it("matches the exact violation, not the reason or code (Home Director's rule)", () => {
+    const same = [{ visit_id: "a", visit_date: "2026-12-01", regulation_title: "Personnel requirements", violation: "Missing personnel record", id: "p1" }];
+    expect(findRepeatCitation("TB test missing", "2027-01-15", "new", same)).toBeNull();
+    expect(findRepeatCitation("  missing   PERSONNEL record ", "2027-01-15", "new", same)?.id).toBe("p1");
+    expect(findRepeatCitation("", "2027-01-15", "new", same)).toBeNull();
+    expect(findRepeatCitation("Missing personnel record", "2027-01-15", "new", [{ ...same[0], violation: "" }])).toBeNull();
+  });
+  it("the window comes from the rule (12 months finds what 6 does not; a bad value falls back to 6)", () => {
+    expect(findRepeatCitation("TB test", "2027-04-15", "new", earlier, 12)?.id).toBe("c1");
+    expect(findRepeatCitation("TB test", "2027-04-15", "new", earlier, "x")).toBeNull();
+    expect(repeatWindowMonths(0)).toBe(6);
+    expect(repeatWindowMonths(37)).toBe(6);
+    expect(repeatWindowMonths(12)).toBe(12);
+  });
+  it("the visit form refuses a citation with no exact violation", () => {
+    const base = { ...emptyCitation(), choice: "Personnel requirements (staffing, supervision, qualifications)", deficiency_type: "type_a" };
+    expect(citationPayload(base).error).toMatch(/exact violation/);
+    expect(citationPayload({ ...base, violation: "  TB   test missing " }).value.violation).toBe("TB test missing");
+  });
   it("month-end clamp (Aug 31 looks back to Feb 28)", () => {
-    expect(findRepeatCitation("TB test", "2026-08-31", "x", [{ visit_id: "a", visit_date: "2026-02-28", regulation_title: "TB test", id: "z" }])?.id).toBe("z");
-    expect(findRepeatCitation("TB test", "2026-08-31", "x", [{ visit_id: "a", visit_date: "2026-02-27", regulation_title: "TB test", id: "z" }])).toBeNull();
+    expect(findRepeatCitation("TB test", "2026-08-31", "x", [{ visit_id: "a", visit_date: "2026-02-28", violation: "TB test", id: "z" }])?.id).toBe("z");
+    expect(findRepeatCitation("TB test", "2026-08-31", "x", [{ visit_id: "a", visit_date: "2026-02-27", violation: "TB test", id: "z" }])).toBeNull();
   });
 });
 
@@ -118,5 +137,22 @@ describe("screen and database text", () => {
       expect(mig).toMatch(new RegExp(`alter table public\\.${t} enable row level security`));
       expect(mig).not.toMatch(new RegExp(`grant (select|insert|update|delete|all)[^;]*on (table )?public\\.${t} to (authenticated|anon)`));
     }
+  });
+});
+
+describe("exact violation migration (20270103150700)", () => {
+  const sql = fs.readFileSync(path.join(root, "supabase/migrations/20270103150700_citation_exact_violation.sql"), "utf8");
+  it("stores the violation and matches repeats on it, inside the rule's window", () => {
+    expect(sql).toMatch(/add column if not exists violation text/);
+    expect(sql).toMatch(/violation = nullif\(btrim\(c ->> 'violation'\), ''\)/);
+    expect(sql).toMatch(/d\.violation is not null and d2\.violation is not null/);
+    expect(sql).toMatch(/make_interval\(months => public\.citation_repeat_window_months\(\)\)/);
+    expect(sql).not.toMatch(/lower\(btrim\(d2\.regulation_title\)\) = lower\(btrim\(d\.regulation_title\)\)/);
+  });
+  it("seeds the window row without overwriting it, and reads only 1-36", () => {
+    expect(sql).toMatch(/'citation_repeat_window_months', '6'::jsonb[\s\S]*on conflict \(key\) do nothing;/);
+    expect(sql).toMatch(/between 1 and 36/);
+    expect(sql).toMatch(/revoke all on function public\.citation_repeat_window_months\(\) from public, anon;/);
+    expect(sql).not.toMatch(/\b(drop table|drop column|truncate)\b/i);
   });
 });

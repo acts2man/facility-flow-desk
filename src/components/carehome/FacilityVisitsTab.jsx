@@ -17,13 +17,13 @@ import { useAuth } from "@/lib/AuthContext";
 import { todayLA } from "@/lib/dateLA";
 import {
   listVisitsForHome, listResponsibleCandidates, saveVisit, attachVisitFiles, listOnsiteCandidates, listVisitOnsite, setVisitOnsite,
-  scanVisitReport, attachUploadedVisitFiles, listPenaltiesForHome, attachPenaltyFiles, deleteVisit, sortVisitsByDate,
+  scanVisitReport, attachUploadedVisitFiles, listPenaltiesForHome, attachPenaltyFiles, deleteVisit, sortVisitsByDate, fetchRepeatWindowMonths,
 } from "@/lib/facilityVisitsApi";
 import {
   VISIT_AGENCIES, CITATION_STATUSES, CITATION_REASON_GROUPS, OTHER_REASON, agencyLabel, citationState,
   visitSummary, emptyCitation, citationToForm, citationPayload, canAttachVisitDocuments, canRemoveCitation,
   CITATION_TYPES, citationTaskDue, responsibleKey, applyReportRead, citationTypeLabel, findRepeatCitation,
-  penaltyPayload, PENALTY_STATUS_LABEL, CLOSED_CITATION_STATUSES,
+  penaltyPayload, PENALTY_STATUS_LABEL, CLOSED_CITATION_STATUSES, VIOLATION_SUGGESTIONS, repeatWindowMonths,
 } from "@/lib/facilityVisits";
 
 const selectCls = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm";
@@ -49,11 +49,6 @@ function Field({ label, children, className = "" }) {
 }
 
 const SHOWN_AS = { licensee: "Licensee", administrator: "Administrator", caregiver: "Caregiver" };
-
-/** "What it was cited for" as the form holds it, for the repeat check. */
-function citedTitle(c) {
-  return c.choice === OTHER_REASON ? c.other : c.choice;
-}
 
 /** A Take photo + Add files pair that adds every picked file to a list (both allow several). */
 function FilePickers({ onAdd, photoLabel = "Take photo", accept = "image/*,application/pdf,.doc,.docx" }) {
@@ -91,8 +86,9 @@ function PickedFiles({ files, onRemove, empty }) {
   );
 }
 
-export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsiteCandidates = [], canRemove, canDocs, onSaved, earlier = [], penalty = null }) {
+export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsiteCandidates = [], canRemove, canDocs, onSaved, earlier = [], penalty = null, repeatMonths = 6 }) {
   const { toast } = useToast();
+  const violationOptions = useMemo(() => [...new Set([...VIOLATION_SUGGESTIONS, ...earlier.map(e => e.violation).filter(Boolean)])], [earlier]);
   const editing = Boolean(visit?.id);
   const [form, setForm] = useState(() => ({
     visit_date: visit?.visit_date || "", visit_agency: visit?.visit_agency || "licensing",
@@ -232,7 +228,7 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
       }
       const notes = [
         res?.leadership_alerts ? "Leadership was notified of the citation." : null,
-        res?.repeat_citations ? `${res.repeat_citations} repeat citation(s): a repeat within 6 months brings an immediate civil penalty.` : null,
+        res?.repeat_citations ? `${res.repeat_citations} repeat citation(s): a repeat within ${repeatMonths} months brings an immediate civil penalty.` : null,
         res?.civil_penalty_id && !penalty ? "A task to watch the mail for the penalty invoice was created." : null,
         fileNote,
       ].filter(Boolean).join(" ");
@@ -299,7 +295,7 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
               const chosen = respChoices.find(p => responsibleKey(p) === c.responsible);
               const taskTo = !c.responsible || c.responsible === "__typed__" || noLogin(c.responsible) || (chosen && chosen.takes_tasks === false)
                 ? "the home's overseer (or the Home Director if the home has none taking tasks)" : "that person";
-              const repeat = findRepeatCitation(citedTitle(c), form.visit_date, visit?.id, earlier);
+              const repeat = findRepeatCitation(c.violation, form.visit_date, visit?.id, earlier, repeatMonths);
               return (
                 <div key={c.id || `new-${i}`} className="rounded-lg border p-3 space-y-3 bg-slate-50">
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -317,6 +313,16 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
                     {c.choice === OTHER_REASON && (
                       <Field label="Write in what it was cited for"><Input value={c.other} onChange={setC(i, "other")} /></Field>
                     )}
+                    <Field label="Exact violation" className="sm:col-span-2">
+                      <Input value={c.violation} onChange={setC(i, "violation")} list={`visit-violations-${i}`}
+                        placeholder="For example: TB test missing" maxLength={300} />
+                      <datalist id={`visit-violations-${i}`}>
+                        {violationOptions.map(v => <option key={v} value={v} />)}
+                      </datalist>
+                      <span className="block mt-1 text-xs text-muted-foreground">
+                        Repeats are found by this, not by the code section: the same violation again within {repeatMonths} months is a repeat.
+                      </span>
+                    </Field>
                     <Field label="Regulation section (optional)"><Input value={c.section_cited} onChange={setC(i, "section_cited")} placeholder="Filled in for known reasons" /></Field>
                     <Field label="What the citation said" className="sm:col-span-2">
                       <Textarea rows={2} value={c.deficiency_text} onChange={setC(i, "deficiency_text")} />
@@ -357,7 +363,7 @@ export function VisitDialog({ open, onClose, facilityId, visit, candidates, onsi
                   {repeat && (
                     <p className="flex items-start gap-1 rounded bg-amber-50 border border-amber-200 px-2 py-1 text-xs text-amber-900">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
-                      Repeat of the same citation on {fmt(repeat.visit_date)}. A repeat within 6 months brings an immediate civil penalty: answer the civil penalty question below.
+                      Repeat of the same violation on {fmt(repeat.visit_date)}. A repeat within {repeatMonths} months brings an immediate civil penalty: answer the civil penalty question below.
                     </p>
                   )}
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -559,6 +565,7 @@ export function VisitRow({ v, facilityId, today, penalty, nameById, earlier, can
                       <Badge className={st.cls}>{st.text}</Badge>
                       {c.status !== "open" && <Badge variant="outline">{CITATION_STATUSES.find(s => s.value === c.status)?.label || c.status}</Badge>}
                     </div>
+                    {c.violation && <p><span className="text-muted-foreground">Violation:</span> {c.violation}</p>}
                     {c.deficiency_text && <p className="text-slate-600">{c.deficiency_text}</p>}
                     {c.poc_text && <p><span className="text-muted-foreground">Plan:</span> {c.poc_text}</p>}
                     <p className="text-xs text-muted-foreground">
@@ -612,13 +619,15 @@ export default function FacilityVisitsTab({ careHome }) {
   const candQ = useQuery({ queryKey: ["facility-visit-candidates", facilityId], enabled: !!facilityId, queryFn: () => listResponsibleCandidates(facilityId) });
   const penaltiesQ = useQuery({ queryKey: ["facility-visit-penalties", facilityId], enabled: !!facilityId, queryFn: () => listPenaltiesForHome(facilityId) });
   const penaltyByVisit = useMemo(() => new Map((penaltiesQ.data || []).map(p => [p.visit_id, p])), [penaltiesQ.data]);
+  const windowQ = useQuery({ queryKey: ["citation-repeat-window"], queryFn: fetchRepeatWindowMonths, staleTime: 5 * 60 * 1000 });
+  const repeatMonths = repeatWindowMonths(windowQ.data);
   const onsiteCandQ = useQuery({ queryKey: ["facility-visit-onsite-candidates", facilityId], enabled: !!facilityId, queryFn: () => listOnsiteCandidates(facilityId) });
   const visits = useMemo(() => sortVisitsByDate(visitsQ.data || []), [visitsQ.data]);
   const candidates = candQ.data || [];
   const nameById = useMemo(() => new Map(candidates.filter(p => p.user_id).map(p => [p.user_id, p.display_name])), [candidates]);
   const summary = visitSummary(visits, today);
   const earlier = useMemo(() => visits.flatMap(v => (v.deficiencies || []).map(c => ({
-    visit_id: v.id, visit_date: v.visit_date, regulation_title: c.regulation_title, id: c.id,
+    visit_id: v.id, visit_date: v.visit_date, regulation_title: c.regulation_title, violation: c.violation || "", id: c.id,
   }))), [visits]);
 
   const confirmDelete = async () => {
@@ -725,6 +734,7 @@ export default function FacilityVisitsTab({ careHome }) {
           canRemove={canRemove}
           canDocs={canDocs}
           earlier={earlier}
+          repeatMonths={repeatMonths}
           penalty={dialog.visit ? penaltyByVisit.get(dialog.visit.id) || null : null}
           onClose={() => setDialog(null)}
           onSaved={() => {

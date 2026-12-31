@@ -1567,9 +1567,15 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   Type B). Take photo and Add files both take several files at once. "Who is responsible" lists the home's overseer and its administrators
   even while their login is set not to take tasks (`exclude_from_task_assignment`, the four overseers until they start); the option says
   "not taking tasks yet" and that citation's task goes to the fallback until it is switched off. **Fallback = the Team Lead, not the Home Director (2026-12-30, migration `20261231235950`):** the Home Director is for escalation only; `facility_visit_fallback_director()` and `staff_onboarding_recipients()` try the named Team Lead (`staff_association_assignee`), then any Team Lead, and the Home Director is last for citations only. A home goes back to its overseer by itself once that person has a login that takes tasks. **Repeat citation:** a
-  citation whose name matches one at the same home within the last 6 months (any section; `findRepeatCitation` on screen, the same match in
-  `facility_visit_save`) is flagged on the form and counted in the save answer, because a repeat brings an immediate civil penalty; it does
-  not create a penalty by itself. **Civil penalty:** every licensing visit asks "Was a civil penalty imposed?" (`facility_licensing_visit.civil_penalty_imposed`).
+  citation whose EXACT VIOLATION matches one at the same home within the repeat window is flagged on the form and counted in the save
+  answer, because a repeat brings an immediate civil penalty; it does not create a penalty by itself. **Exact violation (2026-12-29 meeting,
+  Home Director's rule; migration `20270103150700`):** each citation carries `facility_licensing_deficiency.violation` (short text, max 300,
+  required on the form, a list of common ones offered plus the ones used before at that home; a scan never fills it). One code section holds
+  several violations (87411: no fingerprint clearance, fingerprinted but not associated, fingerprinted but not cleared, TB test), so the
+  reason and the section do not decide a repeat: the violation does (case and spaces ignored; a citation with no violation is never a
+  repeat). `findRepeatCitation` on screen and `facility_visit_save` use the same match. The window is the `overseer_rule` row
+  `citation_repeat_window_months` (seeded 6, read by `citation_repeat_window_months()`: whole months 1-36, else 6; the screen asks it, the
+  task text says it). The 6 is the Home Director's recollection, not checked against the official code: change the row, not code. **Civil penalty:** every licensing visit asks "Was a civil penalty imposed?" (`facility_licensing_visit.civil_penalty_imposed`).
   Yes needs an amount, a due date and a photo or file of the notice (it shows where to mail the payment). It is stored in
   `facility_visit_civil_penalty` (status awaiting_invoice -> ready_to_pay -> paid, or cancelled) with files in
   `facility_visit_civil_penalty_file` (kind notice / invoice / receipt, folder `<home>/civil_penalty/<penalty>/` in the private
