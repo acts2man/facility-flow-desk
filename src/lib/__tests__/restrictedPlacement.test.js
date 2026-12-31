@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { placementApprovalMissing, fullAssessmentRestricted, prohibitedRateWarning, PROHIBITED_MIN_RATE } from "@/lib/restrictedPlacement";
-import { missingRequiredItems } from "@/lib/assessmentDraft";
 
 describe("restricted placement", () => {
   it("needs approval until approved", () => {
