@@ -293,7 +293,7 @@ export default function OverseerResidentView() {
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
         <TabsContent value="incidents">
           <div className="space-y-3">
-            <div className="flex justify-end"><OverseerReportIncident residentId={id} residentName={name} careHomeId={activeFacility?.id} /></div>
+            <div className="flex justify-end"><OverseerReportIncident residentId={id} residentName={name} facilityId={activeFacility?.id} /></div>
             <ResidentIncidentsTab residentId={id} />
           </div>
         </TabsContent>

@@ -13,8 +13,8 @@ const TYPES = ["AWOL (Elopement)", "Hospitalization", "Fall (No Injury)", "Fall 
 
 // "Report an incident" for the Administrator Overseer, from her resident page. It only records the report: type,
 // description and the other residents involved. It never sets a billing signal ("none"), so it cannot touch billing.
-// The home is the one the resident actually lives in (passed from the page's assignment chain).
-export default function OverseerReportIncident({ residentId, residentName, careHomeId }) {
+// The home is the one the resident actually lives in (facility from the page's assignment chain, then its care_home row).
+export default function OverseerReportIncident({ residentId, residentName, facilityId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actualUser } = useAuth();
@@ -26,6 +26,14 @@ export default function OverseerReportIncident({ residentId, residentName, careH
     queryFn: () => base44.entities.Resident.filter({ status: "active" }),
     enabled: open,
     staleTime: 60000,
+  });
+
+  // incident_report.care_home_id holds the care_home row id (what the care-home Incidents tab filters on), not the facility id.
+  const { data: careHomeId } = useQuery({
+    queryKey: ["care-home-id-for-facility", facilityId],
+    queryFn: async () => (await base44.entities.CareHome.filter({ facility_id: facilityId }))[0]?.id || null,
+    enabled: !!facilityId,
+    staleTime: 300000,
   });
 
   const save = useMutation({
