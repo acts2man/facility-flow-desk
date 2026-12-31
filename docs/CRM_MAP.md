@@ -1245,6 +1245,14 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   already reminded today is skipped, so a repeat run never double-sends. Failures are listed in `task_sweep_send_failure`.
 
 ### 6.7 Communications
+- **Emails linked to a home, and links that open the exact email (2026-12-31).** In the inbox details panel, beside Linked
+  Resident / Lead, **Linked Home** (`+ Home`) saves `communication_thread.facility_id` (the column the visit-correction
+  emails and the timesheet threads already stamp; no migration). A care home's **Emails** tab (`/care-home?facility_id=..&tab=emails`,
+  `ResidentCommunicationsTab facilityId=`) lists every thread with that `facility_id`, through `filterThreadsByAccess`, so
+  licensing correspondence shows next to the home. A row, like a resident's Communications row, opens `/communications?thread=<id>`.
+  The inbox loads only the newest 300/500 threads, so a deep link to an older thread used to be dropped and land on the plain
+  inbox; `Communications.jsx` now fetches that one thread by id (`comm-thread-deeplink`), keeps it in the access-filtered pool and
+  switches to Trash / Junk when it lives there. A thread has one home; pinned by `emailHomeLink.test.js`.
 - Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
   routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
 - Outbound: `crm-send-messages` (Resend email; declared in `supabase/config.toml` with `verify_jwt = false`, so a merge
