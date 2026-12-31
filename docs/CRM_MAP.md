@@ -540,6 +540,19 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the resident was fully activated). Still-open ones mean the wizard was never finished (no billing profile).
 5. Placement payouts to the placement agents are derived from the converted lead (`placement_payout*`, Payroll >
    Placement Payouts).
+   **First-week check (added 2026-12-31, migration `20270103171300`).** On the resident's Assessments tab
+   (`FirstWeekCheckCard`, rules `src/lib/placementFirstWeek.js`) the home's Administrator Overseer (or leadership) compares
+   the new resident with Placement's assessment, item by item (14 items built by `placement_first_week_items()` from the
+   newest Full Assessment and Pre-Assessment), marks each Matches / Different / Not seen yet, and gives an overall
+   Matches / Does not match. Each save is a new row in `placement_first_week_check` (append-only, keeps a copy of what
+   Placement said); a payout seat records Pay / Do not pay in `placement_first_week_review`. Placement Payouts shows a
+   "Home check" badge per placement and the Pay dialog warns on a non-matching check. **It never holds, reduces or
+   cancels a payout.** The check window is one setting, `placement_quality_setting.window_days` (default 8), read by
+   `placement_first_week_window_days()`; it is separate from the payout hold (`placement_payout_hold_days()`, still 8),
+   so changing it never moves a payout's ready date. Only an Executive Director or App Manager changes it
+   (`placement_quality_set_window`, logged). A reviewer cannot review a check they recorded. Cron `placement-first-week-tasks-daily`
+   gives the home's one overseer a `placement_first_week_check` task (placements moving in from `check_start_date`,
+   2027-01-01), due move-in + window; saving the check closes it. A home with no single overseer gets no task.
    **Report (added 2026-12-29):** Placement Reports > "Placements & Payouts" (`PlacementMoneyReport`, rules in
    `public.placement_report_summary(from, to)`, read-only). Placed leads by move-in date (first assignment start, else
    expected move-in, else converted date), counted per agent (`lead.assigned_agent`, else the payout snapshot, else

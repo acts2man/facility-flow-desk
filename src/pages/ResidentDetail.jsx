@@ -34,6 +34,7 @@ import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import { useAuth } from "@/lib/AuthContext";
 import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
+import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ComplianceTab from "@/components/compliance/ComplianceTab";
 import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
@@ -584,6 +585,7 @@ function FullResidentDetail() {
         </TabsContent>
 
         <TabsContent value="assessments">
+          <div className="mb-4"><FirstWeekCheckCard residentId={id} /></div>
           <AssessmentsTab residentId={id} />
         </TabsContent>
 

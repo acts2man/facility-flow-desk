@@ -13,6 +13,9 @@ import { AlertTriangle, CheckCircle2, HeartHandshake, Info } from "lucide-react"
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import { PayDialog, VendorDialog } from "@/components/placement/PlacementPayDialogs";
 import { CompanyPaymentMethods } from "@/components/placement/CompanyPaymentMethods";
+import ReviewWindowControl from "@/components/placement/ReviewWindowControl";
+import { fetchFirstWeekFlags } from "@/lib/placementFirstWeekApi";
+import { flagsByPayout, homeCheckBadge, homeCheckPayWarning } from "@/lib/placementFirstWeek";
 import {
   fetchPlacementOverview, confirmPlacementCancelled, restorePlacementPayout, recheckPlacementPayout,
   setCompanyItemState, saveCompanyTerms, markFeePaid, unmarkFeePaid, repriceFee,
@@ -66,6 +69,9 @@ function PlacementPayoutsContent() {
   const summary = useMemo(() => summarizePayouts(payouts, data?.payments), [payouts, data]);
   const paid = useMemo(() => paidSummary(data?.payments), [data]);
   const groups = useMemo(() => groupPayouts(payouts), [payouts]);
+  // The home's first-week check per payout. A flag only: nothing here holds or changes a payout.
+  const flagsQ = useQuery({ queryKey: ["placement-first-week-flags"], queryFn: fetchFirstWeekFlags, retry: false });
+  const homeChecks = useMemo(() => flagsByPayout(flagsQ.data), [flagsQ.data]);
   const termsByKey = useMemo(
     () => Object.fromEntries((data?.company_terms || []).map((t) => [String(t.company_name).trim().toLowerCase(), t])),
     [data],
@@ -109,6 +115,7 @@ function PlacementPayoutsContent() {
         <p className="text-sm text-muted-foreground">
           What is owed for each placement that moved in on or after Nov 1, 2026. A Ready line is paid with its Pay button, one placement at a time; the placement fee further down is still a manual marker.
         </p>
+        <ReviewWindowControl />
       </div>
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -170,8 +177,8 @@ function PlacementPayoutsContent() {
           </Card>
         </div>
 
-        <PayoutGroup title="Ready" rows={groups.ready} testId="group-ready" pay={pay} onPay={setPayTarget} />
-        <PayoutGroup title="Held" rows={groups.held} testId="group-held" pay={pay} onPay={setPayTarget} />
+        <PayoutGroup title="Ready" rows={groups.ready} testId="group-ready" pay={pay} onPay={setPayTarget} homeChecks={homeChecks} />
+        <PayoutGroup title="Held" rows={groups.held} testId="group-held" pay={pay} onPay={setPayTarget} homeChecks={homeChecks} />
         {groups.needsReview.length > 0 && (
           <div className="rounded-lg border border-amber-300 bg-amber-50/60" data-testid="group-needs-review">
             <div className="px-3 py-2 text-sm font-semibold text-amber-900">Needs review — no amount until the lead card is fixed ({groups.needsReview.length})</div>
@@ -257,6 +264,7 @@ function PlacementPayoutsContent() {
                     <span className="font-medium">{it.company_name}</span>
                     <span className="text-muted-foreground"> · {it.resident_name}</span>
                     {it.payout_status === "cancel_review" && <Badge className="ml-2 bg-red-100 text-red-700 text-[10px]">Placement flagged</Badge>}
+                    <HomeCheckBadge flag={homeChecks[it.payout_id]} />
                   </div>
                   <Badge className={it.state === "paid" ? "bg-emerald-100 text-emerald-700" : "bg-sky-100 text-sky-800"}>{companyStateLabel(it.state)}</Badge>
                   <span className="text-xs text-muted-foreground">{it.state === "paid" ? `Paid ${fmtDay(it.paid_on)}` : agingLabel(it.days_in_state)}</span>
@@ -296,7 +304,7 @@ function PlacementPayoutsContent() {
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {pinfo && !pinfo.blocker && (
-                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, company: it.company_name, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null })}>Pay…</Button>
+                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, company: it.company_name, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null, homeCheckWarning: homeCheckPayWarning(homeChecks[it.payout_id]) })}>Pay…</Button>
                     )}
                     {next && <Button size="sm" variant={pinfo && !pinfo.blocker ? "outline" : "default"} onClick={() => setCompanyDialog({ item: it, target: next })}>
                       {next === "paid" ? "Mark paid outside the CRM" : `Move to ${companyStateLabel(next)}`}
@@ -428,6 +436,16 @@ function PlacementPayoutsContent() {
   );
 }
 
+const BADGE_TONE = {
+  red: "bg-red-100 text-red-700", amber: "bg-amber-100 text-amber-800",
+  green: "bg-emerald-100 text-emerald-700", grey: "bg-muted text-muted-foreground",
+};
+function HomeCheckBadge({ flag }) {
+  const b = homeCheckBadge(flag);
+  if (!b) return null;
+  return <Badge className={`ml-2 text-[10px] ${BADGE_TONE[b.tone]}`} data-testid="home-check-badge">{b.text}</Badge>;
+}
+
 function ResidentLink({ p }) {
   return (
     <span>
@@ -449,7 +467,7 @@ function SummaryTile({ label, tone, bucket, testId }) {
   );
 }
 
-function PayoutGroup({ title, rows, testId, pay, onPay }) {
+function PayoutGroup({ title, rows, testId, pay, onPay, homeChecks = {} }) {
   if (!rows.length) return null;
   return (
     <div className="rounded-lg border" data-testid={testId}>
@@ -459,6 +477,7 @@ function PayoutGroup({ title, rows, testId, pay, onPay }) {
           <div key={p.id} className="px-3 py-2 text-sm flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="payout-row">
             <div className="flex-1 min-w-[12rem]">
               <ResidentLink p={p} />
+              <HomeCheckBadge flag={homeChecks[p.id]} />
               <div className="text-xs text-muted-foreground">
                 {ruleLabel(p)}{snapshotSourceLabel(p) ? ` · source ${snapshotSourceLabel(p)}` : ""}
               </div>
@@ -480,7 +499,7 @@ function PayoutGroup({ title, rows, testId, pay, onPay }) {
                         <Link className="underline" to={CHECK_REGISTER_PATH}>Check Register</Link>
                       </span>
                     ) : p.phase === "ready" && info && !info.blocker ? (
-                      <Button size="sm" data-testid="line-pay-btn" onClick={() => onPay({ kind: "line", id: info.line_id, payee: l.payee, amount: info.amount, mechanism: info.mechanism })}>Pay</Button>
+                      <Button size="sm" data-testid="line-pay-btn" onClick={() => onPay({ kind: "line", id: info.line_id, payee: l.payee, amount: info.amount, mechanism: info.mechanism, homeCheckWarning: homeCheckPayWarning(homeChecks[p.id]) })}>Pay</Button>
                     ) : p.phase === "ready" && info?.blocker ? (
                       <span className="text-xs text-amber-800" data-testid="line-blocker">{info.blocker}</span>
                     ) : null}

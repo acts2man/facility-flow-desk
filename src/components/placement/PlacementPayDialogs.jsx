@@ -131,6 +131,11 @@ export function PayDialog({ target, onClose, onPaid }) {
             <span className="text-muted-foreground"> — {target.home?.llc_id ? "this company is pre-selected as the payer and the cost is booked to this home." : "the cost will not be booked to a home; choose the paying company yourself."}</span>
           </div>
         )}
+        {target?.homeCheckWarning && (
+          <div className="flex gap-2 text-xs text-red-800 rounded border border-red-200 bg-red-50 p-2" data-testid="pay-home-check-warning">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />{target.homeCheckWarning}
+          </div>
+        )}
         {!isLine && target?.company && <CompanyPaymentMethods company={target.company} selectedLlc={llc} />}
         {!preview && payerMismatch(target, llc) && (
           <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex gap-2" data-testid="pay-payer-warning">
