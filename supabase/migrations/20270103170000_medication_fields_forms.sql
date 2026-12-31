@@ -39,7 +39,9 @@ alter table public.medication
   add column if not exists is_supply            boolean,
   add column if not exists change_status        text,
   add column if not exists needs_clarification  boolean,
-  add column if not exists clarification_note   text;
+  add column if not exists clarification_note   text,
+  add column if not exists bottle_start_date    date,
+  add column if not exists days_supply          smallint;
 
 alter table public.medication alter column administration_times set default '{}';
 alter table public.medication alter column prn                  set default false;
@@ -49,6 +51,9 @@ alter table public.medication alter column needs_clarification  set default fals
 -- Every constraint lets NULL through (unknown) and is written so a NULL cannot slip past it.
 alter table public.medication drop constraint if exists medication_refills_nonneg_check;
 alter table public.medication add  constraint medication_refills_nonneg_check check (refills is null or refills >= 0);
+
+alter table public.medication drop constraint if exists medication_days_supply_check;
+alter table public.medication add  constraint medication_days_supply_check check (days_supply is null or days_supply between 1 and 1000);
 
 alter table public.medication drop constraint if exists medication_instructions_len_check;
 alter table public.medication add  constraint medication_instructions_len_check check (instructions is null or char_length(instructions) <= 1000);

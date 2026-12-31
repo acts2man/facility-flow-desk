@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { uploadAndReadList, fetchLists, decideLine, closeList, listFileUrl } from "@/lib/medListImportApi";
 import {
-  ACTION_LABEL, SCOPES, canReviewMedList, canApplyLine, changedFields, fileProblem, lineCounts, readFailureText, sortLines,
+  ACTION_LABEL, SCOPES, canReviewMedList, canApplyLine, lineCheck, changedFields, fileProblem, lineCounts, readFailureText, sortLines,
 } from "@/lib/medListReview";
 
 // "Medication list" card on a resident's MAR tab (desktop and phone).
@@ -29,6 +29,7 @@ const ACTION_COLOR = {
 
 function LineRow({ line, canReview, busy, onDecide }) {
   const fields = line.action === "change" ? changedFields(line) : [];
+  const check = lineCheck(line);
   return (
     <div className="rounded-md border p-3 text-sm space-y-1.5">
       <div className="flex items-center gap-2 flex-wrap">
@@ -53,6 +54,7 @@ function LineRow({ line, canReview, busy, onDecide }) {
       {line.action === "discontinue" && line.current_dosage && (
         <div className="text-xs text-muted-foreground">On the MAR now: {[line.current_dosage, line.current_frequency].filter(Boolean).join(" · ")}</div>
       )}
+      {check && <div className="text-xs rounded bg-amber-50 border border-amber-200 text-amber-800 px-2 py-1">Needs a call: {check}</div>}
       {line.note && <div className="text-xs text-muted-foreground">{line.note}</div>}
       {line.source_text && (
         <div className="text-xs rounded bg-muted px-2 py-1">
@@ -138,7 +140,7 @@ export default function MedListImportCard({ residentId, variant = "desktop" }) {
   if (!canReview && !current) return null;
 
   const lines = current ? sortLines(current.lines) : [];
-  const shown = lines.filter((l) => showNoChange || l.action !== "keep");
+  const shown = lines.filter((l) => showNoChange || l.action !== "keep" || Boolean(lineCheck(l)));
   const counts = current ? lineCounts(current.lines) : null;
   const mobile = variant === "mobile";
 

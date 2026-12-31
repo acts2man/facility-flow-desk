@@ -18,6 +18,7 @@ import { formatUsDate } from "@/lib/homeSince";
 
 export const MED_INSTRUCTIONS_MAX = 1000; // the migration's medication_instructions_len_check
 export const MED_REFILLS_MAX = 32767; // smallint
+export const MED_DAYS_SUPPLY_MAX = 1000; // the migration's medication_days_supply_check
 
 export const MED_EXTRA_DEFAULTS = {
   prescription_number: "",
@@ -39,6 +40,8 @@ export const MED_EXTRA_DEFAULTS = {
   change_status: "",
   needs_clarification: false,
   clarification_note: "",
+  bottle_start_date: "",
+  days_supply: "",
 };
 
 export const MED_SCALE_MAX = 1000;
@@ -71,7 +74,7 @@ export function formatDays(list) {
 export const MED_EXTRA_KEYS = Object.keys(MED_EXTRA_DEFAULTS);
 
 const TEXT_KEYS = ["prescription_number", "pharmacy", "quantity", "control_custody", "instructions", "sliding_scale_meals", "sliding_scale_bedtime", "duration_note", "clarification_note"];
-const DATE_KEYS = ["date_filled", "expiration_date"];
+const DATE_KEYS = ["date_filled", "expiration_date", "bottle_start_date"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^(\d{2}):(\d{2})(?::(\d{2}))?$/;
 
@@ -112,6 +115,7 @@ export function medFieldsFromRow(med) {
   const out = {};
   for (const k of TEXT_KEYS) out[k] = m[k] == null ? "" : String(m[k]);
   out.refills = m.refills == null ? "" : String(m.refills);
+  out.days_supply = m.days_supply == null ? "" : String(m.days_supply);
   for (const k of DATE_KEYS) out[k] = typeof m[k] === "string" ? m[k].slice(0, 10) : "";
   out.administration_times = cleanTimes(m.administration_times);
   out.prn = m.prn === true;
@@ -130,6 +134,10 @@ export function medFieldsErrors(form) {
   const refills = f.refills == null ? "" : String(f.refills).trim();
   if (refills !== "" && !(/^\d+$/.test(refills) && Number(refills) <= MED_REFILLS_MAX)) {
     errors.push(`Refills must be a whole number from 0 to ${MED_REFILLS_MAX}.`);
+  }
+  const supply = f.days_supply == null ? "" : String(f.days_supply).trim();
+  if (supply !== "" && !(/^\d+$/.test(supply) && Number(supply) >= 1 && Number(supply) <= MED_DAYS_SUPPLY_MAX)) {
+    errors.push(`Days of supply must be a whole number from 1 to ${MED_DAYS_SUPPLY_MAX}.`);
   }
   const instructions = f.instructions == null ? "" : String(f.instructions);
   if (instructions.length > MED_INSTRUCTIONS_MAX) {
@@ -185,6 +193,8 @@ export function buildMedFieldsPayload(form, original) {
   const full = {};
   for (const k of TEXT_KEYS) full[k] = text(f[k]);
   full.refills = refills === null ? null : Number(refills);
+  const supplyText = text(f.days_supply);
+  full.days_supply = supplyText === null ? null : Number(supplyText);
   for (const k of DATE_KEYS) full[k] = f[k] ? f[k] : null;
   full.administration_times = cleanTimes(f.administration_times);
   full.prn = prn;
@@ -222,6 +232,8 @@ export function medDetailRows(med) {
   push("Date filled", formatUsDate(m.date_filled));
   push("Expires", formatUsDate(m.expiration_date));
   push("Quantity", text(m.quantity));
+  push("Bottle started", formatUsDate(m.bottle_start_date));
+  if (m.days_supply != null) push("Days of supply", m.days_supply);
   push("Control / custody", text(m.control_custody));
   const times = cleanTimes(m.administration_times).map(formatTime12);
   if (times.length) push("Times", times.join(", "));

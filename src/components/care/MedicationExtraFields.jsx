@@ -38,6 +38,13 @@ export function MedicationExtraFields({ form, setForm }) {
           <div><Label htmlFor={id("filled")}>Date Filled</Label><Input id={id("filled")} type="date" value={form.date_filled || ""} onChange={text("date_filled")} /></div>
           <div><Label htmlFor={id("expires")}>Expiration Date</Label><Input id={id("expires")} type="date" value={form.expiration_date || ""} onChange={text("expiration_date")} /></div>
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div><Label htmlFor={id("bottlestart")}>Date this bottle was started</Label><Input id={id("bottlestart")} type="date" value={form.bottle_start_date || ""} onChange={text("bottle_start_date")} /></div>
+          <div>
+            <Label htmlFor={id("supply")}>Days of supply</Label>
+            <Input id={id("supply")} type="number" min="1" step="1" inputMode="numeric" value={form.days_supply ?? ""} onChange={text("days_supply")} placeholder="e.g. 90" />
+          </div>
+        </div>
         <p className="text-xs text-muted-foreground -mt-1">A refill replaces the fill and expiration dates; only the current ones are kept.</p>
         <div>
           <Label htmlFor={id("custody")}>Control / Custody</Label>
