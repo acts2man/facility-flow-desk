@@ -1602,6 +1602,7 @@ export const GUIDES: Guide[] = [
 "  already reminded today is skipped, so a repeat run never double-sends. Failures are listed in `task sweep send failure`.",
 ].join("\n")},
 {"id":"m:6-7-communications:1","title":"6.7 Communications","gate":"/communications","keywords":"","source":"crm-map","body":[
+"**Open team inbox is read in full (2026-12-31).** `Communications.jsx` loads the newest 500 threads (supervisors, all inboxes together) or 300 (one department); a quiet inbox such as Placement therefore showed a supervisor only 23 threads while 665 exist. When a team inbox is open, a second query (`comm-threads-dept-full`) pages through every thread of that department (only one the viewer may open), merged before the same `filterThreadsByAccess` check. No access rule changed. The phone bell count was already limited to seats that can open Alerts (PR 2062); lead SLA tasks (PR 1975) are live for both placement agents.",
 "- **Emails linked to a home, and links that open the exact email (2026-12-31).** In the inbox details panel, beside Linked",
 "  Resident / Lead, **Linked Home** (`+ Home`) saves `communication thread.facility id` (the column the visit-correction",
 "  emails and the timesheet threads already stamp; no migration). A care home's **Emails** tab (`/care-home?facility id=..&tab=emails`,",

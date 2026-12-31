@@ -378,12 +378,28 @@ export default function Communications() {
     staleTime: 60000,
   });
 
+  // A team inbox that is open is read in full. The queries above stop at the newest 500 (supervisors, ALL inboxes together) or
+  // 300 (one department), so a quiet inbox such as Placement showed 23 threads to a supervisor while the agent saw the newest 300
+  // (recording 394, 2026-12-28: 665 placement threads exist). Only a department the viewer may open is fetched; the safety-net
+  // filter below still decides what is shown.
+  const openDeptKey = selectedView?.type === "dept" && selectedView.key && selectedView.key !== WORKFORCE_DEPARTMENT_KEY
+    && (isSupervisor || userDepartments.includes(selectedView.key))
+    ? selectedView.key : null;
+  const { data: openDeptThreads = [] } = useQuery({
+    queryKey: ["comm-threads-dept-full", openDeptKey],
+    queryFn: () => filterAll("CommunicationThread", { inbox_type: "team", department_key: openDeptKey }, "-last_message_at"),
+    enabled: !!user && !!openDeptKey,
+    staleTime: 15000,
+    refetchInterval: 30000,
+  });
+
   // Merge and deduplicate; apply safety-net filter
-  const allThreadsBase = isSupervisor
+  const allThreadsBase = (isSupervisor
     ? supervisorThreads
-    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads].filter(
-        (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
-      );
+    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads]
+  ).concat(openDeptThreads).filter(
+    (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
+  );
   const allThreadsRaw = pinnedThread && !allThreadsBase.some(t => t.id === pinnedThread.id)
     ? [...allThreadsBase, pinnedThread]
     : allThreadsBase;
