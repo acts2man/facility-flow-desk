@@ -126,3 +126,40 @@ export function overseerHoldAction({ functionalRole, access, resident, activeHol
   if (isInactiveResident(resident.status)) return null;
   return "place";
 }
+
+/**
+ * Discharge for the Administrator Overseer (owner request 2026-12-31, migration 20270103181700).
+ * The button shows only for her (primary role home_overseer), for an active resident in one of her homes with an
+ * active placement. The database function overseer_discharge_resident() repeats every check and is the real gate.
+ */
+export const OVERSEER_DISCHARGE_MAX_DAYS_BACK = 31;
+export const OVERSEER_DISCHARGE_MIN_REASON = 5;
+
+export function overseerCanDischarge({ functionalRole, access, resident, activeAssignment }) {
+  if (!isOverseerResidentViewer(functionalRole) || !access?.ok || !resident || !activeAssignment) return false;
+  return resident.status === "active";
+}
+
+/** Plain-date arithmetic on YYYY-MM-DD strings (no time zone involved). */
+function shiftIsoDate(iso, days) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + days));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** The earliest discharge date she may pick: 31 days back or the placement start, whichever is later. */
+export function overseerDischargeMinDate(today, placementStart) {
+  const back = shiftIsoDate(today, -OVERSEER_DISCHARGE_MAX_DAYS_BACK);
+  return placementStart && placementStart > back ? placementStart : back;
+}
+
+/** Why Confirm is disabled, or null. Same rules as the database function. */
+export function overseerDischargeBlocker({ date, type, reason }, today, placementStart, validTypes) {
+  if (!date) return "Pick the discharge date.";
+  if (date > today) return "The discharge date cannot be in the future.";
+  if (date < shiftIsoDate(today, -OVERSEER_DISCHARGE_MAX_DAYS_BACK)) return "More than 31 days ago. Ask the office to enter it.";
+  if (placementStart && date < placementStart) return "The date is before this placement started.";
+  if (!type || !validTypes.includes(type)) return "Pick a discharge type.";
+  if (String(reason ?? "").trim().length < OVERSEER_DISCHARGE_MIN_REASON) return "Write a short reason.";
+  return null;
+}
