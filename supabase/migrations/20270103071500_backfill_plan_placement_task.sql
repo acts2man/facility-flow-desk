@@ -77,7 +77,7 @@ begin
               E'\nBackfill plan: /backfill/' || v_plan.id,
             'Closes by itself when the backfill plan is marked completed or cancelled. Mark done also closes it.',
             v_due, 'normal', 'auto', 'backfill_plan',
-            p.id, p.id, 'pending', 'backfill_plan', v_plan.id, 'placement', now())
+            p.id, p.id, 'pending', 'backfill_plan', v_plan.id, null, now())
     on conflict do nothing;
     if found then v_n := v_n + 1; end if;
   end loop;
