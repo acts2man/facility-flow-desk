@@ -17,7 +17,7 @@ create function public.home_shutoff_photo_ok(p text) returns boolean language sq
 create function public.overseer_folder_home_ok(p text) returns boolean language sql as $$ select split_part(p,'/',1) = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' $$;
 create function public.overseer_home_care_home_ok(p text) returns boolean language sql as $$ select p = 'cccccccc-cccc-cccc-cccc-cccccccccccc' $$;
 SQL
-psql -qv ON_ERROR_STOP=1 -d $DB -f supabase/migrations/20270102020000_overseer_upload_buckets_visits_photos_profile.sql
+psql -qv ON_ERROR_STOP=1 -d $DB -f supabase/migrations/20270102021000_overseer_upload_buckets_visits_photos_profile.sql
 psql -qv ON_ERROR_STOP=1 -d $DB <<'SQL'
 set test.uid = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 do $$ declare A text := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; B text := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; begin

@@ -1,4 +1,4 @@
--- Restores overseer_can_add_object to the body it had before 20270102020000 (the version of 20270102003000).
+-- Restores overseer_can_add_object to the body it had before 20270102021000 (the version of 20270102003000).
 create or replace function public.overseer_can_add_object(p_bucket text, p_name text)
  returns boolean
  language sql
