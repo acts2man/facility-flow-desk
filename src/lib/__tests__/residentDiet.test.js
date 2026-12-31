@@ -103,3 +103,28 @@ describe("resident diet", () => {
     expect((m.match(/maintenance_review_scope_ok/g) || []).length).toBe(2);
   });
 });
+
+import { textureAlert } from "@/lib/residentDiet";
+import { readFileSync as rfs, readdirSync as rds } from "node:fs";
+describe("diet follow-ups (self neglect, texture alert, charge note)", () => {
+  const mig = rfs("supabase/migrations/20270103160500_diet_flags_other_text_charge_note.sql", "utf8");
+  it("textureAlert is loud for soft, pureed and liquid and silent otherwise", () => {
+    expect(textureAlert("pureed")).toBe("PUREE ONLY");
+    expect(textureAlert("soft")).toBe("SOFT FOOD ONLY");
+    expect(textureAlert("liquid")).toBe("LIQUIDS ONLY");
+    expect(textureAlert("regular")).toBeNull();
+    expect(textureAlert(null)).toBeNull();
+  });
+  it("the migration adds the two flags and keeps the other-diet text", () => {
+    expect(mig).toContain("Self Neglect - Medications");
+    expect(mig).toContain("Self Neglect - Mobility");
+    expect(mig).toContain("'other' = any(v_types)");
+  });
+  it("the charge note is a separate table and touches no billing object", () => {
+    expect(mig).toMatch(/revoke all on public\.resident_diet_charge_note from public, anon, authenticated/);
+    expect(mig).toContain("can_write_billing_data()");
+    for (const bad of ["accounting_invoice", "accounting_payment", "billing_profile", "payer_alias", "invoice_line_item", "collection_case", "intercompany_transfer", "drop ", "delete from", "truncate"]) {
+      expect(mig.toLowerCase()).not.toContain(bad);
+    }
+  });
+});

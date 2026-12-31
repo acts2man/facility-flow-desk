@@ -45,23 +45,23 @@ function StatusBadge({ status }) {
   );
 }
 
-// Lists the email threads linked to a resident (residentId) or to a care home (facilityId). Each row opens that exact thread
+// Lists the email threads linked to a resident (residentId), a lead (leadId) or a care home (facilityId). Each row opens that exact thread
 // in Communications (?thread=<id>).
-export default function ResidentCommunicationsTab({ residentId, facilityId }) {
-  const noun = facilityId ? "home" : "resident";
-  const linkKey = facilityId ? { facility_id: facilityId } : { resident_id: residentId };
+export default function ResidentCommunicationsTab({ residentId, facilityId, leadId }) {
+  const noun = facilityId ? "home" : leadId ? "lead" : "resident";
+  const linkKey = facilityId ? { facility_id: facilityId } : leadId ? { lead_id: leadId } : { resident_id: residentId };
   const { user, functionalRole } = useAuth();
   const { isThreadUnread } = useThreadReadState();
   const navigate = useNavigate();
 
   const { data: threadsRaw = [], isLoading } = useQuery({
-    queryKey: [facilityId ? "facility-threads" : "resident-threads", facilityId || residentId],
+    queryKey: [facilityId ? "facility-threads" : leadId ? "lead-threads" : "resident-threads", facilityId || leadId || residentId],
     queryFn: () => base44.entities.CommunicationThread.filter(
       linkKey,
       "-last_message_at",
       100,
     ),
-    enabled: !!(facilityId || residentId),
+    enabled: !!(facilityId || leadId || residentId),
   });
 
   // Apply the same access-control filter the communications page uses, so

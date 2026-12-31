@@ -19,7 +19,11 @@ describe("SQL twins (no drift)", () => {
     expect(REGARDING_KINDS.map((k) => k.value)).toEqual(sql);
   });
   it("the category CHECK equals the form's list plus task_extension", () => {
-    const m = MIG.match(/add constraint task_approval_category_check[\s\S]*?array\[([^\]]+)\]/);
+    // The NEWEST migration that rewrites the CHECK is the live list (reimbursement was added by a later file).
+    const latest = readdirSync(MIG_DIR).filter((f) => f.endsWith(".sql"))
+      .filter((f) => /add constraint task_approval_category_check/.test(readFileSync(join(MIG_DIR, f), "utf8"))).sort().pop();
+    const LATEST = readFileSync(join(MIG_DIR, latest), "utf8").replace(/^--.*$/gm, "");
+    const m = LATEST.match(/add constraint task_approval_category_check[\s\S]*?array\[([^\]]+)\]/);
     const sql = [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]).sort();
     expect(sql).toEqual([...APPROVAL_CATEGORIES.map((c) => c.value), "task_extension"].sort());
   });

@@ -33,7 +33,7 @@ vi.mock("@/lib/supabaseClient", () => ({
   },
 }));
 
-vi.mock("@/lib/AuthContext", () => ({ useReadOnlyMode: () => false }));
+vi.mock("@/lib/AuthContext", () => ({ useReadOnlyMode: () => false, useAuth: () => ({ actualFunctionalRole: "home_overseer" }) }));
 import HomeSetupTab, { roomLevel } from "@/components/carehome/HomeSetupTab";
 
 let container; let root;

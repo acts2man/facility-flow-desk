@@ -433,6 +433,11 @@ export default function RepairQueue({ canAct = false, isLeadership = false, focu
                 <span>{r.photo_count || 0} photo{r.photo_count === 1 ? "" : "s"}</span>
                 {r.large_item && <span className="font-medium text-amber-800" data-testid="large-chip">Large item, due {fmtDate(r.large_due)}</span>}
                 {r.plan && <span className="font-medium" data-testid="plan-chip">{r.plan === "buy_new" ? "Plan: buy new" : "Plan: fix"}</span>}
+                {!request && status === "open" && (
+                  <a
+                    href={`/tasks?new=1&approval=1&category=repair&home=${encodeURIComponent(r.home_number ?? "")}&title=${encodeURIComponent(`Approve purchase for repair: ${r.item_label || "repair"}`.slice(0, 200))}`}
+                    className="text-primary underline" data-testid="repair-ask-approval">Ask for purchase approval</a>
+                )}
                 {request && <a href={`/tasks?task=${r.task_id}`} className="text-primary underline" data-testid="request-open-task">Open task (close it there)</a>}
               </div>
               {canAct && status === "open" && r.status !== "submitted" && (
