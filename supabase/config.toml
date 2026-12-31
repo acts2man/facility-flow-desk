@@ -237,3 +237,15 @@ verify_jwt = false
 # (payout-check-list-daily) is inactive and the cron path is refused for now.
 [functions.send-payout-check-list]
 verify_jwt = true
+
+# task-reminder-sweep and send-alert-task-emails: the daily task reminder / escalation email run and the morning
+# "new tasks" digest. Declared 2026-12-31 so a merge deploys them. Before this they were hand-deployed only, so the
+# 2026-12-31 fix that stops them mailing or alerting logins that are turned off did not reach live. Live
+# task-reminder-sweep v59 and send-alert-task-emails v22 were compared with main: the same logic (the live sweep
+# header is shorter, comments only). verify_jwt stays OFF, matching live: pg_cron calls both with no login and only a
+# cron_token in the body, which each function compares with its CRON_TOKEN secret (401 otherwise).
+[functions.task-reminder-sweep]
+verify_jwt = false
+
+[functions.send-alert-task-emails]
+verify_jwt = false
