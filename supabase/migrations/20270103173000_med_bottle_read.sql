@@ -9,6 +9,21 @@
 -- Who can read it: nobody (RLS on, no policy, no grant). Who can write it: only med_bottle_read_start(), which refuses anyone who
 -- cannot edit the MAR (same rule as the medication list upload). The row holds no resident name, no medication and no file.
 
+-- SWITCH, shipped OFF (the AI provider's health-data agreement is not confirmed yet). While overseer_rule 'bottle_scan_enabled' is
+-- not true, the button is hidden and med_bottle_read_start() refuses before any model call. The owner turns it on with:
+--   update public.overseer_rule set value = 'true'::jsonb where key = 'bottle_scan_enabled';
+insert into public.overseer_rule (key, value, note)
+values ('bottle_scan_enabled', 'false'::jsonb,
+        'Master switch for the MAR "Scan a bottle" button (AI reads a bottle label). ON only after the AI provider health-data agreement is confirmed.')
+on conflict (key) do nothing;
+
+create or replace function public.bottle_scan_enabled() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce((select r.value in ('true'::jsonb, '"true"'::jsonb) from public.overseer_rule r where r.key = 'bottle_scan_enabled'), false)
+$$;
+revoke all on function public.bottle_scan_enabled() from public, anon;
+grant execute on function public.bottle_scan_enabled() to authenticated, service_role;
+
 create table if not exists public.med_bottle_read (
   id           uuid primary key default gen_random_uuid(),
   resident_id  uuid not null references public.resident(id) on delete cascade,
@@ -28,6 +43,9 @@ declare
 begin
   if v_uid is null or not public.med_list_can_review() then
     raise exception 'Only the people who can edit a resident''s MAR can scan a medication bottle.' using errcode = '42501';
+  end if;
+  if not public.bottle_scan_enabled() then
+    return jsonb_build_object('ok', false, 'reason', 'switched_off');
   end if;
   if not exists (select 1 from public.resident r where r.id = p_resident_id) then
     raise exception 'Resident not found.' using errcode = '22023';

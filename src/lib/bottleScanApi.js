@@ -35,3 +35,9 @@ export async function readBottle(residentId, file) {
   }
   return data?.ok ? { ok: true, read: data.read } : { ok: false, reason: data?.reason || "unexpected" };
 }
+
+/** True only when the owner has switched bottle scanning on (database rule). Any error means off: the button stays hidden. */
+export async function bottleScanEnabled() {
+  const { data, error } = await supabase.rpc("bottle_scan_enabled");
+  return !error && data === true;
+}

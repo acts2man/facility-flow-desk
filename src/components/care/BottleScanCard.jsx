@@ -1,11 +1,11 @@
 import React, { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Check } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { readBottle } from "@/lib/bottleScanApi";
+import { bottleScanEnabled, readBottle } from "@/lib/bottleScanApi";
 import { bottleCheck, buildScanPatch, matchCandidates, proposedSupply, rxConflict, scanFailureText } from "@/lib/bottleScan";
 import { describeDifferences } from "@/lib/medMatch";
 
@@ -16,6 +16,7 @@ export default function BottleScanCard({ residentId, medications, canEdit }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const fileRef = useRef(null);
+  const { data: enabled = false } = useQuery({ queryKey: ["bottle-scan-enabled"], queryFn: bottleScanEnabled, enabled: !!canEdit, staleTime: 300000 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [read, setRead] = useState(null);
@@ -55,7 +56,7 @@ export default function BottleScanCard({ residentId, medications, canEdit }) {
     onError: (err) => toast({ title: "Not saved", description: err.message, variant: "destructive" }),
   });
 
-  if (!canEdit) return null;
+  if (!canEdit || !enabled) return null;
   return (
     <div className="rounded-md border p-3 space-y-2 text-sm">
       <div className="flex items-center gap-2">

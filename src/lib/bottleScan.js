@@ -73,6 +73,7 @@ export function scanFailureText(reason) {
     case "rate_limited": return "Too many bottles were scanned just now. Try again in a little while.";
     case "file_too_large": return "That photo is too big. Take it again.";
     case "not_configured": return "Bottle reading is not set up yet. Tell the CRM team.";
+    case "switched_off": return "Bottle scanning is not turned on yet.";
     case "not_allowed": return "Only people who can edit the MAR can scan a bottle.";
     default: return "The bottle could not be read. Try again, or type the values in by hand.";
   }

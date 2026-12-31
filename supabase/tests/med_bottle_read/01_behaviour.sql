@@ -12,6 +12,7 @@ grant usage on schema public, auth to anon, authenticated, service_role;
 grant select on public.resident to authenticated;
 grant execute on function public.med_list_can_review() to authenticated;
 insert into public.resident default values;
+create table public.overseer_rule (key text primary key, value jsonb not null, note text);
 \i supabase/migrations/20270103173000_med_bottle_read.sql
 \i supabase/migrations/20270103173000_med_bottle_read.sql
 create temp table r(n text, ok boolean);
@@ -25,6 +26,11 @@ do $$ begin
   exception when sqlstate '42501' then insert into r values ('refused without edit rights', true); end;
 end $$;
 select set_config('test.can_edit', 'on', false);
+insert into r select 'switch off by default: refused', (public.med_bottle_read_start(current_setting('test.res')::uuid)->>'reason') = 'switched_off';
+insert into r select 'switch seeded false', not public.bottle_scan_enabled();
+reset role;
+update public.overseer_rule set value = 'true'::jsonb where key = 'bottle_scan_enabled';
+set role authenticated;
 insert into r select 'allowed with edit rights', (public.med_bottle_read_start(current_setting('test.res')::uuid)->>'ok')::boolean;
 -- unknown resident
 do $$ begin
