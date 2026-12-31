@@ -35,6 +35,7 @@ import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing, canViewIncidentReports, canViewFacilityOpsRecords } from "@/lib/permissions";
 import TaxesTab from "@/components/carehome/TaxesTab";
+import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import CompanyFilingsTab from "@/components/carehome/CompanyFilingsTab";
 import W9Tab from "@/components/carehome/W9Tab";
 import FacilityVisitsTab from "@/components/carehome/FacilityVisitsTab";
@@ -97,6 +98,7 @@ const TABS = [
   { id: "reports",     label: "Reports" },
   { id: "home-setup",  label: "Home Setup" },
   { id: "documents",   label: "Documents" },
+  { id: "emails",      label: "Emails" },
   { id: "taxes",       label: "Taxes" },
   { id: "company-filings", label: "Company Filings" },
   { id: "w9", label: "W-9" },
@@ -123,7 +125,7 @@ export default function CareHomeDetail() {
   const practiceRequested = params.get("practice") === "1";
   // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
   const reviewLink = parseRepairReviewParams(window.location.search);
-  const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
+  const [activeTab, setActiveTab] = useState(reviewLink.tabId || (params.get("tab") === "emails" ? "emails" : "overview"));
   const isPhone = useIsMobile();
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
@@ -539,6 +541,7 @@ export default function CareHomeDetail() {
             onOpenRecord={openOperationsRecord}
           />
         )}
+        {currentTab === "emails" && resolvedFacilityId && <ResidentCommunicationsTab facilityId={resolvedFacilityId} />}
         {currentTab === "taxes" && canViewFacilityOpsRecords(functionalRole) && <TaxesTab careHome={resolved} />}
         {currentTab === "visits" && canUseFacilityVisits(functionalRole) && <FacilityVisitsTab careHome={resolved} />}
         {currentTab === "company-filings" && canViewFacilityOpsRecords(functionalRole) && <CompanyFilingsTab careHome={resolved} />}
