@@ -11,7 +11,7 @@ describe("internal staff mail never goes to an inactive login", () => {
     expect(send.indexOf("inactive_login_emails")).toBeLessThan(send.indexOf('const realTo = p.to_email'));
   });
   it("the helper is service-role only and counts banned logins", () => {
-    const m = read("supabase/migrations/20270103224500_inactive_login_recipients.sql");
+    const m = read("supabase/migrations/20270103232400_inactive_login_recipients.sql");
     expect(m).toMatch(/revoke all on function public\.inactive_login_emails\(text\[\]\) from public, anon, authenticated/);
     expect(m).toMatch(/grant execute on function public\.inactive_login_emails\(text\[\]\) to service_role/);
     expect(m).toContain("banned_until");
@@ -26,7 +26,7 @@ describe("internal staff mail never goes to an inactive login", () => {
     expect(read("supabase/functions/task-reminder-sweep/index.ts")).toContain("data.is_active === true");
   });
   it("the cleanup migration keeps a backup, deletes nothing and skips task-linked alerts", () => {
-    const m = read("supabase/migrations/20270103224600_inactive_login_cleanup.sql");
+    const m = read("supabase/migrations/20270103232500_inactive_login_cleanup.sql");
     expect(m).toContain("inactive_login_cleanup_backup");
     expect(m).not.toMatch(/\bdelete\s+from\b/i);
     expect(m).toContain("a.task_id is null");
