@@ -1,4 +1,4 @@
--- Restores overseer_can_read_object() to the body it had before 20270103051300 (no hold-event arm).
+-- Restores overseer_can_read_object() to the body it had before 20270103080500 (no hold-event arm).
 create or replace function public.overseer_can_read_object(p_bucket text, p_name text)
  returns boolean
  language sql
