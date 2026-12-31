@@ -516,7 +516,10 @@ export const AuthProvider = ({ children }) => {
   // before parent effects, so an effect here could lose the race and briefly ship
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
-  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // A full-Payroll grant (payroll_full_grant, read through my_payout_pages) READS rates like the payroll tier, on the
+  // REAL login only; it never writes the pay-bearing staff tables (the database refuses that), so writes stay on the role.
+  const fullPayrollGrant = !isImpersonating && payoutPageGrants.includes("payroll");
+  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole) || fullPayrollGrant, canViewPayRates(effectiveFunctionalRole));
   // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
   setDualRoles(isImpersonating ? [] : actualDualRoles);
   setAdminInboxMember(isImpersonating ? false : actualAdminInbox);
@@ -524,7 +527,7 @@ export const AuthProvider = ({ children }) => {
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.
   // Set here, synchronously, for exactly the reasons above.
-  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole));
+  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole) || fullPayrollGrant);
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent
