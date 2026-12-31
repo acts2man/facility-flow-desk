@@ -1,0 +1,16 @@
+Run on live 2026-12-31 (Pacific), one batch from assemble.sh: migration text, then 02_checks.sql. The batch ends in
+RAISE EXCEPTION, so nothing was kept. Result: failures=0, 33 PASS.
+
+Desiree's login and the office manager's login get identical answers (md5 of every row) from: get_period_payout_preview
+(12/12-12/25), get_payout_runs, get_outstanding_payouts, get_contractor_payments, get_loans_overview,
+get_missing_pay_rates, get_timecard_overlaps, payout_rate_at_home, get_unbacked_paid_timecards, and the tables staff,
+pay_period, staff_llc_ach_enrollment, staff_payroll_adjustment, schedule_assignment, staff_role_assignment, timecard,
+staff_loan, disbursement_entry, pay_cycle_setting.
+Her own payment: amount change refused, status void refused, void_contractor_payment refused, insert refused.
+Edit preview for another payee answers. can_use_payout_page('payroll') true and my_payout_pages has 'payroll'.
+can_manage_ach_enrollment / can_view_staff_pay / can_manage_payroll_adjustments / can_run_payout stay false; a staff
+pay-rate update matches 0 rows. The office manager can still edit her payment. A placement agent sees no payout runs,
+is refused payments and has no payroll grant. An update with no signed-in user (jobs) is not blocked.
+Not run on live: a DELETE of her payment (kept out of the batch; same trigger branch). The first run found two read
+gaps (preview and runs differed) because she could not read schedule_assignment; the policy was added and the rerun
+matched.
