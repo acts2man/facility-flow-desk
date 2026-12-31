@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { base44 } from "@/api/base44Client";
-import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
+import { canSeeResidentBillingTab, canTransferOrDischargeResident, canViewIncidentReports } from "@/lib/permissions";
+import ResidentIncidentsTab from "@/components/residents/ResidentIncidentsTab";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
@@ -121,6 +122,8 @@ function FullResidentDetail() {
   // reads the real auth.uid() too -- so an impersonating executive keeps the
   // tab, which is the documented intent.
   const canSeeBilling = canSeeResidentBillingTab(actualFunctionalRole);
+  // Incident reports: same seats the database lets read incident_report (canViewIncidentReports).
+  const canSeeIncidents = canViewIncidentReports(actualFunctionalRole);
 
   // Placement agents do not transfer or discharge residents (owner decision 2026-11-28). transfer_resident and
   // discharge_resident run as the caller, and with placement_agent out of can_write_billing_data() a transfer would
@@ -543,6 +546,7 @@ function FullResidentDetail() {
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
           <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
+          {canSeeIncidents && <TabsTrigger value="incidents">Incidents</TabsTrigger>}
           <TabsTrigger value="holds">Hold History</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
@@ -605,6 +609,12 @@ function FullResidentDetail() {
         <TabsContent value="transportation">
           <TransportationTab residentId={id} resident={resident} />
         </TabsContent>
+
+        {canSeeIncidents && (
+          <TabsContent value="incidents">
+            <ResidentIncidentsTab residentId={id} />
+          </TabsContent>
+        )}
 
         <TabsContent value="holds">
           <HoldHistory residentId={id} resident={resident} billingProfiles={billingProfiles} />
