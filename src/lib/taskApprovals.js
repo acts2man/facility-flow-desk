@@ -72,6 +72,7 @@ export const APPROVAL_CATEGORY_GROUPS = [
       { value: "repair", label: "Repair / maintenance" },
       { value: "marketing", label: "Marketing / advertising" },
       { value: "travel", label: "Travel" },
+      { value: "reimbursement", label: "Reimbursement request" },
     ],
   },
   {
@@ -101,6 +102,10 @@ export const APPROVAL_CATEGORIES = APPROVAL_CATEGORY_GROUPS.flatMap((g) => g.ite
  * APPROVAL_CATEGORY_GROUPS: nobody picks it on the "new approval request" form. Only the extension functions create it, and only
  * task_extension_decide may approve or decline it (a trigger refuses every direct write to its status).
  */
+/** A request to be paid back for something already bought (receipt attached). It can point at the earlier purchase approval, or say
+ *  it was an urgent purchase with no prior approval. Approving it records the decision only: no payment is sent or recorded. */
+export const REIMBURSEMENT_CATEGORY = "reimbursement";
+
 export const TASK_EXTENSION_CATEGORY = "task_extension";
 
 const CATEGORY_LABELS = {

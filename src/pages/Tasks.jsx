@@ -156,6 +156,7 @@ import {
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
   selfClosesOnSubmit,
+  REIMBURSEMENT_CATEGORY,
 } from "@/lib/taskApprovals";
 import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
 import {
@@ -386,6 +387,11 @@ export default function Tasks() {
   const [urlHandoff] = useState(() => ({
     openCreate: searchParams.get("new") === "1",
     residentId: searchParams.get("resident") || "",
+    // A repair's "Ask for purchase approval" button arrives with ?new=1&approval=1&category=repair&home=<number>&title=...
+    approval: searchParams.get("approval") === "1",
+    category: searchParams.get("category") || "",
+    homeNumber: searchParams.get("home") || "",
+    title: (searchParams.get("title") || "").slice(0, 200),
   }));
 
   const [tab, setTab] = useState(focusTaskId ? "all" : "queue");
@@ -394,9 +400,17 @@ export default function Tasks() {
   // seeds a resident; the plain "New Task" button clears it back to null, so a
   // resident arrived at from one deep link never sticks to later new tasks.
   const [createSeed, setCreateSeed] = useState(
-    urlHandoff.openCreate && urlHandoff.residentId
-      ? { resident_id: urlHandoff.residentId }
-      : null,
+    urlHandoff.openCreate && urlHandoff.approval
+      ? {
+          resident_id: urlHandoff.residentId,
+          task_type: TASK_TYPE_APPROVAL,
+          approval_category: urlHandoff.category,
+          home_number: urlHandoff.homeNumber,
+          title: urlHandoff.title,
+        }
+      : urlHandoff.openCreate && urlHandoff.residentId
+        ? { resident_id: urlHandoff.residentId }
+        : null,
   );
   const openCreateDialog = (seed = null) => {
     setCreateSeed(seed);
@@ -409,6 +423,10 @@ export default function Tasks() {
     const next = new URLSearchParams(searchParams);
     next.delete("new");
     next.delete("resident");
+    next.delete("approval");
+    next.delete("category");
+    next.delete("home");
+    next.delete("title");
     setSearchParams(next, { replace: true });
     // Mount-only on purpose: re-running on every searchParams change would
     // fight any other navigation that legitimately sets these.
@@ -900,7 +918,9 @@ export default function Tasks() {
       // (src/lib/taskErrorFound.js).
       const created = await base44.entities.Task.create({
         title: form.title.trim(),
-        description: form.description?.trim() || null,
+        description: (isApproval && form.approval_category === REIMBURSEMENT_CATEGORY && form.reimb_urgent && !form.prior_approval_id
+          ? `Urgent purchase made without prior approval.${form.description?.trim() ? " " + form.description.trim() : ""}`
+          : form.description?.trim()) || null,
         acceptance_criteria: form.acceptance_criteria.trim(),
         assigned_to: assigneeId,
         assigned_by: user?.id || null,
@@ -909,6 +929,9 @@ export default function Tasks() {
         // Shared copies of one department hand-off carry one group id; the first
         // copy done closes the rest (trigger task_close_department_task_siblings).
         ...(departmentGroup ? { source_entity_type: DEPARTMENT_TASK_SOURCE, source_entity_id: departmentGroup } : {}),
+        ...(isApproval && form.approval_category === REIMBURSEMENT_CATEGORY && form.prior_approval_id
+          ? { source_entity_type: "approval_request", source_entity_id: form.prior_approval_id }
+          : {}),
         reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
@@ -2882,6 +2905,13 @@ export default function Tasks() {
   const mayDecideApproval = (task) =>
     canDecideApproval({ task, functionalRole, userId: user?.id });
 
+  // Reimbursement requests can point at the requester's own earlier APPROVED purchase approval.
+  const priorApprovalsForReimbursement = useMemo(
+    () => (allTasks || []).filter((t) => t.task_type === TASK_TYPE_APPROVAL && t.status === "approved"
+      && t.assigned_to === user?.id && t.approval_category !== REIMBURSEMENT_CATEGORY && t.approval_category !== "task_extension"),
+    [allTasks, user?.id],
+  );
+
   const queueCounts = {
     open: myQueue.length,
     late: myQueue.filter(isOverdue).length,
@@ -3342,6 +3372,7 @@ export default function Tasks() {
         routingWarning={routingWarning}
         departmentPreview={departmentPreview}
         errorMadeByUsers={visibleUsers}
+        priorApprovals={priorApprovalsForReimbursement}
         showErrorType={errorReviewReady}
       />
 
@@ -5898,7 +5929,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
   );
 }
 
-const EMPTY_TASK_FORM = {
+export const EMPTY_TASK_FORM = {
   task_type: "task",
   assigned_to: "",
   title: "",
@@ -5917,6 +5948,9 @@ const EMPTY_TASK_FORM = {
   approval_recurrence: DEFAULT_RECURRENCE,
   approval_rate_unit: DEFAULT_RATE_UNIT,
   requested_approver_id: "",
+  // Reimbursement requests only: the earlier purchase approval (task id) or "urgent, bought without one".
+  prior_approval_id: "",
+  reimb_urgent: false,
   // Approval requests only: who it is about, and holiday / special day pay.
   // "" / [] are stored as NULL (regardingPayload in src/lib/approvalHistory.js).
   regarding_kind: "",
@@ -5978,6 +6012,7 @@ export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
   if (form.task_type === TASK_TYPE_APPROVAL) {
+    if (form.approval_category === REIMBURSEMENT_CATEGORY && !form.prior_approval_id && !form.reimb_urgent) return false;
     return approvalFormValid(form) && !dayPayFormError({
       rate: form.approval_day_rate, dates: form.approval_pay_dates, staffId: form.regarding_staff_id,
       extra: form.approval_pay_extra,
@@ -6119,6 +6154,7 @@ export function TaskFormFields({
   // Error Found only: who may be named in "Who made the error?". The page's
   // visibleUsers (NOT assignableUsers) so caregivers can be picked.
   errorMadeByUsers = [],
+  priorApprovals = [],
   // Edit only: true when the editor may not change the type (canEditErrorType).
   errorTypeLocked = false,
   // False until task.error_type exists in the database (the page's probe).
@@ -6426,6 +6462,35 @@ export function TaskFormFields({
             </p>
           </div>
 
+          {form.approval_category === REIMBURSEMENT_CATEGORY && (
+            <div className="space-y-2" data-testid="reimbursement-fields">
+              <div>
+                <Label>Earlier purchase approval</Label>
+                <Select
+                  value={form.prior_approval_id || "none"}
+                  onValueChange={(v) => set("prior_approval_id", v === "none" ? "" : v)}
+                >
+                  <SelectTrigger aria-label="Earlier purchase approval"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">None (urgent purchase)</SelectItem>
+                    {priorApprovals.map((t) => (
+                      <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {!form.prior_approval_id && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!!form.reimb_urgent} onChange={(e) => set("reimb_urgent", e.target.checked)} />
+                  Urgent purchase, made without asking first
+                </label>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Attach the receipt below. Approving this records the decision only; no payment is sent from it.
+              </p>
+            </div>
+          )}
+
           <ApprovalRegardingFields
             form={form}
             set={set}
@@ -6619,6 +6684,7 @@ function CreateTaskDialog({
   residents, facilities, facilityForResident, seed,
   onSubmit, submitting, routingWarning = null, departmentPreview = null,
   errorMadeByUsers = [],
+  priorApprovals = [],
   // False until task.error_type exists in the database (the page's probe).
   showErrorType = false,
 }) {
@@ -6632,8 +6698,24 @@ function CreateTaskDialog({
   const seedResidentId = seed?.resident_id || "";
 
   React.useEffect(() => {
-    if (open) setForm({ ...EMPTY_TASK_FORM, resident_id: seedResidentId });
-  }, [open, seedResidentId]);
+    if (!open) return;
+    // An approval seed (from a repair) carries the type, category, title and the home NUMBER; the home id is looked up here.
+    const seedHome = seed?.home_number
+      ? facilities.find((f) => String(f.home_number) === String(seed.home_number))
+      : null;
+    setForm({
+      ...EMPTY_TASK_FORM,
+      resident_id: seedResidentId,
+      ...(seed?.task_type === TASK_TYPE_APPROVAL
+        ? {
+            task_type: TASK_TYPE_APPROVAL,
+            approval_category: seed.approval_category || "",
+            title: seed.title || "",
+            facility_id: seedHome?.id || "",
+          }
+        : {}),
+    });
+  }, [open, seedResidentId, seed]);
 
   // The attachment picker holds File objects in its own state. A fresh key on
   // every opening empties it, so a cancelled report's files never carry over.
@@ -6699,6 +6781,7 @@ function CreateTaskDialog({
           allowDepartments
           departmentPreview={departmentPreview}
           errorMadeByUsers={errorMadeByUsers}
+          priorApprovals={priorApprovals}
           showErrorType={showErrorType}
         />
 
@@ -6706,9 +6789,9 @@ function CreateTaskDialog({
             Attach button, or paste a screenshot anywhere in this dialog.
             Uploaded on submit (createMutation), same bucket and entry shape
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
-        {!isApproval && (
+        {(!isApproval || form.approval_category === REIMBURSEMENT_CATEGORY) && (
           <div>
-            <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Label>{isApproval ? "Receipt" : "Screenshots and files"} <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <AttachmentPicker
               key={pickerKey}
               ref={pickerRef}
@@ -6725,7 +6808,7 @@ function CreateTaskDialog({
           <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             disabled={!canSubmit}
-            onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
+            onClick={() => onSubmit({ ...form, attachment_files: isApproval && form.approval_category !== REIMBURSEMENT_CATEGORY ? [] : pickerRef.current?.getFiles() || [] })}
           >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"
