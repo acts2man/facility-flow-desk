@@ -1,4 +1,4 @@
-// Home menu: pure helpers for the 14-day cycle (migration 20261225120000_home_menu_recipes.sql).
+// Home menu: pure helpers for the 14-day cycle (migration 20270103140000_home_menu_recipes.sql).
 export const MEAL_TYPES = [
   { value: "breakfast", label: "Breakfast" },
   { value: "lunch", label: "Lunch" },
