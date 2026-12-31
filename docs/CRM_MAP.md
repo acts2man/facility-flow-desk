@@ -1193,7 +1193,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    approved days, adjustments and advance installment the checks-to-cut list used; it is refused unless the typed amount
    equals that list's net for that worker and company. Refused too: a check number already on that bank, a check number
    the bank feed already coded, a worker in an open payout run, a payout already recorded for that worker, company and
-   period, a payee that is not a worker, an ACH worker. No rate, day count or gross appears on the screen or in any
+   period, a payee that is not a worker. No rate, day count or gross appears on the screen or in any
    answer or message. Voiding the check in Check Register reverts the payout (deferred trigger); a logged check cannot
    be deleted, un-voided, voided after it cleared, or have its amount / payee / company / bank / number changed. A check
    coded to 320 on a non-worker payee is refused on the screen. `labor_check_log` links the check to the payment (RLS
@@ -1201,6 +1201,12 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
    Refusal messages say what to do (migration `20270103193100`, messages only): no payment method set (payroll sets
    Payment Method: Live Check on the staff profile), another method (named), the company whose list does owe the check
    (switch the bank account), or the company a payout for that period was already recorded from. No amount in any of them.
+   **Any payment method (migration `20270103235800`, owner decision 2026-12-31):** a check that was really written is
+   logged as the worker's payout even when the staff profile says direct deposit or has no method; the profile is not
+   changed. The amount, 1099 and double-pay rules are unchanged. A worker already in a direct deposit / payout run batch
+   for that company and period is refused with "already sent" (batch paid) or "not paid yet, take them out of the
+   batch first"; an already recorded payout names how and when it was paid. Logging marks the period's time reports
+   paid, so it drops off the payout preview and out of any new direct deposit batch.
 5. ACH payees (`staff_llc_ach_enrollment`, one row per worker per paying company; row security and every write gated
    by `can_manage_ach_enrollment()`). A worker has one bank account, so the account last 4 and the bank name are set
    for ALL of the worker's companies at once, only through `save_ach_account_last4` / `save_ach_bank_name`
