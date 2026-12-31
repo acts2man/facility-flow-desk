@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import ScanDocumentButton from "@/components/scan/ScanDocumentButton";
 import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
 import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { uploadPinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
@@ -522,6 +523,8 @@ export default function DocumentsSection({ residentId }) {
                 accept={lockedUpload ? ".pdf,.png,.jpg,.jpeg" : ".pdf,.doc,.docx,.png,.jpg,.jpeg"}
                 onChange={e => setForm({ ...form, file: e.target.files?.[0] || null })}
               />
+              <ScanDocumentButton label={form.document_name || form.document_type || "Document"} onFile={(file) => setForm((f) => ({ ...f, file }))} />
+              {form.file && <p className="text-xs text-muted-foreground mt-1">{form.file.name}</p>}
             </div>
             {lockedUpload && (
               <div>
