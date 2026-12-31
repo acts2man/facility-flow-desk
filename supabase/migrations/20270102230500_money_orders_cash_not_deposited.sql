@@ -1,7 +1,8 @@
--- Two money orders marked "cash not deposited" (data correction, owner decision 2026-12-30).
+-- Money orders / owner-cashed checks marked "cash not deposited" (data correction, owner decision 2026-12-30).
 --
 -- Payments 68c8a882 (10/08, $127.75, ref 110) and 0b07988f (12/14, $127.75, ref 115), LLC-0012, are money
--- orders that were cashed, not deposited (the same as this resident's other money orders already marked that
+-- orders that were cashed, not deposited. Payment cfd9b5d6 (12/03, $1,157.40, ref 0074449, LLC-0007) is a
+-- Wells Fargo check, also cashed and not deposited (no matching deposit in any account) (the same as this resident's other money orders already marked that
 -- way). They were posted as ordinary deposited checks, so they showed as "missing from the bank".
 --   1. Set cash_not_deposited / cash_taken_by / cash_disposition on exactly those two rows, with the notes stamp
 --      the Edit Payment dialog writes. The allocation trigger then splits them as when staff tick the box.
@@ -14,9 +15,10 @@
 
 do $$
 declare
-  v_ids uuid[] := array['68c8a882-06ac-4db7-b6b3-d24412474915', '0b07988f-b59c-4efa-8c98-73ca5eaa528e']::uuid[];
+  v_ids uuid[] := array['68c8a882-06ac-4db7-b6b3-d24412474915', '0b07988f-b59c-4efa-8c98-73ca5eaa528e',
+                         'cfd9b5d6-4df0-43b0-94b3-405965f13083']::uuid[];
   v_taken  constant text := 'In the MJ envelope';
-  v_reason constant text := 'Money order - cashed, not deposited (marked cash not deposited).';
+  v_reason constant text := 'Money order or Wells Fargo check - cashed, not deposited (marked cash not deposited).';
   v_made_by constant uuid := '115f6bc1-ba33-400d-9dc2-c4a0e1c842e0';
   v_marked int; v_n int := 0; v_tid uuid; v_ops uuid;
   d record; e record;
@@ -25,7 +27,7 @@ begin
     select ap.id,
            'CASH NOT DEPOSITED — cashed by ' || v_taken || ' — 1099 — Home '
              || coalesce(regexp_replace(f.name, '^#\d+\s*', ''), '—') || ' — ' || coalesce(ap.payment_date::text, '')
-             || ' — marked 2026-12-30 by Leadership: money order, picked up months ago, not deposited' as stamp
+             || ' — marked 2026-12-30 by Leadership: money order or Wells Fargo check, cashed and picked up, not deposited' as stamp
       from public.accounting_payment ap
       left join public.facility f on f.id = ap.facility_id
      where ap.id = any (v_ids)
@@ -77,7 +79,7 @@ begin
     return;
   end if;
   for e in
-    select ap.id, ap.payment_date, ap.reference_number, ap.resident_id, ap.facility_id,
+    select ap.id, ap.payment_date, ap.reference_number, ap.amount, ap.resident_id, ap.facility_id,
            btrim(r.first_name || ' ' || r.last_name) nm
       from public.accounting_payment ap join public.resident r on r.id = ap.resident_id
      where ap.id = any (v_ids) and coalesce(ap.cash_not_deposited, false)
@@ -91,10 +93,10 @@ begin
                              resident_id, facility_id, error_type, error_made_by, error_what_wrong,
                              error_what_affected, error_corrected, error_review_outcome, source_entity_type,
                              source_entity_id, acceptance_criteria, closed_at, last_activity_at, error_closed_by)
-    values (e.nm || ' - money order #' || coalesce(e.reference_number, '') || ' (' || to_char(e.payment_date, 'MM/DD') || ') not marked cash not deposited',
+    values (e.nm || ' - check #' || coalesce(e.reference_number, '') || ' (' || to_char(e.payment_date, 'MM/DD') || ') not marked cash not deposited',
             'error_found', 'approved', 'auto', 'normal', (now() at time zone 'America/Los_Angeles')::date,
             v_made_by, null, e.resident_id, e.facility_id, 'wrong_status_or_coding', v_made_by,
-            'A $127.75 money order was posted as a deposited check instead of cash not deposited.',
+            'A ' || to_char(e.amount, 'FM$999,990.00') || ' money order / check that was cashed was posted as a deposited check instead of cash not deposited.',
             'It showed as a check missing from the bank on the checks-not-in-bank report.',
             true, null, 'accounting_payment', e.id,
             'Already corrected by System on 2026-12-30; recorded for tracking.', now(), now(), v_ops)
