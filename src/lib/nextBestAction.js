@@ -45,7 +45,12 @@ function mcLtOverride(mcLt, lead) {
   if (!mcLt?.isMcLt) return null;
   // MasterCare Long-Term lead with no track yet: starting it is the next step
   // (it is what makes the RSC's eligibility task possible).
-  if (!mcLt.stage) return mcLt.loading ? null : MC_LT_START_ACTION;
+  // The track starts by itself once the pre-assessment is saved, so before that the pre-assessment is the next step
+  // (owner, Dec 28 training: "complete pre-assessment" first, then "start MC-LT track").
+  if (!mcLt.stage) {
+    if (mcLt.loading) return null;
+    return lead?.pre_assessment_completed_at ? MC_LT_START_ACTION : MC_LT_PRE_ASSESSMENT_ACTION;
+  }
   if (mcLt.waiting) return MC_LT_WAITING_ACTION;
   if (mcLt.stage === "verify_eligibility" && !lead?.pre_assessment_completed_at) return MC_LT_PRE_ASSESSMENT_ACTION;
   return MC_LT_STAGE_ACTION[mcLt.stage] || null;

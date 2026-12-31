@@ -79,8 +79,18 @@ const text = (html) => html
   .replace(/&amp;/g, "&")
   .replace(/\s+/g, " ");
 
+describe("(a0) no track yet, pre-assessment not done", () => {
+  const html = view({ exists: false, track: null, events: [], preAssessmentDone: false });
+
+  it("says to finish the pre-assessment first and offers no start button", () => {
+    expect(text(html)).toContain("Complete the pre-assessment first");
+    expect(html).not.toContain("Start MasterCare Long-Term track");
+    expect((html.match(/<button/g) || []).length).toBe(0);
+  });
+});
+
 describe("(a) no track yet", () => {
-  const html = view({ exists: false, track: null, events: [] });
+  const html = view({ exists: false, track: null, events: [], preAssessmentDone: true });
 
   it("explains the four steps and offers ONE explicit start button", () => {
     expect(text(html)).toContain("MasterCare Long-Term");

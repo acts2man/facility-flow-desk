@@ -452,7 +452,7 @@ describe("(c) the gate: the SAME one the lead page computes", () => {
     expect(PIPELINE).toMatch(/const \{ functionalRole: mcLtFunctionalRole \} = useAuth\(\);/);
     expect(PIPELINE).toMatch(/const mcLtRoleOk = canUseMcLtTrack\(mcLtFunctionalRole\);/);
     // Per lead, the payer half — the same helper the card's flag uses.
-    expect(PIPELINE).toMatch(/isMCLongTermLead\(l, payerAliases\)/);
+    expect(PIPELINE).toMatch(/needsMcLtTrack\(l, payerAliases\)/);
   });
 
   it("only the five primary roles qualify, and the list is the shared one", () => {
@@ -500,7 +500,7 @@ describe("(b) ONE read for the whole page, handed to all three views", () => {
   it("the ids passed are the page's FULL lead set, not the filtered rows", () => {
     // Filtering and sorting happen downstream, in PipelineWorkList/Focus, so
     // they cannot change the query key.
-    expect(PIPELINE).toMatch(/return leads\.filter\(\(l\) => isMCLongTermLead\(l, payerAliases\)\)\.map\(\(l\) => l\.id\)\.sort\(\);/);
+    expect(PIPELINE).toMatch(/return leads\.filter\(\(l\) => needsMcLtTrack\(l, payerAliases\)\)\.map\(\(l\) => l\.id\)\.sort\(\);/);
     expect(WORKLIST).not.toMatch(/mcLtLeadIds|useMcLtTrackList/);
     expect(FOCUS).not.toMatch(/mcLtLeadIds|useMcLtTrackList/);
   });

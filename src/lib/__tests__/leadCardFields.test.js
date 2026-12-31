@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   LEAD_SOURCE_OPTIONS, SOURCE_OTHER, isLegacySource, sourceLabel,
-  TRANSITION_PAIRS, TRANSITION_FROM_OPTIONS, transitionToOptions, isAllowedTransition,
+  transitionOptions, isAllowedTransition,
   AGENT_PAYMENT_TYPES, cleanPayload, buildLeadPayload, leadCardError,
   facilityLabel, agentUseLabel, transitionLabel,
 } from "@/lib/leadCardFields";
@@ -39,21 +39,29 @@ describe("payload cleaning", () => {
   });
 });
 
-describe("transition pairs", () => {
-  it("lists exactly the four allowed pairs", () => {
-    expect(TRANSITION_PAIRS).toEqual([
-      ["Kaiser", "ILS"], ["Kaiser", "MasterCare"], ["Sutter", "MasterCare"], ["Kaiser", "Private Pay"],
-    ]);
-    expect(TRANSITION_FROM_OPTIONS).toEqual(["Kaiser", "Sutter"]);
-    expect(transitionToOptions("Kaiser")).toEqual(["ILS", "MasterCare", "Private Pay"]);
-    expect(transitionToOptions("Sutter")).toEqual(["MasterCare"]);
-    expect(transitionToOptions("")).toEqual([]);
+const TRANSITION_MIGRATION = readFileSync(
+  join(process.cwd(), "supabase/migrations/20270103233500_lead_transition_any_payer_mc_lt_existing.sql"),
+  "utf8",
+);
+
+describe("transition: any payer to any other payer", () => {
+  const aliases = [
+    { alias: "Charity (Subsidy)", active: true },
+    { alias: "Private Pay (Full)", active: true },
+    { alias: "Old payer", active: false },
+    { alias: "Private Pay (Full)", active: true },
+  ];
+
+  it("offers every active payer alias plus the values already saved, once each, sorted", () => {
+    expect(transitionOptions(aliases, ["Kaiser", null, ""])).toEqual(["Charity (Subsidy)", "Kaiser", "Private Pay (Full)"]);
+    expect(transitionOptions([], [])).toEqual([]);
   });
 
-  it("refuses pairs not on the list", () => {
-    expect(isAllowedTransition("Sutter", "ILS")).toBe(false);
+  it("allows any two different, filled-in ends", () => {
+    expect(isAllowedTransition("Charity (Subsidy)", "Private Pay (Full)")).toBe(true);
+    expect(isAllowedTransition("Kaiser", "Kaiser")).toBe(false);
     expect(isAllowedTransition("Kaiser", null)).toBe(false);
-    expect(isAllowedTransition("Kaiser", "ILS")).toBe(true);
+    expect(isAllowedTransition(" ", "Kaiser")).toBe(false);
   });
 
   it("clears both ends when transition is unchecked", () => {
@@ -61,17 +69,18 @@ describe("transition pairs", () => {
     expect(out).toMatchObject({ is_transition: false, transition_from: null, transition_to: null });
   });
 
-  it("blocks save on an incomplete or disallowed transition", () => {
+  it("blocks save on an incomplete or same-to-same transition", () => {
     expect(leadCardError({ ...base, is_transition: true, transition_from: "Kaiser", transition_to: "" })).toMatch(/transition/i);
-    expect(leadCardError({ ...base, is_transition: true, transition_from: "Sutter", transition_to: "ILS" })).toMatch(/transition/i);
-    expect(leadCardError({ ...base, is_transition: true, transition_from: "Kaiser", transition_to: "ILS" })).toBeNull();
+    expect(leadCardError({ ...base, is_transition: true, transition_from: "Kaiser", transition_to: "Kaiser" })).toMatch(/transition/i);
+    expect(leadCardError({ ...base, is_transition: true, transition_from: "Sutter", transition_to: "ILS" })).toBeNull();
   });
 
-  it("matches the migration's lead_transition_check list", () => {
-    const block = MIGRATION.slice(MIGRATION.indexOf("add constraint lead_transition_check"));
-    const sqlPairs = [...block.slice(0, block.indexOf(");\n")).matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
-      .map((m) => [m[1], m[2]]);
-    expect(sqlPairs).toEqual(TRANSITION_PAIRS);
+  it("the migration's lead_transition_check has the same rule (no fixed pair list)", () => {
+    const block = TRANSITION_MIGRATION.slice(TRANSITION_MIGRATION.indexOf("add constraint lead_transition_check"));
+    expect(block).toMatch(/nullif\(btrim\(transition_from\), ''\) is not null/);
+    expect(block).toMatch(/btrim\(transition_from\) <> btrim\(transition_to\)/);
+    expect(block).not.toMatch(/'Kaiser'/);
+    expect(TRANSITION_MIGRATION).toMatch(/^set local lock_timeout = '3s';/m);
   });
 });
 
