@@ -72,7 +72,7 @@ export const APPROVAL_CATEGORY_GROUPS = [
       { value: "repair", label: "Repair / maintenance" },
       { value: "marketing", label: "Marketing / advertising" },
       { value: "travel", label: "Travel" },
-      { value: "reimbursement", label: "Reimbursement request" },
+      { value: "reimbursement", label: "Reimbursement" },
     ],
   },
   {
@@ -242,6 +242,8 @@ export function formatApprovalAmount(amount, recurrence) {
  */
 export function approvalFormValid(form) {
   if (!form?.approval_category) return false;
+  // A reimbursement names the earlier approval it follows, or says it was an urgent purchase made without asking first.
+  if (form.approval_category === REIMBURSEMENT_CATEGORY && !form.prior_approval_id && !form.reimb_urgent) return false;
 
   const raw = form?.approval_amount;
   const parsed = parseApprovalAmount(raw);

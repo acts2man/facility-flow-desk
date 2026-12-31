@@ -1,3 +1,4 @@
+import { approvalFormValid } from "@/lib/taskApprovals";
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,8 +13,10 @@ describe("reimbursement request", () => {
     expect(MIG("20270103140000_approval_category_reimbursement.sql")).toMatch(/set local lock_timeout/);
   });
   it("the form asks for an earlier approval or the urgent box", () => {
-    const t = readFileSync(join(process.cwd(), "src", "pages", "Tasks.jsx"), "utf8");
-    expect(t).toMatch(/REIMBURSEMENT_CATEGORY && !form\.prior_approval_id && !form\.reimb_urgent\) return false/);
+    const base = { approval_category: "reimbursement", approval_amount: "25.00" };
+    expect(approvalFormValid({ ...base })).toBe(false);
+    expect(approvalFormValid({ ...base, prior_approval_id: "abc" })).toBe(true);
+    expect(approvalFormValid({ ...base, reimb_urgent: true })).toBe(true);
   });
   it("sends no payment", () => {
     expect(MIG("20270103140000_approval_category_reimbursement.sql")).not.toMatch(/contractor_payment|check_register|accounting_payment/);

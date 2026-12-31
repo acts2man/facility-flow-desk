@@ -6012,7 +6012,6 @@ export const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_MAINTENANCE) return true;
   if (form.task_type === TASK_TYPE_APPROVAL) {
-    if (form.approval_category === REIMBURSEMENT_CATEGORY && !form.prior_approval_id && !form.reimb_urgent) return false;
     return approvalFormValid(form) && !dayPayFormError({
       rate: form.approval_day_rate, dates: form.approval_pay_dates, staffId: form.regarding_staff_id,
       extra: form.approval_pay_extra,
@@ -6796,9 +6795,23 @@ function CreateTaskDialog({
             Attach button, or paste a screenshot anywhere in this dialog.
             Uploaded on submit (createMutation), same bucket and entry shape
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
-        {(!isApproval || form.approval_category === REIMBURSEMENT_CATEGORY) && (
+        {!isApproval && (
           <div>
-            <Label>{isApproval ? "Receipt" : "Screenshots and files"} <span className="text-muted-foreground text-xs">{isApproval && form.approval_category === REIMBURSEMENT_CATEGORY ? "(required)" : "(optional)"}</span></Label>
+            <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <AttachmentPicker
+              key={pickerKey}
+              ref={pickerRef}
+              className="mt-1"
+              disabled={submitting}
+              accept={TASK_ATTACHMENT_ACCEPT}
+              validate={taskAttachmentProblem}
+              onReject={(message) => toast({ title: "File skipped", description: message, variant: "destructive" })}
+            />
+          </div>
+        )}
+        {isApproval && form.approval_category === REIMBURSEMENT_CATEGORY && (
+          <div>
+            <Label>Receipt <span className="text-muted-foreground text-xs">(required)</span></Label>
             <AttachmentPicker
               key={pickerKey}
               ref={pickerRef}
