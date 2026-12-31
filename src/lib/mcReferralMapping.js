@@ -64,13 +64,18 @@ export const MC_CHECK = {
 // (staff can untick either before generating). The "No" box is never sent.
 export const MC_HUMAN_ONLY = Object.freeze(["undefined_2"]);
 
+// Where MasterCare's reply goes. A code constant on purpose (app_config is writable by any signed-in user).
+// Decision made WITHOUT a firm answer (2026-12-31): the placement-routed senior advisors inbox, replacing the old
+// Gmail address. residentservices@inbox.sacseniorcarecrm.com is the alternative if leadership prefers.
+export const REFERRAL_RETURN_EMAIL = "senioradvisors@inbox.sacseniorcarecrm.com";
+
 // Hardcoded referral standards: Sacramento Senior Care's office details (owner, 2026-12-28).
 // These never vary by resident or home.
 export const MC_STATIC = Object.freeze({
   [MC_TEXT.REFERRING_ORG]: "Sacramento Senior Care",
   [MC_TEXT.REFERRER_PHONE]: "916-538-6066",
   [MC_TEXT.REFERRER_FAX]: "916-367-5336",
-  [MC_TEXT.REFERRER_EMAIL]: "Teamcouncil12@gmail.com",
+  [MC_TEXT.REFERRER_EMAIL]: REFERRAL_RETURN_EMAIL,
   [MC_CHECK.SOURCE_OTHER]: true,
   [MC_CHECK.CONSENT_YES]: true,
   [MC_CHECK.ATTEST_VALIDATED]: true,
