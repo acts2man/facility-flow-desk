@@ -17,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
+import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentTasksTab from "@/components/residents/ResidentTasksTab";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
@@ -280,7 +281,7 @@ export default function OverseerResidentView() {
         </TabsList>
         <TabsContent value="notes"><ResidentNotesTab residentId={id} focusNoteId={null} /></TabsContent>
         <TabsContent value="mar"><MARTab residentId={id} /></TabsContent>
-        <TabsContent value="assessments"><ReadOnly><AssessmentsTab residentId={id} /></ReadOnly></TabsContent>
+        <TabsContent value="assessments"><div className="space-y-4"><FirstWeekCheckCard residentId={id} /><ReadOnly><AssessmentsTab residentId={id} /></ReadOnly></div></TabsContent>
         <TabsContent value="compliance"><OverseerComplianceTab resident={resident} /></TabsContent>
         <TabsContent value="documents"><OverseerDocumentsTab resident={resident} /></TabsContent>
         <TabsContent value="contacts"><OverseerContactsTab resident={resident} /></TabsContent>
