@@ -205,8 +205,10 @@ export function approvableMatchedIds(items, me) {
 
 /** One line naming the residents (and payer) on the check. */
 export function checkWho(item) {
-  const names = [...new Set((item?.payments || []).map((p) => p.resident).filter(Boolean))];
-  const payers = [...new Set((item?.payments || []).map((p) => p.payer).filter(Boolean))];
+  // A check can be posted to invoices (payments) and/or straight to a resident's PNI account (pni_rows).
+  const rows = [...(item?.payments || []), ...(item?.pni_rows || [])];
+  const names = [...new Set(rows.map((p) => p.resident).filter(Boolean))];
+  const payers = [...new Set(rows.map((p) => p.payer || p.source).filter(Boolean))];
   const who = names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2} more` : names.join(", ");
   return [who, payers.join(", ")].filter(Boolean).join(" · ");
 }
