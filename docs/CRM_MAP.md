@@ -24,6 +24,7 @@ company leases beds), 1 `room_and_board`. Residents: 187 active, 81 discharged, 
 571 billing profiles, about 4,400 invoices and 4,500 payments.
 
 **Home #26 temporarily closed (2026-12-31, migration `20270104020000`).** Set `facility.status = 'inactive'` (leadership decision; it reopens later under a different LLC). Nothing deleted: invoices, rooms, beds, staff role rows and the LLC stay. Inactive drops it from work dropdowns (`pickableFacilities`) and from duty / task generators that read active main homes. To reopen, set `status = 'active'` (and the new `llc_id`) in a migration.
+Migration `20270104030000` re-pointed the 9 open alerts of two residents who moved out on 2026-11-29 to their current homes. An alert keeps the `facility_id` / `llc_id` it was created with (the compliance sync updates text only), so alerts for a resident who later transfers stay on the old home until re-stamped.
 
 The business lifecycle the CRM covers:
 
