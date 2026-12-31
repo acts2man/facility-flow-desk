@@ -294,6 +294,39 @@ export async function markIntercompanyTransferInTransit({ ict, transferStartedDa
 }
 
 /**
+ * BACK TO PENDING — undo "Transfer" (mark in transit) when the money was not
+ * actually sent at the bank yet. in_transit -> pending, started date cleared;
+ * the expected date is kept. Database triggers cancel the "Confirm arrived"
+ * task and reopen the send task. No money record changes.
+ */
+export async function moveIntercompanyTransferBackToPending({ ict, actor }) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "in_transit" || fresh.confirmed_payment_id) {
+    return { noop: true, ict: fresh };
+  }
+
+  const user = await resolveCurrentActor(base44);
+  const performedBy = actor || displayActor(user);
+
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    status: "pending",
+    transfer_started_date: null,
+  });
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_back_to_pending",
+    notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"}. Moved back to pending (was started ${fresh.transfer_started_date || "—"}).`,
+    performed_by: performedBy,
+  });
+
+  return { ok: true, ict: updated };
+}
+
+/**
  * CONFIRM — idempotent, safely ordered. The atomic core.
  *
  * Order is mandatory:
