@@ -46,11 +46,11 @@ do $$ begin
   begin insert into public.task(approval_category) values ('reimbursement'); raise exception 'BEFORE: reimbursement should be refused';
   exception when check_violation then raise notice 'PASS before: reimbursement refused by old CHECK'; end;
 end $$;
-\i ../../migrations/20270103140000_approval_category_reimbursement.sql
-\i ../../migrations/20270103140100_large_item_repair_due_date.sql
+\i ../../migrations/20270103161000_approval_category_reimbursement.sql
+\i ../../migrations/20270103161100_large_item_repair_due_date.sql
 -- notify function stub dependencies: the migration references approval_rate_unit; add the column the live table has
 alter table public.task add column approval_rate_unit text, add column approval_rate_from numeric, add column approval_rate_to numeric;
-\i ../../migrations/20270103140200_approval_alert_reimbursement_label.sql
+\i ../../migrations/20270103161200_approval_alert_reimbursement_label.sql
 
 -- ── checks ──
 insert into public.user_profile(id,email) values
