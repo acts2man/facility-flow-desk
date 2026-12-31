@@ -254,6 +254,7 @@ export const ROLE_NAV_ACCESS = {
     "/expense-coding",
     "/coded-transactions",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/expense-categories",
     "/vendor-rules",
     "/check-register",
@@ -375,6 +376,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-connections",
     "/bank-activity",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/daily-operations",
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
@@ -607,6 +609,7 @@ const TAB_ACCESS_PATHS = {
     "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
+    "/checks-not-in-bank",
   ],
   "Compliance": [
     "/compliance-reports",
