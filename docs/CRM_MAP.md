@@ -1278,8 +1278,10 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   (accounting) for no-email invoices and failed past-due notices, `revised_sba_upload` (RSC) after a transfer, and the
   existing `auth_renewal` task moved off an inactive login. Task `source_entity_id` = the alert id; the alert keeps no
   `task_id` (`idx_system_alert_task_once` reserves that for the task's own "task assigned" alert).
-- `sync_payer_auth_tasks()` now assigns its tasks to `weekly_insurance_rsc_assignee()` (the active RSC) instead of a
-  hard-coded inactive login, and uses the Pacific date.
+- `sync_payer_auth_tasks()` uses the Pacific date. Its `auth_renewal` tasks (ILS / ASC / CalAIM / ALTA authorization missing or
+  expiring) go to the **Accountant seat** since 2026-12-31 (migration `20270103223000`): `coverage_lapse_accounting_assignee()` =
+  oldest active login whose PRIMARY role is `accounting_manager`, platform owner only if none; by role, no backup copies. The
+  same migration moved every open `auth_renewal` task to that seat. (Before: the active RSC, and before that a hard-coded inactive login.)
 - `task-reminder-sweep` (edge function, 15:00, 15:10, 15:20, 15:30 and 15:40 UTC; NOT in `config.toml`, deployed by hand) emails
   reminders for any open task with an assignee; it has a skip list (`SKIP_SWEEP_TASK_TYPES`) and no other task-type filter.
   **One run sends at most 25 emails** (`MAX_EMAILS_PER_RUN`): measured 2026-12-23, after exactly 30 `crm-send-messages` calls in one
