@@ -408,7 +408,7 @@ export async function moveIntercompanyTransferBackToPending({ ict, actor }) {
  *
  * @returns {{ alreadyConfirmed?, ict, payment?, applyResult? }}
  */
-export async function confirmIntercompanyTransfer({ ict }) {
+export async function confirmIntercompanyTransfer({ ict, cashOnlyAlreadyPaid = false }) {
   // (0) GUARD — re-read fresh so double-clicks / retries can't pay twice.
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
@@ -456,6 +456,37 @@ export async function confirmIntercompanyTransfer({ ict }) {
   if (cap == null) {
     throw new Error(`Cannot confirm: unable to read the current balance of invoice #${invoice.number}.`);
   }
+
+  // INVOICE ALREADY PAID — the payment that paid it was recorded earlier (for
+  // example a check posted to the right company's invoice but deposited into
+  // another company's bank). This transfer only moves that cash, so posting a
+  // payment would count the money twice. Only on an explicit ask from the
+  // screen, and only while the invoice owes nothing: audit, then confirm with
+  // no payment and no invoice write (same as the no-invoice path above).
+  if (cashOnlyAlreadyPaid) {
+    if (cap > AMOUNT_CAP_EPSILON) {
+      throw new Error(
+        `Cannot record as cash only: invoice #${invoice.number} still owes $${cap.toFixed(2)}. Confirm it normally so the payment is applied.`
+      );
+    }
+    await logBillingAudit({
+      resident_id: fresh.resident_id,
+      entity_type: "IntercompanyTransfer",
+      entity_id: fresh.id,
+      action: "intercompany_transfer_confirmed",
+      notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"} `
+        + `(invoice #${invoice.number} was already paid in full, so this records the cash arriving only; no payment posted)`,
+      performed_by: actor,
+    });
+    const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+      status: "confirmed",
+      confirmed_at: new Date().toISOString(),
+      confirmed_by: actor,
+      matched_by: "manual",
+    });
+    return { ict: updated, cashOnly: true, alreadyPaidInvoice: invoice.number };
+  }
+
   if (isTransferOverCap(fresh.amount, invoice)) {
     throw new Error(
       `Cannot confirm: invoice #${invoice.number} balance is now $${cap.toFixed(2)} but this transfer is $${Number(fresh.amount).toFixed(2)}. `
