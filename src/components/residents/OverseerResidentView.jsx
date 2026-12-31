@@ -29,7 +29,7 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import HoldHistory from "@/components/billing/HoldHistory";
-import OverseerDischargeDialog from "@/components/overseer/resident/OverseerDischargeDialog";
+import DischargeDialog from "@/components/residents/DischargeDialog";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
   overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
@@ -321,7 +321,7 @@ export default function OverseerResidentView() {
       )}
 
       {canDischarge && (
-        <OverseerDischargeDialog open={dischargeOpen} onOpenChange={setDischargeOpen}
+        <DischargeDialog isOverseer open={dischargeOpen} onOpenChange={setDischargeOpen}
           resident={resident} placementStart={activeAssignment?.start_date || null} />
       )}
 

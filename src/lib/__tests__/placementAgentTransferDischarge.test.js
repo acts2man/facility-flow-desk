@@ -77,16 +77,19 @@ describe("canTransferOrDischargeResident: the role matrix", () => {
 });
 
 describe("every client path to transfer_resident / discharge_resident is guarded", () => {
-  const CALLS = /invoke\(\s*['"](transfer_resident|dischargeResident)['"]|\.rpc\(\s*['"](transfer_resident|discharge_resident)['"]/;
+  const CALLS = /invoke\(\s*['"](transfer_resident|dischargeResident)['"]|\.rpc\(\s*['"](transfer_resident|discharge_resident|discharge_resident_with_rules)['"]/;
 
-  it("finds the three known call sites, and every file that makes such a call references the predicate", () => {
+  it("finds the known call sites: TransferDialog for transfers, and the one discharge door (owner decision 2026-12-31)", () => {
     const files = walk("src").filter((f) => CALLS.test(read(f)));
     expect(files.map((f) => f.replace(/\\/g, "/")).sort()).toEqual([
-      "src/components/residents/ResidentEditDialog.jsx",
       "src/components/residents/TransferDialog.jsx",
-      "src/pages/ResidentDetail.jsx",
+      "src/lib/dischargeApi.js",
     ]);
-    for (const f of files) expect(read(f)).toContain("canTransferOrDischargeResident");
+    expect(read("src/components/residents/TransferDialog.jsx")).toContain("canTransferOrDischargeResident");
+    // The discharge door checks the caller in the database (discharge_resident_with_rules); a placement agent is
+    // refused there (can_change_resident_records() leaves placement_agent out) and never sees the button below.
+    expect(read("supabase/migrations/20270103181700_discharge_resident_with_rules.sql"))
+      .toMatch(/if not v_ovs and not \(public\.can_change_resident_records\(\)/);
   });
 
   it("no edge function in the repository calls either RPC", () => {
@@ -94,22 +97,21 @@ describe("every client path to transfer_resident / discharge_resident is guarded
     expect(hits).toEqual([]);
   });
 
-  it("ResidentDetail: the Transfer button, sticky-header Transfer, Discharge button, both dialogs and the discharge mutation all use the gate", () => {
+  it("ResidentDetail: the Transfer button, sticky-header Transfer, Discharge button and both dialogs all use the gate", () => {
     const src = read("src/pages/ResidentDetail.jsx");
     expect(src).toMatch(/canTransferOrDischargeResident\(actualFunctionalRole\)/); // the real role, like canSeeBilling
     expect(src).toMatch(/canTransfer=\{canTransferDischarge && !!activeAssignment && !isInactiveResident\(resident\.status\)\}/);
     expect(src).toMatch(/\{canTransferDischarge && activeAssignment && !isInactiveResident\(resident\.status\) && \(\s*<Button[^>]*onClick=\{\(\) => setTransferOpen\(true\)\}/);
     expect(src).toMatch(/\{canTransferDischarge && !isInactiveResident\(resident\.status\) && \(\s*<Button[^>]*onClick=\{\(\) => setDischargeOpen\(true\)\}/);
     expect(src).toMatch(/open=\{canTransferDischarge && transferOpen\}/);
-    expect(src).toMatch(/<Dialog open=\{canTransferDischarge && dischargeOpen\}/);
-    expect(src).toMatch(/if \(!canTransferDischarge\) throw new Error\("Discharging a resident is not available for your role\."\)/);
+    expect(src).toMatch(/\{canTransferDischarge && \(\s*<DischargeDialog open=\{canTransferDischarge && dischargeOpen\}/);
   });
 
-  it("ResidentEditDialog: Discharged / Deceased are not offered to a placement agent, and the save refuses", () => {
+  it("ResidentEditDialog: never discharges; Discharged / Deceased are not offered on an existing resident, and the save refuses", () => {
     const src = read("src/components/residents/ResidentEditDialog.jsx");
     expect(src).toMatch(/canTransferOrDischargeResident\(actualFunctionalRole\)/);
-    expect(src).toMatch(/\.filter\(s => canDischarge \|\| !DISCHARGE_STATUSES\.has\(s\.value\) \|\| s\.value === resident\?\.status\)/);
-    expect(src).toMatch(/if \(isDischarge && !canDischarge\) \{\s*throw new Error\("Discharging a resident is not available for your role\."\)/);
+    expect(src).toMatch(/\.filter\(s => !DISCHARGE_STATUSES\.has\(s\.value\) \|\| s\.value === resident\?\.status \|\| \(isNewResident && canDischarge\)\)/);
+    expect(src).toMatch(/if \(isDischarge\) \{\s*throw new Error\("To discharge, close this form and use the Discharge button/);
   });
 
   it("TransferDialog: the one call that runs transfer_resident refuses a placement agent", () => {

@@ -5,6 +5,10 @@
 // what a login can really read or write (see the header of src/lib/limitedResidentView.js for the same caveat).
 import { limitedResidentAccess, LIMITED_DENIED_TEXT } from "@/lib/limitedResidentView";
 import { isInactiveResident } from "@/lib/residentStatus";
+import {
+  DISCHARGE_REASONS, DISCHARGE_REASON_VALUES, DISCHARGE_MIN_NOTE, LEFT_WITHOUT_SIGNING_MIN_NOTE,
+  OVERSEER_DISCHARGE_MAX_DAYS_BACK, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay, dischargeMinDate, dischargeBlocker,
+} from "@/lib/dischargeTypes";
 
 export const OVERSEER_RESIDENT_ROLE = "home_overseer";
 
@@ -130,72 +134,27 @@ export function overseerHoldAction({ functionalRole, access, resident, activeHol
 /**
  * Discharge for the Administrator Overseer (owner request 2026-12-31, migration 20270103181700).
  * The button shows only for her (primary role home_overseer), for an active resident in one of her homes with an
- * active placement. The database function overseer_discharge_resident() repeats every check and is the real gate.
+ * active placement. She uses the same Discharge pop-up and the same rules as the office
+ * (src/lib/dischargeTypes.js), plus a 31-day limit on the date. The database function
+ * discharge_resident_with_rules() repeats every check and is the real gate.
  */
-export const OVERSEER_DISCHARGE_MAX_DAYS_BACK = 31;
-export const OVERSEER_DISCHARGE_MIN_REASON = 5;
-export const OVERSEER_LEFT_WITHOUT_SIGNING_MIN_NOTE = 20;
-
-/**
- * The reasons she picks from. The first six are the office's discharge types (src/lib/dischargeTypes.js).
- * self_discharge needs the signed move-out form (resident document type move_out_form) uploaded first;
- * left_without_signing is saved as self_discharge with a longer note and no form (owner decision 2026-12-31:
- * no office alert). Same list as the database function's check.
- */
-export const OVERSEER_DISCHARGE_REASONS = Object.freeze([
-  { value: "hospital", label: "Hospital" },
-  { value: "higher_level_of_care", label: "Higher level of care (SNF, memory care)" },
-  { value: "transferred", label: "Moved to another facility" },
-  { value: "family", label: "Moved home with family" },
-  { value: "self_discharge", label: "Self-discharge (signed move-out form)" },
-  { value: "left_without_signing", label: "Self-discharge, left without signing" },
-  { value: "deceased", label: "Passed away" },
-  { value: "other", label: "Other" },
-]);
-export const OVERSEER_DISCHARGE_REASON_VALUES = OVERSEER_DISCHARGE_REASONS.map((r) => r.value);
-export const MOVE_OUT_FORM_DOC_TYPE = "move_out_form";
-
-/** Move-out forms on file for THIS stay (added on or after the placement start), newest first. */
-export function moveOutFormsForStay(docs, placementStart) {
-  return (docs || [])
-    .filter((d) => d?.document_type === MOVE_OUT_FORM_DOC_TYPE && d?.file_url)
-    .filter((d) => {
-      const when = String(d.created_at || d.uploaded_at || "").slice(0, 10);
-      return !placementStart || (when && when >= placementStart);
-    })
-    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-}
+export const OVERSEER_DISCHARGE_MIN_REASON = DISCHARGE_MIN_NOTE;
+export const OVERSEER_LEFT_WITHOUT_SIGNING_MIN_NOTE = LEFT_WITHOUT_SIGNING_MIN_NOTE;
+export const OVERSEER_DISCHARGE_REASONS = DISCHARGE_REASONS;
+export const OVERSEER_DISCHARGE_REASON_VALUES = DISCHARGE_REASON_VALUES;
+export { OVERSEER_DISCHARGE_MAX_DAYS_BACK, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay };
 
 export function overseerCanDischarge({ functionalRole, access, resident, activeAssignment }) {
   if (!isOverseerResidentViewer(functionalRole) || !access?.ok || !resident || !activeAssignment) return false;
   return resident.status === "active";
 }
 
-/** Plain-date arithmetic on YYYY-MM-DD strings (no time zone involved). */
-function shiftIsoDate(iso, days) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d + days));
-  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
-}
-
 /** The earliest discharge date she may pick: 31 days back or the placement start, whichever is later. */
 export function overseerDischargeMinDate(today, placementStart) {
-  const back = shiftIsoDate(today, -OVERSEER_DISCHARGE_MAX_DAYS_BACK);
-  return placementStart && placementStart > back ? placementStart : back;
+  return dischargeMinDate(today, placementStart, { isOverseer: true });
 }
 
 /** Why Confirm is disabled, or null. Same rules as the database function. */
-export function overseerDischargeBlocker({ date, type, reason, formDocId, formFile }, today, placementStart,
-  validTypes = OVERSEER_DISCHARGE_REASON_VALUES) {
-  if (!date) return "Pick the discharge date.";
-  if (date > today) return "The discharge date cannot be in the future.";
-  if (date < shiftIsoDate(today, -OVERSEER_DISCHARGE_MAX_DAYS_BACK)) return "More than 31 days ago. Ask the office to enter it.";
-  if (placementStart && date < placementStart) return "The date is before this placement started.";
-  if (!type || !validTypes.includes(type)) return "Pick a discharge reason.";
-  if (type === "self_discharge" && !formDocId && !formFile) return "Upload the signed move-out form first.";
-  const note = String(reason ?? "").trim();
-  if (type === "left_without_signing" && note.length < OVERSEER_LEFT_WITHOUT_SIGNING_MIN_NOTE)
-    return "Write what happened when they left without signing (at least 20 characters).";
-  if (note.length < OVERSEER_DISCHARGE_MIN_REASON) return "Write a short note.";
-  return null;
+export function overseerDischargeBlocker(form, today, placementStart, validTypes = DISCHARGE_REASON_VALUES) {
+  return dischargeBlocker(form, today, placementStart, { isOverseer: true, validTypes });
 }

@@ -10,22 +10,23 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
-import { statusForDischargeType } from "@/lib/dischargeTypes";
 import {
-  OVERSEER_DISCHARGE_REASONS, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay,
-  overseerDischargeBlocker, overseerDischargeMinDate,
-} from "@/lib/overseerResident";
-import { overseerDischargeResident } from "@/lib/overseerDischargeApi";
+  statusForDischargeType, DISCHARGE_REASONS, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay,
+  dischargeBlocker, dischargeMinDate,
+} from "@/lib/dischargeTypes";
+import { dischargeResidentWithRules } from "@/lib/dischargeApi";
 
 const EMPTY = { date: "", type: "", reason: "", formDocId: "", formFile: null };
 
 /**
- * Discharge dialog on the Administrator Overseer's resident page. The office runs the same discharge from the staff
- * resident page; this one goes through overseer_discharge_resident(), which limits her to her own homes.
- * A self-discharge needs the signed move-out form: she picks one already on file for this stay or uploads it here,
- * and it is saved to the resident's Documents (type move_out_form) BEFORE the discharge runs.
+ * The one Discharge pop-up (owner decision 2026-12-31: same pop-up, same rules for everyone). Used on the staff
+ * resident page and on the Administrator Overseer's resident page. It goes through discharge_resident_with_rules(),
+ * which repeats every rule below; for an overseer it also limits the date to 31 days back and her own homes.
+ * A self-discharge needs the signed move-out form: pick one already on file for this stay or upload it here; it is
+ * saved to the resident's Documents (type move_out_form) BEFORE the discharge runs.
+ * onDischarged(result) runs after a discharge went through (the page shows its own summary there).
  */
-export default function OverseerDischargeDialog({ open, onOpenChange, resident, placementStart }) {
+export default function DischargeDialog({ open, onOpenChange, resident, placementStart, isOverseer = false, onDischarged }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState(EMPTY);
@@ -37,7 +38,7 @@ export default function OverseerDischargeDialog({ open, onOpenChange, resident, 
     enabled: open && form.type === "self_discharge",
   });
   const formsOnFile = moveOutFormsForStay(docs, placementStart);
-  const blocker = overseerDischargeBlocker(form, today, placementStart);
+  const blocker = dischargeBlocker(form, today, placementStart, { isOverseer });
 
   const close = (v) => { onOpenChange(v); if (!v) setForm(EMPTY); };
 
@@ -62,7 +63,7 @@ export default function OverseerDischargeDialog({ open, onOpenChange, resident, 
           qc.invalidateQueries({ queryKey: ["resident-docs", resident.id] });
         }
       }
-      return overseerDischargeResident({
+      return dischargeResidentWithRules({
         residentId: resident.id, date: form.date, type: form.type, reason: form.reason, moveOutDocumentId,
       });
     },
@@ -71,8 +72,13 @@ export default function OverseerDischargeDialog({ open, onOpenChange, resident, 
       qc.invalidateQueries({ queryKey: ["resident-assignments", resident.id] });
       qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
+      qc.invalidateQueries({ queryKey: ["billing-profiles", resident.id] });
+      qc.invalidateQueries({ queryKey: ["resident-stays", resident.id] });
+      qc.invalidateQueries({ queryKey: ["resident-invoices", resident.id] });
+      qc.invalidateQueries({ queryKey: ["bed-lease-active-rate", resident.id] });
       close(false);
-      toast({
+      if (onDischarged) onDischarged(data, form);
+      else toast({
         title: `${resident.first_name} ${resident.last_name} discharged`,
         description: `Status: ${data.status_set}. The office has a task to check final billing.`,
       });
@@ -91,21 +97,23 @@ export default function OverseerDischargeDialog({ open, onOpenChange, resident, 
         </DialogHeader>
         <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            This ends their stay, frees the bed and stops their monthly billing. The office gets a task to check the
-            final bill. It is hard to undo, so check the date first.
+            This ends their stay, frees the bed, stops their monthly billing and makes the final invoice(s) through the
+            discharge date. Accounting gets a task to check the final bill. It is hard to undo, so check the date first.
           </p>
           <div>
             <Label>Discharge date *</Label>
-            <Input type="date" className="mt-1" max={today} min={overseerDischargeMinDate(today, placementStart)}
+            <Input type="date" className="mt-1" max={today} min={dischargeMinDate(today, placementStart, { isOverseer })}
               value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} />
-            <p className="text-xs text-muted-foreground mt-1">The day they actually left. Up to 31 days back.</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              The day they actually left.{isOverseer ? " Up to 31 days back." : ""}
+            </p>
           </div>
           <div>
             <Label>Reason for discharge *</Label>
             <Select value={form.type} onValueChange={v => setForm(f => ({ ...f, type: v, formDocId: "", formFile: null }))}>
               <SelectTrigger className="mt-1"><SelectValue placeholder="Select a reason" /></SelectTrigger>
               <SelectContent>
-                {OVERSEER_DISCHARGE_REASONS.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                {DISCHARGE_REASONS.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
               </SelectContent>
             </Select>
             {form.type && (

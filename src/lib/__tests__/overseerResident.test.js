@@ -69,8 +69,9 @@ describe("tabs", () => {
       expect(view.includes(bad)).toBe(false);
     }
   });
-  it("Discharge shows only through her own dialog and database function (owner request 2026-12-31)", () => {
-    expect(view).toContain("@/components/overseer/resident/OverseerDischargeDialog");
+  it("Discharge shows only through the shared pop-up, in its overseer mode (owner decisions 2026-12-31)", () => {
+    expect(view).toContain("@/components/residents/DischargeDialog");
+    expect(view).toMatch(/<DischargeDialog isOverseer /);
     expect(view).toMatch(/canDischarge && \(/);
     expect(view).not.toContain("discharge_resident");
   });

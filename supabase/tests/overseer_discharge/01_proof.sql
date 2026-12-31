@@ -1,4 +1,4 @@
--- Proof for 20270103181700 (overseer discharge) and 20270103182600 (discharge FYIs) on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
+-- Proof for 20270103181700 (one discharge door for office and overseers, billing log) and 20270103182600 (discharge FYIs) on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
 do $$
 declare
   ok int := 0; bad int := 0; log text := '';
@@ -14,6 +14,8 @@ declare
   rE uuid := '00000000-0000-0000-0000-0000000000b5'; rF uuid := '00000000-0000-0000-0000-0000000000b6';
   dGood uuid := '00000000-0000-0000-0000-0000000000d1'; dOld uuid := '00000000-0000-0000-0000-0000000000d2';
   dOther uuid := '00000000-0000-0000-0000-0000000000d3'; dWrong uuid := '00000000-0000-0000-0000-0000000000d4';
+  EX1 uuid := '00000000-0000-0000-0000-0000000000e1'; EX2 uuid := '00000000-0000-0000-0000-0000000000e2';
+  rG uuid := '00000000-0000-0000-0000-0000000000b7'; rH uuid := '00000000-0000-0000-0000-0000000000b8';
   st text; r jsonb; n int; d text;
   procedure_note text;
 begin
@@ -50,11 +52,18 @@ begin
     (dOld,rE,'move_out_form','https://x/old.pdf',now()-interval '40 days'),
     (dOther,rB,'move_out_form','https://x/other.pdf',now()),
     (dWrong,rE,'discharge_paperwork','https://x/wrong.pdf',now());
+  update user_profile set first_name = 'Olive', last_name = 'Overseer' where id = O;
+  insert into user_profile(id,email,is_active,first_name,last_name) values (EX1,'ex1@x',true,'Exec','One'),(EX2,'ex2@x',true,'Owner','Login');
+  insert into functional_assignment values ('ex1@x','executive_director','[]'),('ex2@x','app_manager','[]');
+  insert into bed values (rG,FB,'occupied'),(rH,FB,'occupied');
+  insert into resident(id,first_name,last_name,status) values (rG,'G','G','active'),(rH,'H','H','active');
+  insert into assignment(resident_id,bed_id,status,start_date) values (rG,rG,'active',T-60),(rH,rH,'active',T-60);
+  insert into billing_profile values (gen_random_uuid(),rG,pay_prog,'MasterCare','active',3000,T-60,true,null);
 
   -- anon has no EXECUTE
   begin
     execute 'set local role anon';
-    perform public.overseer_discharge_resident(rA, T, 'hospital', 'reason text');
+    perform public.discharge_resident_with_rules(rA, T, 'hospital', 'reason text');
     reset role; bad := bad + 1; log := log || E'\nFAIL anon could call it';
   exception when insufficient_privilege then reset role; ok := ok + 1; log := log || E'\nPASS anon: permission denied';
   end;
@@ -63,7 +72,7 @@ begin
   for st, procedure_note in select * from (values
       (CG::text||'|'||rA||'|'||T||'|hospital|long reason', 'caregiver refused'),
       (O2::text||'|'||rA||'|'||T||'|hospital|long reason', 'inactive overseer refused'),
-      (RSC::text||'|'||rA||'|'||T||'|hospital|long reason', 'RSC refused (office uses the staff page)'),
+      (PA1::text||'|'||rA||'|'||T||'|hospital|long reason', 'placement agent refused'),
       (O::text||'|'||rB||'|'||T||'|hospital|long reason', 'overseer, resident in another home refused'),
       (O::text||'|'||rD||'|'||T||'|hospital|long reason', 'overseer, already discharged resident refused'),
       (O::text||'|'||rA||'|'||(T+1)||'|hospital|long reason', 'future date refused'),
@@ -75,7 +84,7 @@ begin
     begin
       perform set_config('request.jwt.claim.sub', split_part(st,'|',1), true);
       execute 'set local role authenticated';
-      perform public.overseer_discharge_resident(split_part(st,'|',2)::uuid, split_part(st,'|',3)::date, split_part(st,'|',4), split_part(st,'|',5));
+      perform public.discharge_resident_with_rules(split_part(st,'|',2)::uuid, split_part(st,'|',3)::date, split_part(st,'|',4), split_part(st,'|',5));
       reset role; bad := bad + 1; log := log || E'\nFAIL ' || procedure_note || ' (it ran)';
     exception when insufficient_privilege or invalid_parameter_value then
       reset role; ok := ok + 1; log := log || E'\nPASS ' || procedure_note || ' — ' || sqlerrm;
@@ -101,7 +110,7 @@ begin
   -- the real thing: her own home, valid form
   perform set_config('request.jwt.claim.sub', O::text, true);
   execute 'set local role authenticated';
-  r := public.overseer_discharge_resident(rA, T-1, 'hospital', '  Went to hospital, not returning  ');
+  r := public.discharge_resident_with_rules(rA, T-1, 'hospital', '  Went to hospital, not returning  ');
   reset role;
   if (r->>'success')::boolean and (select status from resident where id = rA) = 'discharged'
      and (select discharge_date from resident where id = rA) = T-1
@@ -123,11 +132,28 @@ begin
     ok := ok + 1; log := log || E'\nPASS final invoice for the program payer through the discharge day; private pay skipped (billed in advance)';
   else bad := bad + 1; log := log || E'\nFAIL final invoice calls: ' || n || ' ' || r::text; end if;
 
+  -- billing log written by the database for the overseer's discharge
+  if (select count(*) from billing_audit_log where resident_id = rA::text and entity_type = 'Resident' and action = 'discharged'
+        and performed_by = 'Olive Overseer' and performed_by_id = O and performed_by_email = 'o@x'
+        and notes like 'Resident discharged ' || to_char(T-1,'YYYY-MM-DD') || ' — type: hospital — reason: Went to hospital, not returning — status active → discharged — 2 billing profile(s) deactivated — ' || (select count(*) from jsonb_array_elements(r->'invoices') e where (e->'result'->>'created')::boolean) || ' final invoice(s) generated — not billed — Private Pay:%'
+        and (field_changes::jsonb)->>'via' = 'overseer') = 1
+     and (select count(*) from billing_audit_log where resident_id = rA::text and entity_type = 'BillingProfile' and action = 'edited'
+        and notes like 'Billing profile deactivated by discharge — payer: %') = 2
+     and (select count(*) from billing_audit_log l join accounting_invoice ai on ai.id::text = l.entity_id
+           where l.resident_id = rA::text and l.entity_type = 'Invoice' and l.action = 'created'
+             and l.notes like 'Final discharge invoice T-INV-% created for MasterCare — $1,234.50 for service period %')
+         = (select count(*) from jsonb_array_elements(r->'invoices') e where (e->'result'->>'created')::boolean)
+     and (select count(*) from final_invoice_calls) >= 1
+     and (select count(*) from billing_audit_log where resident_id = rA::text)
+         = 3 + (select count(*) from jsonb_array_elements(r->'invoices') e where (e->'result'->>'created')::boolean) then
+    ok := ok + 1; log := log || E'\nPASS billing log: 1 resident row, 2 profile rows, one row per final invoice, attributed to the overseer';
+  else bad := bad + 1; log := log || E'\nFAIL billing log rows: ' || coalesce((select string_agg(entity_type||':'||notes, ' | ') from billing_audit_log where resident_id = rA::text), '(none)'); end if;
+
   -- second try on the same resident is refused
   begin
     perform set_config('request.jwt.claim.sub', O::text, true);
     execute 'set local role authenticated';
-    perform public.overseer_discharge_resident(rA, T, 'hospital', 'again again');
+    perform public.discharge_resident_with_rules(rA, T, 'hospital', 'again again');
     reset role; bad := bad + 1; log := log || E'\nFAIL second discharge ran';
   exception when insufficient_privilege or invalid_parameter_value then reset role; ok := ok + 1; log := log || E'\nPASS second discharge refused';
   end;
@@ -168,7 +194,7 @@ begin
     begin
       perform set_config('request.jwt.claim.sub', O::text, true);
       execute 'set local role authenticated';
-      perform public.overseer_discharge_resident(rE, T, 'self_discharge', 'Signed out today', nullif(st,'')::uuid);
+      perform public.discharge_resident_with_rules(rE, T, 'self_discharge', 'Signed out today', nullif(st,'')::uuid);
       reset role; bad := bad + 1; log := log || E'\nFAIL ' || procedure_note || ' (it ran)';
     exception when insufficient_privilege or invalid_parameter_value then
       reset role; ok := ok + 1; log := log || E'\nPASS ' || procedure_note || ' - ' || sqlerrm;
@@ -176,7 +202,7 @@ begin
   end loop;
   perform set_config('request.jwt.claim.sub', O::text, true);
   execute 'set local role authenticated';
-  r := public.overseer_discharge_resident(rE, T, 'self_discharge', 'Signed out today', dGood);
+  r := public.discharge_resident_with_rules(rE, T, 'self_discharge', 'Signed out today', dGood);
   reset role;
   if (select status||'/'||discharge_type from resident where id = rE) = 'discharged/self_discharge'
      and (r->>'move_out_document_id')::uuid = dGood and not (r->>'left_without_signing')::boolean then
@@ -187,13 +213,13 @@ begin
   begin
     perform set_config('request.jwt.claim.sub', O::text, true);
     execute 'set local role authenticated';
-    perform public.overseer_discharge_resident(rF, T, 'left_without_signing', 'He just left');
+    perform public.discharge_resident_with_rules(rF, T, 'left_without_signing', 'He just left');
     reset role; bad := bad + 1; log := log || E'\nFAIL left without signing with a short note ran';
   exception when invalid_parameter_value then reset role; ok := ok + 1; log := log || E'\nPASS left without signing with a short note refused - ' || sqlerrm;
   end;
   perform set_config('request.jwt.claim.sub', O::text, true);
   execute 'set local role authenticated';
-  r := public.overseer_discharge_resident(rF, T, 'left_without_signing', 'Packed his things and left with his son at noon');
+  r := public.discharge_resident_with_rules(rF, T, 'left_without_signing', 'Packed his things and left with his son at noon');
   reset role;
   if (select discharge_type from resident where id = rF) = 'self_discharge'
      and (select discharge_reason from resident where id = rF) = 'Left without signing the move-out form. Packed his things and left with his son at noon'
@@ -202,12 +228,50 @@ begin
     ok := ok + 1; log := log || E'\nPASS left without signing: saved as self_discharge with the note prefix, no office alert';
   else bad := bad + 1; log := log || E'\nFAIL left without signing: ' || r::text; end if;
 
+  -- the office uses the same door and the same rules, without the 31-day and own-home limits
+  for st, procedure_note in select * from (values
+      (RSC::text||'|'||rH||'|'||T||'|hospital|ab|', 'office: short note refused'),
+      (RSC::text||'|'||rH||'|'||T||'|self_discharge|Signed out today|', 'office: self-discharge with no form refused'),
+      (RSC::text||'|'||rH||'|'||T||'|vacation|long reason|', 'office: reason outside the list refused'),
+      (RSC::text||'|'||rH||'|'||(T-61)||'|hospital|long reason|', 'office: date before placement start refused'),
+      (RSC::text||'|'||rH||'|'||(T+1)||'|hospital|long reason|', 'office: future date refused')
+    ) v(a,b) loop
+    begin
+      perform set_config('request.jwt.claim.sub', split_part(st,'|',1), true);
+      execute 'set local role authenticated';
+      perform public.discharge_resident_with_rules(split_part(st,'|',2)::uuid, split_part(st,'|',3)::date, split_part(st,'|',4), split_part(st,'|',5));
+      reset role; bad := bad + 1; log := log || E'\nFAIL ' || procedure_note || ' (it ran)';
+    exception when insufficient_privilege or invalid_parameter_value then
+      reset role; ok := ok + 1; log := log || E'\nPASS ' || procedure_note || ' - ' || sqlerrm;
+    end;
+  end loop;
+  perform set_config('request.jwt.claim.sub', EX2::text, true);
+  execute 'set local role authenticated';
+  r := public.discharge_resident_with_rules(rG, T-40, 'family', 'Moved in with her daughter');
+  reset role;
+  if (r->>'success')::boolean and (select status||'/'||discharge_type||'/'||discharge_date from resident where id = rG) = 'discharged/family/'||(T-40)
+     and (select count(*) from billing_profile where resident_id = rG and status = 'inactive') = 1
+     and (select count(*) from billing_audit_log where resident_id = rG::text and entity_type = 'Resident'
+           and performed_by = 'Exec One' and performed_by_id = EX1 and (field_changes::jsonb)->>'via' = 'office') = 1
+     and (select count(*) from billing_audit_log where resident_id = rG::text)
+         = 2 + (select count(*) from jsonb_array_elements(r->'invoices') e where (e->'result'->>'created')::boolean) then
+    ok := ok + 1; log := log || E'\nPASS office discharge in another home, 40 days back: done, billing log attributed to the mapped seat';
+  else bad := bad + 1; log := log || E'\nFAIL office discharge: ' || r::text; end if;
+  perform set_config('request.jwt.claim.sub', RSC::text, true);
+  execute 'set local role authenticated';
+  r := public.discharge_resident_with_rules(rH, T, 'left_without_signing', 'Left with a friend after lunch, would not sign');
+  reset role;
+  if (select discharge_type from resident where id = rH) = 'self_discharge'
+     and (select discharge_reason from resident where id = rH) like 'Left without signing the move-out form. %' then
+    ok := ok + 1; log := log || E'\nPASS office: left without signing saved the same way';
+  else bad := bad + 1; log := log || E'\nFAIL office left without signing: ' || r::text; end if;
+
   -- no active primary RSC: the FYI goes to the backup holder instead
   update user_profile set is_active = false where id = RSC;
   -- a home she covers today
   perform set_config('request.jwt.claim.sub', O::text, true);
   execute 'set local role authenticated';
-  r := public.overseer_discharge_resident(rC, T, 'deceased', 'Passed away at home');
+  r := public.discharge_resident_with_rules(rC, T, 'deceased', 'Passed away at home');
   reset role;
   if (select status from resident where id = rC) = 'deceased' then
     ok := ok + 1; log := log || E'\nPASS covered home: discharge works, deceased status';
