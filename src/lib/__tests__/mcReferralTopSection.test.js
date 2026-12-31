@@ -9,7 +9,7 @@ describe("ECM referral top section (owner, 2026-12-28)", () => {
     expect(MC_STATIC[MC_TEXT.REFERRING_ORG]).toBe("Sacramento Senior Care");
     expect(MC_STATIC[MC_TEXT.REFERRER_PHONE]).toBe("916-538-6066");
     expect(MC_STATIC[MC_TEXT.REFERRER_FAX]).toBe("916-367-5336");
-    expect(MC_STATIC[MC_TEXT.REFERRER_EMAIL]).toMatch(/@gmail\.com$/i);
+    expect(MC_STATIC[MC_TEXT.REFERRER_EMAIL]).toBe("senioradvisors@inbox.sacseniorcarecrm.com");
     expect(MC_STATIC[MC_CHECK.CONSENT_YES]).toBe(true);
     expect(MC_STATIC[MC_CHECK.ATTEST_VALIDATED]).toBe(true);
   });
