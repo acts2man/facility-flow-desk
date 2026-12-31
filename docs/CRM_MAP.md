@@ -846,6 +846,19 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   bank-feed rows (`source = 'plaid'`), attributed "System (automatic)"; it ships OFF twice (app_config
   `mc_deposit_autopost` must be `on`; cron `mc-deposit-autopost-daily` 14:47 UTC registered inactive). Proof:
   `scripts/verify-mc-deposit-posting-sql.sh`.
+  **Wrong-company deposits (2026-12-31, migration `20270103203100`).** A "money in another company" hold lists the
+  resident's open MasterCare invoices in OTHER companies with exactly the deposit's balance, no live transfer and a month
+  that started by the deposit date
+  (`mc_deposit_transfer_targets`, keyed on the plan's exact wording `mc_deposit_other_company_reason()`), each with a
+  **Create transfer for** button: `mc_deposit_start_transfer(id, invoice)`, dry run first, a person only, under the
+  same lock. It creates one PENDING `intercompany_transfer` (from the deposit's own bank account to the invoice
+  company's one active account, reason "Payer sent payment to wrong LLC", `invoice_id`, `resident_id`, new column
+  `bank_transaction_id`), the sender's `intercompany_send` task (`intercompany_send_assignee()`), and audit
+  `mc_deposit_transfer_started`; it posts no payment. Confirm on Intercompany Transfers posts the payment when the
+  money arrives. The queue (`mc_deposit_queue_row`) then shows the deposit as **Transfer started** and drops it once
+  every transfer for it is confirmed; a canceled transfer brings the button back. A split ("Sent in more than one
+  deposit") carries `bank_transaction_id` onto each part. The deposit's bank line in the first company is not coded
+  by this; it stays on Expense Coding.
   On a coding line the Staff / Contractor box (`StaffPicker`, rules in `src/lib/staffPickerSearch.js`) and the vendor
   box (`VendorCombobox`) are type-to-search and include INACTIVE staff and vendors (tagged "Inactive", active listed
   first; owner decision 2026-11-23, for coding old charges). Browsing the vendor list without typing shows active only.
