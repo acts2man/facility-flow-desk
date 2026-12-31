@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import EmptyState from "@/components/EmptyState";
 import StorageLink from "@/components/ui/StorageLink";
+import { getSignedUrlForPath } from "@/lib/facilityDocumentsData";
 import { incidentsForResident, otherResidentNames, scanFilesOf } from "@/lib/incidentReports";
 
 // Incident reports about this resident (as the main resident or one of several), with a place to attach a scanned
@@ -42,6 +43,30 @@ export default function ResidentIncidentsTab({ residentId }) {
     enabled: incidents.some((i) => (i.involved_resident_ids || []).length > 0),
   });
 
+  // Paper reports imported from Trello as home documents and linked to this resident by exact name + home.
+  const { data: paperDocs = [] } = useQuery({
+    queryKey: ["incident-paper-docs", residentId],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("facility_document")
+        .select("id,title,file_name,storage_path,uploaded_at").eq("linked_resident_id", String(residentId)).order("uploaded_at", { ascending: false });
+      if (error) throw error;
+      return data || [];
+    },
+    enabled: !!residentId,
+    retry: false,
+  });
+  const openPaper = async (path) => {
+    const tab = window.open("", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const url = await getSignedUrlForPath(path, 300);
+      if (tab) tab.location.href = url; else window.location.assign(url);
+    } catch (e) {
+      if (tab) tab.close();
+      toast({ title: "Could not open the file", description: e?.message || String(e), variant: "destructive" });
+    }
+  };
+
   const attach = useMutation({
     mutationFn: async ({ inc, file }) => {
       const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
@@ -63,9 +88,19 @@ export default function ResidentIncidentsTab({ residentId }) {
     <div className="space-y-3">
       <input ref={fileRef} type="file" accept="application/pdf,image/*" className="hidden"
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f && attachFor) attach.mutate({ inc: attachFor, file: f }); }} />
-      {incidents.length === 0 ? (
+      {paperDocs.length > 0 && (
+        <Card><CardContent className="p-4 space-y-1">
+          <p className="text-sm font-medium">Paper reports from Trello</p>
+          {paperDocs.map((d) => (
+            <button key={d.id} type="button" onClick={() => openPaper(d.storage_path)} className="flex items-center gap-1 text-xs text-primary underline">
+              <Paperclip className="w-3 h-3" />{(d.title || d.file_name || "Report").replace(/ \(from Trello\)$/, "")}
+            </button>
+          ))}
+        </CardContent></Card>
+      )}
+      {incidents.length === 0 && paperDocs.length === 0 ? (
         <EmptyState icon={AlertTriangle} title="No incident reports on file" description="Reports filed for this resident, alone or with others, show here." />
-      ) : incidents.map((inc) => {
+      ) : incidents.length === 0 ? null : incidents.map((inc) => {
         const others = otherResidentNames(inc, residentId, residents);
         const files = scanFilesOf(inc);
         return (
