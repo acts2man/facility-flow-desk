@@ -21,6 +21,8 @@ const ADMISSION_PACKET_DOCS = [
   { type: "rate_change_addendum", label: "Rate Change Addendum" },
 ];
 
+const COMBINED_PACKET_NAME_PREFIX = "Combined packet: ";
+
 export default function AdmissionPacketSection({ residentId }) {
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -88,6 +90,45 @@ export default function AdmissionPacketSection({ residentId }) {
       qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
       toast({ title: "Document uploaded" });
     } catch (err) {
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    } finally {
+      setUploading(null);
+    }
+  };
+
+  // One PDF that already contains every form in the packet. Stored once; each
+  // checklist type that is still missing gets its own ResidentDocument row
+  // pointing at the same file, so every row turns green and opens that file.
+  // Types already on file are left alone. Also marks the packet signed.
+  const handleCombinedUpload = async (file) => {
+    if (!file) return;
+    setUploading("combined");
+    try {
+      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
+      if (!up.success || !up.file_url) throw new Error(up.error || "Upload failed — no URL returned");
+      const uploaded_at = new Date().toISOString();
+      for (const doc of ADMISSION_PACKET_DOCS) {
+        if (presentTypes.has(doc.type)) continue;
+        await base44.entities.ResidentDocument.create({
+          resident_id: residentId,
+          document_type: doc.type,
+          document_name: `${COMBINED_PACKET_NAME_PREFIX}${doc.label} — ${file.name}`,
+          file_url: up.file_url,
+          uploaded_at,
+        });
+      }
+      if (!isResolved) {
+        await base44.entities.Resident.update(residentId, {
+          admission_packet_resolved_at: uploaded_at,
+          admission_packet_resolved_by: "signed — combined packet on file",
+        });
+        qc.invalidateQueries({ queryKey: ["residents"] });
+        qc.invalidateQueries({ queryKey: ["residents", "by-id", residentId] });
+      }
+      qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
+      toast({ title: "Combined packet uploaded", description: "All 5 packet documents are marked complete." });
+    } catch (err) {
+      qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
       toast({ title: "Upload failed", description: err.message, variant: "destructive" });
     } finally {
       setUploading(null);
@@ -181,6 +222,23 @@ export default function AdmissionPacketSection({ residentId }) {
             );
           })}
         </div>
+
+        {completed < total && (
+          <label className="mt-3 flex items-center justify-between gap-2 rounded-md border border-dashed px-3 py-2 cursor-pointer hover:bg-muted">
+            <input
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              disabled={uploading === "combined"}
+              onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; handleCombinedUpload(f); }}
+            />
+            <span className="text-sm">Were these all combined into one PDF?</span>
+            <span className="inline-flex items-center gap-1 text-xs font-medium border rounded-md px-2 py-1 bg-background shrink-0">
+              <Upload className="w-3 h-3" />
+              {uploading === "combined" ? "Uploading…" : "Upload combined PDF"}
+            </span>
+          </label>
+        )}
 
         {!isResolved && (
           <div className="pt-3 mt-1 space-y-2">
