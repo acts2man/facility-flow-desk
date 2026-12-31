@@ -110,3 +110,8 @@ export function dietFromAssessments(list) {
   const newest = [...(Array.isArray(list) ? list : [])].sort((x, y) => String(y?.created_at || "").localeCompare(String(x?.created_at || "")))[0];
   return dietFromAssessment(newest);
 }
+
+/** Loud label for a texture a visiting overseer must not miss. Regular or not set shows nothing. */
+export function textureAlert(foodTexture) {
+  return { soft: "SOFT FOOD ONLY", pureed: "PUREE ONLY", liquid: "LIQUIDS ONLY" }[foodTexture] || null;
+}

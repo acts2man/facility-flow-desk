@@ -12,10 +12,12 @@ const LIST = [{ id: "res1", first_name: "Ann", last_name: "Lee", room_number: "2
 vi.mock("@/lib/supabaseClient", () => ({
   supabase: { rpc: async (name, args) => { calls.push({ name, args }); return name === "home_diet_list" ? { data: LIST, error: null } : { data: { ok: true }, error: null }; } },
 }));
+let ROLE = "home_overseer";
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ actualFunctionalRole: ROLE }) }));
 import HomeDietList from "@/components/carehome/HomeDietList";
 
 let container; let root;
-beforeEach(() => { calls.length = 0; container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
+beforeEach(() => { calls.length = 0; ROLE = "home_overseer"; container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 const flush = async () => { for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
 const setSel = async (el, v) => { const s = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; await act(async () => { s.call(el, v); el.dispatchEvent(new Event("change", { bubbles: true })); }); };
@@ -68,5 +70,39 @@ describe("Home diet list", () => {
     await act(async () => { saveBtn().click(); });
     expect(calls.find((c) => c.name === "home_diet_save").args).toMatchObject({
       p_diet_types: ["renal", "diabetic"], p_diet_reasons: { renal: "doctor_ordered", diabetic: "personal_choice" }, p_order_date: "2026-12-01" });
+  });
+
+  it("shows a text box when the Other diet is ticked, and sends that text", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => { root.render(<QueryClientProvider client={qc}><HomeDietList facilityId="home-1" /></QueryClientProvider>); });
+    await flush();
+    expect(container.querySelector('[aria-label="Ann other diet"]')).toBeNull();
+    await tick(container.querySelector('[aria-label="Ann diet Other (see note)"]'));
+    expect(container.querySelector('[aria-label="Ann other diet"]')).not.toBeNull();
+  });
+
+  it("shows a loud banner for a pureed texture, and no charge note to an overseer", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => { root.render(<QueryClientProvider client={qc}><HomeDietList facilityId="home-1" /></QueryClientProvider>); });
+    await flush();
+    expect(container.querySelector('[data-testid="texture-alert"]')).toBeNull();
+    await setSel(container.querySelector('[aria-label="Ann texture"]'), "pureed");
+    expect(container.querySelector('[data-testid="texture-alert"]').textContent).toBe("PUREE ONLY");
+    expect(container.querySelector('[data-testid="diet-charge-note"]')).toBeNull();
+    expect(calls.some((c) => c.name === "diet_charge_note_list")).toBe(false);
+  });
+
+  it("shows the record-only charge note to a billing seat and saves it to its own function", async () => {
+    ROLE = "accounting_manager";
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => { root.render(<QueryClientProvider client={qc}><HomeDietList facilityId="home-1" /></QueryClientProvider>); });
+    await flush();
+    expect(container.querySelector('[data-testid="diet-charge-note"]')).not.toBeNull();
+    await tick(container.querySelector('[aria-label="Ann diet is charged"]'));
+    const btn = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save note");
+    await tick(btn); await flush();
+    const c = calls.find((x) => x.name === "diet_charge_note_save");
+    expect(c.args.p_billed).toBe(true);
+    expect(Object.keys(c.args).sort()).toEqual(["p_amount", "p_billed", "p_facility_id", "p_note", "p_resident_id"]);
   });
 });
