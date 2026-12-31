@@ -107,7 +107,7 @@ describe("resident diet", () => {
 import { textureAlert } from "@/lib/residentDiet";
 import { readFileSync as rfs, readdirSync as rds } from "node:fs";
 describe("diet follow-ups (self neglect, texture alert, charge note)", () => {
-  const mig = rfs("supabase/migrations/20270103160500_diet_flags_other_text_charge_note.sql", "utf8");
+  const mig = rfs("supabase/migrations/20270103121000_diet_flags_other_text_charge_note.sql", "utf8");
   it("textureAlert is loud for soft, pureed and liquid and silent otherwise", () => {
     expect(textureAlert("pureed")).toBe("PUREE ONLY");
     expect(textureAlert("soft")).toBe("SOFT FOOD ONLY");
