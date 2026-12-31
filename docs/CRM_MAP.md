@@ -300,6 +300,10 @@ On `/payout-statements`, "Single pay period" lists only pay periods that have st
   accounting) for the oldest active primary `accounting_manager`, due the transfer's `expected_by` (today when blank). A new
   expected date moves it; `confirmed` closes it as approved; `canceled` or back to `pending` cancels it. One open task per
   transfer; a fault only warns and never blocks the save. Transfers already in transit then were not backfilled.
+- **Back to pending (2026-12-31, migration `20270103021500`).** An In Transit row has **Back to pending** (for a
+  transfer marked in transit before the money was really sent): `moveIntercompanyTransferBackToPending` sets it `pending`,
+  clears `transfer_started_date`, keeps `expected_by`, writes a billing-audit row. The triggers cancel the "Confirm arrived"
+  task and reopen the `intercompany_send` task that going in transit auto-closed (only that one). No money record changes.
 - **Transfer with no invoice (2026-12-18).** Confirm on Intercompany Transfers works for a transfer with no
   `invoice_id` (cash transfer only, e.g. a check deposited into the wrong company's account): it writes the audit row and
   flips the transfer to `confirmed`, with no payment and no invoice change (`confirmIntercompanyTransfer`).

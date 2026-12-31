@@ -15,8 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight } from "lucide-react";
-import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight, Undo2 } from "lucide-react";
+import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit, moveIntercompanyTransferBackToPending } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
@@ -245,6 +245,20 @@ export default function IntercompanyTransfers() {
     onError: (err) => toast({ title: "Cancel failed", description: err.message, variant: "destructive" }),
   });
 
+  const backToPendingMutation = useMutation({
+    mutationFn: (ict) => moveIntercompanyTransferBackToPending({ ict }),
+    onSuccess: (res, ict) => {
+      invalidateAll(ict.resident_id);
+      toast({
+        title: res?.noop ? "No change" : "Moved back to pending",
+        description: res?.noop
+          ? "This transfer was not in transit."
+          : "The send task is open again. Press Transfer once the money is sent at the bank.",
+      });
+    },
+    onError: (err) => toast({ title: "Could not move it back", description: err.message, variant: "destructive" }),
+  });
+
   const markMutation = useMutation({
     mutationFn: ({ ict, startedDate, expectedHit }) =>
       markIntercompanyTransferInTransit({ ict, transferStartedDate: startedDate, newExpectedBy: expectedHit }),
@@ -442,7 +456,7 @@ export default function IntercompanyTransfers() {
           </Card>
         </TabsContent>
 
-        {/* IN TRANSIT — started at the bank, awaiting landing. Confirm / Cancel */}
+        {/* IN TRANSIT — started at the bank, awaiting landing. Back to pending / Confirm / Cancel */}
         <TabsContent value="in_transit" className="mt-4">
           <Card>
             <CardHeader><CardTitle className="text-base">In-Transit Transfers</CardTitle></CardHeader>
@@ -468,7 +482,8 @@ export default function IntercompanyTransfers() {
                   <TableBody>
                     {inTransit.map(t => {
                       const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
-                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
+                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
+                        (backToPendingMutation.isPending && backToPendingMutation.variables?.id === t.id);
                       return (
                         <TableRow key={t.id} className="align-top">
                           <TableCell>
@@ -484,12 +499,25 @@ export default function IntercompanyTransfers() {
                           <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
-                            <ConfirmCancelRowActions
-                              busy={busy}
-                              confirming={busy && confirmMutation.variables?.id === t.id}
-                              onConfirm={() => confirmMutation.mutate(t)}
-                              onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
-                            />
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 px-2 gap-1 text-xs text-muted-foreground"
+                                disabled={busy}
+                                title="Not sent at the bank yet: move it back to Pending"
+                                onClick={() => backToPendingMutation.mutate(t)}
+                              >
+                                <Undo2 className="w-3.5 h-3.5" /> Back to pending
+                              </Button>
+                              <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+                              <ConfirmCancelRowActions
+                                busy={busy}
+                                confirming={busy && confirmMutation.variables?.id === t.id}
+                                onConfirm={() => confirmMutation.mutate(t)}
+                                onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
+                              />
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
