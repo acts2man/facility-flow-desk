@@ -1711,7 +1711,8 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
   deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
   `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.
-- **Printed MAR, centrally stored record (LIC 622) and the extra medication fields (2026-12-31, migration `20270103133000`; draft until Troy
+- **Printed MAR, centrally stored record (LIC 622) and the extra medication fields (2026-12-31, migration `20270103170000`; draft until Troy
+- **Monthly "Print next month's MARs" task (2026-12-31, migration `20270103170500`, ships PAUSED).** A recurring-task template with a new cadence `monthly_last_week_monday`: the copy is created on the Monday of the last business week of the month (last Mon-Fri work day's week; a holiday Monday moves by the template's non-work-day rule) and is due 4 work days later, the Friday, so MARs are in the homes by the 1st. Only `recurring_task_creates_on()` (live body plus one branch) and the cadence CHECK changed; the generator, cron and guard are untouched. Recipient role `office_manager` (backups included, shared) is a starting choice: an executive picks the recipient on the Recurring Tasks screen and unpauses it. Proof: `bash scripts/verify-recurring-print-mars-sql.sh`.
   approves the print samples).** The MAR tab has a **Print** button (`MarPrintMenu`, shown to everyone who sees the tab; nothing is saved;
   the PDF code loads only when pressed) that opens either the **seven-day MAR sheets** for a month or the **LIC 622**. Group decision
   (meeting of 2026-12): sheets are seven days, the first on the 1st, so a 31-day month prints five (days past the month end shaded); PRN

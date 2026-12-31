@@ -1,4 +1,4 @@
-// The 11 optional prescription / pharmacy / administration fields added to `medication` by migration 20270103133000 (19 columns: prescription / LIC 622, discharge-list dose types, needs-a-call flag).
+// The 11 optional prescription / pharmacy / administration fields added to `medication` by migration 20270103170000 (19 columns: prescription / LIC 622, discharge-list dose types, needs-a-call flag).
 // Pure: the Add and Edit forms in MARTab.jsx use these helpers so the field list lives in ONE place and MARTab.jsx stays small.
 //
 // NULL means "unknown" in the database. In the FORM a blank box is "" (text/date), an empty list (times) and unchecked (PRN).

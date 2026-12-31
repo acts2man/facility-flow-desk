@@ -1,4 +1,4 @@
--- Rollback for 20270103133000 (medication fields for forms). NOT in supabase/migrations on purpose: a merge must never apply it.
+-- Rollback for 20270103170000 (medication fields for forms). NOT in supabase/migrations on purpose: a merge must never apply it.
 -- DESTRUCTIVE for the new columns: whatever people typed into them is lost. Export first. Roll the SCREEN back first: the Add and
 -- Edit forms send these columns, and a save that names one would fail without it. Idempotent.
 alter table public.medication drop constraint if exists medication_refills_nonneg_check;

@@ -1,4 +1,4 @@
--- Behaviour proof for migration 20270103133000 on a throwaway cluster. Invented data only. Prints PASS/FAIL rows and a summary.
+-- Behaviour proof for migration 20270103170000 on a throwaway cluster. Invented data only. Prints PASS/FAIL rows and a summary.
 create temp table results (name text, ok boolean);
 create function pg_temp.t(n text, ok boolean) returns void language sql as $$ insert into results values (n, coalesce(ok,false)) $$;
 create function pg_temp.fails(stmt text) returns boolean language plpgsql as $$ begin execute stmt; return false; exception when check_violation then return true; end $$;
