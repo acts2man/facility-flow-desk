@@ -187,9 +187,7 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
   const qc = useQueryClient();
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignSearch, setReassignSearch] = useState("");
-  // Lead linking is local-only — CommunicationThread has no `lead_id` field
-  // in the schema. Resident linking is persisted via thread.resident_id.
-  const [leadLink, setLeadLink] = useState(null);
+  // Resident linking is persisted via thread.resident_id, lead linking via thread.lead_id (migration 20270103110500).
   const [linkSearch, setLinkSearch] = useState("");
   const [linkResults, setLinkResults] = useState([]);
   const [searchType, setSearchType] = useState(null);
@@ -301,8 +299,29 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
     enabled: !!thread?.resident_id,
   });
 
-  // Reset transient lead link when switching threads.
-  useEffect(() => { setLeadLink(null); }, [thread?.id]);
+  const { data: linkedLead } = useQuery({
+    queryKey: ["leads", "by-thread", thread?.id, thread?.lead_id],
+    queryFn: async () => {
+      const res = await base44.entities.Lead.filter({ id: thread.lead_id });
+      return res?.[0] || null;
+    },
+    enabled: !!thread?.lead_id,
+  });
+
+  const linkLeadMutation = useMutation({
+    mutationFn: async (leadId) => {
+      await base44.entities.CommunicationThread.update(thread.id, { lead_id: leadId });
+    },
+    onSuccess: (_data, leadId) => {
+      toast({ title: leadId ? "Lead linked" : "Lead unlinked" });
+      qc.invalidateQueries({ queryKey: ["comm-threads-main"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-personal"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-team"] });
+      qc.invalidateQueries({ queryKey: ["lead-threads"] });
+      if (onThreadUpdated) onThreadUpdated();
+    },
+    onError: err => toast({ title: "Failed to update lead link", description: err.message, variant: "destructive" }),
+  });
 
   const linkResidentMutation = useMutation({
     mutationFn: async (residentId) => {
@@ -370,11 +389,9 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
     onError: err => toast({ title: "Failed to update home link", description: err.message, variant: "destructive" }),
   });
 
-  // Unified view of "what's linked" — prefer the persisted resident, fall
-  // back to the transient lead link (kept in local state until lead_id is
-  // added to the CommunicationThread schema).
-  const linkedRecord = linkedResident || leadLink?.record || null;
-  const linkedType = linkedResident ? "resident" : (leadLink ? "lead" : null);
+  // Unified view of "what's linked": the persisted resident, else the persisted lead.
+  const linkedRecord = linkedResident || linkedLead || null;
+  const linkedType = linkedResident ? "resident" : (linkedLead ? "lead" : null);
 
   useEffect(() => {
     if (!linkSearch.trim() || !searchType) { setLinkResults([]); return; }
@@ -660,10 +677,10 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                   if (linkedType === "resident") {
                     unlinkResidentMutation.mutate();
                   } else {
-                    setLeadLink(null);
+                    linkLeadMutation.mutate(null);
                   }
                 }}
-                disabled={linkedType === "resident" && unlinkResidentMutation.isPending}
+                disabled={linkedType === "resident" ? unlinkResidentMutation.isPending : linkLeadMutation.isPending}
                 style={{ padding: "0.25rem", borderRadius: "0.25rem", color: "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}
               >
                 <X style={{ width: "0.8125rem", height: "0.8125rem" }} />
@@ -715,8 +732,7 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                             // re-running once the mutation invalidates.
                             linkResidentMutation.mutate(r.id);
                           } else {
-                            // Lead linking is local-only — no schema field yet.
-                            setLeadLink({ record: r });
+                            linkLeadMutation.mutate(r.id);
                           }
                           setLinkSearch(""); setLinkResults([]); setSearchType(null);
                         }}

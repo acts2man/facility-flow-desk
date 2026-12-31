@@ -1253,6 +1253,8 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   The inbox loads only the newest 300/500 threads, so a deep link to an older thread used to be dropped and land on the plain
   inbox; `Communications.jsx` now fetches that one thread by id (`comm-thread-deeplink`), keeps it in the access-filtered pool and
   switches to Trash / Junk when it lives there. A thread has one home; pinned by `emailHomeLink.test.js`.
+  **Linked Lead is saved too** (`communication_thread.lead_id`, migration `20270103110500`, nullable text, partial index); the lead page
+  has an **Emails** card listing its threads. Before this the lead link lived only in the open panel and was lost on leaving the email.
 - Inbound email: Resend posts to edge function `resend-inbound`, which writes `communication_thread` / `_message` and
   routes by address (`<dept>@inbox.sacseniorcarecrm.com` -> team inbox; personal address -> that user).
 - Outbound: `crm-send-messages` (Resend email; declared in `supabase/config.toml` with `verify_jwt = false`, so a merge
