@@ -237,3 +237,9 @@ verify_jwt = false
 # (payout-check-list-daily) is inactive and the cron path is refused for now.
 [functions.send-payout-check-list]
 verify_jwt = true
+
+# send-timesheet-reminders: reminds a caregiver who has not signed a time report. Declared 2026-12-31 so a merge
+# deploys the "no reminder to a turned-off staff record" skip. Live v60 and main were compared (index.ts and
+# _shared/caregiverEmails.ts identical). verify_jwt = false matches live: pg_cron calls it with only a cron_token.
+[functions.send-timesheet-reminders]
+verify_jwt = false
