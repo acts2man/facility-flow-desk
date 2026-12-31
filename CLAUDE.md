@@ -1073,6 +1073,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - Not routable in the database: `pni_transaction_void_or_delete` (actor = its `p_actor_email` argument) and `log_unavailability_override` (actor = `NEW.unavailability_override_by`, written by the client). Both would need the caller to pass the mapped id/email.
 > - `pay_period_lock_sweep` is a pure system actor; nothing to map.
 
+### Administrator Overseer: add a resident SSN, see the last four only
+
+> **Added 2026-12-31 (TKT-01083, owner answers 2026-12-16).** Migration `20270103060500_overseer_add_resident_ssn.sql`. `overseer_add_resident_ssn(policy, ssn)` lets an overseer save an SSN on an insurance policy that has none, for a resident in her homes (`overseer_can_access_resident()`), and returns the last four only. She sees "●●●-●●-1234" on her Insurance tab; there is no PIN, no reveal and no edit for her, and `_can_access_ssn()` / `reveal_ssn` are unchanged. Every save writes one `ssn_access_log` row (`overseer_add`). Never add `home_overseer` to `_can_access_ssn()` for this.
+
 ### Team Leads and Home Directors: SSNs, SS Card, Cheema and staff W-9 yes; bank / card documents no
 
 > **Owner decision 2026-12-11 (draft PR; not live until merged and the migration is applied). Replaces the earlier "no PIN-locked documents at all" rule of #1454.** Team Leads (primary functional role `compliance_manager`) can reveal / edit SSNs, set their own 6-digit PIN, and now also open the documents that carry an SSN: **SS Card scans, Cheema packets and staff W-9**, with the one PIN. They **cannot** open documents that carry bank or card numbers: the resident **ACH / Credit Card form** and the staff **ACH Info** file. Migration `20261211130500_team_lead_ssn_documents.sql`, proof `supabase/tests/team_lead_ssn_documents/` (`assemble.sh` builds the rolled-back batches; `PROOF_RESULT.txt`), pinned by `teamLeadDocTypes.test.js`, `pinDocsOnlyFlag*.test.js`, `ssnTeamLeadAccess.test.js`.
