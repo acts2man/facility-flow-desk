@@ -96,7 +96,7 @@ export function llcGeneralAddress(sender) {
 export function withGeneralInboxes(senders) {
   const out = [];
   for (const s of senders || []) {
-    out.push(s);
+    out.push(s.inbox_label ? s : { ...s, inbox_label: `${s.display_name} - Time Reports` });
     const addr = llcGeneralAddress(s);
     if (!addr) continue;
     out.push({

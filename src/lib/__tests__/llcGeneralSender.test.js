@@ -27,15 +27,15 @@ describe("LLC general inbox (a second inbox per company)", () => {
   it("adds one extra inbox row and leaves the time report row exactly as it was", () => {
     const rows = withGeneralInboxes([sender]);
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toBe(sender);
+    expect(rows[0]).toEqual({ ...sender, inbox_label: "Example Care - Time Reports" });
     expect(rows[1].llc_id).toBe("LLC-9999:general");
     expect(llcInboxLabel(rows[1])).toBe("Example Care - General");
-    expect(llcInboxLabel(rows[0])).toBe("Example Care");
+    expect(llcInboxLabel(rows[0])).toBe("Example Care - Time Reports");
   });
 
   it("adds nothing for a company with no general address", () => {
     const none = { ...sender, general_local_parts: [] };
-    expect(withGeneralInboxes([none])).toEqual([none]);
+    expect(withGeneralInboxes([none])).toEqual([{ ...none, inbox_label: "Example Care - Time Reports" }]);
   });
 
   it("sends from the general address and replies to the same address", () => {
