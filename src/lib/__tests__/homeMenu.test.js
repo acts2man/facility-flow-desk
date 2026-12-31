@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import { cycleDayFor, slotsByDay, normalizeMenu, MEAL_TYPES, CYCLE_LENGTH } from "@/lib/homeMenu";
 
-const sql = fs.readFileSync("supabase/migrations/20270103140000_home_menu_recipes.sql", "utf8");
+const sql = fs.readFileSync("supabase/migrations/20270103170000_home_menu_recipes.sql", "utf8");
 
 describe("home menu", () => {
   it("cycles 14 days and repeats weeks", () => {
