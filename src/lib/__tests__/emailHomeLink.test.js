@@ -31,4 +31,14 @@ describe("email <-> home link", () => {
     // the pooled thread still goes through the access filter
     expect(page).toMatch(/const allThreads = filterThreadsByAccess\(allThreadsRaw, user, functionalRole\)/);
   });
+
+  it("a lead link is saved on the thread (lead_id) and the lead page lists its emails", () => {
+    expect(panel).toMatch(/CommunicationThread\.update\(thread\.id, \{ lead_id: leadId \}\)/);
+    expect(panel).not.toContain("setLeadLink");
+    expect(read("src/pages/LeadDetail.jsx")).toContain("<ResidentCommunicationsTab leadId={id} />");
+    expect(tab).toContain("{ lead_id: leadId }");
+    const mig = read("supabase/migrations/20270103110500_communication_thread_lead_link.sql");
+    expect(mig).toContain("set local lock_timeout = '3s';");
+    expect(mig).toContain("add column if not exists lead_id text");
+  });
 });

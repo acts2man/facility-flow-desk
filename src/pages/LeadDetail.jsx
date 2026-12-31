@@ -44,6 +44,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { isRecupLead, canUseRecupTrack } from "@/lib/recupTrack";
+import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
@@ -610,6 +611,14 @@ export default function LeadDetail() {
           </Card>
         )}
       </div>
+
+      {/* Emails linked to this lead (inbox details panel > Linked Lead). Each row opens that exact email. */}
+      <Card className="mt-4">
+        <CardContent className="p-4">
+          <p className="text-sm font-semibold mb-2">Emails</p>
+          <ResidentCommunicationsTab leadId={id} />
+        </CardContent>
+      </Card>
 
       {/* Supplemental assessments + Wrap Packet (show once in-person is done) */}
       {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (
