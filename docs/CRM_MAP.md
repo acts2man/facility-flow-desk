@@ -335,7 +335,7 @@ emailed links), `timecard`, `time_off`, `payout_run`.
 
 **Operations:** `task` (one table for every task type; policies branch on `task_type`), `task_event`, `task_comment`,
 `system_alert`, `communication_thread` / `communication_message` / `communication_attachment`, `audit_log` (universal,
-append-only; lead stage moves are written here by trigger `lead_status_audit`, migration `20261230221500`, as well as to `lead_event`), `walkthrough*`, `mar*`, `resident_transportation` (appointments / rides), `resident_document`,
+append-only; lead stage moves are written here by trigger `lead_status_audit`, migration `20261230221500`, as well as to `lead_event`; its read policy asks `(select _can_read_audit_log())` so the role check runs once per query, not once per row, migration `20270104000500`, after `/audit-log` stopped loading), `walkthrough*`, `mar*`, `resident_transportation` (appointments / rides), `resident_document`,
 `care_home_file` (staff files), `insurance_policy`, `weekly_insurance_check`.
 
 **Help desk and AI developer:** `support_ticket`, `ticket_message`, `ai_developer_thread`, `ai_developer_assessment`,
