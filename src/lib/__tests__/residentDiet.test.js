@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason, normalizeLegacyDiet, dietFromAssessment, dietFromAssessments, DIET_EXTRAS, dietNeedsInRateAnswer } from "@/lib/residentDiet";
+import { dietTypesOf, specialDiets, dietReasonFor, toggleDiet, reasonsForTypes, dietsMissingReason, DIET_TYPES, DIET_REASONS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason, normalizeLegacyDiet, dietFromAssessment, dietFromAssessments, DIET_EXTRAS, dietNeedsInRateAnswer } from "@/lib/residentDiet";
 
 const sql1 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261229140500_resident_diet.sql"), "utf8");
 const sql2 = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20261230020000_diet_options_reason_self_neglect.sql"), "utf8");
@@ -74,5 +74,32 @@ describe("resident diet", () => {
     expect(dietFromAssessments([{ created_at: "2026-01-01", diet_type: "Diabetic" }, full])).toMatchObject({
       diet_type: "low_sodium", diet_reason: "personal_choice", food_texture: "soft", diet_extras: ["organic", "other"],
       diet_other_text: "no walmart food", diet_store_avoid: "Walmart", diet_in_rate: "no", food_allergies: ["nuts"] });
+  });
+  it("several diets per resident, each with its own reason", () => {
+    expect(dietTypesOf({ diet_type: "renal" })).toEqual(["renal"]);
+    expect(dietTypesOf({ diet_types: ["renal", "diabetic"], diet_type: "renal" })).toEqual(["renal", "diabetic"]);
+    expect(dietTypesOf({})).toEqual([]);
+    expect(toggleDiet(["renal"], "diabetic", true)).toEqual(["renal", "diabetic"]);
+    expect(toggleDiet(["renal", "diabetic"], "renal", false)).toEqual(["diabetic"]);
+    expect(toggleDiet(["renal", "diabetic"], "regular", true)).toEqual(["regular"]);
+    expect(toggleDiet(["regular"], "vegan", true)).toEqual(["vegan"]);
+    expect(specialDiets({ diet_types: ["regular"] })).toEqual([]);
+    // an old single diet keeps its old single reason; with two diets only the map counts
+    expect(dietReasonFor({ diet_type: "renal", diet_reason: "doctor_ordered" }, "renal")).toBe("doctor_ordered");
+    expect(dietReasonFor({ diet_types: ["renal", "vegan"], diet_reason: "doctor_ordered" }, "vegan")).toBe("");
+    const f = { diet_types: ["renal", "vegan"], diet_reasons: { renal: "doctor_ordered" } };
+    expect(dietsMissingReason(f)).toEqual(["vegan"]);
+    expect(dietNeedsOrderDate(f)).toBe(true);
+    expect(dietNeedsOrderDate({ diet_types: ["vegan"], diet_reasons: { vegan: "religious" } })).toBe(false);
+    expect(reasonsForTypes(["renal"], { renal: "doctor_ordered", vegan: "religious" })).toEqual({ renal: "doctor_ordered" });
+  });
+  it("migration for several diets: backfills, checks the list, keeps the main diet in step and revokes anon", () => {
+    const m = fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20270102020500_resident_multiple_diets.sql"), "utf8");
+    expect(m).toMatch(/set local lock_timeout/);
+    for (const [v] of DIET_TYPES) expect(m).toContain(`'${v}'`);
+    expect(m).toMatch(/update public\.resident set[\s\S]*array\[diet_type\]/);
+    expect(m).toMatch(/diet_type = v_main/);
+    expect(m).toMatch(/revoke all on function public\.home_diet_save[^;]*from public, anon/);
+    expect((m.match(/maintenance_review_scope_ok/g) || []).length).toBe(2);
   });
 });
