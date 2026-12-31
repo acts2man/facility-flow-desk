@@ -3405,6 +3405,7 @@ export default function Tasks() {
         }}
       />
       <TaskDetailDialog
+        siblingTasks={tasks}
         legalNameFor={legalNameFor}
         task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t) && !isLicensingTask(t)) || null}
         open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && (isPermitTask(t) || isLicensingTask(t)))}
@@ -7272,7 +7273,7 @@ function eventLine(ev, nameOf, { showCorrected = false } = {}) {
 }
 
 function TaskDetailDialog({
-  task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
+  siblingTasks = [], task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
   roleFor, approverOptions, residents, facilities, facilityForResident,
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
@@ -7562,6 +7563,12 @@ function TaskDetailDialog({
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
+            </p>
+          )}
+          {approval && duplicateReimbursements(task, siblingTasks).length > 0 && (
+            <p className="text-xs text-amber-700" data-testid="reimbursement-duplicate-warning-detail">
+              Heads up: another reimbursement request points at the same earlier purchase approval (
+              {duplicateReimbursements(task, siblingTasks).map((d) => d.title).join("; ")}). Check this is not a double claim.
             </p>
           )}
           {approval && (
