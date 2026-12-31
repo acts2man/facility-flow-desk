@@ -66,7 +66,13 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
       if (uploaded.length) {
         const fresh = (await base44.entities.ResidentHoldEvent.filter({ id: holdId }, "-hold_start", 1))?.[0];
         if (!fresh) throw new Error("Could not read this hold. Nothing was changed.");
-        await base44.entities.ResidentHoldEvent.update(holdId, buildAddDischargeUpdate(fresh, uploaded));
+        const wanted = buildAddDischargeUpdate(fresh, uploaded);
+        const saved = await base44.entities.ResidentHoldEvent.update(holdId, wanted);
+        // A write the database refuses can look like success: only say "added" once the saved row really lists every file.
+        const savedUrls = saved?.discharge_document_urls || [];
+        if (!wanted.discharge_document_urls.every((u) => savedUrls.includes(u))) {
+          throw new Error("The database did not keep the new file on this hold. Nothing was changed; please tell the office.");
+        }
         qc.invalidateQueries({ queryKey: ["hold-events", residentId] });
         toast({ title: uploaded.length === 1 ? "Discharge document added" : `${uploaded.length} discharge documents added`, description: "Earlier files are still there." });
       }
