@@ -32,6 +32,6 @@ describe("discharge documents on a hold", () => {
     expect(hh).toContain('event.status === "returned"');
     expect(hh).not.toMatch(/ResidentHoldEvent\.delete\([^)]*discharge/);
     const ov = fs.readFileSync("src/components/residents/OverseerResidentView.jsx", "utf8");
-    expect(ov).toMatch(/<HoldHistory[^>]*readOnly canAddDischargeDocs/);
+    expect(ov).toMatch(/<HoldHistory[^>]*readOnly canAddHoldPaperwork/);
   });
 });

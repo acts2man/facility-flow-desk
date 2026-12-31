@@ -35,8 +35,8 @@ function HoldStatusBadge({ event }) {
 
 // readOnly: the list only (the Administrator Overseer's Hold History tab). No Update / Edit Dates, Delete or discharge upload;
 // she changes an active hold with the page's own Update Hold and Mark Returned buttons.
-// canAddDischargeDocs: on a read-only list, still offer "Add discharge document" on returned holds (append only).
-export default function HoldHistory({ residentId, resident, billingProfiles = [], readOnly = false, canAddDischargeDocs = false }) {
+// canAddHoldPaperwork: on a read-only list, still offer "Add discharge document" on returned holds (append only).
+export default function HoldHistory({ residentId, resident, billingProfiles = [], readOnly = false, canAddHoldPaperwork = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
@@ -295,7 +295,7 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
             )}
 
             {/* Add another discharge file to a returned hold (append only) */}
-            {event.status === "returned" && !event.discharge_pending_doc && (!readOnly || canAddDischargeDocs) && (
+            {event.status === "returned" && !event.discharge_pending_doc && (!readOnly || canAddHoldPaperwork) && (
               <div>
                 <Button
                   size="sm"
