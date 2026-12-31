@@ -106,6 +106,24 @@ export const APPROVAL_CATEGORIES = APPROVAL_CATEGORY_GROUPS.flatMap((g) => g.ite
  *  it was an urgent purchase with no prior approval. Approving it records the decision only: no payment is sent or recorded. */
 export const REIMBURSEMENT_CATEGORY = "reimbursement";
 
+/**
+ * Other reimbursement requests that point at the SAME earlier purchase approval as this one. A warning only: two can be legitimate
+ * (a partial refund and a second receipt), so nothing is blocked. Declined / cancelled ones do not count.
+ */
+export function duplicateReimbursements(task, allTasks) {
+  if (!task || task.approval_category !== REIMBURSEMENT_CATEGORY) return [];
+  if (task.source_entity_type !== "approval_request" || !task.source_entity_id) return [];
+  return (allTasks || []).filter(
+    (t) =>
+      t.id !== task.id &&
+      t.task_type === "approval_request" &&
+      t.approval_category === REIMBURSEMENT_CATEGORY &&
+      t.source_entity_type === "approval_request" &&
+      t.source_entity_id === task.source_entity_id &&
+      !["cancelled", "declined", "rejected"].includes(t.status),
+  );
+}
+
 export const TASK_EXTENSION_CATEGORY = "task_extension";
 
 const CATEGORY_LABELS = {
