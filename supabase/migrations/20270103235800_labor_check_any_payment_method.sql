@@ -8,7 +8,7 @@
 -- (payout preview) net for that worker, company and period; it is coded 320
 -- and counts on the 1099; and it is refused when that period is already in a
 -- direct deposit / payout run batch or already recorded. Those two refusals
--- now say which applies (batch paid, batch not yet paid, or already recorded
+-- now say which applies (batch sent, sent and returned, batch not yet paid, or already recorded
 -- with how and when). No amount, rate, day count or gross is in any message.
 --
 -- Once logged, the core marks the period's time reports paid, so the period
@@ -46,9 +46,16 @@ declare
     return jsonb_build_object('ok', false, 'error',
       'A payout run is already open for this worker, company and pay period. Ask Leadership to pay it from Payout Runs or discard the run first.');
   end if;$o2$;
-  v_new2 constant text := $n2$  select coalesce(bool_or(coalesce(de.payment_status, 'pending') = 'paid'), false),
+  v_new2 constant text := $n2$  -- live payment_status values: NULL, pending, sent, cleared, returned, voided;
+  -- batch status: draft ... paid, closed, exported. Anything past draft/pending
+  -- counts as sent.
+  select coalesce(bool_or(coalesce(de.payment_status, '') = 'returned'), false),
+         coalesce(bool_or(coalesce(de.payment_status, '') in ('sent', 'cleared')
+                          or de.paid_at is not null
+                          or de.contractor_payment_id is not null
+                          or db.status in ('paid', 'closed', 'exported')), false),
          count(*) > 0
-    into v_batch_paid, v_batch_open
+    into v_batch_returned, v_batch_paid, v_batch_open
     from disbursement_entry de
     join disbursement_batch db on db.id = de.batch_id
    where de.staff_id = v_staff_id
@@ -56,6 +63,10 @@ declare
      and db.period_start = p_period_start and db.period_end = p_period_end
      and coalesce(de.payment_status, 'pending') <> 'voided'
      and db.status not in ('void', 'voided', 'discarded', 'cancelled');
+  if v_batch_returned then
+    return jsonb_build_object('ok', false, 'error',
+      format('This worker''s direct deposit from %s for that pay period was sent and came back (returned). Ask Leadership to settle the returned payment before logging a check.', v_llc_label));
+  end if;
   if v_batch_paid then
     return jsonb_build_object('ok', false, 'error',
       format('This worker''s pay from %s for that pay period was already sent in a direct deposit / payout run batch. Do not log this check: it would pay them twice. Ask Leadership.', v_llc_label));
@@ -95,6 +106,7 @@ declare
   end if;$n3$;
   v_decl_old constant text := 'v_primary    text;';
   v_decl_new constant text := 'v_primary    text;
+  v_batch_returned boolean;
   v_batch_paid boolean;
   v_batch_open boolean;
   v_paid_method text;
