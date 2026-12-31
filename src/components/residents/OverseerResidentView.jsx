@@ -20,6 +20,8 @@ import AssessmentsTab from "@/components/care/AssessmentsTab";
 import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentTasksTab from "@/components/residents/ResidentTasksTab";
+import ResidentIncidentsTab from "@/components/residents/ResidentIncidentsTab";
+import OverseerReportIncident from "@/components/residents/OverseerReportIncident";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import OverseerComplianceTab from "@/components/overseer/resident/OverseerComplianceTab";
@@ -289,6 +291,12 @@ export default function OverseerResidentView() {
         <TabsContent value="tasks"><ReadOnly><ResidentTasksTab residentId={id} /></ReadOnly></TabsContent>
         <TabsContent value="insurance"><OverseerInsuranceView residentId={id} /></TabsContent>
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
+        <TabsContent value="incidents">
+          <div className="space-y-3">
+            <div className="flex justify-end"><OverseerReportIncident residentId={id} residentName={name} careHomeId={activeFacility?.id} /></div>
+            <ResidentIncidentsTab residentId={id} />
+          </div>
+        </TabsContent>
         <TabsContent value="holds">
           {/* The same list the staff page shows. The payer facts come from her two read-only functions (no amounts). */}
           <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly canAddHoldPaperwork />
