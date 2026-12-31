@@ -83,6 +83,8 @@ describe("migration safety", () => {
     expect(MIG).toMatch(/if auth\.uid\(\) is null then/);
     expect(MIG).toMatch(/before insert or update or delete on public\.check_register/);
     expect(MIG).toMatch(/You cannot write a check to yourself/);
+    expect(MIG).toMatch(/before insert or update on public\.vendor/);
+    expect(MIG).toMatch(/You cannot give another vendor your own name or tax ID/);
   });
   it("policies follow the grant row, not the payout-page gate, and write nothing wider than the office manager", () => {
     expect(MIG).toMatch(/using \(\(select public\.payroll_full_grant_holder\(\)\)\)/);
@@ -91,6 +93,11 @@ describe("migration safety", () => {
     expect(MIG).not.toMatch(/on public\.staff_payroll_adjustment\s+for insert/);
     expect(MIG).not.toMatch(/on public\.staff_loan(_installment)?\s+for all/);
     expect(MIG).toMatch(/Only the payroll tier can change a payroll adjustment/);
+  });
+  it("marking a run paid and closing a run stay with the payroll tier (they write time cards as the caller)", () => {
+    expect(MIG).toMatch(/proname in \('payout_run_mark_paid', 'payout_run_close'\)/);
+    expect(MIG).toMatch(/if p_mark_paid and not coalesce\(public\.can_run_payout\(\), false\) then/);
+    expect(MIG).toMatch(/run guards not in place/);
   });
   it("the two busy tables each get their own file with a lock timeout", () => {
     for (const [f, t] of [["20270103010100_payroll_grant_staff_read", "staff"], ["20270103010200_payroll_grant_timecard_read", "timecard"]]) {

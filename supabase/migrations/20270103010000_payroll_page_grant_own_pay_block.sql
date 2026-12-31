@@ -150,7 +150,7 @@ returns text
 language sql
 immutable
 set search_path = public, pg_temp
-as $$ select nullif(btrim(regexp_replace(lower(coalesce(p, '')), '\s+', ' ', 'g')), '') $$;
+as $$ select nullif(btrim(regexp_replace(lower(coalesce(p, '')), '[\s\u00a0]+', ' ', 'g')), '') $$;
 revoke all on function public.payroll_norm_name(text) from public, anon;
 grant execute on function public.payroll_norm_name(text) to authenticated, service_role;
 
@@ -187,7 +187,7 @@ as $$
             and public.payroll_norm_name(up.first_name || ' ' || up.last_name) is not null
             and public.payroll_norm_name(up.first_name || ' ' || up.last_name)
                 in (public.payroll_norm_name(v.name), public.payroll_norm_name(v.display_name),
-                    public.payroll_norm_name(v.legal_name))
+                    public.payroll_norm_name(v.legal_name), public.payroll_norm_name(v.dba_name))
        ))
      );
 $$;
@@ -331,7 +331,8 @@ begin
     return new;
   end if;
   if (to_jsonb(new) - c_free) is distinct from (to_jsonb(old) - c_free)
-     or coalesce(old.applied, false) <> false or new.applied is distinct from true or new.applied_batch_id is null then
+     or coalesce(old.applied, false) <> false or new.applied is distinct from true or new.applied_batch_id is null
+     or not exists (select 1 from public.disbursement_batch b where b.id = new.applied_batch_id) then
     raise exception 'Only the payroll tier can change a payroll adjustment.' using errcode = '42501';
   end if;
   return new;
@@ -383,6 +384,82 @@ begin
   end if;
 end
 $do$;
+
+-- Marking a payout run paid and closing a run write time cards, advances and pay periods as the caller. The grant
+-- holder cannot write those rows (no timecard / pay_period / advance write policy is added), so the time card
+-- settlement would match 0 rows silently and the next run would pay the same days again. Until that is decided,
+-- these steps refuse anyone outside the payroll tier, loudly.
+do $do2$
+declare
+  r record;
+  v_def text;
+  v_new text;
+  v_n int;
+  c_guard constant text := E'\n  if not coalesce(public.can_run_payout(), false) then\n    raise exception ''Marking a payout run paid or closing it stays with the office manager or an executive for now.'' using errcode = ''42501'';\n  end if;';
+begin
+  for r in
+    select p.oid, p.proname
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace and n.nspname = 'public'
+     where p.proname in ('payout_run_mark_paid', 'payout_run_close')
+  loop
+    v_def := pg_get_functiondef(r.oid);
+    select count(*) into v_n from regexp_matches(v_def, 'perform public\.assert_payout_run_access\(\);', 'g');
+    if v_n <> 1 then
+      raise exception 'payroll_page_grant: % has % run access checks, expected 1', r.proname, v_n;
+    end if;
+    v_new := replace(v_def, 'perform public.assert_payout_run_access();', 'perform public.assert_payout_run_access();' || c_guard);
+    execute v_new;
+  end loop;
+  select p.oid into r from pg_proc p join pg_namespace n on n.oid = p.pronamespace and n.nspname = 'public'
+   where p.proname = 'generate_disbursement_batch';
+  v_def := pg_get_functiondef(r.oid);
+  select count(*) into v_n from regexp_matches(v_def, '\n      if p_mark_paid then', 'g');
+  if v_n <> 1 then
+    raise exception 'payroll_page_grant: generate_disbursement_batch has % mark-paid branches, expected 1', v_n;
+  end if;
+  execute replace(v_def, E'\n      if p_mark_paid then',
+    E'\n      if p_mark_paid and not coalesce(public.can_run_payout(), false) then\n        raise exception ''Marking a payout run paid stays with the office manager or an executive for now.'' using errcode = ''42501'';\n      end if;\n      if p_mark_paid then');
+  if (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace and n.nspname = 'public'
+       where p.proname in ('payout_run_mark_paid', 'payout_run_close', 'generate_disbursement_batch')
+         and pg_get_functiondef(p.oid) like '%stays with the office manager or an executive for now%') <> 3 then
+    raise exception 'payroll_page_grant: run guards not in place';
+  end if;
+end
+$do2$;
+
+-- A vendor that a self-payee login edits cannot be turned into her: no name, DBA or tax ID of hers.
+create or replace function public.tg_vendor_own_pay_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_me text;
+begin
+  if auth.uid() is null or not exists (select 1 from public.payroll_self_payee s where s.user_id = auth.uid()) then
+    return new;
+  end if;
+  if exists (select 1 from public.payroll_self_payee s where s.user_id = auth.uid() and s.vendor_id = new.id) then
+    return new;
+  end if;
+  select public.payroll_norm_name(up.first_name || ' ' || up.last_name) into v_me
+    from public.user_profile up where up.id = auth.uid();
+  if (v_me is not null and v_me in (public.payroll_norm_name(new.name), public.payroll_norm_name(new.display_name),
+                                    public.payroll_norm_name(new.legal_name), public.payroll_norm_name(new.dba_name)))
+     or (nullif(btrim(new.tax_id), '') is not null and exists (
+           select 1 from public.payroll_self_payee s join public.vendor v on v.id = s.vendor_id
+            where s.user_id = auth.uid() and nullif(btrim(v.tax_id), '') = btrim(new.tax_id))) then
+    raise exception 'You cannot give another vendor your own name or tax ID. Ask another payroll person.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.tg_vendor_own_pay_guard() from public, anon;
+
+create trigger vendor_own_pay_guard
+  before insert or update on public.vendor
+  for each row execute function public.tg_vendor_own_pay_guard();
 
 
 -- Rows the Payroll pages read, for the granted login only (the payroll tier keeps its own policies).

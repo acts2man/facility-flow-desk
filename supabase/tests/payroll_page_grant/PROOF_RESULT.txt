@@ -32,3 +32,12 @@ PASS backup accountant has no grant
 Not covered: no voided payment to her exists on live, so "restore a voided own payment" was not exercised
 (the trigger refuses any status change into or out of void). A vendor created under a different name than hers
 is not caught (stated limit).
+
+Second review (2026-12-31) found Payout Runs Mark paid / Close write time cards, advances and pay periods as the
+caller, so for her they would record the payment and silently leave the time cards approved (double pay next run),
+and that renaming a vendor could get around the name check. Fixed: those steps refuse her (42501); a vendor
+trigger refuses her giving another vendor her name, DBA or tax ID; adjustment "applied" needs a real batch.
+Those additions were proven on a throwaway local PostgreSQL 16 (stub tables, real migration text): 16 PASS,
+0 FAIL, including the payroll tier still marking paid and closing. On live only read-only SELECTs were run for
+them (the target lines occur exactly once in each live function). A read-only check after the earlier live proof
+found nothing kept (no new tables, triggers, policies, PROOF checks or test vendor).
