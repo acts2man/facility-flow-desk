@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { placementApprovalMissing, fullAssessmentRestricted } from "@/lib/restrictedPlacement";
+import { placementApprovalMissing, fullAssessmentRestricted, prohibitedRateWarning, PROHIBITED_MIN_RATE } from "@/lib/restrictedPlacement";
+import { missingRequiredItems } from "@/lib/assessmentDraft";
 
 describe("restricted placement", () => {
   it("needs approval until approved", () => {
@@ -44,5 +45,22 @@ describe("database gate on Placed", () => {
     expect(sql).toMatch(/before update of status on public\.lead/);
     expect(sql).toMatch(/'restricted_flagged', 'prohibited_hold'/);
     expect(sql).toMatch(/approval_status, ''\) <> 'approved'/);
+  });
+});
+
+
+describe("meeting 2026-12-30 follow-ups", () => {
+  it("warns (never declines) on a prohibited lead priced under 10,000", () => {
+    expect(PROHIBITED_MIN_RATE).toBe(10000);
+    expect(prohibitedRateWarning({ screening_result: "prohibited_hold" }, 9000)).toMatch(/under \$10,000/);
+    expect(prohibitedRateWarning({ screening_result: "prohibited_hold" }, 10000)).toBeNull();
+    expect(prohibitedRateWarning({ screening_result: "prohibited_hold" }, "")).toBeNull();
+    expect(prohibitedRateWarning({ screening_result: "restricted_flagged" }, 100)).toBeNull();
+  });
+  it("oxygen in use makes cognitive ability required", () => {
+    const base = { weight_lbs: "150", fall_history: "No", elopement_risk: "No", ambulatory_status: "Ambulatory", oxygen_flow_rate: "2 L/min" };
+    expect(missingRequiredItems(base, { oxygen: true }).map((i) => i.key)).toEqual(["cognitive_status"]);
+    expect(missingRequiredItems({ ...base, cognitive_status: "Independent" }, { oxygen: true })).toEqual([]);
+    expect(missingRequiredItems(base, {})).toEqual([]);
   });
 });
