@@ -136,7 +136,7 @@ describe('task-reminder-sweep source', () => {
 // (what the live, hand-deployed sweep does today). Only the `npm:` import is swapped for the fake client.
 function fakeDb(tasks) {
   const calls = { emails: [], alerts: [], taskUpdates: [], events: [] };
-  const profile = { id: 'u1', email: 'overseer@example.com', first_name: 'Overseer', display_name: null };
+  const profile = { id: 'u1', email: 'overseer@example.com', first_name: 'Overseer', display_name: null, is_active: true };
   const builder = (table) => {
     const state = { table, filters: [], op: 'select', payload: null };
     const b = {

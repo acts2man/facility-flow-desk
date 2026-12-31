@@ -30,7 +30,7 @@ const day = (n) => offset(TODAY, n);
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const P1 = uuid(101), P2 = uuid(102), P3 = uuid(103);
-const person = (id) => ({ id, first_name: 'Pat', display_name: null, email: `${id.slice(-3)}@example.test` });
+const person = (id) => ({ id, first_name: 'Pat', display_name: null, is_active: true, email: `${id.slice(-3)}@example.test` });
 const PEOPLE = [P1, P2, P3].map(person);
 
 let seq = 0;
