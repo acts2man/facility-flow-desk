@@ -15,6 +15,21 @@
 set local lock_timeout = '3s';
 alter table public.resident_hold_event add column if not exists discharge_document_urls text[];
 
+-- One guarded data fix: a second faxed discharge document was uploaded with the first but could not be attached (the
+-- dialog kept one file). Attach the stored copy to the same, already-returned hold. No-op unless the hold is exactly as
+-- found (returned, first file as read, no list yet) and the stored object exists. Only the list column changes, so the
+-- billing and alert triggers (which watch status / dates) do not fire. Duplicate copies in storage are left alone.
+update public.resident_hold_event h
+   set discharge_document_urls = array[h.discharge_document_url,
+       'https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object/public/resident-documents/' || o.name]
+  from storage.objects o
+ where h.id = '97acfe14-6102-4821-b2ea-b2ff2b75fa4d'
+   and h.status = 'returned'
+   and h.discharge_document_urls is null
+   and h.discharge_document_url like '%/' || h.resident_id::text || '/1798678438148-%'
+   and o.bucket_id = 'resident-documents'
+   and o.name like h.resident_id::text || '/1798678490392-%';
+
 create or replace function public.overseer_can_read_object(p_bucket text, p_name text)
  returns boolean
  language sql

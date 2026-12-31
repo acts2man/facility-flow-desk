@@ -8,7 +8,7 @@ describe('overseer may open hold-event discharge paperwork', () => {
   it('adds a hold-event arm gated on the same resident check as the document arm', () => {
     expect(sql).toMatch(/from public\.resident_hold_event h/);
     expect(sql).toMatch(/h\.resident_id::text = split_part\(p_name, '\/', 1\)/);
-    const arm = sql.split('resident_hold_event h')[0].split('or (').pop();
+    const arm = sql.split('from public.resident_hold_event h')[0].split('or (').pop();
     expect(arm).toMatch(/overseer_can_access_resident\(split_part\(p_name, '\/', 1\)\)/);
   });
   it('keeps pg_temp last, the staff-file refusal and the revokes', () => {
