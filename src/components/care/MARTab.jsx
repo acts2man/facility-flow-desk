@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import PharmacyCard from "@/components/care/PharmacyCard";
 import MedListImportCard from "@/components/care/MedListImportCard";
+import MarPrintMenu from "@/components/care/MarPrintMenu";
 import { MedicationExtraFields, MedicationExtraDetails } from "@/components/care/MedicationExtraFields";
 import { MED_EXTRA_DEFAULTS, medFieldsFromRow, buildMedFieldsPayload, omitMedExtras } from "@/lib/medicationFields";
 import RepositioningCard from "@/components/care/RepositioningCard";
@@ -433,8 +434,9 @@ export default function MARTab({ residentId }) {
       <RepositioningCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
+        <span className="ml-auto"><MarPrintMenu residentId={residentId} medications={active} /></span>
         {canAddMed && (
-          <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={() => setAddOpen(true)}>
             <Plus className="w-3.5 h-3.5 mr-1.5" />Add Medication
           </Button>
         )}
