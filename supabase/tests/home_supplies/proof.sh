@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PG16 proof for 20270103120000_home_supplies.sql (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
+# Local PG16 proof for 20270103170100_home_supplies.sql (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ]; then S="$(mktemp -d)"; chown nobody "$S"; exec runuser -u nobody -- env TMPDIR="$S" HOME="$S" bash "$0"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -17,7 +17,7 @@ create table public.overseer_rule(key text primary key, value jsonb not null, up
 create function public.effective_actor_uuid(u uuid) returns uuid language sql as \$\$ select u \$\$;
 grant usage on schema public, auth to anon, authenticated; grant execute on function auth.uid() to anon, authenticated;
 SQL
-R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql"; R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql"
+R -f "$REPO/supabase/migrations/20270103170100_home_supplies.sql"; R -f "$REPO/supabase/migrations/20270103170100_home_supplies.sql"
 R <<'SQL'
 set test.uid='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 create temp table t(ok bool, what text);
