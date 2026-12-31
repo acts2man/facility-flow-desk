@@ -1,18 +1,18 @@
 import { jsPDF } from "jspdf";
-import { MAR_CODES, MAR_REASON_CODES, MONTH_NAMES, marBlock, greyedDays, printableMeds, isPrn, splitFrequency, lic622Rows, cleanFacilityName } from "@/lib/marPrintRules";
+import { MAR_CODES, MAR_REASON_CODES, MONTH_NAMES, marBlock, marOrdered, weekSheets, greyedDates, printableMeds, isPrn, splitFrequency, lic622Rows, cleanFacilityName } from "@/lib/marPrintRules";
 
-// Browser-side PDFs of the three forms printed from a resident's MAR. They follow the paper forms (landscape letter): the monthly MAR
-// grid (front: the grid, back: legend, signatures and the reason-not-given notes), the PRN log, and the state LIC 622. These draw
-// what marPrintRules.js hands them; no company name is printed anywhere, and the facility name is printed without its "#NN" prefix.
-// Nothing here reads the network or the clock.
+// Browser-side PDFs of the forms printed from a resident's MAR. They follow the paper forms (landscape letter): the SEVEN-DAY MAR
+// sheet (front: the grid with the PRN medications merged in, back: legend, signatures and the reason-not-given notes), a stand-alone
+// PRN log kept for reference, and the state LIC 622. These draw what marPrintRules.js hands them; no company name is printed
+// anywhere, and the facility name is printed without its "#NN" prefix. Nothing here reads the network or the clock.
 
 const W = 792;
-const H = 612;
 const BLUE = [0, 0, 255];
 const YELLOW = [255, 255, 0];
 const GREY = [217, 217, 217];
 const LIGHT = [235, 235, 235];
 const FLAG = [255, 235, 190];
+const HINT = [150, 150, 150];
 
 function newDoc() {
   return new jsPDF({ orientation: "landscape", unit: "pt", format: "letter" });
@@ -21,22 +21,25 @@ function lines(doc, text, width) {
   return text ? doc.splitTextToSize(String(text), width) : [];
 }
 
-// ---------- Monthly MAR ----------
+// ---------- Seven-day MAR ----------
 const X0 = 29;
-const MED_W = 141;
-const TIME_W = 36;
-const DAY_W = 18;
+const MED_W = 150;
+const TIME_W = 40;
+const DAY_W = 77;
 const GRID_X = X0 + MED_W + TIME_W;
-const RIGHT = GRID_X + DAY_W * 31;
+const RIGHT = GRID_X + DAY_W * 7;
 const GRID_TOP = 118;
 const GRID_BOTTOM = 570;
+// signature / initial header cells that close the grid and head the back page: [label, offset from GRID_X - 2, width]
+const SIG_CELLS = [["Signature", 0, 210], ["Initial", 210, 55], ["Signature", 265, 210], ["Initial", 475, 55]];
+const PRN_SLOTS = 3;
+const PRN_SLOT_H = 27;
 
-function marHeader(doc, { residentName, allergies, month, year }) {
+function marHeader(doc, { residentName, allergies, month, year, dates }) {
   doc.setDrawColor(0); doc.setLineWidth(0.5);
   doc.rect(X0, 54, RIGHT - X0, GRID_TOP - 54);
-  doc.line(X0 + MED_W + TIME_W - 20, 54, X0 + MED_W + TIME_W - 20, GRID_TOP - 30);
   doc.setFont("times", "bold"); doc.setFontSize(17); doc.setTextColor(...BLUE);
-  doc.text("Medication Administration Record (MAR)", 400, 76, { align: "center" });
+  doc.text("Medication Administration Record (MAR)", W / 2, 76, { align: "center" });
   doc.setTextColor(0);
   doc.setFillColor(...YELLOW);
   doc.rect(190, 82, RIGHT - 190, 12, "F");
@@ -46,80 +49,119 @@ function marHeader(doc, { residentName, allergies, month, year }) {
   doc.text(`Year: ${year}`, 650, 91);
   const allergyText = lines(doc, `Allergies: ${allergies || ""}`, RIGHT - 192);
   doc.text(allergyText.slice(0, 2), 192, 105);
-  // column heads
   doc.rect(X0, GRID_TOP, MED_W, 30);
   doc.setFont("times", "bold"); doc.setFontSize(11);
   doc.text("Medication", X0 + MED_W / 2, GRID_TOP + 19, { align: "center" });
   doc.rect(X0 + MED_W, GRID_TOP, TIME_W, 30);
   doc.setFont("times", "normal"); doc.setFontSize(7);
   doc.text("Time", X0 + MED_W + 6, GRID_TOP + 10);
-  for (let d = 1; d <= 31; d += 1) {
-    const x = GRID_X + (d - 1) * DAY_W;
+  dates.forEach((d, i) => {
+    const x = GRID_X + i * DAY_W;
     doc.rect(x, GRID_TOP, DAY_W, 30);
-    doc.setFontSize(8);
-    doc.text(String(d), x + DAY_W / 2, GRID_TOP + 18, { align: "center" });
-  }
+    doc.setFontSize(8); doc.setFont("times", "bold");
+    doc.text(d.label, x + DAY_W / 2, GRID_TOP + 12, { align: "center" });
+    doc.setFont("times", "normal");
+    doc.text(d.short, x + DAY_W / 2, GRID_TOP + 24, { align: "center" });
+  });
 }
 
-function drawBlock(doc, y, block, grey, year, month) {
+function blockHeights(doc, block, prn) {
   doc.setFontSize(8);
-  const instrLines = lines(doc, `Instruction: ${block.instruction}`, MED_W - 6);
+  const extra = prn && block.indication ? [`Reason: ${block.indication}`] : [];
+  const instrLines = lines(doc, `Instruction: ${[block.instruction, ...extra].filter(Boolean).join(". ")}`, MED_W - 6);
+  if (prn) {
+    const left = 14 + 13 + instrLines.length * 8.5 + 6;
+    return { instrLines, rows: [Math.max(left, PRN_SLOTS * PRN_SLOT_H + 13)], total: Math.max(left, PRN_SLOTS * PRN_SLOT_H + 13) };
+  }
   const instrH = Math.max(30, instrLines.length * 8.5 + 4);
   const rows = [14, 13, instrH, 13];
-  const extraTimes = Math.max(0, block.times.length - rows.length);
-  for (let i = 0; i < extraTimes; i += 1) rows.push(13);
-  const total = rows.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < Math.max(0, block.times.length - rows.length); i += 1) rows.push(13);
+  return { instrLines, rows, total: rows.reduce((a, b) => a + b, 0) };
+}
+
+function leftText(doc, y, block, instrLines) {
+  doc.setFontSize(8.5); doc.setFont("times", "bold");
+  doc.setFillColor(...YELLOW);
+  const nameW = Math.min(MED_W - 4, doc.getTextWidth(`Name: ${block.name}`) + 3);
+  doc.rect(X0 + 2, y + 2, nameW, 10, "F");
+  doc.text(`Name: ${block.name}`.slice(0, 42), X0 + 3, y + 10);
+  doc.setFont("times", "normal"); doc.setFontSize(8);
+  doc.text(`Dose: ${block.dose}`.slice(0, 46), X0 + 3, y + 24);
+  doc.text(instrLines, X0 + 3, y + 36);
+}
+
+function drawBlock(doc, y, block, grey, dates) {
+  const { instrLines, rows, total } = blockHeights(doc, block, false);
   let yy = y;
   rows.forEach((h, i) => {
     doc.setFillColor(...(block.flagged ? FLAG : [255, 255, 255]));
     doc.rect(X0, yy, MED_W, h, block.flagged ? "FD" : "S");
     doc.rect(X0 + MED_W, yy, TIME_W, h);
-    for (let d = 1; d <= 31; d += 1) {
-      const x = GRID_X + (d - 1) * DAY_W;
-      if (grey.has(d)) { doc.setFillColor(...GREY); doc.rect(x, yy, DAY_W, h, "FD"); } else doc.rect(x, yy, DAY_W, h);
-    }
+    dates.forEach((d, c) => {
+      const x = GRID_X + c * DAY_W;
+      if (grey.has(d.iso)) { doc.setFillColor(...GREY); doc.rect(x, yy, DAY_W, h, "FD"); } else doc.rect(x, yy, DAY_W, h);
+    });
     if (block.times[i]) { doc.setFontSize(6.5); doc.text(block.times[i], X0 + MED_W + 2, yy + 9); }
     yy += h;
   });
-  // text in the medication column
-  doc.setFontSize(8.5); doc.setFont("times", "bold");
-  doc.setFillColor(...YELLOW);
-  const nameW = Math.min(MED_W - 4, doc.getTextWidth(`Name: ${block.name}`) + 3);
-  doc.rect(X0 + 2, y + 2, nameW, 10, "F");
-  doc.text(`Name: ${block.name}`.slice(0, 40), X0 + 3, y + 10);
+  leftText(doc, y, block, instrLines);
+  return total;
+}
+
+/** A PRN medication: room for several doses a day (time, dose, reason, result, initials) and a "not requested or needed" box. */
+function drawPrnBlock(doc, y, block, grey, dates) {
+  const { instrLines, total } = blockHeights(doc, block, true);
+  doc.setFillColor(...(block.flagged ? FLAG : [255, 255, 255]));
+  doc.rect(X0, y, MED_W, total, block.flagged ? "FD" : "S");
+  doc.rect(X0 + MED_W, y, TIME_W, total);
+  doc.setFontSize(7); doc.setFont("times", "bold"); doc.text("PRN", X0 + MED_W + TIME_W / 2, y + 12, { align: "center" });
+  doc.setFont("times", "normal");
+  dates.forEach((d, c) => {
+    const x = GRID_X + c * DAY_W;
+    if (grey.has(d.iso)) { doc.setFillColor(...GREY); doc.rect(x, y, DAY_W, total, "FD"); return; }
+    doc.rect(x, y, DAY_W, total);
+    for (let sl = 0; sl < PRN_SLOTS; sl += 1) {
+      const sy = y + sl * PRN_SLOT_H;
+      doc.rect(x, sy, DAY_W, PRN_SLOT_H);
+      doc.setFontSize(5.4); doc.setTextColor(...HINT);
+      doc.text("Time:            Init:", x + 2, sy + 6.5);
+      doc.text("Dose:", x + 2, sy + 12.8);
+      doc.text("Reason:", x + 2, sy + 19);
+      doc.text("Result:  Helped / No", x + 2, sy + 25);
+      doc.setTextColor(0);
+    }
+    const by = y + PRN_SLOTS * PRN_SLOT_H;
+    doc.rect(x + 2, by + 3, 6, 6);
+    doc.setFontSize(5.2); doc.setTextColor(...HINT);
+    doc.text("Not requested / not needed", x + 10, by + 8);
+    doc.setTextColor(0);
+  });
+  const nm = { ...block, instruction: [block.instruction, block.indication ? `Reason: ${block.indication}` : ""].filter(Boolean).join(". ") };
   doc.setFont("times", "normal"); doc.setFontSize(8);
-  doc.text(`Dose: ${block.dose}`.slice(0, 44), X0 + 3, y + 14 + 10);
-  doc.text(instrLines, X0 + 3, y + 27 + 9);
+  leftText(doc, y, nm, lines(doc, `Instruction: ${nm.instruction}`, MED_W - 6));
   return total;
 }
 
 function marBack(doc) {
   const sigX = GRID_X - 2;
   doc.setDrawColor(0); doc.setLineWidth(0.5); doc.setTextColor(0);
-  // top table with legend
   const top = 40;
-  doc.rect(X0, top, RIGHT - X0, 14, "S");
-  doc.setFillColor(...LIGHT);
-  const heads = [["Signature", sigX, 205], ["Initial", sigX + 205, 40], ["Signature", sigX + 245, 205], ["Initial", sigX + 450, 40]];
-  doc.setFont("helvetica", "bold"); doc.setFontSize(6);
-  heads.forEach(([t, x, w]) => { doc.setFillColor(...GREY); doc.rect(x, top, w, 11, "FD"); doc.text(t, x + w / 2, top + 8, { align: "center" }); });
+  // legend (left) beside the signature / initial table (right): four rows of 15
+  SIG_CELLS.forEach(([t, o, w]) => { doc.setFillColor(...GREY); doc.rect(sigX + o, top, w, 11, "FD"); doc.setFont("helvetica", "bold"); doc.setFontSize(6); doc.text(t, sigX + o + w / 2, top + 8, { align: "center" }); });
+  doc.rect(X0, top, sigX - X0, 11 + 4 * 15);
   doc.setFont("times", "bold"); doc.setFontSize(8);
-  MAR_CODES.forEach(([code, label], i) => doc.text(`${code}- ${label}`, X0 + 85, top + 26 + i * 15, { align: "center" }));
-  for (let r = 0; r < 4; r += 1) {
-    heads.forEach(([, x, w]) => doc.rect(x, top + 11 + r * 15, w, 15));
-  }
-  doc.rect(X0, top + 11, sigX - X0, 60);
-  // signature / name box
+  MAR_CODES.forEach(([code, label], i) => doc.text(`${code}- ${label}`, X0 + (sigX - X0) / 2, top + 11 + i * 15 + 10, { align: "center" }));
+  for (let r = 0; r < 4; r += 1) SIG_CELLS.forEach(([, o, w]) => doc.rect(sigX + o, top + 11 + r * 15, w, 15));
+  // signature block
   const sy = top + 84;
   doc.setFont("helvetica", "normal"); doc.setFontSize(9);
   doc.rect(X0, sy, 140, 14); doc.text("SIGNATURE", X0 + 4, sy + 10);
   doc.setFontSize(9.5);
-  doc.text("Name: ____________________________________________________________________________", 190, sy + 12);
+  doc.text("Name: ______________________________________________________________________", 190, sy + 11);
+  for (let i = 0; i < 3; i += 1) for (let c = 0; c < 3; c += 1) { const x = X0 + c * 235; doc.rect(x, sy + 14 + i * 14, 180, 14); doc.rect(x + 180, sy + 14 + i * 14, 45, 14); }
   doc.setFontSize(9);
-  doc.text(["Record medication administration notes below.  For medication not administered, use the codes in the box", "at the left, including appropriate dates, comments, and explanations."], 190, sy + 32);
-  for (let i = 0; i < 3; i += 1) { doc.rect(X0, sy + 14 + i * 14, 135, 14); doc.rect(X0 + 135, sy + 14 + i * 14, 45, 14); }
-  // reason box and comments
-  const by = 190;
+  doc.text(["Record medication administration notes below.  For medication not administered, use the codes in the box at the left,", "including appropriate dates, comments, and explanations."], X0, sy + 14 + 42 + 14);
+  const by = 232;
   doc.rect(X0 + 4, by, 120, 188);
   doc.setFontSize(8);
   doc.text(["REASON MEDICATION", "NOT ADMINISTERED"], X0 + 8, by + 12);
@@ -129,50 +171,51 @@ function marBack(doc) {
   ty += 6;
   doc.text(doc.splitTextToSize("Time, date, and initial each explanation.", 108), X0 + 8, ty); ty += 20;
   doc.text(doc.splitTextToSize("Sign and initial at the bottom of the form.", 108), X0 + 8, ty);
-  doc.rect(X0 + 140, by, RIGHT - X0 - 140, 330);
+  doc.rect(X0 + 140, by, RIGHT - X0 - 140, 320);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9);
   doc.text("COMMENTS - REASON MEDICATION NOT GIVEN", X0 + 140 + (RIGHT - X0 - 140) / 2, by + 14, { align: "center" });
   doc.setFont("times", "normal");
 }
 
 /**
- * Monthly MAR grid(s): one sheet (front and back) per group of medications that fits the page. PRN medications and supplies are not
- * on this form (PRN has its own log). `meds` are medication rows; `month` 1-12.
+ * Seven-day MAR sheets for one month (front and back each), PRN medications merged in after the scheduled ones. Medications that do
+ * not fit one page continue on a further page of the same week. `fromIso` = print only the sheets from a change onward.
  */
-export function buildMarPdf({ residentName, allergies, month, year, meds }) {
+export function buildMarPdf({ residentName, allergies, month, year, meds, fromIso = "" }) {
   const doc = newDoc();
-  const blocks = printableMeds(meds).filter((m) => !isPrn(m)).map((m) => ({ med: m, block: marBlock(m) }));
-  const list = blocks.length ? blocks : [null];
-  let i = 0;
+  const items = marOrdered(meds).map((m) => ({ med: m, block: { ...marBlock(m), indication: isPrn(m) ? m.prn_indication || "" : "" }, prn: isPrn(m) }));
+  const list = items.length ? items : [null];
+  const sheets = weekSheets(year, month, { fromIso });
   let first = true;
-  while (i < list.length) {
-    if (!first) doc.addPage();
-    first = false;
-    marHeader(doc, { residentName, allergies, month, year });
-    let y = GRID_TOP + 30;
-    doc.setLineWidth(0.5);
-    let placed = 0;
+  sheets.forEach(({ dates }) => {
+    let i = 0;
     while (i < list.length) {
-      const item = list[i];
-      if (!item) { // no medications: print the empty form
-        for (let b = 0; b < 6; b += 1) y += drawBlock(doc, y, { name: "", dose: "", instruction: "", times: [], flagged: false }, new Set(), year, month);
-        i = list.length; break;
+      if (!first) doc.addPage();
+      first = false;
+      marHeader(doc, { residentName, allergies, month, year, dates });
+      let y = GRID_TOP + 30;
+      doc.setLineWidth(0.5);
+      let placed = 0;
+      while (i < list.length) {
+        const item = list[i];
+        if (!item) { // no medications: print the empty form
+          for (let b = 0; b < 5; b += 1) y += drawBlock(doc, y, { name: "", dose: "", instruction: "", times: [], flagged: false }, new Set(), dates);
+          i = list.length; break;
+        }
+        const need = blockHeights(doc, item.block, item.prn).total;
+        if (y + need > GRID_BOTTOM - 14 && placed > 0) break;
+        const grey = greyedDates(item.med, dates);
+        y += item.prn ? drawPrnBlock(doc, y, item.block, grey, dates) : drawBlock(doc, y, item.block, grey, dates);
+        placed += 1; i += 1;
       }
-      // height check without drawing: measure with the same rules
-      doc.setFontSize(8);
-      const il = lines(doc, `Instruction: ${item.block.instruction}`, MED_W - 6).length;
-      const need = 14 + 13 + Math.max(30, il * 8.5 + 4) + 13 + Math.max(0, item.block.times.length - 4) * 13;
-      if (y + need > GRID_BOTTOM - 12 && placed > 0) break;
-      y += drawBlock(doc, y, item.block, greyedDays(item.med, year, month), year, month);
-      placed += 1; i += 1;
+      doc.setFillColor(...GREY); doc.setFont("helvetica", "bold"); doc.setFontSize(6);
+      const sy = GRID_BOTTOM - 12;
+      doc.setTextColor(0);
+      SIG_CELLS.forEach(([t, o, w]) => { const x = GRID_X - 2 + o; doc.setFillColor(...GREY); doc.rect(x, sy, w, 11, "FD"); doc.text(t, x + w / 2, sy + 8, { align: "center" }); });
+      doc.setFont("times", "normal");
+      doc.addPage(); marBack(doc);
     }
-    // signature header row at the bottom of the grid
-    doc.setFillColor(...GREY); doc.setFont("helvetica", "bold"); doc.setFontSize(6);
-    const sy = GRID_BOTTOM - 12;
-    [["Signature", GRID_X - 2, 205], ["Initial", GRID_X + 203, 40], ["Signature", GRID_X + 243, 205], ["Initial", GRID_X + 448, 40]].forEach(([t, x, w]) => { doc.rect(x, sy, w, 11, "FD"); doc.text(t, x + w / 2, sy + 8, { align: "center" }); });
-    doc.setFont("times", "normal");
-    doc.addPage(); marBack(doc);
-  }
+  });
   return doc;
 }
 

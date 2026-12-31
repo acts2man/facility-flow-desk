@@ -81,21 +81,64 @@ export function daysInMonth(year, month) {
 
 const pad = (n) => String(n).padStart(2, "0");
 
-/** Which of days 1..31 a medication is NOT given on this month (shaded on the grid): past the month's end, outside its start/end
- *  dates, or a weekday it is not scheduled for. Returns a Set of day numbers. */
-export function greyedDays(med, year, month) {
-  const out = new Set();
+/** Row order on the MAR (default, easy to change): scheduled medications A to Z, then PRN medications A to Z at the end.
+ *  The meeting left alphabetical vs list order open; set "list" to keep the order the medications were entered. */
+export const MAR_ROW_ORDER = "alphabetical";
+
+/** Scheduled medications first, PRN last, each group in MAR_ROW_ORDER. */
+export function marOrdered(meds, order = MAR_ROW_ORDER) {
+  const list = printableMeds(meds);
+  const byList = (a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""));
+  const sorted = order === "list" ? [...list].sort(byList) : list;
+  return [...sorted.filter((m) => !isPrn(m)), ...sorted.filter((m) => isPrn(m))];
+}
+
+const isoOf = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+const addDaysIso = (iso, n) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  return isoOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+};
+const weekdayOfIso = (iso) => { const [y, m, d] = iso.split("-").map(Number); return isoWeekday(y, m, d); };
+export const WEEKDAY_ABBR = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * The seven-day sheets that cover one month, starting on the 1st (default; the last sheet runs past the month end and those days
+ * are shaded). `fromIso` = a change took effect that day: sheets that end before it are left out and earlier days are shaded, so
+ * only the remaining sheets are replaced. Each date: { iso, label ("Mon"), short ("Jan 4"), outside (past the month end / before fromIso) }.
+ */
+export function weekSheets(year, month, { fromIso = "" } = {}) {
   const last = daysInMonth(year, month);
+  const first = isoOf(year, month, 1);
+  const lastIso = isoOf(year, month, last);
+  const sheets = [];
+  for (let start = 1; start <= last; start += 7) {
+    const dates = [];
+    for (let i = 0; i < 7; i += 1) {
+      const iso = addDaysIso(first, start - 1 + i);
+      const [yy, mm, dd] = iso.split("-").map(Number);
+      dates.push({ iso, label: WEEKDAY_ABBR[weekdayOfIso(iso) - 1], short: `${MONTH_ABBR[mm - 1]} ${dd}`, outside: iso > lastIso || (fromIso !== "" && iso < fromIso) });
+    }
+    if (fromIso && dates[6].iso < fromIso) continue;
+    sheets.push({ dates });
+  }
+  return sheets;
+}
+
+/** Which of a sheet's dates a medication is NOT given on: outside the sheet, before its start / after its end date, or a weekday
+ *  it is not scheduled for. Returns a Set of ISO dates. */
+export function greyedDates(med, dates) {
+  const out = new Set();
   const allowed = Array.isArray(med.days_of_week) && med.days_of_week.length > 0 && med.days_of_week.length < 7 ? new Set(med.days_of_week.map(Number)) : null;
   const start = typeof med.start_date === "string" ? med.start_date.slice(0, 10) : "";
   const end = typeof med.end_date === "string" ? med.end_date.slice(0, 10) : "";
-  for (let d = 1; d <= 31; d += 1) {
-    if (d > last) { out.add(d); continue; }
-    const iso = `${year}-${pad(month)}-${pad(d)}`;
-    if (start && iso < start) out.add(d);
-    else if (end && iso > end) out.add(d);
-    else if (allowed && !allowed.has(isoWeekday(year, month, d))) out.add(d);
-  }
+  dates.forEach((d) => {
+    if (d.outside) out.add(d.iso);
+    else if (start && d.iso < start) out.add(d.iso);
+    else if (end && d.iso > end) out.add(d.iso);
+    else if (allowed && !isPrn(med) && !allowed.has(weekdayOfIso(d.iso))) out.add(d.iso);
+  });
   return out;
 }
 
