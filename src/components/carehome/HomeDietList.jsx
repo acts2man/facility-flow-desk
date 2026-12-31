@@ -3,22 +3,23 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
-import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietNeedsReason } from "@/lib/residentDiet";
+import { DIET_TYPES, DIET_REASONS, DIET_EXTRAS, FOOD_TEXTURES, parseAllergies, dietNeedsOrderDate, dietsMissingReason, dietTypesOf, dietReasonFor, toggleDiet, reasonsForTypes } from "@/lib/residentDiet";
 
 function DietRow({ r, facilityId, onSaved }) {
   const [f, setF] = useState({
-    diet_type: r.diet_type || "", diet_reason: r.diet_reason || "", extras: r.diet_extras || [], other_text: r.diet_other_text || "", store_avoid: r.diet_store_avoid || "", food_texture: r.food_texture || "",
+    diet_types: dietTypesOf(r), diet_reasons: Object.fromEntries(dietTypesOf(r).map((d) => [d, dietReasonFor(r, d)]).filter(([, v]) => v)),
+    diet_reason: r.diet_reason || "", extras: r.diet_extras || [], other_text: r.diet_other_text || "", store_avoid: r.diet_store_avoid || "", food_texture: r.food_texture || "",
     allergies: (r.food_allergies || []).join(", "), note: r.diet_note || "", order_date: r.diet_order_date || "",
   });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const needsDate = dietNeedsOrderDate(f);
   const save = async () => {
-    if (dietNeedsReason(f) && !f.diet_reason) { setMsg("Pick why: doctor ordered, religious or personal choice."); return; }
+    if (dietsMissingReason(f).length) { setMsg("Pick why for each special diet: doctor ordered, religious or personal choice."); return; }
     if (needsDate && !f.order_date) { setMsg("Enter the date of the doctor's order first."); return; }
     setBusy(true); setMsg("");
     const { error } = await supabase.rpc("home_diet_save", {
-      p_facility_id: facilityId, p_resident_id: r.id, p_diet_type: f.diet_type, p_diet_reason: f.diet_reason, p_diet_extras: f.extras, p_diet_other_text: f.other_text, p_diet_store_avoid: f.store_avoid, p_food_texture: f.food_texture,
+      p_facility_id: facilityId, p_resident_id: r.id, p_diet_type: f.diet_types[0] || "", p_diet_reason: f.diet_reason, p_diet_types: f.diet_types, p_diet_reasons: reasonsForTypes(f.diet_types, f.diet_reasons), p_diet_extras: f.extras, p_diet_other_text: f.other_text, p_diet_store_avoid: f.store_avoid, p_food_texture: f.food_texture,
       p_food_allergies: parseAllergies(f.allergies), p_diet_note: f.note, p_order_date: f.order_date || null,
     });
     setBusy(false);
@@ -31,18 +32,39 @@ function DietRow({ r, facilityId, onSaved }) {
       <p className="text-sm font-medium">{r.first_name} {r.last_name} <span className="text-muted-foreground font-normal">Room {r.room_number}</span></p>
       {r.allergies_text && <p className="text-xs text-muted-foreground">Allergies on the resident record: {r.allergies_text}</p>}
       <div className="flex flex-wrap gap-2 items-center">
-        <select aria-label={`${r.first_name} diet`} className={sel} value={f.diet_type} onChange={(e) => setF({ ...f, diet_type: e.target.value })}>
-          <option value="">Diet (not set)</option>{DIET_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <select aria-label={`${r.first_name} diet reason`} className={sel} value={f.diet_reason} onChange={(e) => setF({ ...f, diet_reason: e.target.value })}>
-          <option value="">Why (not set)</option>{DIET_REASONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
         <select aria-label={`${r.first_name} texture`} className={sel} value={f.food_texture} onChange={(e) => setF({ ...f, food_texture: e.target.value })}>
           <option value="">Food texture (not set)</option>{FOOD_TEXTURES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        {f.diet_reason === "doctor_ordered" && (
+        {needsDate && (
           <label className="text-xs flex items-center gap-1">Doctor's order date
             <Input type="date" className="w-40 h-8" value={f.order_date} onChange={(e) => setF({ ...f, order_date: e.target.value })} />
+          </label>
+        )}
+      </div>
+      <div className="space-y-1" role="group" aria-label={`${r.first_name} diets`}>
+        <p className="text-xs text-muted-foreground">Diets (tick every one that applies)</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          {DIET_TYPES.map(([v, l]) => (
+            <label key={v} className="flex items-center gap-1">
+              <input type="checkbox" aria-label={`${r.first_name} diet ${l}`} checked={f.diet_types.includes(v)}
+                onChange={(e) => { const types = toggleDiet(f.diet_types, v, e.target.checked); setF({ ...f, diet_types: types, diet_reasons: reasonsForTypes(types, f.diet_reasons) }); }} />{l}
+            </label>
+          ))}
+        </div>
+        {f.diet_types.filter((d) => d !== "regular").map((d) => (
+          <label key={d} className="text-xs flex items-center gap-2">
+            <span className="w-32">{DIET_TYPES.find(([v]) => v === d)?.[1]}: why</span>
+            <select aria-label={`${r.first_name} ${d} reason`} className={sel} value={f.diet_reasons[d] || ""}
+              onChange={(e) => setF({ ...f, diet_reasons: { ...f.diet_reasons, [d]: e.target.value } })}>
+              <option value="">Why (not set)</option>{DIET_REASONS.map(([rv, rl]) => <option key={rv} value={rv}>{rl}</option>)}
+            </select>
+          </label>
+        ))}
+        {f.diet_types.filter((d) => d !== "regular").length === 0 && f.food_texture && f.food_texture !== "regular" && (
+          <label className="text-xs flex items-center gap-2"><span>Texture: why</span>
+            <select aria-label={`${r.first_name} diet reason`} className={sel} value={f.diet_reason} onChange={(e) => setF({ ...f, diet_reason: e.target.value })}>
+              <option value="">Why (not set)</option>{DIET_REASONS.map(([rv, rl]) => <option key={rv} value={rv}>{rl}</option>)}
+            </select>
           </label>
         )}
       </div>
