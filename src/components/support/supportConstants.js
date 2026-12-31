@@ -1,3 +1,4 @@
+import { scrubOwnerName } from "@/lib/userVisibility";
 // Help Desk / support ticketing — shared constants.
 // Self-contained under components/support. No cross-imports into billing,
 // scheduler, or any protected module.
@@ -86,8 +87,8 @@ export function statusLabelForViewer(value, { isAdmin = false, isReporter = fals
 // directly for staff/ai messages.
 export function supportAuthorDisplay(message = {}) {
   const kind = message?.author_kind;
-  if (kind === "user") return message?.author_name || "You";
-  if (kind === "system") return message?.author_name || "System";
+  if (kind === "user") return scrubOwnerName(message?.author_name) || "You";
+  if (kind === "system") return scrubOwnerName(message?.author_name) || "System";
   // staff, ai, and any unknown kind → one Help Desk identity (never leak names)
   return "Help Desk";
 }

@@ -45,7 +45,7 @@ function QuickLink({ label, to, icon: Icon }) {
   );
 }
 
-export default function AppManagerDashboard({ user }) {
+export default function AppManagerDashboard() {
   const { data: users = [] }           = useQuery({ queryKey: ["all-users"],           queryFn: () => base44.entities.User.list() });
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],           queryFn: () => base44.entities.Facility.list() });
   const { data: staff = [] }           = useQuery({ queryKey: ["staff"],               queryFn: () => base44.entities.Staff.list() });
@@ -77,15 +77,10 @@ export default function AppManagerDashboard({ user }) {
       .sort((a, b) => b.days - a.days);
   }, [billingProfiles, residentMap, facilityMap]);
 
-  const firstName = user?.first_name || (user?.full_name ? user.full_name.split(" ")[0] : null) || "there";
 
   return (
     <div>
-      {firstName === "Troy" ? (
-        <PageHeader title="Welcome back, Troy." description="Here's what's happening in your dashboard." />
-      ) : (
-        <PageHeader title="System Administration" description="Full system access — manage users, settings, and infrastructure" />
-      )}
+      <PageHeader title="System Administration" description="Full system access — manage users, settings, and infrastructure" />
 
       <TaskDashboardCards />
 

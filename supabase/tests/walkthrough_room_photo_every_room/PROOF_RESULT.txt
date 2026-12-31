@@ -1,0 +1,26 @@
+Local proof of 20261230235700_walkthrough_room_photo_every_room (throwaway PostgreSQL 16, 2026-12-30). Nothing touches live.
+
+→ base: the real committed migrations, then 20261230190500
+  walkthrough_submit md5 = 71f907b7460e8d66d423472fe6d332a6  (identical to live)
+→ migration (twice)
+  new md5 = 4ed130178045a925e07d83f67ade9843
+→ behaviour
+PASS: case 1 (a bedroom the home has, never touched, is owed) -> A whole-room photo is still needed before submitting: Whole-room photo of Bedroom 2.
+PASS: case 2 (every room the home has: allowed; bedrooms 3-10, inactive and office rooms not owed) -> ALLOWED
+PASS: case 3 (kitchen always owed) -> A whole-room photo is still needed before submitting: Whole-room photo of the kitchen and dining room.
+PASS: case 4 (hallway always owed) -> A whole-room photo is still needed before submitting: Whole-room photo of the hallway(s).
+PASS: case 5 (living room always owed) -> A whole-room photo is still needed before submitting: Whole-room photo of the living room.
+PASS: case 6 (bathrooms always owed) -> A whole-room photo is still needed before submitting: Whole-room photo of each bathroom.
+PASS: case 7 (no Home Setup: caregiver room owed (the screen shows it)) -> A whole-room photo is still needed before submitting: Whole-room photo of the caregiver room.
+PASS: case 8 (N/A with no photo is not enough) -> A whole-room photo is still needed before submitting: Whole-room photo of the kitchen and dining room.
+PASS: case 9 (front / back message still first) -> Take the main photo of the front and the back of the home before submitting.
+PASS: case 10 (Home Setup: no caregiver room, so none owed) -> ALLOWED
+PASS: case 11 (Home Setup: 2 living rooms, Living Room 2 owed) -> A whole-room photo is still needed before submitting: Whole-room photo of Living Room 2.
+PASS: case 12 (Living Room 2 with its photo: allowed) -> ALLOWED
+PASS: case 13 (Home Setup: 1 caregiver room, owed) -> A whole-room photo is still needed before submitting: Whole-room photo of the caregiver room.
+PASS: case 14 (Home Setup: 1 living room, Living Room 2 not owed) -> ALLOWED
+PASS: case 15 (practice (no home): 4 bedrooms, like the screen) -> A whole-room photo is still needed before submitting: Whole-room photo of Bedroom 4.
+PASS: case 16 (practice with 4 bedrooms: allowed) -> ALLOWED
+SUMMARY: 16 pass, 0 fail
+
+ALL CHECKS PASSED

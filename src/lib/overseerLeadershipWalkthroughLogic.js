@@ -129,3 +129,23 @@ export function overseerNamesForHome(access, assignments, profiles) {
 }
 
 export const walkthroughCategoryText = categoryLabel;
+
+/**
+ * The count chips above a walkthrough's answers are buttons (owner ask 2026-12-29): a tap shows only those answers and jumps to
+ * them; tapping the same chip again (or "N answers") shows every answer. Keys: all, met, needs_attention, not_met, urgent, tasks.
+ */
+export const ANSWER_FILTERS = ["all", "met", "needs_attention", "not_met", "urgent", "tasks"];
+export function filterAnswers(described, key) {
+  const list = described || [];
+  switch (key) {
+    case "met": case "needs_attention": case "not_met": return list.filter((a) => a.status === key);
+    case "urgent": return list.filter((a) => !!a.urgent);
+    case "tasks": return list.filter((a) => a.task && a.task.kind !== "none");
+    default: return list;
+  }
+}
+/** Next filter after a chip tap: the same chip again goes back to all. */
+export function nextAnswerFilter(current, tapped) {
+  if (!ANSWER_FILTERS.includes(tapped) || tapped === "all") return "all";
+  return current === tapped ? "all" : tapped;
+}

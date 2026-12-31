@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { pageSlices, safePdfName, setPageNumbers } from "@/lib/packetPdf";
+import { planPages, safePdfName, setPageNumbers } from "@/lib/packetPdf";
 
 describe("safePdfName", () => {
   it("makes a plain file name", () => {
@@ -10,21 +10,29 @@ describe("safePdfName", () => {
   });
 });
 
-describe("pageSlices", () => {
+describe("planPages", () => {
+  const stack = (list) => {
+    let y = 0;
+    return list.map(({ h, ...u }) => ({ top: y, bottom: (y += h), keep: false, blank: false, ...u }));
+  };
   it("keeps a short form on one page", () => {
-    expect(pageSlices(500, 900, [])).toEqual([{ from: 0, to: 500 }]);
+    expect(planPages(stack([{ h: 300 }, { h: 200 }]), 900)).toEqual([[0, 1]]);
+    expect(planPages([], 900)).toEqual([]);
   });
-  it("cuts above a line, row or heading that would be split, and loses nothing", () => {
-    const boxes = [{ top: 890, bottom: 910 }, { top: 870, bottom: 895 }];
-    const s = pageSlices(2000, 900, boxes);
-    expect(s[0]).toEqual({ from: 0, to: 870 });
-    expect(s[1].from).toBe(870);
-    expect(s.at(-1).to).toBe(2000);
-    for (const p of s) expect(p.to - p.from).toBeLessThanOrEqual(901);
+  it("moves the piece that does not fit to the next page whole", () => {
+    expect(planPages(stack([{ h: 500 }, { h: 390 }, { h: 20 }, { h: 100 }]), 900)).toEqual([[0, 1], [2, 3]]);
   });
-  it("cuts through a box taller than a page instead of never ending", () => {
-    expect(pageSlices(2000, 900, [{ top: 0, bottom: 2000 }])).toHaveLength(3);
-    expect(pageSlices(1800, 900, [{ top: 0, bottom: 901 }, { top: 0.5, bottom: 900.8 }])).toHaveLength(2);
+  it("moves a heading, and a whole signing block, along with what follows", () => {
+    expect(planPages(stack([{ h: 850 }, { h: 30, keep: true }, { h: 100 }]), 900)).toEqual([[0], [1, 2]]);
+    expect(planPages(stack([{ h: 700 }, { h: 80, keep: true }, { h: 80, keep: true }, { h: 80 }]), 900)).toEqual([[0], [1, 2, 3]]);
+  });
+  it("drops blank spacers at the edge of a page and at the end, and keeps them inside a page", () => {
+    expect(planPages(stack([{ h: 890 }, { h: 20, blank: true }, { h: 100 }, { h: 20, blank: true }, { h: 50 }, { h: 20, blank: true }]), 900))
+      .toEqual([[0], [2, 3, 4]]);
+  });
+  it("still ends, and loses nothing, when one piece or one kept block is taller than a page", () => {
+    expect(planPages(stack([{ h: 100 }, { h: 2000 }, { h: 100 }]), 900)).toEqual([[0], [1], [2]]);
+    expect(planPages(stack(Array.from({ length: 30 }, () => ({ h: 50, keep: true }))), 900).flat()).toHaveLength(30);
   });
 });
 

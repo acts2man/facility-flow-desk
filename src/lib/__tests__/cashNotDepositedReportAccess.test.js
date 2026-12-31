@@ -18,7 +18,7 @@ const P = CASH_NOT_DEPOSITED_PATH;
 // and tab_access they carry in production (user_profile + functional_assignment,
 // read 2026-10-07).
 const ALLOWED = [
-  { name: "Troy Johnson", role: "app_manager", platform: "admin", extra: [], tabs: [] },
+  { name: "the owner", role: "app_manager", platform: "admin", extra: [], tabs: [] },
   { name: "Mark LaBella", role: "executive_director", platform: "admin", extra: [], tabs: [] },
   { name: "Javier Castro", role: "executive_director", platform: "admin", extra: [], tabs: [] },
   { name: "Nina Johnson", role: "executive_director", platform: "admin", extra: ["operations"], tabs: [] },

@@ -11,7 +11,6 @@ export const LANGUAGES = [
 
 export const STRINGS = {
   en: {
-    company: "Sacramento Senior Care",
     title: "Maintenance work order",
     for: "For",
     date: "Date",
@@ -32,7 +31,6 @@ export const STRINGS = {
     locale: "en-US",
   },
   es: {
-    company: "Sacramento Senior Care",
     title: "Orden de trabajo de mantenimiento",
     for: "Para",
     date: "Fecha",

@@ -1,3 +1,4 @@
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -101,7 +102,7 @@ export default function AssessmentsTab({ residentId }) {
                   <span className="text-xs text-muted-foreground">
                     {a.completed_date ? format(new Date(a.completed_date), "MMM d, yyyy") : "—"}
                   </span>
-                  {a.created_by && <span className="text-xs text-muted-foreground">· {a.created_by}</span>}
+                  {a.created_by && <span className="text-xs text-muted-foreground">· {displayLoginEmail(a.created_by)}</span>}
                 </div>
                 {a.summary_notes && <p className="text-sm text-muted-foreground mt-1 line-clamp-3">{a.summary_notes}</p>}
               </div>

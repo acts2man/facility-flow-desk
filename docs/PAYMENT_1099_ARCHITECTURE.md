@@ -3,7 +3,7 @@
 **Status:** Authoritative design contract. Every PR touching payments, vendors, check
 register, staff payouts, or 1099 reporting MUST conform to this document.
 **Last updated:** May 2026
-**Owner:** Troy Johnson (Sacramento Senior Care)
+**Owner:** the owner (Sacramento Senior Care)
 
 ---
 
@@ -336,6 +336,29 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
 `1099_contractor` (so it's excluded from 1099s). Two systems, two jobs.
 
 ---
+
+### Payout checks logged from Check Register (✅ BUILT 2026-12-30, migration `20261231183100`)
+
+- The record and void logic now lives in `_record_contractor_payment_core` / `_void_contractor_payment_core`
+  (no client, not even `service_role`, may execute them). `record_contractor_payment` / `void_contractor_payment`
+  are thin wrappers that keep their `can_run_payout()` gate and behave exactly as before.
+- `record_labor_check()` is the accountant's door (`can_log_labor_check()`): it reads `get_period_payout_preview`
+  for that worker and company, refuses unless the amount equals the list's net, and passes the core the preview's
+  own gross, adjustment ids and advance installment. So the sacred quad is written exactly as a Payments-page
+  payout would write it, the 1099 report counts it once, and the timecards / adjustments / installment are settled.
+  It stores no derived total; `labor_check_log` only links the check to the payment.
+- A Check Register void of such a check runs the full payout void (timecards, adjustments, advance restored).
+- No bypass flag exists. The preview's gate also answers `postgres` (the owner a SECURITY DEFINER function runs as),
+  the same rule `payout_rate_at_home()` already had; a signed-in caller still gets zero rows.
+- Database guards (they act only on a direct signed-in write; payout functions run as their owner and pass):
+  - `record_contractor_payment` refuses a `contractor_payout` that overlaps a payout logged as a check, under the
+    same advisory lock as `record_labor_check`; `record_labor_check` also locks per bank + check number.
+  - `contractor_payment`: no direct insert at all; the row behind a logged check cannot be edited or deleted.
+  - `check_register`: no direct `contractor` check; a check that becomes 320 Contract Labor needs a worker payee, and
+    a 320 check to a worker written as a plain check needs `can_run_payout()` (Leadership override); a logged check
+    keeps its amount, payee, company, bank, number, date and 320 coding, cannot be deleted or un-voided, and only a
+    `can_log_labor_check()` seat may void it. Older checks already coded 320 are judged only when their 320 coding
+    or payee changes.
 
 ## 7. The year-end 1099 report (🔶 PARTIAL — first cut built 2026-10-02)
 

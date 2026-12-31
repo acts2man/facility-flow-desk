@@ -45,7 +45,7 @@ export default function SendPayoutCheckListDialog({ open, onOpenChange, period, 
         if (r?.status === "sent") {
           toast({
             title: "Checks-to-cut list sent",
-            description: `${r.checks} check${r.checks === 1 ? "" : "s"} · ${money(r.total_gross)} gross → ${recipient === "self" ? "your inbox" : "the accountant"}.`,
+            description: `${r.checks} check${r.checks === 1 ? "" : "s"} · ${money(r.total_net)} total → ${recipient === "self" ? "your inbox" : "the accountant"}.`,
           });
           onOpenChange(false);
         } else if (r?.status === "no_live_checks") {
@@ -68,8 +68,9 @@ export default function SendPayoutCheckListDialog({ open, onOpenChange, period, 
         <DialogHeader>
           <DialogTitle>Send the checks-to-cut list</DialogTitle>
           <DialogDescription>
-            Pay period {periodStart} – {periodEnd}{payDate ? ` · payout ${payDate}` : ""}. The list is generated
-            from the payout run — live checks only, grouped by paying LLC.
+            Pay period {periodStart} – {periodEnd}{payDate ? ` · payout ${payDate}` : ""}. The list comes from
+            the payout preview (approved time reports), so the payout runs do not need to be built first. Live
+            checks only, grouped by paying LLC.
           </DialogDescription>
         </DialogHeader>
 
@@ -103,7 +104,10 @@ export default function SendPayoutCheckListDialog({ open, onOpenChange, period, 
               <p>No live checks for this period{preview.method_unset ? ` · ${preview.method_unset} worker(s) with no method set` : ""}. A real send would send nothing.</p>
             ) : (
               <>
-                <p><b>{preview.checks}</b> check{preview.checks === 1 ? "" : "s"} · gross {money(preview.total_gross)} · net {money(preview.total_net)}.</p>
+                <p><b>{preview.checks}</b> check{preview.checks === 1 ? "" : "s"} · total {money(preview.total_net)}.</p>
+                {preview.not_yet_approved_days > 0 && (
+                  <p className="text-amber-700 flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5" /> {preview.not_yet_approved_days} worked day(s) still waiting on an approved time report, not in these amounts yet.</p>
+                )}
                 {preview.method_unset > 0 && (
                   <p className="text-red-700 flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5" /> {preview.method_unset} worker(s) owed with NO payment method — listed separately, not as checks.</p>
                 )}

@@ -53,6 +53,17 @@ export function advanceOption(track, opts = {}) {
   if (track.stage === "verify_eligibility" && opts.eligibilityProofDone === false) {
     return { ...option, allowed: false, reason: ELIGIBILITY_PROOF_FIRST };
   }
+  // Owner request 2026-12-30: the Anthem result must be recorded as Active. `anthem_result` is always
+  // present on a track the database returns (null until answered).
+  if (track.stage === "verify_eligibility" && track.anthem_result !== undefined && track.anthem_result !== "active") {
+    return {
+      ...option,
+      allowed: false,
+      reason: track.anthem_result === "not_active"
+        ? "Anthem is marked Not active, so this lead cannot move on. Change the result after a new check shows it is active."
+        : "Mark Anthem as Active first.",
+    };
+  }
   if (to === "approved" && !track.wrap_approved_at) {
     return {
       ...option,
@@ -253,6 +264,7 @@ export function eventHeading(event) {
     case "wrap_submitted": return "Wrap packet submitted";
     case "wrap_approved": return "Wrap approved";
     case "wrap_sent": return "Wrap packet emailed";
+    case "anthem_result": return "Anthem check result";
     case "mc_score_completed": return "MasterCare Score completed";
     case "note": return "Note";
     default: return "Update";

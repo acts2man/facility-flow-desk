@@ -15,10 +15,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight } from "lucide-react";
-import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight, Undo2, Hourglass, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
+import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit, moveIntercompanyTransferBackToPending, setIntercompanyPayeeWait, splitAndMarkIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
 import { exportCSV } from "@/lib/reportExporters";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ALL, filterByCompany, companyOptions, sortTransfers, nextSort, defaultSplitParts, splitProblem, DAILY_BANK_LIMIT } from "@/lib/intercompanyTransferList";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
 
@@ -53,6 +55,43 @@ function FromToCell({ from, to }) {
   );
 }
 
+// Clickable column heading: click to sort, click again to flip.
+function SortHead({ label, k, sort, onSort, className }) {
+  const active = sort?.key === k;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <TableHead className={className} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+      <button type="button" onClick={() => onSort(k)} className="inline-flex items-center gap-1 hover:text-foreground">
+        {label}
+        <Icon className={`w-3 h-3 ${active ? "text-foreground" : "opacity-40"}`} />
+      </button>
+    </TableHead>
+  );
+}
+
+// The From → To column: two sort buttons, one per side.
+function FromToSortHead({ sort, onSort }) {
+  return (
+    <TableHead>
+      <span className="inline-flex items-center gap-1">
+        <SortButton label="From" k="from" sort={sort} onSort={onSort} />
+        <span aria-hidden="true">→</span>
+        <SortButton label="To" k="to" sort={sort} onSort={onSort} />
+      </span>
+    </TableHead>
+  );
+}
+function SortButton({ label, k, sort, onSort }) {
+  const active = sort?.key === k;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <button type="button" onClick={() => onSort(k)} className="inline-flex items-center gap-1 hover:text-foreground">
+      {label}
+      <Icon className={`w-3 h-3 ${active ? "text-foreground" : "opacity-40"}`} />
+    </button>
+  );
+}
+
 export default function IntercompanyTransfers() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -63,11 +102,18 @@ export default function IntercompanyTransfers() {
   const [markTarget, setMarkTarget] = useState(null);
   const [startedDate, setStartedDate] = useState("");
   const [expectedHit, setExpectedHit] = useState("");
+  // "More than one deposit": the parts the transfer is sent in ([] = one deposit).
+  const [splitParts, setSplitParts] = useState([]);
   // Balance-drift block — set when a pre-confirm re-fetch shows the ICT amount
   // now exceeds the target invoice's current balance. Blocking (no proceed).
   const [driftBlock, setDriftBlock] = useState(null); // { ict, amount, balance, number }
   // Partial-failure message from a group confirm (which line stopped the loop).
   const [groupConfirmError, setGroupConfirmError] = useState(null);
+  // Company filter (applies to every tab) and one sort per tab.
+  const [fromFilter, setFromFilter] = useState(ALL);
+  const [toFilter, setToFilter] = useState(ALL);
+  const [sorts, setSorts] = useState({});
+  const onSortFor = (tab) => (key) => setSorts(s => ({ ...s, [tab]: nextSort(s[tab], key) }));
 
   const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["intercompany-transfers"],
@@ -139,10 +185,34 @@ export default function IntercompanyTransfers() {
     return (id) => (id ? (m[id] || "Uncategorized") : "Uncategorized");
   }, [reasons]);
 
-  const pending = useMemo(() => transfers.filter(t => t.status === "pending"), [transfers]);
-  const inTransit = useMemo(() => transfers.filter(t => t.status === "in_transit"), [transfers]);
-  const confirmed = useMemo(() => transfers.filter(t => t.status === "confirmed"), [transfers]);
-  const canceled = useMemo(() => transfers.filter(t => t.status === "canceled"), [transfers]);
+  const companies = useMemo(() => companyOptions(transfers, llcName), [transfers, llcName]);
+  const shown = useMemo(() => filterByCompany(transfers, { from: fromFilter, to: toFilter }),
+    [transfers, fromFilter, toFilter]);
+  const filtering = fromFilter !== ALL || toFilter !== ALL;
+  // What each sortable column sorts by (the text shown, or the raw date / amount).
+  const sortValue = (t, key) => {
+    switch (key) {
+      case "from": return llcName(t.from_llc_id);
+      case "to": return llcName(t.to_llc_id);
+      case "resident": return t.resident_id ? residentName(t.resident_id) : "";
+      case "amount": return t.amount;
+      case "expected": return t.expected_by;
+      case "started": return t.transfer_started_date;
+      case "reference": return t.reference;
+      case "created_by": return t.created_by_email ? createdByName(t.created_by_email) : "";
+      case "confirmed_at": return t.confirmed_at;
+      case "confirmed_by": return t.confirmed_by;
+      case "canceled_at": return t.canceled_at;
+      case "cancel_reason": return t.cancel_reason;
+      default: return "";
+    }
+  };
+  const byStatus = (st) => shown.filter(t => t.status === st);
+  const pending = byStatus("pending");
+  const inTransit = sortTransfers(byStatus("in_transit"), sorts.in_transit, sortValue);
+  const confirmed = sortTransfers(byStatus("confirmed"), sorts.confirmed, sortValue);
+  const canceled = sortTransfers(byStatus("canceled"), sorts.canceled, sortValue);
+  const sumOf = (rows) => rows.reduce((a, t) => a + Number(t.amount || 0), 0);
 
   // Group pending transfers by check_group_id. A non-null shared id collapses its
   // lines into ONE group (rendered as a card with a one-click "Confirm group");
@@ -159,8 +229,8 @@ export default function IntercompanyTransfers() {
         singles.push(t);
       }
     }
-    return { groups: [...byGid.values()], singles };
-  }, [pending]);
+    return { groups: [...byGid.values()], singles: sortTransfers(singles, sorts.pending, sortValue) };
+  }, [pending, sorts.pending, llcName, residentName, createdByName]);
 
   // Invoice numbers for the grouped lines only (bounded, usually a handful) —
   // the transfer row carries invoice_id, not the human number. Per-id filter is
@@ -245,14 +315,51 @@ export default function IntercompanyTransfers() {
     onError: (err) => toast({ title: "Cancel failed", description: err.message, variant: "destructive" }),
   });
 
+  const backToPendingMutation = useMutation({
+    mutationFn: (ict) => moveIntercompanyTransferBackToPending({ ict }),
+    onSuccess: (res, ict) => {
+      invalidateAll(ict.resident_id);
+      toast({
+        title: res?.noop ? "No change" : "Moved back to pending",
+        description: res?.noop
+          ? "This transfer was not in transit."
+          : "The send task is open again. Press Transfer once the money is sent at the bank.",
+      });
+    },
+    onError: (err) => toast({ title: "Could not move it back", description: err.message, variant: "destructive" }),
+  });
+
+  const payeeWaitMutation = useMutation({
+    mutationFn: ({ ict, waiting }) => setIntercompanyPayeeWait({ ict, waiting }),
+    onSuccess: (res, { ict, waiting }) => {
+      invalidateAll(ict.resident_id);
+      toast({
+        title: !waiting ? "No longer waiting for payee" : res?.already ? "Already waiting for payee" : "Waiting for payee",
+        description: !waiting
+          ? "The transfer is an ordinary pending transfer again."
+          : res?.warning
+            ? res.warning
+            : `Accounting has a task to send it${res?.due ? `, due ${fmtDate(res.due)}` : ""}.`,
+      });
+    },
+    onError: (err) => toast({ title: "Could not change it", description: err.message, variant: "destructive" }),
+  });
+
   const markMutation = useMutation({
-    mutationFn: ({ ict, startedDate, expectedHit }) =>
-      markIntercompanyTransferInTransit({ ict, transferStartedDate: startedDate, newExpectedBy: expectedHit }),
+    mutationFn: ({ ict, startedDate, expectedHit, parts }) =>
+      parts && parts.length > 1
+        ? splitAndMarkIntercompanyTransferInTransit({ ict, transferStartedDate: startedDate, parts })
+        : markIntercompanyTransferInTransit({ ict, transferStartedDate: startedDate, newExpectedBy: expectedHit }),
     onSuccess: (res, { ict }) => {
       invalidateAll(ict.resident_id);
       setMarkTarget(null);
       setStartedDate("");
       setExpectedHit("");
+      setSplitParts([]);
+      if (res?.count) {
+        toast({ title: "Transfer started", description: `Marked in transit as ${res.count} deposits, each with its own expected date.` });
+        return;
+      }
       toast({
         title: res?.noop ? "No change" : "Transfer started",
         description: res?.noop
@@ -261,6 +368,25 @@ export default function IntercompanyTransfers() {
       });
     },
     onError: (err) => toast({ title: "Mark failed", description: err.message, variant: "destructive" }),
+  });
+
+  // The invoice was already paid in full by an earlier payment (e.g. a check
+  // posted to this invoice but deposited into the other company's bank), so the
+  // transfer only moves cash. Confirms it with NO payment, so the money is not
+  // counted twice. Offered only from the drift dialog when the balance is $0.
+  const cashOnlyMutation = useMutation({
+    mutationFn: (ict) => confirmIntercompanyTransfer({ ict, cashOnlyAlreadyPaid: true }),
+    onSuccess: (res, ict) => {
+      setDriftBlock(null);
+      invalidateAll(ict.resident_id);
+      toast({
+        title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
+        description: res?.alreadyConfirmed
+          ? "This transfer was already confirmed. No payment was posted."
+          : `${fmt(ict.amount)} recorded as arrived. Invoice #${res?.alreadyPaidInvoice || ""} was already paid, so no payment was posted.`,
+      });
+    },
+    onError: (err) => toast({ title: "Confirm failed", description: err.message, variant: "destructive" }),
   });
 
   // Confirm every line in a group sequentially, REUSING the shipped per-line
@@ -333,6 +459,40 @@ export default function IntercompanyTransfers() {
         </Button>
       </div>
 
+      {/* Company filter: narrows every tab, so one company's transfers can be done together. */}
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <Label className="text-xs text-muted-foreground">From company</Label>
+          <Select value={fromFilter} onValueChange={setFromFilter}>
+            <SelectTrigger className="w-64 h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All companies</SelectItem>
+              {companies.from.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs text-muted-foreground">To company</Label>
+          <Select value={toFilter} onValueChange={setToFilter}>
+            <SelectTrigger className="w-64 h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All companies</SelectItem>
+              {companies.to.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        {filtering && (
+          <Button variant="ghost" size="sm" className="h-9" onClick={() => { setFromFilter(ALL); setToFilter(ALL); }}>
+            Clear
+          </Button>
+        )}
+        {filtering && (
+          <p className="text-xs text-muted-foreground pb-2">
+            Pending {fmt(sumOf(pending))} · In transit {fmt(sumOf(inTransit))}
+          </p>
+        )}
+      </div>
+
       <Tabs defaultValue="pending">
         <TabsList>
           <TabsTrigger value="pending">Pending ({pending.length})</TabsTrigger>
@@ -389,12 +549,12 @@ export default function IntercompanyTransfers() {
                     <Table className={compactCols}>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>From → To</TableHead>
-                          <TableHead>Resident</TableHead>
-                          <TableHead>Amount</TableHead>
-                          <TableHead>Expected By</TableHead>
-                          <TableHead>Reference</TableHead>
-                          <TableHead>Created by</TableHead>
+                          <FromToSortHead sort={sorts.pending} onSort={onSortFor("pending")} />
+                          <SortHead label="Resident" k="resident" sort={sorts.pending} onSort={onSortFor("pending")} />
+                          <SortHead label="Amount" k="amount" sort={sorts.pending} onSort={onSortFor("pending")} />
+                          <SortHead label="Expected By" k="expected" sort={sorts.pending} onSort={onSortFor("pending")} />
+                          <SortHead label="Reference" k="reference" sort={sorts.pending} onSort={onSortFor("pending")} />
+                          <SortHead label="Created by" k="created_by" sort={sorts.pending} onSort={onSortFor("pending")} />
                           <TableHead className="text-right">Actions</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -402,7 +562,8 @@ export default function IntercompanyTransfers() {
                         {pendingGroups.singles.map(t => {
                           const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
                             (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
-                            (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
+                            (markMutation.isPending && markMutation.variables?.ict?.id === t.id) ||
+                            (payeeWaitMutation.isPending && payeeWaitMutation.variables?.ict?.id === t.id);
                           return (
                             <TableRow key={t.id} className="align-top">
                               <TableCell>
@@ -414,10 +575,19 @@ export default function IntercompanyTransfers() {
                               <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
                               <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                               <TableCell className={nowrapCell}>{fmtDate(t.expected_by)}</TableCell>
-                              <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
+                              <TableCell className={refCell} title={t.reference || ""}>
+                                {t.waiting_for_payee_at && (
+                                  <span className="mb-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                                    <Hourglass className="w-3 h-3" /> Waiting for payee since {fmtDate(t.waiting_for_payee_at)}
+                                  </span>
+                                )}
+                                <div>{t.reference || "—"}</div>
+                              </TableCell>
                               <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                               <TableCell className="text-right">
                                 <PendingRowActions
+                                  waiting={!!t.waiting_for_payee_at}
+                                  onPayeeWait={() => payeeWaitMutation.mutate({ ict: t, waiting: !t.waiting_for_payee_at })}
                                   busy={busy}
                                   confirming={busy && confirmMutation.variables?.id === t.id}
                                   onConfirm={() => confirmMutation.mutate(t)}
@@ -442,7 +612,7 @@ export default function IntercompanyTransfers() {
           </Card>
         </TabsContent>
 
-        {/* IN TRANSIT — started at the bank, awaiting landing. Confirm / Cancel */}
+        {/* IN TRANSIT — started at the bank, awaiting landing. Back to pending / Confirm / Cancel */}
         <TabsContent value="in_transit" className="mt-4">
           <Card>
             <CardHeader><CardTitle className="text-base">In-Transit Transfers</CardTitle></CardHeader>
@@ -455,20 +625,21 @@ export default function IntercompanyTransfers() {
                 <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>From → To</TableHead>
-                      <TableHead>Resident</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Started</TableHead>
-                      <TableHead>Expected By</TableHead>
-                      <TableHead>Reference</TableHead>
-                      <TableHead>Created by</TableHead>
+                      <FromToSortHead sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Resident" k="resident" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Amount" k="amount" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Started" k="started" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Expected By" k="expected" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Reference" k="reference" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
+                      <SortHead label="Created by" k="created_by" sort={sorts.in_transit} onSort={onSortFor("in_transit")} />
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {inTransit.map(t => {
                       const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
-                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
+                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
+                        (backToPendingMutation.isPending && backToPendingMutation.variables?.id === t.id);
                       return (
                         <TableRow key={t.id} className="align-top">
                           <TableCell>
@@ -484,12 +655,25 @@ export default function IntercompanyTransfers() {
                           <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
-                            <ConfirmCancelRowActions
-                              busy={busy}
-                              confirming={busy && confirmMutation.variables?.id === t.id}
-                              onConfirm={() => confirmMutation.mutate(t)}
-                              onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
-                            />
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 px-2 gap-1 text-xs text-muted-foreground"
+                                disabled={busy}
+                                title="Not sent at the bank yet: move it back to Pending"
+                                onClick={() => backToPendingMutation.mutate(t)}
+                              >
+                                <Undo2 className="w-3.5 h-3.5" /> Back to pending
+                              </Button>
+                              <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+                              <ConfirmCancelRowActions
+                                busy={busy}
+                                confirming={busy && confirmMutation.variables?.id === t.id}
+                                onConfirm={() => confirmMutation.mutate(t)}
+                                onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
+                              />
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
@@ -517,13 +701,13 @@ export default function IntercompanyTransfers() {
                 <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Confirmed</TableHead>
-                      <TableHead>From → To</TableHead>
-                      <TableHead>Resident</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Reference</TableHead>
-                      <TableHead>Confirmed By</TableHead>
-                      <TableHead>Created by</TableHead>
+                      <SortHead label="Confirmed" k="confirmed_at" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <FromToSortHead sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <SortHead label="Resident" k="resident" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <SortHead label="Amount" k="amount" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <SortHead label="Reference" k="reference" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <SortHead label="Confirmed By" k="confirmed_by" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
+                      <SortHead label="Created by" k="created_by" sort={sorts.confirmed} onSort={onSortFor("confirmed")} />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -561,12 +745,12 @@ export default function IntercompanyTransfers() {
                 <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Canceled</TableHead>
-                      <TableHead>From → To</TableHead>
-                      <TableHead>Resident</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead>Created by</TableHead>
+                      <SortHead label="Canceled" k="canceled_at" sort={sorts.canceled} onSort={onSortFor("canceled")} />
+                      <FromToSortHead sort={sorts.canceled} onSort={onSortFor("canceled")} />
+                      <SortHead label="Resident" k="resident" sort={sorts.canceled} onSort={onSortFor("canceled")} />
+                      <SortHead label="Amount" k="amount" sort={sorts.canceled} onSort={onSortFor("canceled")} />
+                      <SortHead label="Reason" k="cancel_reason" sort={sorts.canceled} onSort={onSortFor("canceled")} />
+                      <SortHead label="Created by" k="created_by" sort={sorts.canceled} onSort={onSortFor("canceled")} />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -629,7 +813,7 @@ export default function IntercompanyTransfers() {
       </Dialog>
 
       {/* Mark-transferred prompt */}
-      <Dialog open={!!markTarget} onOpenChange={(o) => { if (!o) { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); } }}>
+      <Dialog open={!!markTarget} onOpenChange={(o) => { if (!o) { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); setSplitParts([]); } }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Mark transfer started</DialogTitle>
@@ -642,17 +826,66 @@ export default function IntercompanyTransfers() {
               <Label>Date transfer started</Label>
               <Input type="date" value={startedDate} onChange={e => setStartedDate(e.target.value)} className="mt-1.5" />
             </div>
-            <div>
-              <Label>Expected to hit account</Label>
-              <Input type="date" value={expectedHit} onChange={e => setExpectedHit(e.target.value)} className="mt-1.5" />
-            </div>
+            {splitParts.length === 0 ? (
+              <div>
+                <Label>Expected to hit account</Label>
+                <Input type="date" value={expectedHit} onChange={e => setExpectedHit(e.target.value)} className="mt-1.5" />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label>Deposits (must add up to {fmt(markTarget?.amount)})</Label>
+                {splitParts.map((p, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground w-5">{i + 1}.</span>
+                    <Input
+                      type="number" step="0.01" min="0" className="w-32" value={p.amount}
+                      onChange={e => setSplitParts(ps => ps.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))}
+                    />
+                    <Input
+                      type="date" className="flex-1" value={p.expected}
+                      onChange={e => setSplitParts(ps => ps.map((x, j) => (j === i ? { ...x, expected: e.target.value } : x)))}
+                    />
+                    <Button
+                      variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" title="Remove this deposit"
+                      disabled={splitParts.length <= 2}
+                      onClick={() => setSplitParts(ps => ps.filter((_, j) => j !== i))}
+                    >
+                      <XCircle className="w-4 h-4" />
+                    </Button>
+                  </div>
+                ))}
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setSplitParts(ps => [...ps, { amount: "", expected: "" }])}>
+                  <Plus className="w-3.5 h-3.5 mr-1" /> Add a deposit
+                </Button>
+                {splitProblem(markTarget?.amount, splitParts) && (
+                  <p className="text-xs text-amber-700">{splitProblem(markTarget?.amount, splitParts)}</p>
+                )}
+              </div>
+            )}
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={splitParts.length > 0}
+                onChange={e => setSplitParts(e.target.checked
+                  ? defaultSplitParts(markTarget?.amount, expectedHit || startedDate)
+                  : [])}
+              />
+              <span>
+                Sent in more than one deposit
+                <span className="block text-xs text-muted-foreground">
+                  For a bank limit (Wells Fargo allows {fmt(DAILY_BANK_LIMIT)} a day). Each deposit becomes its own in-transit row and is confirmed on its own.
+                </span>
+              </span>
+            </label>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); }}>Back</Button>
+            <Button variant="outline" onClick={() => { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); setSplitParts([]); }}>Back</Button>
             <Button
               className="bg-indigo-600 hover:bg-indigo-700 text-white"
-              disabled={markMutation.isPending || !startedDate || !expectedHit}
-              onClick={() => markMutation.mutate({ ict: markTarget, startedDate, expectedHit })}
+              disabled={markMutation.isPending || !startedDate
+                || (splitParts.length === 0 ? !expectedHit : !!splitProblem(markTarget?.amount, splitParts))}
+              onClick={() => markMutation.mutate({ ict: markTarget, startedDate, expectedHit, parts: splitParts })}
             >
               {markMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Saving…</> : "Mark Transferred"}
             </Button>
@@ -684,11 +917,26 @@ export default function IntercompanyTransfers() {
               <span className="font-semibold">{fmt(driftBlock?.balance)}</span>
             </div>
           </div>
-          <p className="text-sm text-muted-foreground">
-            Edit the transfer to lower the amount, or review the invoice's payment history to see why the balance dropped.
-          </p>
+          {Number(driftBlock?.balance) <= 0.005 ? (
+            <p className="text-sm text-muted-foreground">
+              This invoice is already paid in full. If that payment is the same money this transfer is moving (for example a check that was deposited into the other company's bank), choose <span className="font-medium">Record arrival only</span>: the transfer is confirmed and no second payment is posted.
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Edit the transfer to lower the amount, or review the invoice's payment history to see why the balance dropped.
+            </p>
+          )}
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setDriftBlock(null)}>Close</Button>
+            {Number(driftBlock?.balance) <= 0.005 && (
+              <Button
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                disabled={cashOnlyMutation.isPending}
+                onClick={() => { const ict = driftBlock?.ict; if (ict) cashOnlyMutation.mutate(ict); }}
+              >
+                {cashOnlyMutation.isPending ? "Recording…" : "Record arrival only"}
+              </Button>
+            )}
             <Button
               className="bg-indigo-600 hover:bg-indigo-700 text-white"
               onClick={() => { const ict = driftBlock?.ict; setDriftBlock(null); if (ict) setEditTarget(ict); }}
@@ -743,10 +991,24 @@ function CancelIconButton({ busy, onCancel }) {
 }
 
 // Pending rows: Confirm · Transfer · Edit | Cancel
-function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCancel }) {
+function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCancel, waiting, onPayeeWait }) {
   return (
     <div className="flex items-center justify-end gap-1 shrink-0">
       <ConfirmButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+      {onPayeeWait && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={waiting ? "h-7 w-7 text-amber-600 hover:text-amber-700 bg-amber-50" : "h-7 w-7 text-muted-foreground hover:text-foreground"}
+          title={waiting
+            ? "Waiting for payee. Click to take the mark off."
+            : "Waiting for payee: the receiving account still has to be added at the bank. Gives accounting a task due in 3 business days."}
+          disabled={busy}
+          onClick={onPayeeWait}
+        >
+          <Hourglass className="w-3.5 h-3.5" />
+        </Button>
+      )}
       <Button
         variant="outline"
         size="sm"

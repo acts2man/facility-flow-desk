@@ -20,7 +20,7 @@
 --   Sophia Castro  2d118e7e-a3c5-43d1-930e-699a13c570e0  resident_services_coordinator
 --   Una Waqalala   56e8c703-491b-4d22-98b5-cb982d92dd1a  home_director  (NOT allowed)
 --   Nina Johnson   7c46209b-2489-4f63-a2eb-8dacb8e0f1a0  executive_director
---   Troy Johnson   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
+--   the owner   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
 -- Payer aliases: MasterCare Long-Term  70391de7-21d5-4c81-b4b4-7f87b6a7b02b
 --                MasterCare Recuperative 4ed10c09-bb96-4097-a3a7-c1602e15a875
 -- ─────────────────────────────────────────────────────────────────────────────

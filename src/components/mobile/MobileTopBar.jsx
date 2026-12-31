@@ -40,6 +40,7 @@ export default function MobileTopBar() {
 
   return (
     <header
+      data-print-hide=""
       className="sticky top-0 z-40 border-b border-border bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80"
       style={{ paddingTop: "env(safe-area-inset-top)" }}
     >

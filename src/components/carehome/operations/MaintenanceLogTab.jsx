@@ -27,6 +27,8 @@ import {
   SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate, fmtMoney,
   recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
+import { listMaintenanceVendors } from "@/lib/maintenancePayoutsApi";
+import { applyVendorPick, categoryOptions, normalizePayMethod, payMethodLabel, payMethodOptions } from "@/lib/maintenancePayouts";
 
 // Prescribed status colours.
 const STATUS_TONE = {
@@ -42,10 +44,10 @@ const PRIORITY_TONE = { emergency: "red", high: "amber", normal: "grey", low: "g
 
 const BLANK = {
   date_reported: "", date_completed: "", status: "open", priority: "normal", category: "",
-  item_equipment: "", problem_reported: "", repair_performed: "", vendor_id: "", vendor_name: "",
+  item_equipment: "", problem_reported: "", repair_performed: "", vendor_id: "", vendor_name: "", maint_vendor_id: "",
   technician: "", technician_phone: "", technician_email: "", invoice_number: "",
   invoice_amount: "", under_warranty: false, warranty_months: "", warranty_expiration: "",
-  approved_by: "", paid: false, payment_date: "", payment_method: "", funding_source: "",
+  approved_by: "", paid: false, payment_date: "", payment_method: "", pay_reference: "", funding_source: "",
   repeat_issue: false, next_preventive_date: "", notes: "",
 };
 
@@ -58,6 +60,41 @@ function computeWarrantyExpiration(dateCompleted, months) {
   } catch {
     return "";
   }
+}
+
+/**
+ * Save one maintenance record, then upload its files. Shared by the home's log and the Maintenance Payouts page.
+ * The record is saved first, so a failed upload never loses it. The two columns added by migration 20261231063700
+ * are sent only when filled in, so this keeps working if the screen is live before the migration.
+ */
+export async function saveMaintenanceRecord({ facilityId, id, values, original = null, invoiceFiles = [], proofFiles = [] }) {
+  const clean = { ...values };
+  // Blank = left out, unless the saved row had a value: then it is cleared to null (so "None" really clears it).
+  for (const k of ["maint_vendor_id", "pay_reference"]) {
+    if (String(clean[k] || "").trim()) continue;
+    if (id && original && original[k]) clean[k] = null; else delete clean[k];
+  }
+  let rowId = id;
+  if (id) await updateRow("facility_maintenance", id, clean);
+  else rowId = (await createRow("facility_maintenance", { ...clean, facility_id: facilityId })).id;
+  const failed = [];
+  for (const [files, documentType] of [[invoiceFiles, "invoice"], [proofFiles, "payment_proof"]]) {
+    if (!files.length) continue;
+    try {
+      await uploadFacilityDocuments({ facilityId, entityType: "maintenance", entityId: rowId, files, documentType });
+    } catch (err) { failed.push(`${documentType === "invoice" ? "invoice" : "payment proof"}: ${err.message}`); }
+  }
+  if (failed.length) throw new Error(`The record was saved, but these files did not upload (${failed.join("; ")}). Open the row and upload them again.`);
+  return rowId;
+}
+
+/** Maintenance vendors (CJ the bug guy, Cesar Salas, ...) with how each is paid. Empty if the caller can't read them. */
+export function useMaintenanceVendors() {
+  return useQuery({
+    queryKey: ["maintenance-vendor-pick-list"],
+    queryFn: () => listMaintenanceVendors().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
 }
 
 export default function MaintenanceLogTab({ facilityId, focusId = null }) {
@@ -79,26 +116,16 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
     staleTime: 5 * 60 * 1000,
   });
   const vendorById = useMemo(() => new Map(vendors.map(v => [v.id, v])), [vendors]);
+  const { data: maintVendors = [] } = useMaintenanceVendors();
+  const maintVendorById = useMemo(() => new Map(maintVendors.map(v => [v.id, v])), [maintVendors]);
 
   const saveMutation = useMutation({
-    mutationFn: async ({ id, values, invoiceFiles = [], proofFiles = [] }) => {
-      let rowId = id;
-      if (id) await updateRow("facility_maintenance", id, values);
-      else rowId = (await createRow("facility_maintenance", { ...values, facility_id: facilityId })).id;
-      // The record is saved first; the files go on after it, so a failed upload never loses the record.
-      const failed = [];
-      for (const [files, documentType] of [[invoiceFiles, "invoice"], [proofFiles, "payment_proof"]]) {
-        if (!files.length) continue;
-        try {
-          await uploadFacilityDocuments({ facilityId, entityType: "maintenance", entityId: rowId, files, documentType });
-        } catch (err) { failed.push(`${documentType === "invoice" ? "invoice" : "payment proof"}: ${err.message}`); }
-      }
-      if (failed.length) throw new Error(`The record was saved, but these files did not upload (${failed.join("; ")}). Open the row and upload them again.`);
-      return rowId;
-    },
+    mutationFn: ({ id, original, values, invoiceFiles = [], proofFiles = [] }) =>
+      saveMaintenanceRecord({ facilityId, id, original, values, invoiceFiles, proofFiles }),
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey });
       qc.invalidateQueries({ queryKey: documentsQueryKey(facilityId) });
+      qc.invalidateQueries({ queryKey: ["maintenance-payout-queue"] });
       setEditing(null);
       toast({ title: vars.id ? "Maintenance record updated" : "Maintenance record added" });
     },
@@ -197,7 +224,7 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
                       <td className="px-3 py-2">
                         <span className="inline-flex items-center gap-1">
                           {linkedVendor && <Link2 className="w-3 h-3 text-muted-foreground" />}
-                          {linkedVendor ? vendorLabel(linkedVendor) : text(row.vendor_name)}
+                          {maintVendorById.get(row.maint_vendor_id)?.name || (linkedVendor ? vendorLabel(linkedVendor) : text(row.vendor_name))}
                         </span>
                       </td>
                       <td className="px-3 py-2 font-mono text-xs">{text(row.invoice_number)}</td>
@@ -219,7 +246,9 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
                       <td className="px-3 py-2">
                         {row.paid
                           ? <ToneBadge tone="green">Paid</ToneBadge>
-                          : <ToneBadge tone="grey">Unpaid</ToneBadge>}
+                          : Number(row.invoice_amount) > 0
+                            ? <ToneBadge tone="amber">Not paid yet</ToneBadge>
+                            : <ToneBadge tone="grey">No bill yet</ToneBadge>}
                       </td>
                       <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                         <Button variant="ghost" size="icon" className="h-7 w-7" title="Edit"
@@ -245,9 +274,10 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
                             <DetailItem label="Technician email">{text(row.technician_email)}</DetailItem>
                             <DetailItem label="Approved by">{text(row.approved_by)}</DetailItem>
                             <DetailItem label="Payment date">{fmtDate(row.payment_date)}</DetailItem>
-                            <DetailItem label="Payment method">{text(humanize(row.payment_method))}</DetailItem>
+                            <DetailItem label={row.paid ? "Paid by" : "Gets paid by"}>{text(payMethodLabel(row.payment_method))}</DetailItem>
+                            <DetailItem label="Confirmation / check #">{text(row.pay_reference)}</DetailItem>
                             <DetailItem label="Funding source">{text(row.funding_source)}</DetailItem>
-                            <DetailItem label="Category">{text(humanize(row.category))}</DetailItem>
+                            <DetailItem label="Type of work">{text(row.category)}</DetailItem>
                             <DetailItem label="Repeat issue">
                               {row.repeat_issue ? <ToneBadge tone="amber">Repeat</ToneBadge> : "No"}
                             </DetailItem>
@@ -294,15 +324,16 @@ export default function MaintenanceLogTab({ facilityId, focusId = null }) {
       <MaintenanceDialog
         row={editing}
         vendors={vendors}
+        maintVendors={maintVendors}
         onClose={() => setEditing(null)}
-        onSave={(values, invoiceFiles, proofFiles) => saveMutation.mutate({ id: editing?.id, values, invoiceFiles, proofFiles })}
+        onSave={(values, invoiceFiles, proofFiles) => saveMutation.mutate({ id: editing?.id, original: editing, values, invoiceFiles, proofFiles })}
         saving={saveMutation.isPending}
       />
     </div>
   );
 }
 
-function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
+export function MaintenanceDialog({ row, vendors, maintVendors = [], onClose, onSave, saving, homePicker = null }) {
   const open = !!row;
   const isNew = open && !row.id;
   const [form, setForm] = useState(BLANK);
@@ -313,7 +344,7 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
 
   useEffect(() => {
     if (!open) return;
-    setForm({ ...BLANK, ...row });
+    setForm({ ...BLANK, ...row, payment_method: normalizePayMethod(row?.payment_method) });
     setInvoiceFiles([]);
     setProofFiles([]);
     expirationTouched.current = !!row?.warranty_expiration;
@@ -345,6 +376,7 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
         </DialogHeader>
 
         <div className="grid gap-4 sm:grid-cols-2">
+          {homePicker}
           <DateField label="Date reported" value={form.date_reported} onChange={set("date_reported")} />
           <DateField label="Date completed" value={form.date_completed} onChange={set("date_completed")} />
           <SelectField label="Status" value={form.status} onChange={set("status")}
@@ -352,15 +384,22 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
           <SelectField label="Priority" value={form.priority} onChange={set("priority")}
                        options={optionList("maintenance_priority")} allowEmpty />
           <TextField label="Item / equipment" value={form.item_equipment} onChange={set("item_equipment")} />
-          <TextField label="Category" value={form.category} onChange={set("category")}
-                     placeholder="plumbing, HVAC, appliance…" />
+          <SelectField label="Type of work" value={form.category} onChange={set("category")}
+                       options={categoryOptions(form.category)} allowEmpty placeholder="Pest control, HVAC, appliance…" />
 
           <TextAreaField label="Problem reported" className="sm:col-span-2" rows={2}
                          value={form.problem_reported} onChange={set("problem_reported")} />
           <TextAreaField label="Repair performed" className="sm:col-span-2" rows={2}
                          value={form.repair_performed} onChange={set("repair_performed")} />
 
-          <SelectField label="Vendor record" value={form.vendor_id} onChange={set("vendor_id")}
+          <SelectField label="Maintenance vendor" value={form.maint_vendor_id || ""}
+                       onChange={(id) => setForm(f => applyVendorPick(f, maintVendors.find(v => v.id === id) || null))}
+                       options={maintVendors.map(v => ({ value: v.id, label: v.name + (v.specialty ? ` (${v.specialty})` : "") }))}
+                       allowEmpty placeholder="Pick, or type a name below"
+                       hint={maintVendors.find(v => v.id === form.maint_vendor_id)?.payment_note || undefined} />
+          <SelectField label="How this vendor gets paid" value={form.payment_method} onChange={set("payment_method")}
+                       options={payMethodOptions(form.payment_method)} allowEmpty placeholder="Zelle, check…" />
+          <SelectField label="Vendor record (accounting)" value={form.vendor_id} onChange={set("vendor_id")}
                        options={vendorOptions} allowEmpty placeholder="Not linked" />
           <TextField label="Vendor name (free text)" value={form.vendor_name} onChange={set("vendor_name")} />
           <TextField label="Technician" value={form.technician} onChange={set("technician")} />
@@ -369,7 +408,8 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
           <TextField label="Approved by" value={form.approved_by} onChange={set("approved_by")} />
 
           <TextField label="Invoice number" value={form.invoice_number} onChange={set("invoice_number")} />
-          <NumberField label="Invoice amount" value={form.invoice_amount} onChange={set("invoice_amount")} />
+          <NumberField label="Invoice amount" value={form.invoice_amount} onChange={set("invoice_amount")}
+                       hint={!form.paid && Number(form.invoice_amount) > 0 ? "Saved as Not paid yet: it shows on Maintenance Payouts until it is paid." : undefined} />
 
           <div className="sm:col-span-2 border border-border rounded-md p-3 space-y-3">
             <CheckboxField label="Covered by warranty" checked={form.under_warranty}
@@ -395,8 +435,8 @@ function MaintenanceDialog({ row, vendors, onClose, onSave, saving }) {
             {form.paid && (
               <div className="grid gap-4 sm:grid-cols-3">
                 <DateField label="Payment date" value={form.payment_date} onChange={set("payment_date")} />
-                <TextField label="Payment method" value={form.payment_method} onChange={set("payment_method")}
-                           placeholder="check, card, ACH…" />
+                <TextField label="Confirmation / check #" value={form.pay_reference} onChange={set("pay_reference")}
+                           placeholder="Zelle confirmation or check number" />
                 <TextField label="Funding source" value={form.funding_source} onChange={set("funding_source")}
                            placeholder="operating account, owner…" />
               </div>

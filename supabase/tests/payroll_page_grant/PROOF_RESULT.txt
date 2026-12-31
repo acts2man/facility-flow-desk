@@ -1,0 +1,43 @@
+Rolled-back live proof, 2026-12-31 (after the independent review fixes). Batch = the three migration files
+(20270103010000, ...010100, ...010200) + 02_checks.sql, one call that always ends in RAISE EXCEPTION, so
+nothing was kept.
+
+PROOF_RESULT failures=0
+PASS same-as-office-manager x19: get_period_payout_preview, get_payout_runs, get_outstanding_payouts,
+     get_contractor_payments, get_loans_overview, get_missing_pay_rates, get_timecard_overlaps, payout_rate_at_home,
+     staff, pay_period, staff_llc_ach_enrollment, staff_payroll_adjustment, schedule_assignment, staff_role_assignment,
+     timecard, staff_loan, disbursement_entry, pay_cycle_setting, get_unbacked_paid_timecards (md5 of every row equal)
+PASS own payment amount change refused
+PASS own payment void refused
+PASS void_contractor_payment on own payment refused
+PASS own payment insert refused
+PASS edit context for another payee answers
+PASS grant true for her / my_payout_pages has payroll
+PASS ACH / pay rate / pay cycle / payout tier gates stay closed
+PASS staff pay rate update matches no row
+PASS office manager not blocked on her payment
+PASS placement agent sees no payout runs / refused payments / no payroll
+PASS job update not blocked
+PASS own check amount change refused
+PASS own check bank-match field still writable
+PASS check to her own vendor refused
+PASS check to a new vendor in her name refused
+PASS own payment notes change refused
+PASS adjustment insert refused
+PASS adjustment amount change refused
+PASS pay period update matches no row
+PASS time card update matches no row
+PASS backup accountant has no grant
+
+Not covered: no voided payment to her exists on live, so "restore a voided own payment" was not exercised
+(the trigger refuses any status change into or out of void). A vendor created under a different name than hers
+is not caught (stated limit).
+
+Second review (2026-12-31) found Payout Runs Mark paid / Close write time cards, advances and pay periods as the
+caller, so for her they would record the payment and silently leave the time cards approved (double pay next run),
+and that renaming a vendor could get around the name check. Fixed: those steps refuse her (42501); a vendor
+trigger refuses her giving another vendor her name, DBA or tax ID; adjustment "applied" needs a real batch.
+Those additions were proven on a throwaway local PostgreSQL 16 (stub tables, real migration text): 16 PASS,
+0 FAIL, including the payroll tier still marking paid and closing. On live only read-only SELECTs were run for
+them (the target lines occur exactly once in each live function). A read-only check after the earlier live proof
+found nothing kept (no new tables, triggers, policies, PROOF checks or test vendor).

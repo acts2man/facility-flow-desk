@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import EmptyState from "@/components/EmptyState";
+import { residentNameFor } from "@/lib/incidentReports";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 
 const TYPES = ["AWOL (Elopement)","Hospitalization","Fall (No Injury)","Fall (With Injury)","Injury (Non-Fall)","Behavioral Outburst","Medication Error","Death","Other"];
@@ -38,6 +39,7 @@ function IncidentDialog({ careHome, incident, residents, onClose }) {
     status: incident?.status || "Open",
     billing_signal: incident?.billing_signal || "none",
     steps_completed: incident?.steps_completed || {},
+    involved_resident_ids: incident?.involved_resident_ids || [],
   });
 
   const required = REQUIRED_STEPS[form.incident_type] || [];
@@ -67,6 +69,21 @@ function IncidentDialog({ careHome, incident, residents, onClose }) {
             <Select value={form.client_profile_id} onValueChange={v => setForm(p => ({ ...p, client_profile_id: v }))}>
               <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Select resident..." /></SelectTrigger>
               <SelectContent>{residents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2">
+            <Label className="text-xs mb-1 block">Also involved (other residents this report is about)</Label>
+            <div className="flex flex-wrap gap-1 mb-1">
+              {form.involved_resident_ids.map(id => (
+                <button key={id} type="button" className="text-xs rounded bg-muted px-2 py-0.5" title="Remove"
+                  onClick={() => setForm(p => ({ ...p, involved_resident_ids: p.involved_resident_ids.filter(x => x !== id) }))}>
+                  {residentNameFor(id, residents) || "Resident"} ×
+                </button>
+              ))}
+            </div>
+            <Select value="" onValueChange={v => setForm(p => ({ ...p, involved_resident_ids: p.involved_resident_ids.includes(v) ? p.involved_resident_ids : [...p.involved_resident_ids, v] }))}>
+              <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Add another resident..." /></SelectTrigger>
+              <SelectContent>{residents.filter(r => r.id !== form.client_profile_id && !form.involved_resident_ids.includes(r.id)).map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}</SelectContent>
             </Select>
           </div>
           <div>
@@ -160,7 +177,7 @@ export default function IncidentsTab({ careHome }) {
                 </div>
                 <p className="text-sm mt-2">{inc.description}</p>
                 <div className="flex gap-4 mt-2 text-xs text-muted-foreground">
-                  <span>Resident: ···{inc.client_profile_id?.slice(-8) || "—"}</span>
+                  <span>Resident: {[residentNameFor(inc.client_profile_id, residents) || "—", ...(inc.involved_resident_ids || []).map(id => residentNameFor(id, residents) || "Resident")].join(", ")}</span>
                   <span>{inc.reported_at ? format(new Date(inc.reported_at), "MMM d, yyyy h:mm a") : "—"}</span>
                 </div>
               </CardContent>

@@ -11,8 +11,9 @@ import StampPanel from "../StampPanel";
 import OverReasonPanel from "../OverReasonPanel";
 import WalkthroughForm from "../WalkthroughForm";
 import BlockerList from "../BlockerList";
+import RoomsNotCheckedNote from "../RoomsNotCheckedNote";
 import { scrollToBlocker } from "@/lib/blockerJump";
-import { orderSections, setupCount } from "@/lib/walkthroughSections";
+import { orderSections, setupCount, roomsNotChecked } from "@/lib/walkthroughSections";
 import useSeedResidentRows from "@/hooks/useSeedResidentRows";
 import useSeedSetupRows from "@/hooks/useSeedSetupRows";
 import useHomeWalkthroughItems from "@/hooks/useHomeWalkthroughItems";
@@ -188,6 +189,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
   const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
   const blockers = useMemo(() => allBlockers(items, answers), [items, answers]);
+  const roomsUnchecked = useMemo(() => roomsNotChecked(home.knownItems, answers, home.setup), [home.knownItems, answers, home.setup]);
   const noAnswers = answeredCount(counts) === 0;
   const mapApi = {
     change, addRow, changeName, commitRowName, changeRowAnswer, removeRowAt, seedRows, markSectionMet, clearSectionMet,
@@ -762,6 +764,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           )}
           {saveNote && <p data-testid="save-note" role="status" className="text-sm text-green-700">{saveNote}</p>}
           <BlockerList blockers={blockers} onJump={jumpToBlocker} />
+          <RoomsNotCheckedNote rooms={roomsUnchecked} />
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
           {wrapDone && wrap.wrapList.length > 0 && (
             <div className="space-y-2">

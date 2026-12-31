@@ -85,25 +85,26 @@ describe("the Care Home Reports list entry", () => {
     expect(e.label).toBe("Overseer accountability");
     expect(e.group).toBe("Overseer Accountability");
     expect(e.roles).toEqual(SQL_ROLES);
-    expect(CARE_HOME_REPORT_TYPES).toHaveLength(1);   // no empty groups, no placeholder reports
+    expect(CARE_HOME_REPORT_TYPES.map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing", "walkthrough_timing", "sba_missing"]);   // no empty groups, no placeholder reports
     expect(resolveCareHomeReport(null, exec)).toBe("overseer_accountability");
   });
   it("only the executive seats are offered it; additional roles, tab grants and platform admin do not widen it", () => {
-    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["overseer_accountability"]);
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).map((r) => r.id)).toEqual(["overseer_accountability", "lic501_missing", "walkthrough_timing", "sba_missing"]);
     for (const a of [office, placement, tabGrant, { functionalRole: null, platformRole: "admin" }]) {
-      expect(allowedCareHomeReports(a)).toEqual([]);
-      expect(resolveCareHomeReport("overseer_accountability", a)).toBeNull();   // a pasted ?report= link shows nothing
+      expect(allowedCareHomeReports(a).map((r) => r.id)).not.toContain("overseer_accountability");
+      expect(resolveCareHomeReport("overseer_accountability", a)).not.toBe("overseer_accountability");   // a pasted ?report= link never opens it
     }
   });
   it("the page and menu item open for exactly the seats that can open a report (same as the SQL gate, every role)", () => {
     for (const role of ALL_ROLES) {
-      expect(canOpenAnyCareHomeReport(role), String(role)).toBe(SQL_ROLES.includes(role));
+      // The PAGE also opens for Home Directors and Team Leads since 2026-12-30 (Walkthrough timing); this report does not.
+      expect(canOpenAnyCareHomeReport(role), String(role)).toBe(SQL_ROLES.includes(role) || ["home_director", "compliance_manager", "office_manager", "accounting_manager", "resident_services_coordinator"].includes(role));   // + SBA report seats (2026-12-31)
       expect(canViewOverseerAccountability(role), String(role)).toBe(SQL_ROLES.includes(role));
     }
   });
   it("is gone from Placement Reports", () => {
     expect(PLACEMENT_REPORT_TYPES.map((r) => r.id)).toEqual(["agent_performance", "former_residents", "placements_payouts"]);
-    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(1);
+    for (const a of [exec, mgr]) expect(allowedCareHomeReports(a).length).toBe(4);
     expect(allowedCareHomeReports({ functionalRole: "executive_director" }).map((r) => r.id)).not.toEqual(allowedPlacementReports(exec).map((r) => r.id));
     for (const f of ["src/pages/PlacementReports.jsx", "src/lib/placementReports.js"]) {
       expect(fs.readFileSync(path.join(root, f), "utf8")).not.toMatch(/overseer|Executive/i);

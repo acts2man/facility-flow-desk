@@ -14,7 +14,7 @@
 --                                    or proname = 'is_security_policy_exec'; -- 0
 --
 -- Seats (read from live 2026-11-24; first/last name from user_profile):
---   Troy Johnson   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
+--   the owner   41e48971-5109-4b7f-b81c-02177f6cf06a  app_manager (maps to Nina)
 --   Nina Johnson   7c46209b-2489-4f63-a2eb-8dacb8e0f1a0  executive_director
 --   Mark Labella   d3010beb-6d93-410c-a540-d596848d8e50  executive_director
 --   Javier Castro  1648296e-5654-48ce-b713-6ebe983aa84a  executive_director
@@ -364,7 +364,7 @@ select pg_temp.o('L01 load statement creates one document at version 1, visibili
   $q$insert into public.security_policy (slug, title, body, effective_date, owner_name, visibility)
      values ('zz-loaded', 'ZZ Loaded Policy', $policy_body$1. One
 2. Two
-   a) indented$policy_body$, date '2026-12-01', 'Troy Johnson', 'executives')
+   a) indented$policy_body$, date '2026-12-01', 'the owner', 'executives')
      returning version::text || ' | ' || visibility || ' | ' || coalesce(updated_by::text, 'null') || ' | ' || coalesce(updated_by_login::text, 'null')$q$);
 insert into zz_r(test, expected, actual)
 select 'L02 loaded text keeps its line breaks and numbering, and no history row exists yet',

@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { FileText, Loader2, AlertTriangle, CheckCircle2, XCircle, ExternalLink, Layers } from "lucide-react";
 import StorageLink from "@/components/ui/StorageLink";
 import PacketDownloadButtons from "@/components/documents/PacketDownloadButtons";
+import GeneratedFormsOnFile, { generatedFormsKey } from "@/components/documents/GeneratedFormsOnFile";
 import { useToast } from "@/components/ui/use-toast";
 import { useActor } from "@/hooks/useActor";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
@@ -108,7 +109,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
       setResults(data?.results || null);
       setReplaceState(null);
       setReplaceReason("");
-      qc.invalidateQueries({ queryKey: ["lead-docs", leadId] });
+      qc.invalidateQueries({ queryKey: generatedFormsKey("lead", leadId) });
       if (!data?.success) {
         toast({ variant: "destructive", title: "Generation failed", description: data?.error || "Unknown error" });
         return;
@@ -116,7 +117,7 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
       const n = (data.results || []).filter((r) => r.status === "generated").length;
       toast({
         title: n > 1 ? `${n} documents generated` : "Document generated",
-        description: "Saved to this lead's documents. They move to the resident when the lead is converted.",
+        description: "Kept in this packet tool only, not added to the lead's documents.",
       });
     } catch (e) {
       toast({ variant: "destructive", title: "Generation failed", description: e.message });
@@ -205,8 +206,10 @@ export default function LeadAdmissionPacketCard({ leadId, lead }) {
           </div>
         )}
         {results && results.length > 0 && (
-          <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} source="lead" />
+          <PacketDownloadButtons results={results} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} source="lead" ownerId={lead?.id} />
         )}
+
+        {lead?.id && <GeneratedFormsOnFile leadId={lead.id} labels={FORM_LABEL} name={[lead?.first_name, lead?.last_name].filter(Boolean).join(" ")} />}
 
         {packetDocs.length > 0 && (
           <div className="border-t pt-2 space-y-1">

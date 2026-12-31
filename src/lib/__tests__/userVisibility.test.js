@@ -10,7 +10,7 @@ import {
 } from "@/lib/userVisibility";
 
 // ── Fixtures mirroring the real accounts named in the task ───────────────────
-const APP_MANAGER = { id: "u-troy", email: "troy@reputationguardians.net", full_name: "Troy Johnson" };
+const APP_MANAGER = { id: "u-troy", email: "troy@reputationguardians.net", full_name: "the owner" };
 const IT = { id: "u-deondre", email: "dredupree92@gmail.com", full_name: "Deondre Dupree" };
 const CAREGIVER = { id: "u-serenity", email: "loveandserenity16@gmail.com", full_name: "Serenity" };
 const COORDINATOR = { id: "u-coord", email: "coord@example.com", full_name: "Casey Coordinator" };

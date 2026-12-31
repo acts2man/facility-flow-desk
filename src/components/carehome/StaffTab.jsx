@@ -1,3 +1,4 @@
+import { isOwnerAccount } from "@/lib/userVisibility";
 import SignedImage from "@/components/ui/SignedImage";
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -14,6 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
+import HomeOnboardingCard from "@/components/carehome/HomeOnboardingCard";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 import { fetchHomeStaffLeaderRows, applyHomeStaffLeaderRule } from "@/lib/homeStaffLeaderRule";
@@ -242,6 +244,8 @@ export default function StaffTab({ careHome, canManage }) {
         ))}
       </div>
 
+      <HomeOnboardingCard facilityId={facilityId} />
+
       <div className="flex justify-between items-center">
         <h3 className="text-sm font-medium">Staff Members ({staff.length})</h3>
         {canManage && <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="w-3.5 h-3.5 mr-1" />Add Staff</Button>}
@@ -301,7 +305,7 @@ export default function StaffTab({ careHome, canManage }) {
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
                   <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Choose a user..." /></SelectTrigger>
                   <SelectContent>
-                    {users.map(u => <SelectItem key={u.id} value={u.id}>{u.full_name} ({u.email})</SelectItem>)}
+                    {users.filter(u => !isOwnerAccount(u)).map(u => <SelectItem key={u.id} value={u.id}>{u.full_name} ({u.email})</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

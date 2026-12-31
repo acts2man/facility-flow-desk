@@ -4,7 +4,7 @@
  *
  * Fills versioned DOCX merge templates (public.document_template) for a selected
  * resident, saves each filled DOCX to the `resident-documents` bucket, and
- * records a public.resident_document row per form. Supports all five admission
+ * records the latest copy in public.generated_form (not in Documents). Supports all five admission
  * forms and a Full Admissions Packet (all five in one call):
  *   lic_604             -> resident_document.document_type 'lic_604a'   (variant: derived)
  *   admissions_addendum -> 'admission_agreement_addendum'               (variant: derived)
@@ -509,41 +509,8 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
     return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
   });
 
-  // Packet-aware replace guard over the LEAD's documents (same rule as the resident path).
+  // Generated forms are not Documents records any more: a new run silently replaces the previous one (no replace prompt).
   const existingByForm: Record<string, Record<string, unknown>> = {};
-  for (const formKey of orderedForms) {
-    const handler = FORM_HANDLERS[formKey];
-    if (!handler) continue;
-    const { data: rows, error: exErr } = await supa
-      .from("lead_document")
-      .select("id, document_name, file_url, uploaded_at, created_at")
-      .eq("lead_id", leadId)
-      .eq("document_type", handler.document_type)
-      .order("created_at", { ascending: false })
-      .limit(1);
-    if (exErr) throw exErr;
-    if (rows && rows[0]) existingByForm[formKey] = rows[0];
-  }
-  const existingFormKeys = orderedForms.filter((f) => existingByForm[f]);
-  if (existingFormKeys.length > 0 && !replaceConfirmed) {
-    return json({
-      success: false,
-      requires_replace_confirmation: true,
-      existing_forms: existingFormKeys.map((fk) => {
-        const h = FORM_HANDLERS[fk];
-        const ex = existingByForm[fk];
-        return {
-          form: fk,
-          document_type: h.document_type,
-          label: h.label,
-          document_name: ex.document_name,
-          file_url: ex.file_url,
-          uploaded_at: ex.uploaded_at || ex.created_at,
-        };
-      }),
-      ...variantFields,
-    });
-  }
 
   const results: Record<string, unknown>[] = [];
   for (const formKey of orderedForms) {
@@ -575,19 +542,9 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
     const existing = existingByForm[formKey];
     let documentName = `${handler.label} — ${personName} — ${todayLA()}`;
     if (replaceConfirmed && existing && replaceReason) documentName += ` (replaces prior; reason: ${replaceReason})`;
-    const { data: inserted, error: insErr } = await supa
-      .from("lead_document")
-      .insert({
-        lead_id: leadId,
-        document_type: handler.document_type,
-        document_name: documentName,
-        file_url: fileUrl,
-        storage_path: path,
-        uploaded_at: new Date().toISOString(),
-        ...(uploadedBy ? { uploaded_by: uploadedBy } : {}),
-      })
-      .select("id")
-      .single();
+    const saved = await saveGeneratedForm(supa, { lead_id: leadId }, formKey, handler, documentName, fileUrl, path, uploadedBy);
+    const inserted = { id: saved.id };
+    const insErr = saved.error ? { message: saved.error } : null;
     if (insErr) {
       results.push({ form: formKey, status: "error", error: `Record insert failed: ${insErr.message}` });
       continue;
@@ -597,7 +554,7 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
       status: "generated",
       document_type: handler.document_type,
       file_url: fileUrl,
-      lead_document_id: inserted.id,
+      generated_form_id: inserted.id,
       ...(filled.warnings?.length ? { warnings: filled.warnings } : {}),
       replaced: !!(replaceConfirmed && existing),
     });
@@ -609,11 +566,47 @@ async function handleLead(req: Request, payload: Record<string, unknown>) {
     success: !anyError,
     ...variantFields,
     file_url: primary?.file_url,
-    lead_document_id: primary?.lead_document_id,
+    generated_form_id: primary?.generated_form_id,
     document_type: primary?.document_type,
     results,
     ...(anyError ? { error: results.map((r) => r.error).filter(Boolean).join("; ") || "Generation failed." } : {}),
   });
+}
+
+// Generated forms live in public.generated_form (one current copy per person and form), NOT in Documents. A new run
+// replaces the previous record; the earlier stored file is left where it is.
+async function saveGeneratedForm(
+  supa: ReturnType<typeof createClient>,
+  owner: { resident_id?: string; lead_id?: string },
+  form: string,
+  handler: { document_type: string; label: string },
+  documentName: string,
+  fileUrl: string,
+  path: string,
+  createdBy: string | null,
+): Promise<{ id?: string; error?: string }> {
+  const col = owner.resident_id ? "resident_id" : "lead_id";
+  const ownerId = (owner.resident_id || owner.lead_id) as string;
+  const del = await supa.from("generated_form").delete().eq(col, ownerId).eq("form", form);
+  if (del.error) return { error: del.error.message };
+  const { data, error } = await supa.from("generated_form")
+    .insert({ ...owner, form, document_type: handler.document_type, label: handler.label, document_name: documentName, file_url: fileUrl, storage_path: path, created_by: createdBy })
+    .select("id").single();
+  return error ? { error: error.message } : { id: data.id as string };
+}
+
+async function listGeneratedForms(payload: Record<string, unknown>) {
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!supabaseUrl || !serviceKey) return json({ success: false, error: "Server misconfigured: missing Supabase service-role env." });
+  const supa = createClient(supabaseUrl, serviceKey);
+  const col = payload.resident_id ? "resident_id" : "lead_id";
+  const ownerId = String(payload.resident_id || payload.lead_id || "");
+  if (!ownerId) return json({ success: false, error: "resident_id or lead_id is required" });
+  const { data, error } = await supa.from("generated_form")
+    .select("id, form, document_type, label, document_name, file_url, created_at").eq(col, ownerId).order("created_at", { ascending: false });
+  if (error) return json({ success: false, error: error.message });
+  return json({ success: true, forms: data || [] });
 }
 
 Deno.serve(async (req) => {
@@ -621,6 +614,12 @@ Deno.serve(async (req) => {
 
   try {
     const payload = await req.json().catch(() => ({}));
+    if (payload?.action === "list") {
+      if (payload.lead_id && !(await callerCanUsePipeline(req, Deno.env.get("SUPABASE_URL") || ""))) {
+        return json({ success: false, error: "You don't have access to lead admission packets." });
+      }
+      return await listGeneratedForms(payload);
+    }
     // Lead mode (added 2026-12-15): a lead_id and no resident_id fills the packet from the lead card and saves it as
     // lead documents. The resident path below is unchanged.
     if (payload?.lead_id && !payload?.resident_id) return await handleLead(req, payload);
@@ -706,48 +705,8 @@ Deno.serve(async (req) => {
       return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
     });
 
-    // PACKET-AWARE REPLACE GUARD. Look up the current doc for EVERY requested
-    // (supported) form BEFORE generating anything. If ANY already exist and the
-    // caller hasn't confirmed a replace, stop and return the full list — so a
-    // packet run never half-generates before asking.
+    // Generated forms are not Documents records any more: a new run silently replaces the previous one (no replace prompt).
     const existingByForm: Record<string, Record<string, unknown>> = {};
-    for (const formKey of orderedForms) {
-      const handler = FORM_HANDLERS[formKey];
-      if (!handler) continue;
-      const { data: rows, error: exErr } = await supa
-        .from("resident_document")
-        .select("id, document_name, file_url, uploaded_at, created_at")
-        .eq("resident_id", residentId)
-        .eq("document_type", handler.document_type)
-        .order("created_at", { ascending: false })
-        .limit(1);
-      if (exErr) throw exErr;
-      if (rows && rows[0]) existingByForm[formKey] = rows[0];
-    }
-
-    const existingFormKeys = orderedForms.filter((f) => existingByForm[f]);
-    if (existingFormKeys.length > 0 && !replaceConfirmed) {
-      // Do NOT generate anything. Ask the UI to confirm replacement first.
-      return json({
-        success: false,
-        requires_replace_confirmation: true,
-        existing_forms: existingFormKeys.map((fk) => {
-          const h = FORM_HANDLERS[fk];
-          const ex = existingByForm[fk];
-          return {
-            form: fk,
-            document_type: h.document_type,
-            label: h.label,
-            document_name: ex.document_name,
-            file_url: ex.file_url,
-            uploaded_at: ex.uploaded_at || ex.created_at,
-          };
-        }),
-        variant: variantInfo.variant,
-        variant_reason: variantInfo.reason,
-        variant_confidence: variantInfo.confidence,
-      });
-    }
 
     for (const formKey of orderedForms) {
       const handler = FORM_HANDLERS[formKey];
@@ -844,18 +803,9 @@ Deno.serve(async (req) => {
       if (replaceConfirmed && existing && replaceReason) {
         documentName += ` (replaces prior; reason: ${replaceReason})`;
       }
-      const { data: inserted, error: insErr } = await supa
-        .from("resident_document")
-        .insert({
-          resident_id: residentId,
-          document_type: handler.document_type,
-          document_name: documentName,
-          file_url: fileUrl,
-          uploaded_at: new Date().toISOString(),
-          ...(uploadedBy ? { uploaded_by: uploadedBy } : {}),
-        })
-        .select("id")
-        .single();
+      const saved = await saveGeneratedForm(supa, { resident_id: residentId }, formKey, handler, documentName, fileUrl, path, uploadedBy);
+      const inserted = { id: saved.id };
+      const insErr = saved.error ? { message: saved.error } : null;
       if (insErr) {
         results.push({ form: formKey, status: "error", error: `Record insert failed: ${insErr.message}` });
         continue;
@@ -866,7 +816,7 @@ Deno.serve(async (req) => {
         status: "generated",
         document_type: handler.document_type,
         file_url: fileUrl,
-        resident_document_id: inserted.id,
+        generated_form_id: inserted.id,
         ...(warnings.length ? { warnings } : {}),
         replaced: !!(replaceConfirmed && existing),
       });
@@ -883,7 +833,7 @@ Deno.serve(async (req) => {
       variant_confidence: variantInfo.confidence,
       active_payers: variantInfo.active_payers,
       file_url: primary?.file_url,
-      resident_document_id: primary?.resident_document_id,
+      generated_form_id: primary?.generated_form_id,
       document_type: primary?.document_type,
       results,
       ...(anyError ? { error: results.map((r) => r.error).filter(Boolean).join("; ") || "Generation failed." } : {}),

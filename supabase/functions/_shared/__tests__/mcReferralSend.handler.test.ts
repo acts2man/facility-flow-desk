@@ -141,7 +141,7 @@ function fixture(): Record<string, any[]> {
     ],
     user_profile: [
       { id: "u-placement_agent", display_name: "Mike Her", email: "placement_agent@example.com" },
-      { id: OWNER_USER_ID, display_name: "Troy Johnson", email: "troy@example.com" },
+      { id: OWNER_USER_ID, display_name: "the owner", email: "troy@example.com" },
     ],
     mc_lt_send_log: [],
   };

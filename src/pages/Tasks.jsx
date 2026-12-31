@@ -47,7 +47,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canReopenTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
   canAccessAchSetup, ACH_SETUP_PATH, canReassignTask, canViewLawsuits,
 } from "@/lib/permissions";
@@ -59,7 +59,7 @@ import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItem
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
 import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
-import { canUseCheckDeposits, CHECK_DEPOSITS_PATH } from "@/lib/permissions";
+import { canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH } from "@/lib/permissions";
 import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref, canMarkLicensingTaskDone } from "@/lib/licensingTasks";
 import { markDatedTaskDone } from "@/lib/licensingItemsData";
@@ -191,6 +191,8 @@ import {
   departmentByKey,
   configMapFromRows,
   resolveDepartmentAssignee,
+  resolveDepartmentRecipients,
+  DEPARTMENT_TASK_SOURCE,
   departmentFallbackDetail,
   taskRoutingHealth,
   taskRoutingIssueMessage,
@@ -480,7 +482,10 @@ export default function Tasks() {
     queryKey: ["task-metrics"],
     queryFn: async () => {
       try {
-        const rows = await base44.entities.VTaskMetrics.list();
+        // Paginated: v_task_metrics holds every task (2,398 on 2026-12-30) and a bare
+        // list() stops silently at 1,000, which made the per-person "Tasks" count too
+        // small. Sorted by task_id (the view has no `id` column) so pages are stable.
+        const rows = await listAll("VTaskMetrics", "task_id");
         return Array.isArray(rows) ? rows : [];
       } catch {
         return [];
@@ -714,13 +719,28 @@ export default function Tasks() {
   // Where a department task would land RIGHT NOW — read by the create form's
   // hint and by createMutation, so the person sees exactly who will get it.
   const departmentPreview = useCallback(
-    (departmentKey) =>
-      resolveDepartmentAssignee({
+    (departmentKey) => {
+      // EVERY active holder of the department's role gets a shared copy; the
+      // old single default assignee is only the fallback when nobody holds it.
+      const recipients = resolveDepartmentRecipients({
         departmentKey,
         config: departmentConfig,
         users: activeUsers,
         rolesFor: rolesForRouting,
-      }),
+      });
+      if (recipients.length > 0) {
+        return { user: recipients[0], recipients, fallback: false, reason: null, configuredEmail: null };
+      }
+      return {
+        ...resolveDepartmentAssignee({
+          departmentKey,
+          config: departmentConfig,
+          users: activeUsers,
+          rolesFor: rolesForRouting,
+        }),
+        recipients: [],
+      };
+    },
     [departmentConfig, activeUsers, rolesForRouting],
   );
   // The open reassignment requests, oldest first — the Operations queue.
@@ -856,6 +876,8 @@ export default function Tasks() {
           `${departmentLabel(departmentKey)} has no default assignee and there is no platform owner to fall back to. Set one on Admin Users → Task routing, or assign a person.`,
         );
       }
+      const departmentRecipients = departmentRoute?.recipients || [];
+      const departmentGroup = departmentRecipients.length > 1 ? crypto.randomUUID() : null;
       const assigneeId = isApproval || isError
         ? user?.id || null
         : isMaintenance
@@ -884,6 +906,9 @@ export default function Tasks() {
         assigned_by: user?.id || null,
         // Set only when the task was handed to a department; null otherwise.
         department: departmentKey || null,
+        // Shared copies of one department hand-off carry one group id; the first
+        // copy done closes the rest (trigger task_close_department_task_siblings).
+        ...(departmentGroup ? { source_entity_type: DEPARTMENT_TASK_SOURCE, source_entity_id: departmentGroup } : {}),
         reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
@@ -1091,6 +1116,31 @@ export default function Tasks() {
             ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
             : null,
       });
+      // Shared copies for every other holder of the department's role.
+      const extraRecipients = departmentGroup ? departmentRecipients.slice(1) : [];
+      const copyFailures = [];
+      for (const r of extraRecipients) {
+        try {
+          const { id: _id, created_at: _c, updated_at: _u, created_date: _cd, updated_date: _ud, attachments: _a, ...base } = created;
+          const copy = await base44.entities.Task.create({ ...base, assigned_to: r.id });
+          await createTaskAlert(base44, {
+            task: copy,
+            alertType: TASK_ALERT_TYPES.ASSIGNED,
+            severity: "info",
+            assignedToUserId: r.id,
+            actorName: displayName(user),
+          });
+          await writeTaskEvent(base44, {
+            taskId: copy.id,
+            event: "created",
+            toStatus: "pending",
+            actorId: user?.id,
+            detail: `department task · ${departmentLabel(departmentKey)} → ${nameFor(r.id)} (shared: the first person to finish closes it for everyone)`,
+          });
+        } catch {
+          copyFailures.push(displayName(r));
+        }
+      }
       if (departmentKey && departmentRoute?.fallback) {
         // Same rule as an Error Found report: a route that could not reach its
         // department is recorded loudly, not just toasted. System Health shows
@@ -1113,6 +1163,8 @@ export default function Tasks() {
         isMaintenance,
         departmentKey,
         departmentFallback: !!departmentRoute?.fallback,
+        departmentCopies: departmentRecipients.length,
+        copyFailures,
         assigneeName: nameFor(assigneeId),
       };
     },
@@ -1129,7 +1181,10 @@ export default function Tasks() {
         } else {
           toast({
             title: `Task created for ${departmentLabel(res.departmentKey)}`,
-            description: `Assigned to ${res.assigneeName}, the department's default. Only Operations or an Executive can redirect it.`,
+            description: res.departmentCopies > 1
+              ? `Sent to all ${res.departmentCopies} people who hold that role. The first to finish closes it for everyone.${res.copyFailures?.length ? ` Could not create a copy for: ${res.copyFailures.join(", ")}.` : ""}`
+              : `Assigned to ${res.assigneeName}. Only Operations or an Executive can redirect it.`,
+            variant: res.copyFailures?.length ? "destructive" : undefined,
           });
         }
       } else if (res?.isError) {
@@ -1172,6 +1227,9 @@ export default function Tasks() {
         throw new Error(
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
+      }
+      if (task.task_type === "civil_penalty_payment") {
+        throw new Error("Record the payment with Mark paid on the Civil Penalties page (Payroll). That closes this task.");
       }
       // Same hole, same plug: an Error Found report also has no reviewer, so
       // the legacy self-close branch below would approve it on submit. The
@@ -3665,6 +3723,11 @@ function sourceEntityRoute(type, _id, task) {
     return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
   }
   if (type === "check_deposit") return _id ? `${CHECK_DEPOSITS_PATH}?id=${_id}` : CHECK_DEPOSITS_PATH;
+  // A civil penalty: accounting seats open it on Civil Penalties, everyone else on the home's visits tab.
+  if (type === "facility_visit_civil_penalty") {
+    if (task?.__canPayPenalties) return _id ? `${CIVIL_PENALTIES_PATH}?id=${_id}` : CIVIL_PENALTIES_PATH;
+    return task?.facility_id ? `/care-home?facility_id=${task.facility_id}&tab=visits` : null;
+  }
   return null;
 }
 
@@ -3688,6 +3751,11 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this check in Check Deposits",
     plain: "Mobile deposit a posted check",
   },
+  facility_visit_civil_penalty: {
+    label: "Civil penalty",
+    linked: "Open this civil penalty",
+    plain: "Civil penalty from a licensing visit",
+  },
 };
 
 function SourceChip({ task }) {
@@ -3698,7 +3766,8 @@ function SourceChip({ task }) {
   const to = (task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole))
     || (task.source_entity_type === "check_deposit" && !canUseCheckDeposits(functionalRole, additionalRoles))
     ? null
-    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id,
+      { ...task, __canPayPenalties: canPayCivilPenalties(functionalRole, additionalRoles) });
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
@@ -4535,7 +4604,15 @@ function StandardQueueCard({
                 </Button>
               </>
             )}
-            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval" && (
+            {task.task_type === "civil_penalty_payment" && (
+              <Button size="sm" asChild className="gap-1.5">
+                <Link to={task.source_entity_id ? `${CIVIL_PENALTIES_PATH}?id=${task.source_entity_id}` : CIVIL_PENALTIES_PATH}>
+                  <CheckCircle2 className="w-4 h-4" /> Record payment
+                </Link>
+              </Button>
+            )}
+            {!isFilterTask(task) && !approval && !errorReport && !verification && task.task_type !== "placement_approval"
+              && task.task_type !== "civil_penalty_payment" && (
               <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
                 {task.reviewer_id && !selfCloses ? (
                   <>
@@ -6192,9 +6269,19 @@ export function TaskFormFields({
           {chosenDepartment && departmentRoute && (
             departmentRoute.user && !departmentRoute.fallback ? (
               <p className="text-xs text-muted-foreground mt-1">
-                Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
-                the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
-                moment it is saved; only Operations or an Executive can redirect it.
+                {departmentRoute.recipients?.length > 1 ? (
+                  <>
+                    Goes to everyone who holds this role:{" "}
+                    <span className="font-medium text-foreground">{departmentRoute.recipients.map((u) => displayName(u)).join(", ")}</span>.
+                    Each gets a copy; the first person to finish it closes it for everyone.
+                  </>
+                ) : (
+                  <>
+                    Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
+                    the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
+                    moment it is saved; only Operations or an Executive can redirect it.
+                  </>
+                )}
               </p>
             ) : (
               <p className="text-xs text-red-600 mt-1">
@@ -7207,7 +7294,7 @@ function TaskDetailDialog({
   //
   // 'approved' ONLY. A cancelled task stays closed — cancellation is a decision
   // that the work is not happening, and restarting it is a NEW task.
-  const mayReopen = !legal && canDeleteTask(functionalRole) && task.status === "approved";
+  const mayReopen = !legal && canReopenTask(task, functionalRole) && task.status === "approved";
 
   // Manual escalation: the creator, the reviewer, or the task-admin tier, on
   // live work only. Once escalated, the button stays visible but disabled — the

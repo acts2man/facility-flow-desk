@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { applyReportRead, reasonForSection, emptyCitation, OTHER_REASON, citationPayload } from "@/lib/facilityVisits";
+import { applyReportRead, reportNotesSummary, reasonForSection, emptyCitation, OTHER_REASON, citationPayload } from "@/lib/facilityVisits";
 import {
   parseVisitReportRead, validReportPath, mediaTypeFor, READ_INSTRUCTIONS,
 } from "../../../supabase/functions/_shared/visitReportRead.ts";
@@ -39,7 +39,25 @@ describe("parseVisitReportRead", () => {
     expect(r).toMatchObject({ agency: null, confidence: "low", citations: [], cited: null });
   });
   it("tells the model not to copy names", () => {
-    expect(READ_INSTRUCTIONS).toMatch(/never copy a resident's or a staff member's name/);
+    expect(READ_INSTRUCTIONS).toMatch(/never copy a resident's name/);
+    expect(READ_INSTRUCTIONS).toMatch(/Staff names only in met_with/);
+  });
+  it("reads a complaint report: kind, number, times, met with, allegations, result, phone", () => {
+    const r = parseVisitReportRead(JSON.stringify({
+      is_visit_report: true, visit_date: "2026-01-15", agency: "licensing", inspector_name: "Pat Evaluator",
+      inspector_phone: "(555) 010-0000", cited: false, visit_kind: "complaint", complaint_number: "00-XX-0000000001",
+      time_began: "03:30 PM", time_completed: "05:55 PM", met_with: "Jane Doe, Overseer",
+      allegations: [{ text: "Example allegation text", finding: "needs_further_investigation" },
+        { text: "", finding: "substantiated" }, { text: "Other", finding: "maybe" }],
+      overall_finding: "Needs Further Investigation", confidence: "high", citations: [],
+    }));
+    expect(r).toMatchObject({ cited: false, visitKind: "complaint", complaintNumber: "00-XX-0000000001", timeBegan: "03:30 PM",
+      metWith: "Jane Doe, Overseer", inspectorPhone: "(555) 010-0000", overallFinding: "Needs Further Investigation" });
+    expect(r.allegations).toEqual([
+      { text: "Example allegation text", finding: "needs_further_investigation" },
+      { text: "Other", finding: null },
+    ]);
+    expect(parseVisitReportRead('{"is_visit_report":true,"visit_kind":"raid","allegations":"x"}')).toMatchObject({ visitKind: null, allegations: [] });
   });
 });
 
@@ -74,7 +92,7 @@ describe("applyReportRead", () => {
     expect(out.cites[0]).toMatchObject({ choice: "Fire clearance", section_cited: "87202(b)", deficiency_type: "type_a", poc_due_date: "2026-12-11", responsible: "" });
     expect(out.cites[1]).toMatchObject({ choice: OTHER_REASON, other: "Something new", deficiency_type: "" });
     // The second still needs a type before Save.
-    expect(citationPayload(out.cites[1]).error).toMatch(/Type A or Type B/);
+    expect(citationPayload(out.cites[1]).error).toMatch(/Type A, Type B or Technical violation/);
     expect(citationPayload(out.cites[0]).value).toMatchObject({ regulation_title: "Fire clearance", section_cited: "87202(b)" });
   });
   it("never overwrites what a person typed", () => {
@@ -84,6 +102,24 @@ describe("applyReportRead", () => {
     expect(out.form).toMatchObject({ visit_date: "2026-12-09", visit_agency: "licensing", cited: "no", lpa_name: "Me" });
     expect(out.cites[0]).toBe(typed);
     expect(out.cites).toHaveLength(3);
+  });
+  it("a complaint report fills blank Notes with a summary, never over typed notes", () => {
+    const complaint = {
+      isReport: true, visitDate: "2026-01-15", agency: "licensing", inspector: "Pat Evaluator", cited: false, confidence: "high",
+      citations: [], visitKind: "complaint", complaintNumber: "00-XX-1", timeBegan: "03:30 PM", timeCompleted: "05:55 PM",
+      metWith: "Jane Doe, Overseer", inspectorPhone: "(555) 010-0000", overallFinding: "Needs Further Investigation",
+      allegations: [{ text: "Special diet foods not provided", finding: "needs_further_investigation" }],
+    };
+    const form = { visit_date: "", visit_agency: "licensing", cited: "", notes: "", lpa_name: "" };
+    const out = applyReportRead(form, [], complaint);
+    expect(out.form.cited).toBe("no");
+    expect(out.form.notes).toBe([
+      "Complaint investigation, complaint #00-XX-1", "Time: 03:30 PM to 05:55 PM", "Met with: Jane Doe, Overseer",
+      "Allegation 1: Special diet foods not provided (Needs further investigation)", "Result: Needs Further Investigation",
+      "Evaluator phone: (555) 010-0000",
+    ].join("\n"));
+    expect(applyReportRead({ ...form, notes: "mine" }, [], complaint).form.notes).toBe("mine");
+    expect(reportNotesSummary(read)).toBe("");
   });
   it("section lookup", () => {
     expect(reasonForSection("87465(a)(1)")?.title).toBe("Incidental medical care");

@@ -2,6 +2,7 @@
 // with a shift at that home in the last 4 weeks, and the same list prints as a LIC 500 style personnel roster.
 // Pure rules only (no Supabase), so the summary and the printout are tested without a browser.
 // Not built yet (owner, same day): a pool of staff per LLC that becomes the LIC 500 for every home in that LLC.
+import { NO_BROWSER_HEADER_CSS } from "@/lib/printChrome";
 import { isCancelledShift } from "@/lib/shiftStatus";
 
 export const SCHEDULED_LOOKBACK_DAYS = 28;
@@ -108,7 +109,7 @@ export function buildRosterHtml({ homeName, licenseNumber, preparedBy, todayISO,
     )
     .join("");
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Personnel roster - ${esc(homeName)}</title>
-<style>
+<style>${NO_BROWSER_HEADER_CSS}
 body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#111;margin:24px}
 h1{font-size:16px;margin:0 0 2px}.note{color:#555;margin:0 0 12px}
 .hdr{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;margin-bottom:12px}

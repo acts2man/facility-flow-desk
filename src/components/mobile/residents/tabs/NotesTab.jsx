@@ -1,3 +1,4 @@
+import { displayLoginEmail } from "@/lib/userVisibility";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Stethoscope, MessageSquare, Lock } from "lucide-react";
@@ -86,7 +87,7 @@ export default function NotesTab({ resident }) {
                         {note.created_date ? format(new Date(note.created_date), "MMM d, h:mm a") : "—"}
                       </span>
                       {note.created_by ? (
-                        <span className="text-[11px] text-muted-foreground">· {note.created_by}</span>
+                        <span className="text-[11px] text-muted-foreground">· {displayLoginEmail(note.created_by)}</span>
                       ) : null}
                     </div>
                     <p className="text-sm text-foreground whitespace-pre-wrap">{note.note_text}</p>

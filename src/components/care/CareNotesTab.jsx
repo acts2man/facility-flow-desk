@@ -1,3 +1,4 @@
+import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -93,7 +94,7 @@ export default function CareNotesTab({ residentId }) {
                         {note.created_date ? format(new Date(note.created_date), "MMM d, yyyy h:mm a") : "—"}
                       </span>
                       {note.created_by && (
-                        <span className="text-xs text-muted-foreground">· {note.created_by}</span>
+                        <span className="text-xs text-muted-foreground">· {displayLoginEmail(note.created_by)}</span>
                       )}
                     </div>
                     <p className="text-sm text-foreground whitespace-pre-wrap">{note.note_text}</p>

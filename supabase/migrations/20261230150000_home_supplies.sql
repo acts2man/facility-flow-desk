@@ -147,3 +147,14 @@ grant execute on function public.home_supply_item_save(uuid, uuid, text, text, n
 grant execute on function public.home_supply_count(uuid, numeric) to authenticated, service_role;
 grant execute on function public.home_supply_request_decide(uuid, text) to authenticated, service_role;
 grant execute on function public.home_supply_seed(uuid) to authenticated, service_role;
+
+-- Launch switch (meeting 2026-12: launch supplies together with the menu, not before). Ships OFF; the screens show
+-- "not open yet" while it is false. Turn on (owner's go): update public.overseer_rule set value = 'true'::jsonb, updated_at = now() where key = 'page_open.supplies';
+insert into public.overseer_rule (key, value) values ('page_open.supplies', 'false'::jsonb) on conflict (key) do nothing;
+
+create or replace function public.home_supply_enabled() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select auth.uid() is not null and coalesce((select value in ('true'::jsonb, '"true"'::jsonb) from public.overseer_rule where key = 'page_open.supplies'), false)
+$$;
+revoke all on function public.home_supply_enabled() from public, anon;
+grant execute on function public.home_supply_enabled() to authenticated, service_role;

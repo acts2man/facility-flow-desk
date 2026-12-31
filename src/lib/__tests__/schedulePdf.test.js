@@ -141,3 +141,20 @@ describe("exportSchedulePdf", () => {
     expect(saveCalls).toHaveLength(0);
   });
 });
+
+// Owner rule 2026-12-30: a printed page never names Sacramento Senior Care. The header names the homes' own LLC
+// when every home on the PDF shares one, and nothing when they do not.
+describe("company line", () => {
+  const pdfText = (doc) => doc.output();
+  it("homes from two LLCs: no company line, and never the head company name", () => {
+    run();
+    const t = pdfText(saveCalls[0].doc);
+    expect(t).not.toMatch(/Sacramento Senior/i);
+  });
+  it("homes from one LLC: that LLC's name", () => {
+    run({ homes: HOMES.filter((h) => h.llc_id === "LLC-0001") });
+    const t = pdfText(saveCalls[0].doc);
+    expect(t).toContain("Alpha Homes LLC");
+    expect(t).not.toMatch(/Sacramento Senior/i);
+  });
+});
