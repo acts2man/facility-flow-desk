@@ -275,7 +275,7 @@ export function MasterCareLongTermTrackView({
     );
   }
 
-  // ── (a) no track yet: one explicit button, nothing auto-started ────────────
+  // ── (a) no track yet: the pre-assessment starts it (auto-start below); Start button only after it ──
   if (!exists) {
     return shell(
       <>
@@ -285,9 +285,15 @@ export function MasterCareLongTermTrackView({
           Wrap packet and capture the Navigator, then approval.
         </p>
         {actionError && <p className="text-sm text-red-700">{actionError}</p>}
-        <Button size="sm" onClick={onStart} disabled={pending === "start"}>
-          {pending === "start" ? "Starting..." : "Start MasterCare Long-Term track"}
-        </Button>
+        {preAssessmentDone ? (
+          <Button size="sm" onClick={onStart} disabled={pending === "start"}>
+            {pending === "start" ? "Starting..." : "Start MasterCare Long-Term track"}
+          </Button>
+        ) : (
+          <p data-testid="mc-lt-start-after-pre" className="text-sm font-medium text-foreground">
+            Complete the pre-assessment first. The track starts by itself when the pre-assessment is saved.
+          </p>
+        )}
       </>,
     );
   }

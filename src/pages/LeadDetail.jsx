@@ -42,7 +42,7 @@ import OutsidePlacementLeadAction from "@/components/leads/OutsidePlacementLeadA
 import { fetchForLead, fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
-import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { needsMcLtTrack, isExistingMcLtResident, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { isRecupLead, canUseRecupTrack } from "@/lib/recupTrack";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
@@ -230,8 +230,9 @@ export default function LeadDetail() {
   // False for every other lead and every other role, and then nothing new is
   // rendered and no mc_lt_* request is made. The database enforces the same two
   // rules itself on every RPC; this only decides what is shown.
+  // A lead marked "already a MasterCare Long-Term resident" skips the track (needsMcLtTrack).
   const mcLtEnabled =
-    isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
+    needsMcLtTrack(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
   const mcLtReady = useMcLtTrack(lead?.id, mcLtEnabled);
   // Anthem Recuperative Care (contracted directly with Anthem, not MasterCare): same pattern, its own card.
   const recupEnabled = isRecupLead(lead, payerAliases) && canUseRecupTrack(authFunctionalRole);
@@ -326,7 +327,7 @@ export default function LeadDetail() {
         mcLtEnabled={mcLtEnabled}
       />
 
-      {readyToPlace(lead, { isMcLt: isMCLongTermLead(lead, payerAliases), mcLtTrack: mcLtReady.track }) && (
+      {readyToPlace(lead, { isMcLt: needsMcLtTrack(lead, payerAliases), mcLtTrack: mcLtReady.track }) && (
         <div className="mb-4 rounded-lg border-2 border-green-500 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
           Approved - ready to move to Placed.
         </div>
@@ -338,6 +339,12 @@ export default function LeadDetail() {
 
       {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
           It never writes lead.status. */}
+      {isExistingMcLtResident(lead, payerAliases) && (
+        <div data-testid="mc-lt-existing-resident" className="mb-4 rounded-lg border border-teal-200 bg-teal-50/60 px-4 py-3 text-sm text-teal-900">
+          <p className="font-semibold">Already a MasterCare Long-Term resident</p>
+          <p className="mt-0.5">No MasterCare referral or Wrap packet. Upload the rate letter, the 602 and the scorecard under Documents.</p>
+        </div>
+      )}
       <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} preAssessmentDone={!!lead.pre_assessment_completed_at} />
       <RecupCareCard leadId={id} enabled={recupEnabled} />
 

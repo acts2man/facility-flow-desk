@@ -13,15 +13,17 @@ import {
   LEAD_SOURCE_OPTIONS, SOURCE_OTHER, SOURCE_GROUP_NO_FEE, SOURCE_GROUP_OUTSIDE, SOURCE_GROUP_LABELS,
   isLegacySource, sourceFeePatch, sourceIsOutsideCompany,
   SENIOR_ADVISORS, ADVISOR_OTHER, isListedAdvisor, PAYER_UNKNOWN,
-  TRANSITION_FROM_OPTIONS, transitionToOptions,
+  transitionOptions,
   AGENT_PAYMENT_TYPES, AGENT_PAYOUT_HELPER,
   facilityLabel, buildLeadPayload, leadCardError, leadIntakeError, withPayerNotKnownIfSupported,
+  withMcLtExistingIfSupported,
 } from "@/lib/leadCardFields";
 import { applyTentativeHoldRules, tentativeHoldError } from "@/lib/tentativeHold";
 import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
+import { isMCLongTermLead } from "@/lib/mcLongTermTrack";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
 const NONE = "__none__";
@@ -39,6 +41,8 @@ const empty = {
   tentative_status: "", tentative_status_other: "",
   is_transition: false, transition_from: "", transition_to: "",
   payer_alias_id: "", payer_not_known: false, secondary_payer_alias_id: "", payer_notes: "",
+  // MasterCare Long-Term: the person already lives under MasterCare Long-Term, so no referral / Wrap track.
+  mc_lt_existing_resident: false, medi_cal_cin: "",
   using_agent: false, agent_payment_type: "", agent_payment_amount: "",
 };
 
@@ -73,6 +77,9 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     .sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b), undefined, { numeric: true }));
   const payerOptions = activeOrSaved(allPayerAliases, (x) => x.active === true, [lead?.payer_alias_id, lead?.secondary_payer_alias_id])
     .sort((a, b) => (a.alias || "").localeCompare(b.alias || ""));
+  // Transition From / To: every active payer, plus what this lead already has saved.
+  const isMcLtPayer = isMCLongTermLead({ payer_alias_id: form.payer_alias_id }, allPayerAliases);
+  const transitionChoices = transitionOptions(allPayerAliases, [lead?.transition_from, lead?.transition_to]);
 
   useEffect(() => {
     if (lead) {
@@ -98,6 +105,8 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         transition_to: lead.transition_to || "",
         payer_alias_id: lead.payer_alias_id || "",
         payer_not_known: !!lead.payer_not_known,
+        mc_lt_existing_resident: !!lead.mc_lt_existing_resident,
+        medi_cal_cin: lead.medi_cal_cin || "",
         secondary_payer_alias_id: lead.secondary_payer_alias_id || "",
         payer_notes: lead.payer_notes || "",
         using_agent: !!lead.using_agent,
@@ -162,7 +171,9 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     // Blank strings -> null, then the lead-card rules (transition / agent /
     // source-other clearing) so the save never trips a database CHECK.
     // Tentative hold: no home -> no room, no room -> no bed (matches the CHECKs).
-    const data = withPayerNotKnownIfSupported(applyTentativeHoldRules(buildLeadPayload(raw)), lead);
+    if (!isMcLtPayer) raw.mc_lt_existing_resident = false;
+    const data = withMcLtExistingIfSupported(
+      withPayerNotKnownIfSupported(applyTentativeHoldRules(buildLeadPayload(raw)), lead), lead);
     // New leads always start in the "Lead" column with their activity/stage
     // clocks initialized so the board's touch-to-extend SLA works immediately.
     // Timestamps MUST be real ISO values (timestamptz columns) — never "now()".
@@ -352,13 +363,13 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
                     onValueChange={v => setForm(p => ({
                       ...p,
                       transition_from: v,
-                      // Keep To only if the pair is still allowed.
-                      transition_to: transitionToOptions(v).includes(p.transition_to) ? p.transition_to : "",
+                      // From and To must differ.
+                      transition_to: p.transition_to === v ? "" : p.transition_to,
                     }))}
                   >
                     <SelectTrigger className="mt-1"><SelectValue placeholder="From" /></SelectTrigger>
                     <SelectContent>
-                      {TRANSITION_FROM_OPTIONS.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                      {transitionChoices.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -371,7 +382,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
                   >
                     <SelectTrigger className="mt-1"><SelectValue placeholder="To" /></SelectTrigger>
                     <SelectContent>
-                      {transitionToOptions(form.transition_from).map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                      {transitionChoices.filter(o => o !== form.transition_from).map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -411,6 +422,26 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          {isMcLtPayer && (
+            <div className="rounded-md border border-teal-200 bg-teal-50/50 p-3 space-y-2">
+              <label className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  checked={form.mc_lt_existing_resident}
+                  onCheckedChange={v => setForm(p => ({ ...p, mc_lt_existing_resident: v === true }))}
+                />
+                <span>
+                  Already a MasterCare Long-Term resident
+                  <span className="block text-xs text-muted-foreground">
+                    Skips the MasterCare referral and Wrap steps. Only the rate letter, 602 and scorecard are needed.
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+          <div>
+            <Label>Medi-Cal CIN (XDJ number, optional)</Label>
+            <Input value={form.medi_cal_cin} onChange={f("medi_cal_cin")} placeholder="e.g. 91234567A" />
           </div>
           <div>
             <Label>Payer Notes</Label>

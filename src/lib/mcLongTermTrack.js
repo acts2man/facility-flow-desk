@@ -46,6 +46,22 @@ export function isMCLongTermLead(lead, payerAliases) {
 }
 
 /**
+ * Does this lead go through the MasterCare Long-Term referral / Wrap track? Yes for a MasterCare Long-Term lead,
+ * unless the lead card says the person is ALREADY a MasterCare Long-Term resident (lead.mc_lt_existing_resident,
+ * owner ask at the Dec 28 training): that person needs only the rate letter, 602 and scorecard, so the track card,
+ * the pipeline chip, the auto-start and the Wrap / SBA rule for Placed are all skipped. isMCLongTermLead() itself
+ * stays the payer test (twin of public.is_mc_lt_lead).
+ */
+export function needsMcLtTrack(lead, payerAliases) {
+  return isMCLongTermLead(lead, payerAliases) && !lead?.mc_lt_existing_resident;
+}
+
+/** A MasterCare Long-Term lead marked "already a MasterCare Long-Term resident". */
+export function isExistingMcLtResident(lead, payerAliases) {
+  return isMCLongTermLead(lead, payerAliases) && !!lead?.mc_lt_existing_resident;
+}
+
+/**
  * JS twin of public.can_use_mc_lt_track(). PRIMARY functional role only —
  * additional_roles, tab_access tokens and platform role "admin" do not widen
  * it, exactly like canRecordWeeklyInsuranceCheck().

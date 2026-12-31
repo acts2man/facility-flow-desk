@@ -1,13 +1,13 @@
 import { base44 } from "@/api/base44Client";
 import { stageMoveBlock, isDone, isPreAssessmentDone } from "@/lib/stageMoveRules";
-import { isMCLongTermLead } from "@/lib/mcLongTermTrack";
+import { needsMcLtTrack } from "@/lib/mcLongTermTrack";
 import { mcLtTrackList } from "@/lib/mcLongTermTrackApi";
 import { APPROVED_SBA_DOC_TYPE, wrapDocsOfType } from "@/lib/leadWrapPacket";
 
 /** MasterCare Long-Term facts for the Placed gate, or null when the lead is on another payer. */
 async function mcLtPlacedFacts(lead) {
   const aliases = await base44.entities.PayerAlias.list().catch(() => []);
-  if (!isMCLongTermLead(lead, aliases)) return null;
+  if (!needsMcLtTrack(lead, aliases)) return null;
   const [rows, docs] = await Promise.all([
     mcLtTrackList([lead.id]).catch(() => []),
     base44.entities.LeadDocument.filter({ lead_id: lead.id, document_type: APPROVED_SBA_DOC_TYPE }).catch(() => []),
