@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PG16 proof for 20261230150000_home_supplies.sql (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
+# Local PG16 proof for 20270103120000_home_supplies.sql (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ]; then S="$(mktemp -d)"; chown nobody "$S"; exec runuser -u nobody -- env TMPDIR="$S" HOME="$S" bash "$0"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -13,10 +13,11 @@ create role anon nologin; create role authenticated nologin; create role service
 create schema auth; create function auth.uid() returns uuid language sql as \$\$ select nullif(current_setting('test.uid',true),'')::uuid \$\$;
 create table public.facility(id uuid primary key); insert into public.facility values ('11111111-1111-1111-1111-111111111111'),('22222222-2222-2222-2222-222222222222');
 create function public.maintenance_review_scope_ok(f uuid) returns boolean language sql as \$\$ select auth.uid() is not null and f = '11111111-1111-1111-1111-111111111111' \$\$;
+create table public.overseer_rule(key text primary key, value jsonb not null, updated_at timestamptz default now());
 create function public.effective_actor_uuid(u uuid) returns uuid language sql as \$\$ select u \$\$;
 grant usage on schema public, auth to anon, authenticated; grant execute on function auth.uid() to anon, authenticated;
 SQL
-R -f "$REPO/supabase/migrations/20261230150000_home_supplies.sql"; R -f "$REPO/supabase/migrations/20261230150000_home_supplies.sql"
+R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql"; R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql"
 R <<'SQL'
 set test.uid='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 create temp table t(ok bool, what text);
@@ -36,6 +37,7 @@ begin
   reset role; assert (select on_hand from public.home_supply_item where id=it) = 3, 'received refills to max'; set role authenticated;
   r := public.home_supply_count(it, 3); assert not (r->>'low')::boolean;
   begin perform public.home_supply_count(it, -1); assert false; exception when invalid_parameter_value then null; end;
+  assert not public.home_supply_enabled(), 'ships off';
   raise notice 'PASS functions as scoped login';
 end $$;
 reset role; set role anon;

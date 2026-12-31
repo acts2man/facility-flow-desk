@@ -19,6 +19,14 @@ export default function SuppliesTab({ facilityId }) {
       return data || [];
     },
   });
+  const { data: enabled } = useQuery({
+    queryKey: ["home-supply-enabled"],
+    queryFn: async () => {
+      const { data, error: e } = await supabase.rpc("home_supply_enabled");
+      if (e) throw e;
+      return data === true;
+    },
+  });
   const [counts, setCounts] = useState({});
   const [msg, setMsg] = useState("");
   const [nw, setNw] = useState({ name: "", unit: "each", min: "", max: "", store: "Walmart" });
@@ -31,6 +39,7 @@ export default function SuppliesTab({ facilityId }) {
     qc.invalidateQueries({ queryKey: key });
   };
 
+  if (enabled === false) return <p className="text-sm text-slate-500">Supplies is not open yet. It will open together with the home menu.</p>;
   if (isLoading) return <p className="text-sm text-slate-500">Loading supplies…</p>;
   if (error) return <p className="text-sm text-red-600">Supplies could not be loaded.</p>;
   const requests = items.filter((i) => i.request);
