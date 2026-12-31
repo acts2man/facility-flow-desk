@@ -174,6 +174,13 @@ verify_jwt = true
 [functions.read-med-list]
 verify_jwt = true
 
+# read-bottle-label: AI copies ONE photo of a pharmacy bottle label and returns it to the screen; a person confirms every value
+# (it never writes the MAR and stores nothing). Declared 2027-01-03 so the merge deploys it. verify_jwt ON; who may scan and the cost
+# limits are decided in SQL by med_bottle_read_start(), called with the caller's own token. Uses the existing ANTHROPIC_API_KEY
+# secret; model override MED_BOTTLE_MODEL.
+[functions.read-bottle-label]
+verify_jwt = true
+
 # read-visit-report: AI reads a scanned licensing / ombudsman visit report to FILL the care-home visit form (nothing is saved
 # until a person presses Save). Declared 2026-12-29 so the merge deploys it. verify_jwt ON; who may ask, which file and the cost
 # limits are decided in SQL by facility_visit_report_read_start(), called with the caller's own token. Uses the existing

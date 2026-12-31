@@ -9,6 +9,8 @@ import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
 import PharmacyCard from "@/components/care/PharmacyCard";
 import MedListImportCard from "@/components/care/MedListImportCard";
+import BottleScanCard from "@/components/care/BottleScanCard";
+import { canManageSensitiveResidentData } from "@/lib/permissions";
 import RepositioningCard from "@/components/care/RepositioningCard";
 import { useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
@@ -42,7 +44,7 @@ export default function MARTab({ resident }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user, actualFunctionalRole } = useAuth();
+  const { user, actualUser, actualFunctionalRole } = useAuth();
   // Phase 1 (owner decision 2026-12-02): paper is the record. The Record button is hidden for every role, and the overseer never has it.
   const isOverseer = actualFunctionalRole === "home_overseer";
   const [logFor, setLogFor] = useState(null);
@@ -113,6 +115,7 @@ export default function MARTab({ resident }) {
     <>
       <PharmacyCard residentId={residentId} variant="mobile" />
       <MedListImportCard residentId={residentId} variant="mobile" />
+      <BottleScanCard residentId={residentId} medications={medications} canEdit={canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role)} />
       <RepositioningCard residentId={residentId} variant="mobile" />
     </>
   );
