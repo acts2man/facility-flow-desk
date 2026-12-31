@@ -47,6 +47,7 @@ describe("APPROVAL_CATEGORIES — the twenty allowed categories", () => {
       "repair",
       "marketing",
       "travel",
+      "reimbursement",
       "hiring",
       "contractor_rate",
       "bonus",
