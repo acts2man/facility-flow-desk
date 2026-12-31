@@ -6717,6 +6717,13 @@ function CreateTaskDialog({
     });
   }, [open, seedResidentId, seed]);
 
+  // The home list can arrive after the dialog opens (deep link from a repair): fill the seeded home once, without resetting the form.
+  React.useEffect(() => {
+    if (!open || !seed?.home_number || !facilities?.length) return;
+    const seedHome = facilities.find((f) => String(f.home_number) === String(seed.home_number));
+    if (seedHome) setForm((f) => (f.facility_id ? f : { ...f, facility_id: seedHome.id }));
+  }, [open, seed, facilities]);
+
   // The attachment picker holds File objects in its own state. A fresh key on
   // every opening empties it, so a cancelled report's files never carry over.
   const { toast } = useToast();
@@ -6791,7 +6798,7 @@ function CreateTaskDialog({
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
         {(!isApproval || form.approval_category === REIMBURSEMENT_CATEGORY) && (
           <div>
-            <Label>{isApproval ? "Receipt" : "Screenshots and files"} <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Label>{isApproval ? "Receipt" : "Screenshots and files"} <span className="text-muted-foreground text-xs">{isApproval && form.approval_category === REIMBURSEMENT_CATEGORY ? "(required)" : "(optional)"}</span></Label>
             <AttachmentPicker
               key={pickerKey}
               ref={pickerRef}
@@ -6808,7 +6815,14 @@ function CreateTaskDialog({
           <Button variant="outline" onClick={guard.requestClose}>Cancel</Button>
           <Button
             disabled={!canSubmit}
-            onClick={() => onSubmit({ ...form, attachment_files: isApproval && form.approval_category !== REIMBURSEMENT_CATEGORY ? [] : pickerRef.current?.getFiles() || [] })}
+            onClick={() => {
+              const files = isApproval && form.approval_category !== REIMBURSEMENT_CATEGORY ? [] : pickerRef.current?.getFiles() || [];
+              if (isApproval && form.approval_category === REIMBURSEMENT_CATEGORY && files.length === 0) {
+                toast({ title: "Attach the receipt", description: "A reimbursement request needs the receipt attached.", variant: "destructive" });
+                return;
+              }
+              onSubmit({ ...form, attachment_files: files });
+            }}
           >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"
