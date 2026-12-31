@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { applyInactiveFilter, isInternalSend, splitAddrs } from "../_shared/inactiveRecipients.ts";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
 import {
   resolveSmsProvider,
@@ -178,6 +179,28 @@ Deno.serve(async (req) => {
         sandbox: SANDBOX,
         redirected: dest.redirected,
       });
+    }
+
+    // ── Internal staff mail never goes to an inactive / banned login ───────────────────────────────────
+    // Only for internal sends (bypass_sandbox or internal_notification). Invoices and every other payer / family /
+    // vendor send never set those flags and are untouched. A lookup error does not block the send.
+    if (isInternalSend(p)) {
+      try {
+        const all = [...splitAddrs(p.to_email), ...splitAddrs(p.cc), ...splitAddrs(p.bcc)];
+        if (all.length) {
+          const { data: bad, error: badErr } = await supabase.rpc("inactive_login_emails", { p_emails: all });
+          if (badErr) console.log("INACTIVE_RECIPIENT_LOOKUP_FAILED");
+          else {
+            const set = new Set(((bad ?? []) as unknown[]).map((x) => String(x).toLowerCase()));
+            if (set.size) {
+              const f = applyInactiveFilter(p, set);
+              if (f.blocked > 0) console.log("INTERNAL_MAIL_TO_INACTIVE_BLOCKED", JSON.stringify({ blocked: f.blocked, all: f.allBlocked }));
+              if (f.allBlocked) return json({ ok: true, skipped: "recipient_inactive" });
+              p.to_email = f.to; p.cc = f.cc; p.bcc = f.bcc;
+            }
+          }
+        }
+      } catch (_) { console.log("INACTIVE_RECIPIENT_LOOKUP_FAILED"); }
     }
 
     const realTo = p.to_email ?? "";

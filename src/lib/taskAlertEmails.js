@@ -438,6 +438,7 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     } catch (e) {
       console.warn("[taskAlertEmails] recipient lookup failed", e);
     }
+    if (recipient && recipient.is_active === false) return false; // inactive login: no email
     const to = recipient?.email?.trim();
     if (!to) return false; // no email on file → skip silently (in-app alert still stands)
 

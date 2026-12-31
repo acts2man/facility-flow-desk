@@ -19,7 +19,7 @@ const offset = (base, n) => new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', 
 const TODAY = laToday();
 const day = (n) => offset(TODAY, n);
 
-const person = (n) => ({ id: `u${n}`, first_name: `Person${n}`, display_name: null, email: `p${n}@example.test` });
+const person = (n) => ({ id: `u${n}`, first_name: `Person${n}`, display_name: null, email: `p${n}@example.test`, is_active: true });
 
 // A small in-memory database. Each run() gets its own copy of the tasks, so the caller's objects are never changed.
 // Pass a `state` (from newState) to several run() calls to follow the same data across runs; advanceDay() then moves

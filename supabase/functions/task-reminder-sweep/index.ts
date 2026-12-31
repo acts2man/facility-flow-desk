@@ -271,8 +271,9 @@ Deno.serve(async (req) => {
     if (pCache.has(id)) return pCache.get(id)!;
     let out = { email: null as string | null, first: null as string | null };
     try {
-      const { data } = await sb.from("user_profile").select("email, first_name, display_name").eq("id", id).maybeSingle();
-      if (data) out = { email: data.email ?? null, first: data.first_name || (data.display_name ? String(data.display_name).split(" ")[0] : null) || (data.email ? String(data.email).split("@")[0] : null) };
+      const { data } = await sb.from("user_profile").select("email, first_name, display_name, is_active").eq("id", id).maybeSingle();
+      // an inactive login gets no reminder email (crm-send-messages also refuses it)
+      if (data && data.is_active === true) out = { email: data.email ?? null, first: data.first_name || (data.display_name ? String(data.display_name).split(" ")[0] : null) || (data.email ? String(data.email).split("@")[0] : null) };
     } catch (_) {}
     pCache.set(id, out); return out;
   };
