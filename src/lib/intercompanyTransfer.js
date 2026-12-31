@@ -1,4 +1,6 @@
+import { splitProblem, partReference } from "@/lib/intercompanyTransferList";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { format } from "date-fns";
 import { applyPaymentsToInvoice } from "@/lib/autoApplyFunds";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
@@ -294,6 +296,73 @@ export async function markIntercompanyTransferInTransit({ ict, transferStartedDa
 }
 
 /**
+ * SPLIT + MARK IN TRANSIT — the money goes out in several bank transfers (a bank
+ * caps one transfer per day). The pending transfer keeps the first deposit's
+ * amount; each other deposit becomes its own transfer row with the same companies,
+ * accounts, resident, invoice and reason. Every row is then marked in transit with
+ * its own expected date, so each gets its own "Confirm arrived" task and is
+ * confirmed on its own. The amounts must add up to the original, so the total
+ * moving between the companies does not change. No payment is posted here.
+ */
+export async function splitAndMarkIntercompanyTransferInTransit({ ict, transferStartedDate, parts }) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "pending") return { noop: true, ict: fresh };
+  const problem = splitProblem(fresh.amount, parts);
+  if (problem) throw new Error(problem);
+
+  const user = await resolveCurrentActor(base44);
+  const performedBy = displayActor(user);
+  const n = parts.length;
+
+  const first = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    amount: Number(parts[0].amount),
+    reference: partReference(fresh.reference, 1, n),
+  });
+  const rows = [first];
+  for (let i = 1; i < n; i += 1) {
+    const row = await base44.entities.IntercompanyTransfer.create({
+      from_llc_id: fresh.from_llc_id || null,
+      to_llc_id: fresh.to_llc_id,
+      resident_id: fresh.resident_id || null,
+      invoice_id: fresh.invoice_id || null,
+      amount: Number(parts[i].amount),
+      expected_by: parts[i].expected || null,
+      reference: partReference(fresh.reference, i + 1, n),
+      reason: fresh.reason || null,
+      reason_id: fresh.reason_id || null,
+      from_bank_account_id: fresh.from_bank_account_id || null,
+      to_bank_account_id: fresh.to_bank_account_id || null,
+      check_deposit_id: fresh.check_deposit_id || null,
+      status: "pending",
+      payment_method: fresh.payment_method || "intercompany",
+      created_by_email: fresh.created_by_email || user?.email || null,
+    });
+    rows.push(row);
+  }
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_split",
+    notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id} split into ${n} deposits: `
+      + parts.map(p => `${fmtAmount(p.amount)} due ${p.expected}`).join(", ") + ".",
+    performed_by: performedBy,
+  });
+
+  for (let i = 0; i < n; i += 1) {
+    await markIntercompanyTransferInTransit({
+      ict: rows[i],
+      transferStartedDate,
+      newExpectedBy: parts[i].expected,
+      actor: performedBy,
+    });
+  }
+  return { ok: true, count: n };
+}
+
+/**
  * BACK TO PENDING — undo "Transfer" (mark in transit) when the money was not
  * actually sent at the bank yet. in_transit -> pending, started date cleared;
  * the expected date is kept. Database triggers cancel the "Confirm arrived"
@@ -520,4 +589,20 @@ export async function cancelIntercompanyTransfer({ ict, cancelReason }) {
   });
 
   return { ict: updated };
+}
+
+/**
+ * Mark (or un-mark) a PENDING transfer as waiting for the receiving account to be added to the bank's payee
+ * list. Marking it gives accounting one send task due 3 business days later; any open send task for the
+ * transfer is replaced, so only one person is asked to send the money. Runs in the database
+ * (intercompany_transfer_set_payee_wait) so the flag and the task change together.
+ */
+export async function setIntercompanyPayeeWait({ ict, waiting = true }) {
+  const { data, error } = await supabase.rpc("intercompany_transfer_set_payee_wait", {
+    p_id: ict.id,
+    p_waiting: waiting,
+  });
+  if (error) throw new Error(error.message);
+  if (!data?.ok) throw new Error(data?.error || "Could not change the transfer.");
+  return data;
 }
