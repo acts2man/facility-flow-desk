@@ -254,6 +254,7 @@ export const ROLE_NAV_ACCESS = {
     "/expense-coding",
     "/coded-transactions",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/expense-categories",
     "/vendor-rules",
     "/check-register",
@@ -375,6 +376,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-connections",
     "/bank-activity",
     "/deposit-matching",
+    "/checks-not-in-bank",
     "/daily-operations",
     "/reports",
     "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
@@ -524,9 +526,17 @@ export const payoutPageToken = (page) => `payout-page:${page}`;
 const PAYOUT_PAGE_TAB_TOKENS = Object.fromEntries(
   Object.entries(PAYOUT_PAGE_PATHS).map(([page, path]) => [payoutPageToken(page), [path]]),
 );
+// Full Payroll for one named login (public.payroll_full_grant, migration 20270103010000): my_payout_pages() returns
+// 'payroll' for it, which opens every PAYROLL_PATHS page. ACH Setups is not in PAYROLL_PATHS and stays closed.
+export const FULL_PAYROLL_GRANT_TOKEN = payoutPageToken("payroll");
+/** True when the caller's tab tokens carry the database's full-Payroll grant. */
+export function hasFullPayrollGrant(tabAccess) {
+  return Array.isArray(tabAccess) && tabAccess.includes(FULL_PAYROLL_GRANT_TOKEN);
+}
 /** True when the caller's tab tokens include a database payout-page grant for this path. */
 export function hasPayoutPageGrant(tabAccess, path) {
   if (!Array.isArray(tabAccess)) return false;
+  if (hasFullPayrollGrant(tabAccess) && PAYROLL_PATHS.has(path)) return true;
   return Object.entries(PAYOUT_PAGE_PATHS).some(([page, p]) => p === path && tabAccess.includes(payoutPageToken(page)));
 }
 
@@ -536,6 +546,7 @@ const TAB_ACCESS_PATHS = {
   // answer only; they are not offered on Admin Users, and every function behind
   // the pages checks can_use_payout_page() itself.
   ...PAYOUT_PAGE_TAB_TOKENS,
+  [FULL_PAYROLL_GRANT_TOKEN]: [...PAYROLL_PATHS],
   // Derived from TAB_CHILDREN (union of child paths) so the granular child
   // registry and the route gate cannot drift. Same paths as before, sourced
   // from one place.
@@ -598,6 +609,7 @@ const TAB_ACCESS_PATHS = {
     "/card-checkout",
     "/receipts-review",
     "/deposit-matching",
+    "/checks-not-in-bank",
   ],
   "Compliance": [
     "/compliance-reports",

@@ -118,6 +118,8 @@ export const AuthProvider = ({ children }) => {
   const [viewAsAdditionalRoles, setViewAsAdditionalRoles] = useState([]);
   const [viewAsAllowedFacilityIds, setViewAsAllowedFacilityIds] = useState(null);
   const [viewAsTabAccess, setViewAsTabAccess] = useState([]);
+  // Payroll grants of the person being viewed (payout_pages_for), so "View As" shows their real menu.
+  const [viewAsPayoutPageGrants, setViewAsPayoutPageGrants] = useState([]);
   // Side payout pages (Transportation / Placement / Maintenance Payouts) granted to this login in
   // public.payout_page_grant. Empty when the call fails or the function is not deployed yet.
   const [payoutPageGrants, setPayoutPageGrants] = useState([]);
@@ -149,6 +151,18 @@ export const AuthProvider = ({ children }) => {
     }, () => { if (!cancelled) setPayoutPageGrants([]); });
     return () => { cancelled = true; };
   }, [actualUser?.id]);
+
+  useEffect(() => {
+    const vid = viewAsUser?.id;
+    setViewAsPayoutPageGrants([]); // never show the previous person's grants while the new answer loads
+    if (!vid) return undefined;
+    let cancelled = false;
+    supabase.rpc("payout_pages_for", { p_user: vid }).then(({ data, error }) => {
+      if (cancelled) return;
+      setViewAsPayoutPageGrants(!error && Array.isArray(data) ? data.filter((p) => typeof p === "string") : []);
+    }, () => { if (!cancelled) setViewAsPayoutPageGrants([]); });
+    return () => { cancelled = true; };
+  }, [viewAsUser?.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -504,9 +518,10 @@ export const AuthProvider = ({ children }) => {
   const effectiveFunctionalRole = isImpersonating ? viewAsFunctionalRole : actualFunctionalRole;
   const effectiveAdditionalRoles = isImpersonating ? viewAsAdditionalRoles : actualAdditionalRoles;
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
-  // Side payout pages granted in the database to the REAL login (never while viewing as someone else).
+  // Side payout pages granted in the database to the REAL login; while viewing as someone, THEIR grants.
+  // While viewing as someone, their own per-login grants are shown too (tab visibility only; rates follow the role).
   const effectiveTabAccess = isImpersonating
-    ? viewAsTabAccess
+    ? [...viewAsTabAccess, ...viewAsPayoutPageGrants.map(payoutPageToken)]
     : [...(actualUser?.tab_access || []), ...payoutPageGrants.map(payoutPageToken)];
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
 
@@ -516,7 +531,10 @@ export const AuthProvider = ({ children }) => {
   // before parent effects, so an effect here could lose the race and briefly ship
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
-  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // A full-Payroll grant (payroll_full_grant, read through my_payout_pages) READS rates like the payroll tier, on the
+  // REAL login only; it never writes the pay-bearing staff tables (the database refuses that), so writes stay on the role.
+  const fullPayrollGrant = !isImpersonating && payoutPageGrants.includes("payroll");
+  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole) || fullPayrollGrant, canViewPayRates(effectiveFunctionalRole));
   // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
   setDualRoles(isImpersonating ? [] : actualDualRoles);
   setAdminInboxMember(isImpersonating ? false : actualAdminInbox);
@@ -524,7 +542,7 @@ export const AuthProvider = ({ children }) => {
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.
   // Set here, synchronously, for exactly the reasons above.
-  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole));
+  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole) || fullPayrollGrant);
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent

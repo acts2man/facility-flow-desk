@@ -5,7 +5,7 @@ import { canAccessNoteType } from "@/lib/permissions";
 import { visibleNoteTypes, writableNoteTypes } from "@/lib/notesAccess";
 import {
   isOverseerResidentViewer, OVERSEER_RESIDENT_TABS, OVERSEER_BLOCKED_TABS, overseerTabOrDefault, overseerNoteTypes,
-  overseerResidentHomeId, overseerResidentAccess, filterResidentsForOverseer, overseerInsuranceRows, overseerHoldAction,
+  overseerResidentHomeId, overseerResidentAccess, filterResidentsForOverseer, overseerInsuranceRows, overseerHoldAction, overseerSsnMask, overseerSsnBlocker,
   OVERSEER_INSURANCE_FIELDS, OVERSEER_OVERVIEW_EDITABLE, OVERSEER_OVERVIEW_READONLY,
 } from "@/lib/overseerResident";
 import { isLimitedResidentViewer, LIMITED_RESIDENT_TABS } from "@/lib/limitedResidentView";
@@ -49,9 +49,9 @@ describe("routes (permissions.js)", () => {
 });
 
 describe("tabs", () => {
-  it("exactly the twelve, in order", () => {
+  it("exactly the thirteen, in order", () => {
     expect(OVERSEER_RESIDENT_TABS).toEqual([
-      "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "holds", "history",
+      "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "incidents", "holds", "history",
     ]);
   });
   it.each([...OVERSEER_BLOCKED_TABS, "nope", "", undefined, null])("?tab=%s falls back to notes (deep link is impossible)", (t) => {
@@ -156,21 +156,47 @@ describe("residents list scoped to her homes", () => {
   });
 });
 
-describe("insurance: view only, no social security data", () => {
+describe("insurance: view only, SSN last four only (TKT-01083)", () => {
   const row = {
     id: "p1", policy_name: "Plan A", insurance_start_date: "2026-01-01", insurance_expiration_date: "2026-12-31", is_primary: true,
     status: "active", policy_number: "N1", case_number: "C1", mailing_address: "1 Main St",
     ssn_encrypted: "SECRET", ssn_last4: "1234", notes: "private", resident_id: "r",
   };
-  it("returns only the whitelisted columns", () => {
+  it("returns the whitelisted columns plus last four and has_ssn, never the stored number", () => {
     const [out] = overseerInsuranceRows([row]);
-    expect(Object.keys(out).sort()).toEqual(["id", ...OVERSEER_INSURANCE_FIELDS].sort());
-    expect(JSON.stringify(out)).not.toMatch(/SECRET|1234|ssn|private/);
+    expect(Object.keys(out).sort()).toEqual(["id", ...OVERSEER_INSURANCE_FIELDS, "ssn_last4", "has_ssn"].sort());
+    expect(out.ssn_last4).toBe("1234");
+    expect(out.has_ssn).toBe(true);
+    expect(JSON.stringify(out)).not.toMatch(/SECRET|private|encrypted/);
+    expect(overseerSsnMask(out)).toBe("●●●-●●-1234");
   });
-  it("the view has no ssn, reveal control or insurance write", () => {
-    expect(view).not.toMatch(/ssn_|SSNField|reveal|\bssn\b/i);
+  it("no number saved: offers Add; a stored number with no last four is never offered Add", () => {
+    const [none] = overseerInsuranceRows([{ ...row, ssn_encrypted: null, ssn_last4: null }]);
+    expect(none.has_ssn).toBe(false);
+    expect(overseerSsnMask(none)).toBeNull();
+    const [hidden] = overseerInsuranceRows([{ ...row, ssn_last4: null }]);
+    expect(hidden.has_ssn).toBe(true);
+    expect(overseerSsnMask(hidden)).toBe("Saved (last four not on file)");
+  });
+  it("Save needs exactly 9 digits", () => {
+    expect(overseerSsnBlocker("")).toMatch(/9-digit/);
+    expect(overseerSsnBlocker("12345")).toMatch(/5 typed/);
+    expect(overseerSsnBlocker("123-45-6789")).toBeNull();
+  });
+  it("the view has no reveal, no full-number field and no direct insurance write", () => {
+    expect(view).not.toMatch(/SSNField|reveal|ssn_encrypted|revealSSN|editSSN/i);
     expect(view).not.toMatch(/InsurancePolicy\.(create|update|delete)/);
     expect(view).toContain("overseerInsuranceRows");
+    expect(view).toContain("overseerAddResidentSsn");
+  });
+  it("the add function: overseer only, her homes, only when none saved, last four back, anon revoked", () => {
+    const sql = readFileSync("supabase/migrations/20270103060500_overseer_add_resident_ssn.sql", "utf8");
+    expect(sql).toMatch(/overseer__is_overseer\(\)/);
+    expect(sql).toMatch(/overseer_can_access_resident\(v_resident::text\)/);
+    expect(sql).toMatch(/'already_set'/);
+    expect(sql).toMatch(/jsonb_build_object\('success', true, 'last4', right\(v_clean, 4\)\)/);
+    expect(sql).toMatch(/revoke all on function public\.overseer_add_resident_ssn\(uuid, text\) from anon/);
+    expect(sql).not.toMatch(/return[^;]*v_clean\b(?!, 4)/);
   });
 });
 

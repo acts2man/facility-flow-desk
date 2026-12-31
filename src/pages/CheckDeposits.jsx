@@ -91,6 +91,11 @@ function CheckFacts({ item }) {
             {" · "}{money(p.amount)}{p.voided ? " (voided)" : ""}
           </li>
         ))}
+        {(item.pni_rows || []).map((r) => (
+          <li key={r.pni_transaction_id} className={r.voided ? "line-through text-muted-foreground" : ""}>
+            {r.resident || "No resident"}{r.source ? ` · ${r.source}` : ""}{" · PNI · "}{money(r.amount)}{r.voided ? " (voided)" : ""}
+          </li>
+        ))}
       </ul>
     </div>
   );

@@ -121,6 +121,7 @@ import MobilePostPayment from '@/pages/MobilePostPayment';
 import MobileResidentStatement from '@/pages/MobileResidentStatement';
 import CodedTransactions from '@/pages/CodedTransactions';
 import DepositMatching from '@/pages/DepositMatching';
+import ChecksNotInBank from '@/pages/ChecksNotInBank';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
 import OverseerCareHomeRoute from '@/components/mobile/overseer/OverseerCareHomeRoute';
@@ -514,6 +515,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/residents/:id/statement" element={<MobileResidentStatement />} />
         <Route path="/coded-transactions" element={<CodedTransactions />} />
         <Route path="/deposit-matching" element={<DepositMatching />} />
+        <Route path="/checks-not-in-bank" element={<ChecksNotInBank />} />
         <Route path="/receipts-review" element={<ReceiptsReview />} />
         <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
         <Route path="/vendor-rules" element={<VendorRulesPage />} />

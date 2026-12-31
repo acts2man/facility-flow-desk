@@ -17,8 +17,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
+import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentTasksTab from "@/components/residents/ResidentTasksTab";
+import ResidentIncidentsTab from "@/components/residents/ResidentIncidentsTab";
+import OverseerReportIncident from "@/components/residents/OverseerReportIncident";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import OverseerComplianceTab from "@/components/overseer/resident/OverseerComplianceTab";
@@ -31,7 +34,10 @@ import HoldHistory from "@/components/billing/HoldHistory";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
   overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
+  overseerSsnMask, overseerSsnBlocker,
 } from "@/lib/overseerResident";
+import { overseerAddResidentSsn } from "@/lib/overseerSsnApi";
+import { Input } from "@/components/ui/input";
 
 // Administrator Overseer's resident page (see src/lib/overseerResident.js and docs/overseer-portal/CONTRACT_RESIDENT.md).
 // Screen rules only. It mounts no billing, income or communications tab, no ResidentStickyHeader, and no
@@ -52,7 +58,51 @@ function fmtDate(d) {
   try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return "—"; }
 }
 
-// Insurance is view only and reads a fixed list of columns (overseerInsuranceRows); no ssn column is ever selected for display.
+// Insurance is view only and reads a fixed list of columns (overseerInsuranceRows). SSN (TKT-01083): she sees the last four
+// only, and on a policy with no number saved she can add one through overseer_add_resident_ssn (her homes only, no PIN).
+// The stored ciphertext never reaches this component's rows, and there is no reveal: once saved, only the last four show.
+function OverseerSsnLine({ row, residentId }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const blocker = overseerSsnBlocker(value);
+  const save = useMutation({
+    mutationFn: () => overseerAddResidentSsn(row.id, value),
+    onSuccess: (last4) => {
+      setValue(""); setOpen(false);
+      toast({ title: "SSN saved", description: `Only the last four (${last4}) will show from now on.` });
+      qc.invalidateQueries({ queryKey: ["overseer-resident-insurance", residentId] });
+    },
+    onError: (e) => toast({ title: "SSN not saved", description: e.message, variant: "destructive" }),
+  });
+  const mask = overseerSsnMask(row);
+  if (mask) return <dd className="font-mono">{mask}</dd>;
+  if (!open) {
+    return (
+      <dd className="flex items-center gap-2 flex-wrap">
+        <span className="text-muted-foreground">Not on file</span>
+        <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>Add SSN</Button>
+      </dd>
+    );
+  }
+  return (
+    <dd className="space-y-1">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Input
+          type="password" inputMode="numeric" autoComplete="off" placeholder="9 digits" className="w-40"
+          value={value} onChange={(e) => setValue(e.target.value)} aria-label="Social Security number"
+        />
+        <Button type="button" size="sm" disabled={!!blocker || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? "Saving…" : "Save"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => { setOpen(false); setValue(""); }}>Cancel</Button>
+      </div>
+      <p className="text-xs text-muted-foreground">{blocker || "After saving, only the last four digits show. You cannot view or change it again."}</p>
+    </dd>
+  );
+}
+
 function OverseerInsuranceView({ residentId }) {
   const { data: policies = [], isLoading } = useQuery({
     queryKey: ["overseer-resident-insurance", residentId],
@@ -76,6 +126,7 @@ function OverseerInsuranceView({ residentId }) {
             <div><dt className="text-xs text-muted-foreground">Expiration</dt><dd>{fmtDate(p.insurance_expiration_date)}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Policy number</dt><dd>{p.policy_number || "—"}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Case number</dt><dd>{p.case_number || "—"}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">SSN</dt><OverseerSsnLine row={p} residentId={residentId} /></div>
             <div className="sm:col-span-2"><dt className="text-xs text-muted-foreground">Mailing address</dt><dd>{p.mailing_address || "—"}</dd></div>
           </dl>
         </div>
@@ -232,7 +283,7 @@ export default function OverseerResidentView() {
         </TabsList>
         <TabsContent value="notes"><ResidentNotesTab residentId={id} focusNoteId={null} /></TabsContent>
         <TabsContent value="mar"><MARTab residentId={id} /></TabsContent>
-        <TabsContent value="assessments"><ReadOnly><AssessmentsTab residentId={id} /></ReadOnly></TabsContent>
+        <TabsContent value="assessments"><div className="space-y-4"><FirstWeekCheckCard residentId={id} /><ReadOnly><AssessmentsTab residentId={id} /></ReadOnly></div></TabsContent>
         <TabsContent value="compliance"><OverseerComplianceTab resident={resident} /></TabsContent>
         <TabsContent value="documents"><OverseerDocumentsTab resident={resident} /></TabsContent>
         <TabsContent value="contacts"><OverseerContactsTab resident={resident} /></TabsContent>
@@ -240,9 +291,15 @@ export default function OverseerResidentView() {
         <TabsContent value="tasks"><ReadOnly><ResidentTasksTab residentId={id} /></ReadOnly></TabsContent>
         <TabsContent value="insurance"><OverseerInsuranceView residentId={id} /></TabsContent>
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
+        <TabsContent value="incidents">
+          <div className="space-y-3">
+            <div className="flex justify-end"><OverseerReportIncident residentId={id} residentName={name} facilityId={activeFacility?.id} /></div>
+            <ResidentIncidentsTab residentId={id} />
+          </div>
+        </TabsContent>
         <TabsContent value="holds">
           {/* The same list the staff page shows. The payer facts come from her two read-only functions (no amounts). */}
-          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly />
+          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly canAddHoldPaperwork />
         </TabsContent>
         <TabsContent value="history">
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />

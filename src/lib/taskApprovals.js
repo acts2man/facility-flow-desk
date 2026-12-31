@@ -72,6 +72,7 @@ export const APPROVAL_CATEGORY_GROUPS = [
       { value: "repair", label: "Repair / maintenance" },
       { value: "marketing", label: "Marketing / advertising" },
       { value: "travel", label: "Travel" },
+      { value: "reimbursement", label: "Reimbursement" },
     ],
   },
   {
@@ -101,6 +102,28 @@ export const APPROVAL_CATEGORIES = APPROVAL_CATEGORY_GROUPS.flatMap((g) => g.ite
  * APPROVAL_CATEGORY_GROUPS: nobody picks it on the "new approval request" form. Only the extension functions create it, and only
  * task_extension_decide may approve or decline it (a trigger refuses every direct write to its status).
  */
+/** A request to be paid back for something already bought (receipt attached). It can point at the earlier purchase approval, or say
+ *  it was an urgent purchase with no prior approval. Approving it records the decision only: no payment is sent or recorded. */
+export const REIMBURSEMENT_CATEGORY = "reimbursement";
+
+/**
+ * Other reimbursement requests that point at the SAME earlier purchase approval as this one. A warning only: two can be legitimate
+ * (a partial refund and a second receipt), so nothing is blocked. Declined / cancelled ones do not count.
+ */
+export function duplicateReimbursements(task, allTasks) {
+  if (!task || task.approval_category !== REIMBURSEMENT_CATEGORY) return [];
+  if (task.source_entity_type !== "approval_request" || !task.source_entity_id) return [];
+  return (allTasks || []).filter(
+    (t) =>
+      t.id !== task.id &&
+      t.task_type === "approval_request" &&
+      t.approval_category === REIMBURSEMENT_CATEGORY &&
+      t.source_entity_type === "approval_request" &&
+      t.source_entity_id === task.source_entity_id &&
+      !["cancelled", "declined", "rejected"].includes(t.status),
+  );
+}
+
 export const TASK_EXTENSION_CATEGORY = "task_extension";
 
 const CATEGORY_LABELS = {
@@ -237,6 +260,8 @@ export function formatApprovalAmount(amount, recurrence) {
  */
 export function approvalFormValid(form) {
   if (!form?.approval_category) return false;
+  // A reimbursement names the earlier approval it follows, or says it was an urgent purchase made without asking first.
+  if (form.approval_category === REIMBURSEMENT_CATEGORY && !form.prior_approval_id && !form.reimb_urgent) return false;
 
   const raw = form?.approval_amount;
   const parsed = parseApprovalAmount(raw);

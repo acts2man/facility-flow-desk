@@ -23,12 +23,50 @@ export function parseAllergies(text) {
   return out;
 }
 
-export function dietIsSpecial({ diet_type, food_texture }) {
-  return (!!diet_type && diet_type !== "regular") || (!!food_texture && food_texture !== "regular");
+/** A resident can follow several diets (Renal + Diabetic). Reads the list, falling back to the single old value. */
+export function dietTypesOf(f) {
+  const list = Array.isArray(f?.diet_types) ? f.diet_types.filter(Boolean) : [];
+  if (list.length) return list;
+  return f?.diet_type ? [f.diet_type] : [];
 }
-/** A special diet or texture needs a reason; the doctor's order date is needed only when the reason is "doctor ordered". */
+/** The special (non-regular) diets only. */
+export function specialDiets(f) { return dietTypesOf(f).filter((d) => d !== "regular"); }
+/** Reason per diet: the map wins; a single old diet_reason applies when there is only one diet. */
+export function dietReasonFor(f, diet) {
+  const m = f?.diet_reasons && typeof f.diet_reasons === "object" ? f.diet_reasons : {};
+  if (m[diet]) return m[diet];
+  return dietTypesOf(f).length <= 1 ? (f?.diet_reason || "") : "";
+}
+/** Tick or untick a diet. "Regular" stands alone: ticking it clears the rest, ticking any other clears Regular. */
+export function toggleDiet(types, diet, on) {
+  const cur = Array.isArray(types) ? types : [];
+  if (on) return diet === "regular" ? ["regular"] : [...cur.filter((d) => d !== "regular" && d !== diet), diet];
+  return cur.filter((d) => d !== diet);
+}
+/** Keep the reason map to the diets that are still ticked. */
+export function reasonsForTypes(types, reasons) {
+  const out = {};
+  for (const t of types) if (reasons?.[t]) out[t] = reasons[t];
+  return out;
+}
+
+export function dietIsSpecial(f) {
+  const { food_texture } = f || {};
+  return specialDiets(f).length > 0 || (!!food_texture && food_texture !== "regular");
+}
+/** A special diet or texture needs a reason; the doctor's order date is needed when ANY diet is doctor ordered. */
 export function dietNeedsReason(f) { return dietIsSpecial(f); }
-export function dietNeedsOrderDate({ diet_reason, ...rest }) { return dietIsSpecial(rest) && diet_reason === "doctor_ordered"; }
+/** The special diets that still have no reason. A texture with no special diet needs one reason of its own (diet_reason). */
+export function dietsMissingReason(f) {
+  const sp = specialDiets(f);
+  if (sp.length) return sp.filter((d) => !dietReasonFor(f, d));
+  return dietIsSpecial(f) && !f.diet_reason ? ["texture"] : [];
+}
+export function dietNeedsOrderDate(f) {
+  const sp = specialDiets(f);
+  if (sp.length) return sp.some((d) => dietReasonFor(f, d) === "doctor_ordered");
+  return dietIsSpecial(f) && f?.diet_reason === "doctor_ordered";
+}
 
 const LEGACY_DIET = {
   regular: { diet_type: "regular" }, "mechanical soft": { food_texture: "soft" }, pureed: { food_texture: "pureed" },
@@ -57,6 +95,7 @@ export function dietFromAssessment(a) {
   const diet_store_avoid = String(a.diet_store_avoid || "").trim().slice(0, 100) || null;
   const diet_in_rate = a.diet_in_rate === "yes" || a.diet_in_rate === "no" ? a.diet_in_rate : null;
   if (!diet_type && !food_texture && !food_allergies.length && !diet_note && !diet_extras.length && !diet_store_avoid) return null;
+  // Only the single diet is copied: home_diet_list falls back to diet_type, and this update must not name columns a pending migration adds.
   return { diet_type: diet_type || null, food_texture: food_texture || null, diet_reason: diet_reason || null,
     diet_extras, diet_other_text, diet_store_avoid, diet_in_rate, food_allergies, diet_note: diet_note || null };
 }
@@ -70,4 +109,9 @@ export function dietNeedsInRateAnswer(f) {
 export function dietFromAssessments(list) {
   const newest = [...(Array.isArray(list) ? list : [])].sort((x, y) => String(y?.created_at || "").localeCompare(String(x?.created_at || "")))[0];
   return dietFromAssessment(newest);
+}
+
+/** Loud label for a texture a visiting overseer must not miss. Regular or not set shows nothing. */
+export function textureAlert(foodTexture) {
+  return { soft: "SOFT FOOD ONLY", pureed: "PUREE ONLY", liquid: "LIQUIDS ONLY" }[foodTexture] || null;
 }

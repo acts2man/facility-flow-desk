@@ -93,7 +93,9 @@ describe("applyReportRead", () => {
     expect(out.cites[1]).toMatchObject({ choice: OTHER_REASON, other: "Something new", deficiency_type: "" });
     // The second still needs a type before Save.
     expect(citationPayload(out.cites[1]).error).toMatch(/Type A, Type B or Technical violation/);
-    expect(citationPayload(out.cites[0]).value).toMatchObject({ regulation_title: "Fire clearance", section_cited: "87202(b)" });
+    expect(out.cites[0].violation).toBe(""); // the person writes the exact violation
+    expect(citationPayload(out.cites[0]).error).toMatch(/exact violation/);
+    expect(citationPayload({ ...out.cites[0], violation: "No clearance" }).value).toMatchObject({ regulation_title: "Fire clearance", section_cited: "87202(b)" });
   });
   it("never overwrites what a person typed", () => {
     const form = { visit_date: "2026-12-09", visit_agency: "licensing", cited: "no", notes: "", lpa_name: "Me" };

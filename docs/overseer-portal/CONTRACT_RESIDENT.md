@@ -15,7 +15,7 @@ Builders: edit ONLY the files listed as yours. Never touch supabase/, git, or th
 - compliance: view; plus Renew, Upload and Update Date for LIC 602, 603, 625 only (Builder C).
 - documents: view and upload (Builder C). Hide every PIN-locked type and also "Rate Justification Letter", "POI / Charity Letter" and "SSA application".
 - contacts: view and edit (Builder C). transportation (PCP & Transportation): view and edit (Builder C).
-- insurance: view only. Show: policy name, start, expiration, primary flag, status, policy number, case number, mailing address. NEVER show ssn_encrypted or ssn_last4 or the reveal control. No dollar fields exist (verified).
+- insurance: view only. Show: policy name, start, expiration, primary flag, status, policy number, case number, mailing address. SSN (TKT-01083, owner answers 2026-12-16): the LAST FOUR only ("●●●-●●-1234"); on a policy with no number saved she may type one 9-digit SSN, saved by `overseer_add_resident_ssn()` (migration 20270103060500; her homes only, refused once a number exists, returns the last four only, logged in `ssn_access_log` as `overseer_add`). NEVER show ssn_encrypted, the reveal control or a PIN box; she cannot view, change or delete a saved number. No dollar fields exist (verified).
 - history (Assignment History): view only. Columns: room, bed, start, end, status. No rates.
 
 ## Overview card (above the tabs)

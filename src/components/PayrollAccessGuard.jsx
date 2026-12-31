@@ -18,7 +18,7 @@ export default function PayrollAccessGuard({ children }) {
   // Denied during bootstrap).
   if (!isAuthReady) return null;
 
-  // A login granted one of the side payout pages (payout_page_grant) may open THAT page only.
+  // A login granted one of the side payout pages (payout_page_grant) may open THAT page only; a full-Payroll grant opens every Payroll page.
   const path = String(pathname || "").toLowerCase().replace(/\/+$/, "");
   if (!canViewPayRates(functionalRole) && !hasPayoutPageGrant(tabAccess, path)) {
     return (

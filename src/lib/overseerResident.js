@@ -15,7 +15,7 @@ export function isOverseerResidentViewer(functionalRole) {
 
 // Order is the order on screen.
 export const OVERSEER_RESIDENT_TABS = [
-  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "holds", "history",
+  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "incidents", "holds", "history",
 ];
 
 // Tabs that must be impossible to reach, including by ?tab= deep link.
@@ -24,7 +24,7 @@ export const OVERSEER_BLOCKED_TABS = ["billing", "income", "communications"];
 export const OVERSEER_TAB_LABELS = {
   notes: "Notes", mar: "MAR", assessments: "Assessments", compliance: "Compliance", documents: "Documents",
   contacts: "Contacts", alerts: "Alerts", tasks: "Tasks", insurance: "Insurance",
-  transportation: "PCP & Transportation", holds: "Hold History", history: "Assignment History",
+  transportation: "PCP & Transportation", incidents: "Incidents", holds: "Hold History", history: "Assignment History",
 };
 
 /** Any tab id that is not in the allowed list (billing, income, communications, junk) falls back to the first tab. */
@@ -80,12 +80,37 @@ export const OVERSEER_INSURANCE_FIELDS = [
   "policy_name", "insurance_start_date", "insurance_expiration_date", "is_primary", "status",
   "policy_number", "case_number", "mailing_address",
 ];
+// SSN (TKT-01083, answers 2026-12-16): she sees the LAST FOUR only, never the stored ciphertext, and may add a number only
+// on a policy that has none (overseer_add_resident_ssn). `ssn_last4` is the one SSN column a row carries; `has_ssn` says
+// whether any number is saved, so a policy whose last four is blank but has a stored number is never offered "Add".
 export function overseerInsuranceRows(policies = []) {
   return policies.map((p) => {
     const row = { id: p.id };
     for (const f of OVERSEER_INSURANCE_FIELDS) row[f] = p[f] ?? null;
+    const last4 = String(p.ssn_last4 ?? "").replace(/\D/g, "").slice(-4);
+    row.ssn_last4 = last4.length === 4 ? last4 : null;
+    row.has_ssn = !!(String(p.ssn_encrypted ?? "").trim() || String(p.ssn_last4 ?? "").trim());
     return row;
   });
+}
+
+/** The masked line shown to her: "●●●-●●-1234", or null when no number is saved. */
+export function overseerSsnMask(row) {
+  if (!row?.has_ssn) return null;
+  return row.ssn_last4 ? `●●●-●●-${row.ssn_last4}` : "Saved (last four not on file)";
+}
+
+/** Digits only. */
+export function ssnDigits(value) {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
+/** Why Save is disabled, or null when the typed number can be saved. */
+export function overseerSsnBlocker(value) {
+  const d = ssnDigits(value);
+  if (d.length === 0) return "Type the 9-digit number.";
+  if (d.length !== 9) return `An SSN has 9 digits (${d.length} typed).`;
+  return null;
 }
 
 /**

@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useResidentRecordViewAudit } from "@/lib/residentViewAudit";
 import { base44 } from "@/api/base44Client";
-import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
+import { canSeeResidentBillingTab, canTransferOrDischargeResident, canViewIncidentReports } from "@/lib/permissions";
+import ResidentIncidentsTab from "@/components/residents/ResidentIncidentsTab";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw, FileText } from "lucide-react";
+import { format, parseISO } from "date-fns";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -32,6 +34,7 @@ import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import { useAuth } from "@/lib/AuthContext";
 import MARTab from "@/components/care/MARTab";
 import AssessmentsTab from "@/components/care/AssessmentsTab";
+import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ComplianceTab from "@/components/compliance/ComplianceTab";
 import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
 import MissingDocumentsList from "@/components/documents/MissingDocumentsList";
@@ -121,6 +124,8 @@ function FullResidentDetail() {
   // reads the real auth.uid() too -- so an impersonating executive keeps the
   // tab, which is the documented intent.
   const canSeeBilling = canSeeResidentBillingTab(actualFunctionalRole);
+  // Incident reports: same seats the database lets read incident_report (canViewIncidentReports).
+  const canSeeIncidents = canViewIncidentReports(actualFunctionalRole);
 
   // Placement agents do not transfer or discharge residents (owner decision 2026-11-28). transfer_resident and
   // discharge_resident run as the caller, and with placement_agent out of can_write_billing_data() a transfer would
@@ -198,6 +203,17 @@ function FullResidentDetail() {
   });
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
+
+  // Open backfill plan(s) naming this resident as the one moving out. Display only.
+  const { data: movingOutPlans = [] } = useQuery({
+    queryKey: ["resident-backfill-plans", id],
+    queryFn: () => base44.entities.BackfillPlan.filter({ outgoing_resident_id: id }, "-created_date", 20),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  const movingOutPlan = movingOutPlans
+    .filter(p => (p.status === "planned" || p.status === "pending") && p.expected_vacancy_date)
+    .sort((a, b) => String(a.expected_vacancy_date).localeCompare(String(b.expected_vacancy_date)))[0];
 
   // Condensed sticky identity bar. An IntersectionObserver (NOT a scroll
   // listener) watches a zero-height sentinel that ResidentOverviewCard renders
@@ -343,6 +359,8 @@ function FullResidentDetail() {
       });
     },
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-backfill-plans", id] });
+      qc.invalidateQueries({ queryKey: ["backfill-plans"] });
       toast({ title: "Backfill plan created" });
       setVacatingOpen(false); setVacateDate(""); setVacateNotes("");
     },
@@ -435,6 +453,16 @@ function FullResidentDetail() {
         holdEvent={activeHoldEvent}
         onViewHistory={() => setActiveTab("holds")}
       />
+
+      {movingOutPlan && (
+        <Link
+          to={`/backfill/${movingOutPlan.id}`}
+          className="mb-4 inline-flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-800 hover:bg-amber-100"
+        >
+          <CalendarOff className="w-4 h-4" />
+          Moving out {format(parseISO(movingOutPlan.expected_vacancy_date), "MMM d, yyyy")}
+        </Link>
+      )}
 
       {/* Quick Actions Bar. On phones it is a grid of small tiles, four
           across (phone-action-grid in mobile.css), so every action shows. */}
@@ -543,6 +571,7 @@ function FullResidentDetail() {
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
           <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
+          {canSeeIncidents && <TabsTrigger value="incidents">Incidents</TabsTrigger>}
           <TabsTrigger value="holds">Hold History</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
@@ -556,6 +585,7 @@ function FullResidentDetail() {
         </TabsContent>
 
         <TabsContent value="assessments">
+          <div className="mb-4"><FirstWeekCheckCard residentId={id} /></div>
           <AssessmentsTab residentId={id} />
         </TabsContent>
 
@@ -605,6 +635,12 @@ function FullResidentDetail() {
         <TabsContent value="transportation">
           <TransportationTab residentId={id} resident={resident} />
         </TabsContent>
+
+        {canSeeIncidents && (
+          <TabsContent value="incidents">
+            <ResidentIncidentsTab residentId={id} />
+          </TabsContent>
+        )}
 
         <TabsContent value="holds">
           <HoldHistory residentId={id} resident={resident} billingProfiles={billingProfiles} />

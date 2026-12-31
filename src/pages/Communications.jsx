@@ -273,6 +273,20 @@ export default function Communications() {
   // deep link, so the auto-selected thread isn't immediately cleared.
   const skipNextResetRef = useRef(false);
 
+  // A deep link (?thread=<id>) can point at a thread older than the newest 300/500 the lists below load, or one in Trash / Junk.
+  // Fetch that one thread by id and keep it in the pool, so a link from a resident, lead or home page opens THAT email instead of
+  // dropping back to the plain inbox. The pooled thread still goes through filterThreadsByAccess below, so nothing outside the
+  // person's access appears.
+  const [pinnedThread, setPinnedThread] = useState(null);
+  const { data: deepLinkFetched, isFetched: deepLinkFetchDone } = useQuery({
+    queryKey: ["comm-thread-deeplink", deepLinkThreadId],
+    queryFn: () => base44.entities.CommunicationThread.filter({ id: deepLinkThreadId }).then(r => r?.[0] || null).catch(() => null),
+    enabled: !!deepLinkThreadId && !!user,
+  });
+  useEffect(() => {
+    if (deepLinkFetched) setPinnedThread(deepLinkFetched);
+  }, [deepLinkFetched]);
+
   // Supervisors fetch all threads. Scoped users fetch only their personal + department threads.
   const { data: personalThreads = [], isLoading: loadingPersonal } = useQuery({
     queryKey: ["comm-threads-personal", user?.id, user?.email],
@@ -365,11 +379,14 @@ export default function Communications() {
   });
 
   // Merge and deduplicate; apply safety-net filter
-  const allThreadsRaw = isSupervisor
+  const allThreadsBase = isSupervisor
     ? supervisorThreads
     : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads].filter(
         (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
       );
+  const allThreadsRaw = pinnedThread && !allThreadsBase.some(t => t.id === pinnedThread.id)
+    ? [...allThreadsBase, pinnedThread]
+    : allThreadsBase;
 
   // Always run results through filterThreadsByAccess so a misconfigured query
   // can never leak threads from another department to a non-supervisor user.
@@ -560,6 +577,8 @@ export default function Communications() {
   useEffect(() => {
     if (!deepLinkThreadId || allThreads.length === 0) return;
     const target = allThreads.find(t => t.id === deepLinkThreadId);
+    // Not in the loaded lists: wait for the by-id fetch (it is merged into allThreads above) before giving up.
+    if (!target && !deepLinkFetchDone) return;
     if (!target) {
       // Thread not in the user's accessible set — drop the param.
       const next = new URLSearchParams(searchParams);
@@ -568,9 +587,15 @@ export default function Communications() {
       return;
     }
 
+    const isTrashT = !!target.is_deleted;
+    const isJunkT = !target.is_deleted && !!target.is_junk;
     const isInternalT = target.source_channel === "internal" || target.department_key === "internal" || target.inbox_type === "internal";
     if (isSupervisor || isMultiDept) {
-      if (isInternalT) {
+      if (isTrashT) {
+        setSelectedView({ type: "trash" });
+      } else if (isJunkT) {
+        setSelectedView({ type: "junk" });
+      } else if (isInternalT) {
         setSelectedView({ type: "internal" });
       } else if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
         setSelectedView({ type: "llc", key: target.department_inbox_id, label: llcInboxLabel(findLlcSender(llcSenders, target.department_inbox_id)) || "Timesheets" });
@@ -586,7 +611,9 @@ export default function Communications() {
         setSelectedView({ type: "my" });
       }
     } else {
-      if (isInternalT) setInboxMode("internal");
+      if (isTrashT) setInboxMode("trash");
+      else if (isJunkT) setInboxMode("junk");
+      else if (isInternalT) setInboxMode("internal");
       else if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
         setSelectedLlcId(target.department_inbox_id);
         setInboxMode("llc");
@@ -601,7 +628,7 @@ export default function Communications() {
     next.delete("thread");
     setSearchParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deepLinkThreadId, allThreads.length]);
+  }, [deepLinkThreadId, allThreads.length, deepLinkFetchDone]);
 
   // Auto-select first thread (skipped while a deep-link is being consumed)
   useEffect(() => {

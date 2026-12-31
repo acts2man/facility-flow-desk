@@ -7,7 +7,7 @@
 //     and writes through the gated `*_editor` view (it can only touch the non-pay columns).
 // The browser flag is the viewer's EFFECTIVE role ("View as" included). The database always uses the REAL login, so the
 // database is never stricter than this flag for the real seat, and never looser than the page for an impersonated one.
-import { getPayRateVisibility } from "@/lib/payRateVisibility";
+import { getPayRateVisibility, getPayRateWriteAccess } from "@/lib/payRateVisibility";
 
 export const STAFF_DIRECTORY = {
   staff: "staff_directory",
@@ -34,6 +34,8 @@ export const PAY_ONLY_COLUMNS = {
 
 /** True when the current viewer reads the real pay-bearing tables. */
 export const readsPayTables = () => getPayRateVisibility();
+/** True when the current viewer writes the real pay-bearing tables (a full-Payroll grant reads them but does not). */
+export const writesPayTables = () => getPayRateWriteAccess();
 
 /** Table (or view) to READ for this viewer. Tables other than the two staff tables come back unchanged. */
 export function readTableFor(table) {
@@ -42,12 +44,12 @@ export function readTableFor(table) {
 
 /** Table (or view) to WRITE for this viewer. */
 export function writeTableFor(table) {
-  return STAFF_EDITOR[table] && !readsPayTables() ? STAFF_EDITOR[table] : table;
+  return STAFF_EDITOR[table] && !writesPayTables() ? STAFF_EDITOR[table] : table;
 }
 
 /** Drop pay-only keys from a write payload for a viewer who writes through the editor view. */
 export function sanitizeWritePayload(table, row) {
-  if (!STAFF_EDITOR[table] || readsPayTables() || !row || typeof row !== "object") return row;
+  if (!STAFF_EDITOR[table] || writesPayTables() || !row || typeof row !== "object") return row;
   const drop = new Set(PAY_ONLY_COLUMNS[table] || []);
   return Object.fromEntries(Object.entries(row).filter(([k]) => !drop.has(k)));
 }
