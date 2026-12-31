@@ -255,6 +255,7 @@
    "description": "Compliance queue, documents, insurance verification, notes.",
    "globs": [
     "src/components/compliance/**",
+    "src/components/scan/**",
     "src/components/documents/**",
     "src/components/insurance/**",
     "src/components/insurancecheck/**",

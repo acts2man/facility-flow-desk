@@ -16,6 +16,7 @@ import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import { pniPostingWarning, confirmPniPosting } from "@/lib/pniPostingCheck";
 import { usePniPostingCheck } from "@/hooks/usePniPostingCheck";
+import { PNI_PAYMENT_METHODS, pniMethodForForm, pniMethodMissing } from "@/lib/pniPaymentMethod";
 import { todayLA } from "@/lib/dateLA";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { format } from "date-fns";
@@ -81,6 +82,8 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const [notes, setNotes] = useState("");
   const [sourceName, setSourceName] = useState("");
   const [referenceNumber, setReferenceNumber] = useState("");
+  // How the deposit was paid. A check here opens a Check Deposits item (see src/lib/pniPaymentMethod.js).
+  const [paymentMethod, setPaymentMethod] = useState("");
   const [reimbursable, setReimbursable] = useState(true);
   const [receiptUrl, setReceiptUrl] = useState("");
   const [receiptName, setReceiptName] = useState("");
@@ -124,6 +127,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setNotes(editEntry.notes || "");
       setSourceName(editEntry.source_name || "");
       setReferenceNumber(editEntry.reference_number || "");
+      setPaymentMethod(pniMethodForForm(editEntry.payment_method));
       setReimbursable(editEntry.reimbursable !== false);
       setReceiptUrl(editEntry.receipt_url || "");
       setReceiptName("");
@@ -145,6 +149,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setNotes("");
       setSourceName("");
       setReferenceNumber("");
+      setPaymentMethod("");
       setReimbursable(true);
       setReceiptUrl("");
       setReceiptName("");
@@ -283,6 +288,9 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
         } else {
           payload.source_name = sourceName || null;
           payload.reference_number = referenceNumber || null;
+          // Only written when chosen: an old row with no method keeps it blank. Editing never adds a row to
+          // Check Deposits (the queue acts on new rows only).
+          if (pniMethodForForm(paymentMethod)) payload.payment_method = pniMethodForForm(paymentMethod);
         }
         await base44.entities.PniTransaction.update(editEntry.id, payload);
 
@@ -355,6 +363,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
           : {
               source_name: sourceName || undefined,
               reference_number: referenceNumber || undefined,
+              payment_method: pniMethodForForm(paymentMethod) || undefined,
               // Optional check image for deposits — stored in the same field.
               receipt_url: receiptUrl || undefined,
             }),
@@ -395,6 +404,8 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     !date ||
     // Receipt is required only when ADDING a purchase — edits leave the receipt as-is.
     (!isEdit && isPurchase && !receiptUrl) ||
+    // A new deposit says how it was paid, so a check reaches Check Deposits.
+    pniMethodMissing({ isEdit, isPurchase, method: paymentMethod }) ||
     // Cash — not deposited needs a custodian before it can be recorded. ADD only:
     // edit never writes the cash columns, so a legacy row with a blank custodian
     // must still be editable.
@@ -494,6 +505,24 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                   placeholder="e.g. Conservator, family member..."
                   className="mt-1.5"
                 />
+              </div>
+              <div>
+                <Label>How was it paid?{!isEdit ? " *" : ""}</Label>
+                <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                  <SelectTrigger className="mt-1.5" aria-label="How was it paid?">
+                    <SelectValue placeholder="Choose…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PNI_PAYMENT_METHODS.map((m) => (
+                      <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {paymentMethod === "check" && !isEdit && !cashNotDeposited && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    It will go to Check Deposits to be mobile deposited.
+                  </p>
+                )}
               </div>
               <div>
                 <Label>Reference / Check #</Label>

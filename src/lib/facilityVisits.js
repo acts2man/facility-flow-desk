@@ -144,7 +144,7 @@ export function canRemoveCitation(functionalRole) {
 /** Blank form values for a new citation. */
 export function emptyCitation() {
   return {
-    id: null, choice: "", other: "", section_cited: "", deficiency_text: "", poc_text: "",
+    id: null, choice: "", other: "", violation: "", section_cited: "", deficiency_text: "", poc_text: "",
     poc_due_date: "", responsible: "", responsible_name: "", status: "open", deficiency_type: "",
   };
 }
@@ -164,21 +164,58 @@ export function citationTypeLabel(v) {
   return CITATION_TYPES.find(t => t.value === v)?.label || "";
 }
 
-/** Repeat violations (owner rule 2026-12-29): the same "cited for" at the same home on an earlier visit within 6 months,
- * whatever code section it was under, brings an immediate civil penalty. Mirrors the check in facility_visit_save().
- * `earlier` = [{ visit_id, visit_date, regulation_title }]. Returns the newest earlier match, or null. */
-export function findRepeatCitation(title, visitDate, visitId, earlier) {
-  const key = String(title || "").trim().toLowerCase();
+/** Default repeat window. The database reads the overseer_rule row 'citation_repeat_window_months' (citation_repeat_window_months());
+ * the screen asks for the same number and falls back to this only when it cannot. */
+export const REPEAT_WINDOW_MONTHS = 6;
+
+/** Common exact violations, offered as suggestions on the visit form (the box takes any text). One code section can hold
+ * several of these (87411 holds the first four), which is why repeats match the violation and not the code. */
+export const VIOLATION_SUGGESTIONS = [
+  "Staff working with no fingerprint clearance",
+  "Fingerprinted but not associated to this home",
+  "Fingerprinted but not cleared",
+  "TB test missing or out of date",
+  "Health screening missing",
+  "Personnel record missing",
+  "CPR / First Aid not current",
+  "Unusual incident not reported",
+  "Missed doctor's appointment",
+  "Medication not given as ordered",
+  "Centrally stored medication not locked",
+  "Resident appraisal or care plan out of date",
+  "Fire extinguisher missing or out of date",
+  "Smoke detector not working",
+  "Hot water too hot or too cold",
+];
+
+/** The violation as it is compared: trimmed, inner spaces collapsed. Case is ignored when comparing. */
+export function normalizeViolation(v) {
+  return String(v || "").trim().replace(/\s+/g, " ");
+}
+
+/** A whole number of months 1-36, else the default. */
+export function repeatWindowMonths(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 36 ? n : REPEAT_WINDOW_MONTHS;
+}
+
+/** Repeat violations (owner rule 2026-12-29, Home Director's rule): the same EXACT violation at the same home on an earlier
+ * visit inside the repeat window brings an immediate civil penalty. The code section and the "cited for" reason do not decide
+ * it. Mirrors the check in facility_visit_save(). `earlier` = [{ visit_id, visit_date, violation }].
+ * Returns the newest earlier match, or null. A citation with no violation is never a repeat. */
+export function findRepeatCitation(violation, visitDate, visitId, earlier, windowMonths = REPEAT_WINDOW_MONTHS) {
+  const key = normalizeViolation(violation).toLowerCase();
   if (!key || !visitDate) return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(visitDate));
   if (!m) return null;
-  // Six months back, the day clamped to the month's end (Aug 31 -> Feb 28), as Postgres' "- interval '6 months'" does.
-  const back = new Date(Date.UTC(+m[1], +m[2] - 1 - 6, 1));
+  const months = repeatWindowMonths(windowMonths);
+  // N months back, the day clamped to the month's end (Aug 31 -> Feb 28), as Postgres' "- make_interval(months => N)" does.
+  const back = new Date(Date.UTC(+m[1], +m[2] - 1 - months, 1));
   const last = new Date(Date.UTC(back.getUTCFullYear(), back.getUTCMonth() + 1, 0)).getUTCDate();
   back.setUTCDate(Math.min(+m[3], last));
   const fromIso = back.toISOString().slice(0, 10);
   const hits = (earlier || []).filter(c => c.visit_id !== visitId && c.visit_date
-    && String(c.regulation_title || "").trim().toLowerCase() === key
+    && normalizeViolation(c.violation).toLowerCase() === key
     && c.visit_date <= visitDate && c.visit_date >= fromIso);
   hits.sort((a, b) => (a.visit_date < b.visit_date ? 1 : -1));
   return hits[0] || null;
@@ -222,7 +259,7 @@ export function responsibleKey(p) {
 export function citationToForm(c) {
   const choice = reasonChoiceFor(c.regulation_title);
   return {
-    id: c.id, choice, other: choice === OTHER_REASON ? c.regulation_title || "" : "",
+    id: c.id, choice, other: choice === OTHER_REASON ? c.regulation_title || "" : "", violation: c.violation || "",
     section_cited: c.section_cited || "", deficiency_text: c.deficiency_text || "", poc_text: c.poc_text || "",
     poc_due_date: c.poc_due_date || "",
     responsible: c.responsible_user_id ? `u:${c.responsible_user_id}`
@@ -238,6 +275,9 @@ export function citationPayload(f) {
   const reason = resolveReason(f.choice, f.other, f.section_cited);
   if (!reason) return { error: "Choose what the home was cited for (or write it in under Other)." };
   if (!isCitationType(f.deficiency_type)) return { error: "Choose Type A, Type B or Technical violation for each citation." };
+  const violation = normalizeViolation(f.violation);
+  if (!violation) return { error: "Write the exact violation for each citation (for example: TB test missing). It is how repeats are found." };
+  if (violation.length > 300) return { error: "Keep the exact violation under 300 characters." };
   const typed = f.responsible === "__typed__";
   const r = String(f.responsible || "");
   return {
@@ -245,6 +285,7 @@ export function citationPayload(f) {
       ...(f.id ? { id: f.id } : {}),
       regulation_title: reason.title,
       section_cited: reason.section,
+      violation,
       deficiency_text: f.deficiency_text,
       poc_text: f.poc_text,
       poc_due_date: f.poc_due_date || "",

@@ -241,3 +241,10 @@ export function sortVisitsByDate(visits) {
     String(b.visit_date || "").localeCompare(String(a.visit_date || "")) ||
     String(b.created_at || "").localeCompare(String(a.created_at || "")));
 }
+
+/** The repeat window in months (overseer_rule 'citation_repeat_window_months', read by the database). Null when it cannot be read. */
+export async function fetchRepeatWindowMonths() {
+  const { data, error } = await supabase.rpc("citation_repeat_window_months");
+  if (error) return null;
+  return typeof data === "number" ? data : null;
+}

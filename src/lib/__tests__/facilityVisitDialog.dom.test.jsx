@@ -105,6 +105,8 @@ describe("licensing / ombudsman visit form", () => {
 
     const reason = selects().find(s => [...s.options].some(o => o.text === "Choose a reason..."));
     await act(async () => { setValue(reason, reason.options[1].value); });
+    const viol = () => [...document.querySelectorAll("input")].find(i => i.placeholder === "For example: TB test missing");
+    await act(async () => { setValue(viol(), "Fire clearance not posted"); });
     const type = selects().find(s => [...s.options].some(o => o.value === "type_a"));
     await act(async () => { setValue(type, "type_a"); });
     await act(async () => { setValue(resp, "s:s-ad"); });
@@ -125,6 +127,7 @@ describe("licensing / ombudsman visit form", () => {
     expect(calls.save).toHaveLength(1);
     const c = calls.save[0].citations[0];
     expect(c.deficiency_type).toBe("type_b");
+    expect(c.violation).toBe("Fire clearance not posted");
     expect(c.responsible_staff_id).toBe("s-ad");
     expect(c.responsible_user_id).toBe("");
     expect(calls.onsite).toEqual([{ visitId: "v-new", ids: ["s-lic"] }]);
@@ -145,12 +148,15 @@ describe("licensing / ombudsman visit form", () => {
     expect(document.body.textContent).toContain("Will be attached: report.pdf");
     const resp = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "u:u-ov"));
     await act(async () => { setValue(resp, "u:u-ov"); });
+    const viol = [...document.querySelectorAll("input")].find(i => i.placeholder === "For example: TB test missing");
+    expect(viol.value).toBe(""); // the scan never guesses the exact violation
+    await act(async () => { setValue(viol, "No fire clearance on file"); });
     await answerPenaltyNo();
     const save = [...document.querySelectorAll("button")].find(b => b.textContent === "Save");
     await act(async () => { save.click(); await new Promise(r => setTimeout(r, 10)); });
     expect(calls.save).toHaveLength(1);
     expect(calls.save[0].visit).toMatchObject({ visit_date: "2026-12-10", cited: true, lpa_name: "Pat" });
-    expect(calls.save[0].citations[0]).toMatchObject({ regulation_title: "Fire clearance", deficiency_type: "type_b", poc_due_date: "2026-12-20", responsible_user_id: "u-ov" });
+    expect(calls.save[0].citations[0]).toMatchObject({ regulation_title: "Fire clearance", violation: "No fire clearance on file", deficiency_type: "type_b", poc_due_date: "2026-12-20", responsible_user_id: "u-ov" });
     expect(calls.scanAttach).toEqual([{ visitId: "v-new", uploads: [{ path: "f1/licensing_visit/r-report.pdf", name: "report.pdf", type: "application/pdf", size: 4 }] }]);
   });
 

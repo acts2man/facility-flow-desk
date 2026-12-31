@@ -9,6 +9,7 @@ import PreScreen from "@/components/assessment/PreScreen";
 import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentForm";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
 import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
+import { prohibitedRateWarning } from "@/lib/restrictedPlacement";
 import { isPlacementApprovalTask, placementQuestionBody } from "@/lib/placementApprovalTask";
 
 /**
@@ -65,6 +66,20 @@ export default function PlacementApprovalTaskPanel({ task, onPostUpdate, busy })
       </div>
 
       {lead && <AssessmentSummary lead={lead} bare />}
+
+      {lead?.screening_result === "prohibited_hold" && (
+        <div className="rounded-md border border-border bg-background px-3 py-2 text-sm space-y-1" data-testid="placement-proposed-rate">
+          <div>
+            <span className="text-muted-foreground">Proposed monthly rate: </span>
+            <span className="font-medium">{Number(full?.placement_rate_agreed) > 0 ? `$${Number(full.placement_rate_agreed).toLocaleString("en-US")}` : "not entered yet"}</span>
+          </div>
+          {prohibitedRateWarning(lead, full?.placement_rate_agreed) && (
+            <div className="rounded bg-amber-50 text-amber-800 px-2 py-1 text-xs" data-testid="placement-low-rate-warning">
+              {prohibitedRateWarning(lead, full?.placement_rate_agreed)}
+            </div>
+          )}
+        </div>
+      )}
 
       {lead && open && (
         <div className="space-y-2">

@@ -10,8 +10,9 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/lib/AuthContext";
 import { getFlagColorClass, flagSortIndex } from "@/lib/healthFlags";
 import { canManageHealthFlags } from "@/lib/permissions";
+import { textureAlert } from "@/lib/residentDiet";
 
-export default function HealthFlagsSection({ residentId }) {
+export default function HealthFlagsSection({ residentId, foodTexture }) {
   const qc = useQueryClient();
   // Permission gate uses the REAL identity, never the impersonated one.
   // Admin/management may create catalog flag TYPES and remove a flag from a
@@ -74,6 +75,11 @@ export default function HealthFlagsSection({ residentId }) {
 
   return (
     <div>
+      {textureAlert(foodTexture) && (
+        <div data-testid="texture-alert" className="mb-2 rounded bg-red-600 text-white text-sm font-extrabold tracking-wide px-3 py-1.5 ring-2 ring-red-300">
+          {textureAlert(foodTexture)} - choking risk, check before serving
+        </div>
+      )}
       <div className="flex items-center gap-2 flex-wrap">
         {residentFlags.length === 0 && (
           <span className="text-xs text-muted-foreground italic">No health flags set.</span>

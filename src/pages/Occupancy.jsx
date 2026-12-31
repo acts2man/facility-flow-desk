@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
+import { textureAlert } from "@/lib/residentDiet";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_META, isNotInUseBed } from "@/lib/bedStatusColor";
 import { buildBillingReviewMap, BILLING_REVIEW_REASONS } from "@/lib/billingReview";
@@ -168,6 +169,11 @@ export function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, 
             {isOnHold && billingReview && (
               <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-white/90 text-gray-800">
                 {BILLING_REVIEW_REASONS[billingReview] || "Billing review"}
+              </span>
+            )}
+            {textureAlert(resident?.food_texture) && (
+              <span data-testid="texture-alert" className="w-full text-center text-[11px] font-extrabold tracking-wide px-1.5 py-0.5 mt-1 rounded bg-red-600 text-white ring-2 ring-white">
+                {textureAlert(resident.food_texture)}
               </span>
             )}
             {healthFlags && healthFlags.length > 0 && (
