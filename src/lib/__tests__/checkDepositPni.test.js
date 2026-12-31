@@ -5,7 +5,7 @@ import { checkWho } from "@/lib/checkDeposits";
 import { PNI_PAYMENT_METHODS, pniMethodForForm, pniMethodMissing } from "@/lib/pniPaymentMethod";
 
 const MIG = fs.readFileSync(
-  path.resolve(__dirname, "../../../supabase/migrations/20270103061700_check_deposit_pni_checks.sql"),
+  path.resolve(__dirname, "../../../supabase/migrations/20270103101700_check_deposit_pni_checks.sql"),
   "utf8",
 );
 

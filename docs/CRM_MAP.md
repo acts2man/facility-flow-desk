@@ -907,7 +907,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
   `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
   (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
-- **PNI checks reach Check Deposits too (2026-12-31, migration `20270103061700`).** Before this a check posted only to
+- **PNI checks reach Check Deposits too (2026-12-31, migration `20270103101700`).** Before this a check posted only to
   a resident's PNI account (PNI tab "Add deposit", or Post Payment with every line on PNI) wrote no `accounting_payment`
   row, so nothing queued it. Now a NEW `pni_transaction` deposit opens an item (trigger
   `trg_pni_transaction_check_deposit` -> `check_deposit_open_for_pni`) when it is a check: method `check`, or method

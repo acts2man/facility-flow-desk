@@ -1221,7 +1221,7 @@ export const GUIDES: Guide[] = [
 "  `executive director` or `app manager` (`can use check deposits()` / `canUseCheckDeposits()`, drift test",
 "  `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check deposit list()`. Go-live forward only",
 "  (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.",
-"- **PNI checks reach Check Deposits too (2026-12-31, migration `20270103061700`).** Before this a check posted only to",
+"- **PNI checks reach Check Deposits too (2026-12-31, migration `20270103101700`).** Before this a check posted only to",
 "  a resident's PNI account (PNI tab \"Add deposit\", or Post Payment with every line on PNI) wrote no `accounting payment`",
 "  row, so nothing queued it. Now a NEW `pni transaction` deposit opens an item (trigger",
 "  `trg pni transaction check deposit` -> `check deposit open for pni`) when it is a check: method `check`, or method",

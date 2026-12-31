@@ -20,8 +20,8 @@ run -f $T/01_fixture.sql >/dev/null
 run -f $M/20261215163300_check_deposit_queue.sql >/dev/null
 run -f $T/02_seed.sql >/dev/null
 echo "→ migration (twice: must be re-runnable)"
-run -f $M/20270103061700_check_deposit_pni_checks.sql 2>&1 | grep -i 'error' || true
-run -f $M/20270103061700_check_deposit_pni_checks.sql 2>&1 | grep -i 'error' || true
+run -f $M/20270103101700_check_deposit_pni_checks.sql 2>&1 | grep -i 'error' || true
+run -f $M/20270103101700_check_deposit_pni_checks.sql 2>&1 | grep -i 'error' || true
 echo "→ behaviour"
 out="$(run -f $T/03_behaviour.sql 2>&1)"
 echo "$out"

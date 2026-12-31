@@ -1,6 +1,6 @@
 // How a PNI deposit was paid. The Add PNI Deposit form asks for it so a check posted only to a resident's PNI
 // account reaches Check Deposits (the database queues a PNI deposit whose method is 'check', or whose method is
-// blank and whose reference is a check number: check_deposit_open_for_pni in migration 20270103061700).
+// blank and whose reference is a check number: check_deposit_open_for_pni in migration 20270103101700).
 // Values match the ones Post Payment already writes to pni_transaction.payment_method.
 export const PNI_PAYMENT_METHODS = [
   { value: "check", label: "Check" },
