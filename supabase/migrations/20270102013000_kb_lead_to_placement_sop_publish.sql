@@ -51,6 +51,7 @@ Updated Dec 30, 2026. Covers a new lead all the way to the end of the Activation
 5. **The lead cannot be moved to Placed until it is approved.** This is enforced on the screen and in the database. It also applies to "Skip to Placed" and to placing at an outside facility. A denied lead stays where it is until Leadership decides.
 6. Timer: 48 hours.
 7. Every restricted or prohibited condition goes to approval. The approver decides each case.
+8. **A prohibited condition needs more than a normal approval.** The approval is for the proposed monthly rate together with the condition. It does not replace a state exception, when one is needed. The CRM does not check for the state exception and does not block the placement for it. Note it in a Working Update on the lead and confirm it with Leadership before move-in.
 
 ## Step 6. MasterCare Long-Term only
 Stages in order: **Verify Anthem Eligibility, Submit Referral Packet, Submit Wrap Packet, Approved.** All of it is on the MasterCare card on the lead.
