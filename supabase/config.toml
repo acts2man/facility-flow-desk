@@ -249,3 +249,9 @@ verify_jwt = false
 
 [functions.send-alert-task-emails]
 verify_jwt = false
+
+# send-timesheet-reminders: reminds a caregiver who has not signed a time report. Declared 2026-12-31 so a merge
+# deploys the "no reminder to a turned-off staff record" skip. Live v60 and main were compared (index.ts and
+# _shared/caregiverEmails.ts identical). verify_jwt = false matches live: pg_cron calls it with only a cron_token.
+[functions.send-timesheet-reminders]
+verify_jwt = false

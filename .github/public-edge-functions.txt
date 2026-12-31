@@ -20,3 +20,4 @@ issue-timesheet-links: the hourly pg_cron job 'issue-timesheet-links-hourly' sen
 pandadoc-webhook: PandaDoc cannot send a CRM login; every call must carry PandaDoc's HMAC signature (secret PANDADOC_WEBHOOK_KEY), otherwise 403.
 task-reminder-sweep: the pg_cron jobs 'task-reminder-sweep-daily' and '-daily-2' to '-5' send no login (live has always been verify_jwt false); the function refuses (401) any request whose cron_token does not equal its CRON_TOKEN secret
 send-alert-task-emails: the pg_cron job 'send-alert-task-emails' sends no login (live has always been verify_jwt false); the function refuses (401) any request whose cron_token does not equal its CRON_TOKEN secret
+send-timesheet-reminders: the pg_cron reminder job sends no login (live has always been verify_jwt false); the function refuses any request whose cron_token does not equal its CRON_TOKEN secret

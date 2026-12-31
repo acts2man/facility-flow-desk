@@ -108,10 +108,13 @@ Deno.serve(async (req) => {
     if (card) { skipped++; continue; }
 
     const [{ data: staff }, { data: fac }, { data: sender }] = await Promise.all([
-      supabase.from("staff").select("first_name, contact_email, email_bounced_at").eq("id", l.staff_id).maybeSingle(),
+      supabase.from("staff").select("first_name, contact_email, email_bounced_at, status").eq("id", l.staff_id).maybeSingle(),
       supabase.from("facility").select("display_name, address").eq("id", l.facility_id).maybeSingle(),
       supabase.from("llc_sender").select("display_name, from_address, reply_to, portal_base_url, domain_verified, is_active, brand_color, brand_button, brand_font, doc_noun").eq("llc_id", l.llc_id).maybeSingle(),
     ]);
+    // A worker whose staff record is turned off gets no reminder (2026-12-31). The link itself stays valid, so a link
+    // someone sent by hand to pay a former worker for a shift already worked still opens; only the nagging stops.
+    if (staff && staff.status && staff.status !== "active") { skipped++; results.push({ reminder: due, skipped: "staff_inactive" }); continue; }
     if (!staff?.contact_email || !fac || !sender?.is_active || !sender.domain_verified) { skipped++; continue; }
     // Known-bouncing address — chasing it wastes two more sends per shift and
     // tells the caregiver nothing, because nothing arrives. Same rule the issuer
