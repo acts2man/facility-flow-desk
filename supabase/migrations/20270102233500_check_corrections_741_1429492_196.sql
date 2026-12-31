@@ -59,7 +59,11 @@ begin
   update public.accounting_invoice
      set amount_paid = v_paid, balance = v_bal,
          status = case when v_bal > 0 then case when i.status in ('open','overdue') then i.status else 'open' end
-                       when i.status = 'write_off' then 'write_off' else 'paid' end
+                       when i.status = 'write_off' then 'write_off' else 'paid' end,
+         -- Leadership decision 2026-12-30: the shortfall comes from our posting
+         -- error, so no late fee and no past-due notice for this invoice.
+         late_fee_applied = true,
+         correction_note = coalesce(i.correction_note || E'\n', '') || 'Reopened 2026-12-30 by a check amount correction (posting error). No late fee by Leadership decision.'
    where id = i.id;
 
   for c in select cc.id, cc.resident_id, cc.payer_alias_id from public.collection_case cc
