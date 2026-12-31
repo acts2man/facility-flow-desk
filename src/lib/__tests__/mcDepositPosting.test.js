@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan, mcPlanPickable, applyMcPick } from "@/lib/mcDepositPosting";
+import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan, mcPlanPickable, applyMcPick, mcPlanTransferable, startMcTransfer } from "@/lib/mcDepositPosting";
 
 const MIG = fs.readFileSync(
   path.resolve(__dirname, "../../../supabase/migrations/20261225211700_mastercare_deposit_posting.sql"), "utf8");
@@ -96,5 +96,51 @@ describe("picking the invoice for a held deposit", () => {
     expect(PICK).toMatch(/money_rpc_caller_ok\('money'\)/);
     expect(PICK).toMatch(/p_dry_run boolean default true/);
     expect(PICK).toMatch(/revoke all on function public\.mc_deposit_apply_pick\(uuid, uuid, boolean\) from public, anon/);
+  });
+});
+
+const XFER = fs.readFileSync(
+  path.resolve(__dirname, "../../../supabase/migrations/20270103203100_mc_deposit_wrong_company_transfer.sql"), "utf8");
+
+describe("Wrong-company MasterCare deposit -> intercompany transfer", () => {
+  const held = { action: "hold", bank_transaction_id: "9", amount: 10, llc_id: "LLC-B",
+    transfer_invoices: [{ invoice_id: "i1", invoice_number: "A-1", llc_id: "LLC-A" }] };
+  it("only a hold listing transfer invoices gets the button", () => {
+    expect(mcPlanTransferable(held)).toBe(true);
+    expect(mcPlanTransferable({ ...held, transfer_invoices: [] })).toBe(false);
+    expect(mcPlanTransferable({ ...held, action: "transfer" })).toBe(false);
+    expect(mcPlanTransferable({ action: "hold", candidate_invoices: [{ invoice_id: "i1" }, { invoice_id: "i2" }] })).toBe(false);
+  });
+  it("groups started transfers on their own", () => {
+    expect(groupMcPlans([{ action: "transfer" }]).transfer).toHaveLength(1);
+  });
+  it("refuses an invoice that is not in the list without calling the database", async () => {
+    const rpc = vi.fn();
+    expect((await startMcTransfer({ rpc }, held, "zz")).ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it("dry run first, then the real call", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: { ok: true } });
+    expect((await startMcTransfer({ rpc }, held, "i1")).ok).toBe(true);
+    expect(rpc.mock.calls.map((c) => [c[0], c[1].p_dry_run, c[1].p_invoice_id])).toEqual([
+      ["mc_deposit_start_transfer", true, "i1"], ["mc_deposit_start_transfer", false, "i1"]]);
+  });
+  it("stops when the dry run is refused", async () => {
+    const rpc = vi.fn().mockResolvedValueOnce({ data: { ok: false, error: "changed" } });
+    expect(await startMcTransfer({ rpc }, held, "i1")).toEqual({ ok: false, error: "changed" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+  it("the migration checks money access, defaults to a dry run and posts no payment", () => {
+    expect(XFER).toMatch(/money_rpc_caller_ok\('money'\)/);
+    expect(XFER).toMatch(/p_dry_run boolean default true/);
+    expect(XFER).toMatch(/revoke all on function public\.mc_deposit_start_transfer\(uuid, uuid, boolean\) from public, anon/);
+    expect(XFER).not.toMatch(/insert into public\.accounting_payment/);
+    expect(XFER).not.toMatch(/update public\.accounting_invoice/);
+  });
+  it("keys the button on the plan's own wrong-company wording", () => {
+    const PLAN = fs.readFileSync(
+      path.resolve(__dirname, "../../../supabase/migrations/20261227153100_mc_deposit_ambiguous_month_hold.sql"), "utf8");
+    const reason = XFER.match(/select '([^']+)'::text/)[1];
+    expect(PLAN).toContain(`then '${reason}'`);
   });
 });

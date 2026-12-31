@@ -334,6 +334,9 @@ export async function splitAndMarkIntercompanyTransferInTransit({ ict, transferS
       from_bank_account_id: fresh.from_bank_account_id || null,
       to_bank_account_id: fresh.to_bank_account_id || null,
       check_deposit_id: fresh.check_deposit_id || null,
+      // The MasterCare deposit it came from (migration 20270103203100); only sent when set, so a split still works
+      // before that column exists.
+      ...(fresh.bank_transaction_id ? { bank_transaction_id: fresh.bank_transaction_id } : {}),
       status: "pending",
       payment_method: fresh.payment_method || "intercompany",
       created_by_email: fresh.created_by_email || user?.email || null,

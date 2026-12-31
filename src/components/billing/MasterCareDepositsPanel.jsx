@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
-import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan, mcPlanPickable, applyMcPick, MC_ACTION_LABELS } from "@/lib/mcDepositPosting";
+import { groupMcPlans, sumMcPlans, mcPlanCanApply, mcMemoName, applyMcPlan, mcPlanPickable, applyMcPick, mcPlanTransferable, startMcTransfer, MC_ACTION_LABELS } from "@/lib/mcDepositPosting";
 
 function money(n) {
   return "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -60,6 +60,20 @@ export default function MasterCareDepositsPanel({ llcLabel = (x) => x }) {
     qc.invalidateQueries({ queryKey: ["mc-deposit-queue"] });
   }
 
+  async function transfer(plan, c) {
+    setBusy(plan.bank_transaction_id + "|t|" + c.invoice_id);
+    const r = await startMcTransfer(supabase, plan, c.invoice_id);
+    setBusy(null);
+    if (r.ok) {
+      toast({ title: "Intercompany transfer started",
+              description: `${money(plan.amount)} ${llcLabel(plan.llc_id)} to ${llcLabel(c.llc_id)} for ${c.invoice_number}. The sender has a task to send it.` });
+      qc.invalidateQueries({ queryKey: ["intercompany-transfers"] });
+    } else {
+      toast({ title: "Transfer not started", description: r.error, variant: "destructive" });
+    }
+    qc.invalidateQueries({ queryKey: ["mc-deposit-queue"] });
+  }
+
   const section = (key, hint) => {
     const rows = groups[key];
     return (
@@ -94,7 +108,19 @@ export default function MasterCareDepositsPanel({ llcLabel = (x) => x }) {
                     )}
                     {p.reason}
                     {p.invoice_number && <> Invoice <span className="font-medium">{p.invoice_number}</span> ({day(p.period_start)}).</>}
-                    {p.open_invoices && !mcPlanPickable(p) && <div className="text-muted-foreground">{p.candidate_invoices ? "Could be" : "Open"}: {p.open_invoices}</div>}
+                    {p.open_invoices && !mcPlanPickable(p) && !mcPlanTransferable(p) && <div className="text-muted-foreground">{p.candidate_invoices ? "Could be" : "Open"}: {p.open_invoices}</div>}
+                    {mcPlanTransferable(p) && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        <span className="text-muted-foreground mr-1">Create transfer for:</span>
+                        {p.transfer_invoices.map((c) => (
+                          <Button key={c.invoice_id} size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy !== null}
+                                  onClick={() => transfer(p, c)}>
+                            {busy === p.bank_transaction_id + "|t|" + c.invoice_id && <Loader2 className="w-3 h-3 mr-1 animate-spin" />}
+                            {c.invoice_number} ({day(c.period_start).replace(/ \d+,/, "")}, {llcLabel(c.llc_id)})
+                          </Button>
+                        ))}
+                      </div>
+                    )}
                     {mcPlanPickable(p) && (
                       <div className="mt-1 flex flex-wrap gap-1">
                         <span className="text-muted-foreground mr-1">Post to:</span>
@@ -133,7 +159,8 @@ export default function MasterCareDepositsPanel({ llcLabel = (x) => x }) {
       </p>
       {section("link_existing", "A payment for this money is already in the CRM. Tying it to the bank line posts nothing new.")}
       {section("post_new", "No payment is posted yet. Posting adds one payment to the invoice shown, from this company only.")}
-      {section("hold", "The CRM cannot tell where this money goes. When several invoices fit and the memo gives no month, press the invoice it pays (check the Bill.com email). Otherwise use the Queue tab, or start an intercompany transfer when the money landed in the wrong company.")}
+      {section("hold", "The CRM cannot tell where this money goes. When several invoices fit and the memo gives no month, press the invoice it pays (check the Bill.com email). When the money landed in the wrong company, press the invoice it pays under \"Create transfer for\": that starts the intercompany transfer and gives the sender a task. Otherwise use the Queue tab.")}
+      {section("transfer", "An intercompany transfer was started for this deposit. Confirm it on Intercompany Transfers when the money arrives; that posts the payment.")}
     </div>
   );
 }
