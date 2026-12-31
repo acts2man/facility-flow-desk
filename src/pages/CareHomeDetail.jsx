@@ -27,6 +27,7 @@ import BlankFormsTab from "@/components/carehome/BlankFormsTab";
 import FacilityInformationTab from "@/components/carehome/FacilityInformationTab";
 import ToDoTab from "@/components/carehome/ToDoTab";
 import MaintenanceTab from "@/components/carehome/MaintenanceTab";
+import PastIncidentReportsCard from "@/components/carehome/PastIncidentReportsCard";
 import ReportsTab from "@/components/carehome/ReportsTab";
 import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
 import OperationsTab from "@/components/carehome/operations/OperationsTab";
@@ -494,7 +495,7 @@ export default function CareHomeDetail() {
           <LeadershipScorecardMount facilityId={resolvedFacilityId} />
         )}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} lockedFields={isOverseer ? OVERSEER_OVERVIEW_LOCKED_FIELDS : undefined} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
-        {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
+        {currentTab === "residents"  && (<><ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />{isOverseer && <PastIncidentReportsCard facilityId={resolvedFacilityId} />}</>)}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
         {currentTab === "schedule"   && (isOverseerRole(functionalRole)
           // Overseer: the existing scheduling board for this home (view only), not the old placeholder.

@@ -49,9 +49,9 @@ describe("routes (permissions.js)", () => {
 });
 
 describe("tabs", () => {
-  it("exactly the twelve, in order", () => {
+  it("exactly the thirteen, in order", () => {
     expect(OVERSEER_RESIDENT_TABS).toEqual([
-      "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "holds", "history",
+      "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "incidents", "holds", "history",
     ]);
   });
   it.each([...OVERSEER_BLOCKED_TABS, "nope", "", undefined, null])("?tab=%s falls back to notes (deep link is impossible)", (t) => {
