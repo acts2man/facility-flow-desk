@@ -15,9 +15,20 @@ export const NO_BROWSER_HEADER_CSS =
   '@page { @top-left { content: "" } @top-center { content: "" } @top-right { content: "" } ' +
   '@bottom-left { content: "" } @bottom-center { content: "" } @bottom-right { content: "" } }';
 
+// The app's own frame (sidebar with the logo, top bar, phone tab bar, update / install banners) never prints: those elements
+// carry data-print-hide (2026-12-30, "the printed page cannot say sac senior care anywhere or in any way"). The page body
+// loses the sidebar's left offset so it starts at the paper's edge.
+export const APP_FRAME_PRINT_CSS =
+  "@media print { [data-print-hide] { display: none !important; } [data-print-main] { margin-left: 0 !important; } }";
+
 export const PRINT_CHROME_STYLE_ID = "crm-no-browser-print-header";
 export const FALLBACK_PRINT_TITLE = "Printout";
 const KEEP_TITLE_PATHS = [/^\/privacy/i];
+
+/** "Sacramento Senior Care", "Sac Senior Care", "SacSeniorCare" (the web address) in any case or spacing. */
+export function hasCompanyName(text) {
+  return /sac(ramento)?[\s._-]*senior[\s._-]*care/i.test(String(text || "")) || /sacramento[\s._-]*senior/i.test(String(text || ""));
+}
 
 const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 120);
 
@@ -26,10 +37,10 @@ export function printTitleFor(doc, pathname = "") {
   if (KEEP_TITLE_PATHS.some((re) => re.test(pathname || ""))) return null;
   const tagged = doc?.querySelector?.("[data-print-title]");
   const fromTag = clean(tagged?.getAttribute?.("data-print-title"));
-  if (fromTag) return fromTag;
+  if (fromTag && !hasCompanyName(fromTag)) return fromTag;
   const heading = doc?.querySelector?.("main h1, h1");
   const fromHeading = clean(heading?.textContent);
-  if (fromHeading && !/sacramento senior|sac senior/i.test(fromHeading)) return fromHeading;
+  if (fromHeading && !hasCompanyName(fromHeading)) return fromHeading;
   return FALLBACK_PRINT_TITLE;
 }
 
@@ -41,7 +52,7 @@ export function installPrintChrome(win = typeof window !== "undefined" ? window 
   if (!doc.getElementById(PRINT_CHROME_STYLE_ID)) {
     const style = doc.createElement("style");
     style.id = PRINT_CHROME_STYLE_ID;
-    style.textContent = NO_BROWSER_HEADER_CSS;
+    style.textContent = NO_BROWSER_HEADER_CSS + "\n" + APP_FRAME_PRINT_CSS;
     (doc.head || doc.documentElement).appendChild(style);
   }
   let saved = null;

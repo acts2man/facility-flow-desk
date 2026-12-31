@@ -98,7 +98,7 @@ describe("Care Home Reports page (jsdom)", () => {
     const listbox = document.body.querySelector('[role="listbox"]');
     expect(listbox, "dropdown opened").toBeTruthy();
     expect(listbox.textContent).toContain("Overseer Accountability");
-    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(3);
+    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(4);
     expect(listbox.querySelectorAll('[role="option"]')[0].textContent).toBe("Overseer accountability");
   });
 
@@ -134,7 +134,7 @@ describe("Care Home Reports page (jsdom)", () => {
       expect(container.textContent).toContain("Family visit");
     });
 
-  it.each(["office_manager", "placement_agent", "accounting_manager", "caregiver"])(
+  it.each(["placement_agent", "caregiver", "it_department"])(
     "%s: no report in the dropdown, and the database function is never called", async (role) => {
       state.role = role;
       await mount();
@@ -144,7 +144,7 @@ describe("Care Home Reports page (jsdom)", () => {
     });
 
   it("a pasted ?report= link to a report the seat cannot run shows nothing for that seat", async () => {
-    state.role = "office_manager";
+    state.role = "placement_agent";
     window.history.replaceState(null, "", "/care-home-reports?report=overseer_accountability");
     await mount();
     expect(container.querySelector('[data-testid="overseer-block"]')).toBeNull();

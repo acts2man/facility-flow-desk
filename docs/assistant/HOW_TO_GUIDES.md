@@ -288,10 +288,46 @@ Keywords: caregiver, dashboard, overview, residents, schedule, daily operations,
 ## Ask AI can add an event to your calendar
 Gate: any
 Keywords: ask ai, assistant, add to my calendar, calendar, schedule a meeting, appointment, do it for me, microphone, voice
-Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar.
+Ask AI can do a few things for you, not only explain. Right now: add an event to YOUR OWN calendar, and add an appointment to a resident (see the next guide).
 1. Open Ask AI (on a phone, the Ask AI button at the top).
 2. Type, or tap the microphone and say, what you want. Example: "Add to my calendar a meeting with a coworker from 9 to 11 AM tomorrow." Times are Pacific time.
 3. If it needs something you did not say (the end time, or which person when two share a name), it asks one short question.
 4. A card shows exactly what will be saved. Nothing is saved until you press Confirm. Press Cancel to drop it.
 5. After Confirm the event is on your calendar. A coworker you named gets a request to accept or decline.
 Only roles that have a calendar can do this (Administrator Overseers, Leadership, Placement, Office). If your role has no calendar, Ask AI says you do not have access. Ask AI cannot yet change billing, payments, medications, resident status, send email or delete anything.
+
+## Ask AI can add an appointment to a resident
+Keywords: ask ai, assistant, add an appointment, resident appointment, pcp appointment, doctor appointment, transportation, driver, lyft, ride, do it for me, microphone, voice
+Ask AI can put an appointment on a resident's PCP & Transportation tab for you, the same as filling in the form there.
+1. Open Ask AI. Type, or tap the microphone and say, what you want. Example: "Add an appointment for Pat Example on January 16 at 9 AM seeing the PCP. We are not charging the resident and the driver will be Lyft."
+2. Ask AI asks ONE short question for anything the form needs that you did not say (the date, the time, the kind of visit, how they get there, whether we pay the driver and how much).
+3. If two residents have the name, Ask AI shows each one's home and status so you can pick.
+4. A card shows the resident, home, date and time, kind of visit, doctor, driver and "Charge the resident: No". Press Confirm to save it, or Cancel.
+5. After Confirm it appears on the resident's tab, and the Administrator Overseer's get-ready and mark-completed tasks follow exactly as for an appointment typed on the form.
+Ask AI only adds rides with our driver (a named driver, Lyft and so on) or by family. It never charges a resident: if you ask for a charge, or for a Modivcare ride, it opens the resident's PCP & Transportation tab so you fill in the form yourself. You can only add appointments for residents your login can already open (an Administrator Overseer: residents in her own homes).
+## Ask AI can change a resident's LIC 602, 603 or 625 date
+Keywords: ask ai, assistant, lic 602, lic 603, lic 625, expiration date, compliance date, update date, do it for me, microphone, voice
+Ask AI can change a resident's LIC 602, LIC 603 or LIC 625 expiration date for you, the same as Update Date on the resident's Compliance tab.
+1. Open Ask AI. Type, or tap the microphone and say, what you want. Example: "Add Pat Example's 602 expiration date to 9/1/27."
+2. Ask AI asks ONE short question if the form or the date is missing, and shows each resident's home and status if two have the name.
+3. A card shows the date on file and the new date side by side. Press Confirm to save it, or Cancel.
+4. It saves on the resident's newest record (or adds the first one) and sets the status the same way Update Date does.
+Ask AI does NOT attach the scanned form. If none is on file the card reminds you: add it later with Renew + Upload on the Compliance tab. The TB test and LIC 603A are not available through Ask AI yet. You can only change dates for residents your login can already open (an Administrator Overseer: residents in her own homes).
+
+
+## Ask AI can add reminders and update your own tasks
+Keywords: ask ai, assistant, reminder, add a task, remind me, note on a task, mark done, more time, extension, my tasks, do it for me, microphone, voice
+Ask AI can work on YOUR OWN tasks for you, the same as the Tasks page. Say which one you want:
+1. Add a reminder or task for yourself: "Remind me to call the pharmacy on January 5." It is assigned to you only; nobody else is notified.
+2. Add a note to one of your open tasks: "Add a note to the vendor task: left a voicemail."
+3. Mark one of your own open tasks done: "Mark the vendor task done."
+4. Ask for more time (Administrator Overseers): give the new date and a reason of at least 20 characters. Your first extension of up to 7 days applies at once; anything else goes to your approvers and the date only moves if they approve.
+Ask AI shows a card first and nothing is saved until you press Confirm. If two tasks match, it asks which one.
+It only works on your own plain tasks. Approval requests, payments, payouts, collections, licensing, legal and system-made tasks (walkthroughs, recurring tasks and so on) are not available through Ask AI; use the Tasks page. A task that has to go to a reviewer is not closed from chat either: submit it from the Tasks page.
+
+## Ask AI can move or remove your own calendar event
+Keywords: ask ai, assistant, move meeting, reschedule, cancel meeting, remove event, calendar, do it for me, microphone, voice
+Ask AI can change an event you added to your own calendar: "Move my meeting with Mark to Thursday 10 to 11:30" or "Cancel my meeting with Mark."
+1. Say which event (a few words of its title) and what should change. Anything you do not mention stays as it is.
+2. Ask AI shows a card with the event as it is now and as it will be. Nothing changes until you press Confirm.
+It only works on upcoming events you added yourself that have nobody else on them and no resident or home attached. Visits, appointments, shared events and anything with invited people are changed on the Calendar screen.

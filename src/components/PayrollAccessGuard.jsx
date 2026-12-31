@@ -2,7 +2,8 @@ import React from "react";
 import { AlertCircle } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { useAuth } from "@/lib/AuthContext";
-import { canViewPayRates } from "@/lib/permissions";
+import { useLocation } from "react-router-dom";
+import { canViewPayRates, hasPayoutPageGrant } from "@/lib/permissions";
 
 // Component-level gate for every Payroll page (Payout Preview, Payroll Dashboard,
 // Disbursement Export, Contractors). Blocks direct-URL access for anyone outside
@@ -10,13 +11,16 @@ import { canViewPayRates } from "@/lib/permissions";
 // pages, now driven by the single canViewPayRates concept via the resolved
 // effective role (so it honors "View As" and needs no extra fetch).
 export default function PayrollAccessGuard({ children }) {
-  const { functionalRole, isAuthReady } = useAuth();
+  const { functionalRole, isAuthReady, tabAccess } = useAuth();
+  const { pathname } = useLocation();
 
   // Wait for the role to resolve before deciding (avoids a flash of Access
   // Denied during bootstrap).
   if (!isAuthReady) return null;
 
-  if (!canViewPayRates(functionalRole)) {
+  // A login granted one of the side payout pages (payout_page_grant) may open THAT page only; a full-Payroll grant opens every Payroll page.
+  const path = String(pathname || "").toLowerCase().replace(/\/+$/, "");
+  if (!canViewPayRates(functionalRole) && !hasPayoutPageGrant(tabAccess, path)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background p-4">
         <Card className="max-w-md">

@@ -45,19 +45,23 @@ function StatusBadge({ status }) {
   );
 }
 
-export default function ResidentCommunicationsTab({ residentId }) {
+// Lists the email threads linked to a resident (residentId) or to a care home (facilityId). Each row opens that exact thread
+// in Communications (?thread=<id>).
+export default function ResidentCommunicationsTab({ residentId, facilityId }) {
+  const noun = facilityId ? "home" : "resident";
+  const linkKey = facilityId ? { facility_id: facilityId } : { resident_id: residentId };
   const { user, functionalRole } = useAuth();
   const { isThreadUnread } = useThreadReadState();
   const navigate = useNavigate();
 
   const { data: threadsRaw = [], isLoading } = useQuery({
-    queryKey: ["resident-threads", residentId],
+    queryKey: [facilityId ? "facility-threads" : "resident-threads", facilityId || residentId],
     queryFn: () => base44.entities.CommunicationThread.filter(
-      { resident_id: residentId },
+      linkKey,
       "-last_message_at",
       100,
     ),
-    enabled: !!residentId,
+    enabled: !!(facilityId || residentId),
   });
 
   // Apply the same access-control filter the communications page uses, so
@@ -84,7 +88,7 @@ export default function ResidentCommunicationsTab({ residentId }) {
         border: "1px dashed hsl(var(--border))", borderRadius: "0.5rem",
       }}>
         <MessageCircle style={{ width: "1.5rem", height: "1.5rem", margin: "0 auto 0.5rem", opacity: 0.4 }} />
-        <p style={{ fontSize: "0.875rem", margin: 0 }}>No communications linked to this resident yet</p>
+        <p style={{ fontSize: "0.875rem", margin: 0 }}>No communications linked to this {noun} yet</p>
         <Link
           to="/communications"
           style={{
@@ -105,7 +109,7 @@ export default function ResidentCommunicationsTab({ residentId }) {
         marginBottom: "0.75rem",
       }}>
         <p style={{ margin: 0, fontSize: "0.8125rem", color: "hsl(var(--muted-foreground))" }}>
-          {threads.length} thread{threads.length === 1 ? "" : "s"} linked to this resident
+          {threads.length} thread{threads.length === 1 ? "" : "s"} linked to this {noun}
         </p>
         <Link
           to="/communications"

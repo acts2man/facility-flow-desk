@@ -5,6 +5,7 @@ import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
+import NewTaskPopups from "@/components/tasks/NewTaskPopups";
 import { NewEmailNotificationsProvider } from "@/components/communications/NewEmailNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search, LinkIcon,
@@ -728,6 +729,7 @@ function LayoutShell() {
             main content, since the main area's left margin is keyed off
             isWorkspaceTakeover, not the hover state). */}
         <aside
+          data-print-hide=""
           onMouseEnter={() => {
             if (!isWorkspaceTakeover) return;
             if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
@@ -961,10 +963,11 @@ function LayoutShell() {
             takeover mode the offset stays at the collapsed-rail width so
             the hover overlay doesn't shove content. */}
         <div
+          data-print-main=""
           className={`flex-1 flex flex-col overflow-hidden ${isWorkspaceTakeover ? "md:ml-[4rem]" : "md:ml-[15rem]"}`}
           style={{ minWidth: 0 }}
         >
-          <header className="h-16 border-b border-border bg-card flex items-center px-6 gap-4 shrink-0">
+          <header data-print-hide="" className="h-16 border-b border-border bg-card flex items-center px-6 gap-4 shrink-0">
             <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)}>
               <Menu className="w-5 h-5" />
             </Button>
@@ -1048,6 +1051,7 @@ export default function Layout() {
         <NewEmailNotificationsProvider>
           <AssistantProvider>
             <LayoutShell />
+            <NewTaskPopups />
             <DockedAssistant />
           </AssistantProvider>
         </NewEmailNotificationsProvider>

@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 // Imported from permissions.js (NOT facilityAccess.js) on purpose:
 // facilityAccess.js imports useAuth from this module, so importing from it here
 // would create a circular dependency. permissions.js has no such back-edge.
-import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
+import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment, payoutPageToken } from '@/lib/permissions';
 import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
 import { setDualRoles } from '@/lib/dualRoles';
 import { setAdminInboxMember } from '@/lib/adminInboxGrant';
@@ -118,6 +118,9 @@ export const AuthProvider = ({ children }) => {
   const [viewAsAdditionalRoles, setViewAsAdditionalRoles] = useState([]);
   const [viewAsAllowedFacilityIds, setViewAsAllowedFacilityIds] = useState(null);
   const [viewAsTabAccess, setViewAsTabAccess] = useState([]);
+  // Side payout pages (Transportation / Placement / Maintenance Payouts) granted to this login in
+  // public.payout_page_grant. Empty when the call fails or the function is not deployed yet.
+  const [payoutPageGrants, setPayoutPageGrants] = useState([]);
   const [impersonationLogId, setImpersonationLogId] = useState(null);
 
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -135,6 +138,17 @@ export const AuthProvider = ({ children }) => {
   // getSession() and the onAuthStateChange INITIAL_SESSION event don't run the
   // bootstrap twice for the same session.
   const lastBootstrappedUserId = useRef(null);
+
+  useEffect(() => {
+    const uid = actualUser?.id;
+    if (!uid) { setPayoutPageGrants([]); return undefined; }
+    let cancelled = false;
+    supabase.rpc("my_payout_pages").then(({ data, error }) => {
+      if (cancelled) return;
+      setPayoutPageGrants(!error && Array.isArray(data) ? data.filter((p) => typeof p === "string") : []);
+    }, () => { if (!cancelled) setPayoutPageGrants([]); });
+    return () => { cancelled = true; };
+  }, [actualUser?.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -490,7 +504,10 @@ export const AuthProvider = ({ children }) => {
   const effectiveFunctionalRole = isImpersonating ? viewAsFunctionalRole : actualFunctionalRole;
   const effectiveAdditionalRoles = isImpersonating ? viewAsAdditionalRoles : actualAdditionalRoles;
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
-  const effectiveTabAccess = isImpersonating ? viewAsTabAccess : (actualUser?.tab_access || []);
+  // Side payout pages granted in the database to the REAL login (never while viewing as someone else).
+  const effectiveTabAccess = isImpersonating
+    ? viewAsTabAccess
+    : [...(actualUser?.tab_access || []), ...payoutPageGrants.map(payoutPageToken)];
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
 
   // Keep the shared data-layer pay-rate guard in lockstep with the EFFECTIVE
@@ -499,7 +516,10 @@ export const AuthProvider = ({ children }) => {
   // before parent effects, so an effect here could lose the race and briefly ship
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
-  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // A full-Payroll grant (payroll_full_grant, read through my_payout_pages) READS rates like the payroll tier, on the
+  // REAL login only; it never writes the pay-bearing staff tables (the database refuses that), so writes stay on the role.
+  const fullPayrollGrant = !isImpersonating && payoutPageGrants.includes("payroll");
+  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole) || fullPayrollGrant, canViewPayRates(effectiveFunctionalRole));
   // Dual roles follow the REAL login only; "view as" shows the primary role alone. Set in render, like the flag above.
   setDualRoles(isImpersonating ? [] : actualDualRoles);
   setAdminInboxMember(isImpersonating ? false : actualAdminInbox);
@@ -507,7 +527,7 @@ export const AuthProvider = ({ children }) => {
   // a wage, so the seats that record expenses (Home Director / Team Lead) read
   // them while staying fully stripped of rates, gross, net and batch totals.
   // Set here, synchronously, for exactly the reasons above.
-  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole));
+  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole) || fullPayrollGrant);
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent

@@ -10,7 +10,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AlertTriangle } from "lucide-react";
 import { BankAccountField } from "@/components/payments/BankAccountField";
 import { getBankAccounts, getAchEnrollment } from "@/lib/paymentsData";
-import { defaultBankAccount, payeeNotice } from "@/lib/paymentDecisions";
+import { defaultBankAccount, payeeNotice, payeeNoticeUnknown } from "@/lib/paymentDecisions";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewPayRates, hasFullPayrollGrant } from "@/lib/permissions";
 import { PayeeNoticeBox } from "@/components/payments/PaymentContextNotes";
 import { PAYOUT_METHODS, isCardLast4, payoutCategorySplit, ridePayAmount } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
@@ -61,10 +63,15 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
 
   // The driver's bank payee AT THE PAYING COMPANY (per person per company).
   // Only drivers linked to a staff member have one; a failed read shows nothing.
+  // Only the payroll tier can read ACH enrolments; for a login granted just this page
+  // (payout_page_grant) an empty read would wrongly say "no payee", so it says "can't tell".
+  const { functionalRole, tabAccess } = useAuth();
+  // The full-Payroll grant reads ACH enrolments too (its own SELECT policy, migration 20270103010000).
+  const canReadAch = canViewPayRates(functionalRole) || hasFullPayrollGrant(tabAccess);
   const enrolQ = useQuery({
     queryKey: ["payments-ach-enrolment", group?.staff_id, group?.llc_id],
     queryFn: () => getAchEnrollment(group.staff_id, group.llc_id),
-    enabled: open && !!group?.staff_id && !!group?.llc_id,
+    enabled: open && canReadAch && !!group?.staff_id && !!group?.llc_id,
     retry: false,
   });
 
@@ -95,8 +102,11 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     enabled: open && !!group?.vendor_id && !!payYear,
   });
 
-  const payee = method === "ach" && group?.staff_id && enrolQ.isSuccess
-    ? payeeNotice({ enrolment: enrolQ.data || null, workerName: group.payee_name || group.driver_name, companyName: group.llc_name })
+  const payeeWho = { workerName: group?.payee_name || group?.driver_name, companyName: group?.llc_name };
+  const payee = method === "ach" && group?.staff_id
+    ? (!canReadAch
+        ? payeeNoticeUnknown(payeeWho)
+        : enrolQ.isSuccess ? payeeNotice({ enrolment: enrolQ.data || null, ...payeeWho }) : null)
     : null;
 
   const chosen = rides.filter((r) => selected.has(r.id));

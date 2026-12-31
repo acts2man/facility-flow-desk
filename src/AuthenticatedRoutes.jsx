@@ -55,6 +55,7 @@ import Form1099Report from '@/pages/Form1099Report';
 import Form1099Filing from '@/pages/Form1099Filing';
 import TransportationPayouts from '@/pages/TransportationPayouts';
 import PlacementPayouts from '@/pages/PlacementPayouts';
+import MaintenancePayouts from '@/pages/MaintenancePayouts';
 import PayoutStatements from '@/pages/PayoutStatements';
 import Contractors from '@/pages/Contractors';
 import AchSetupNeeded from '@/pages/AchSetupNeeded';
@@ -120,6 +121,7 @@ import MobilePostPayment from '@/pages/MobilePostPayment';
 import MobileResidentStatement from '@/pages/MobileResidentStatement';
 import CodedTransactions from '@/pages/CodedTransactions';
 import DepositMatching from '@/pages/DepositMatching';
+import ChecksNotInBank from '@/pages/ChecksNotInBank';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
 import OverseerCareHomeRoute from '@/components/mobile/overseer/OverseerCareHomeRoute';
@@ -206,6 +208,7 @@ import CheckDeposits from '@/pages/CheckDeposits';
 import CivilPenalties from '@/pages/CivilPenalties';
 import OfficeFiles from '@/pages/OfficeFiles';
 import DropboxImport from '@/pages/DropboxImport';
+import RecurringTaskSettings from '@/pages/RecurringTaskSettings';
 import OutsidePlacements from '@/pages/OutsidePlacements';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
@@ -430,6 +433,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/form-1099-filing" element={<Form1099Filing />} />
         <Route path="/transportation-payouts" element={<TransportationPayouts />} />
         <Route path="/placement-payouts" element={<PlacementPayouts />} />
+        <Route path="/maintenance-payouts" element={<MaintenancePayouts />} />
         <Route path="/payout-statements" element={<PayoutStatements />} />
         <Route path="/contractors" element={<Contractors />} />
         {/* Executive-only, despite sitting in the Payroll nav group — every row
@@ -511,6 +515,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/residents/:id/statement" element={<MobileResidentStatement />} />
         <Route path="/coded-transactions" element={<CodedTransactions />} />
         <Route path="/deposit-matching" element={<DepositMatching />} />
+        <Route path="/checks-not-in-bank" element={<ChecksNotInBank />} />
         <Route path="/receipts-review" element={<ReceiptsReview />} />
         <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
         <Route path="/vendor-rules" element={<VendorRulesPage />} />
@@ -593,6 +598,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/civil-penalties" element={<CivilPenalties />} />
         <Route path="/office-files" element={<OfficeFiles />} />
         <Route path="/dropbox-import" element={<DropboxImport />} />
+        <Route path="/settings/recurring-tasks" element={<RecurringTaskSettings />} />
         <Route path="/outside-placements" element={<OutsidePlacements />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />

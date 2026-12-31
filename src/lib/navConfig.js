@@ -18,9 +18,9 @@ import {
   CalendarDays, CalendarOff, Clock, LayoutDashboard, ShieldCheck, DatabaseZap,
   ClipboardList, ClipboardCheck, FileText, BarChart2,
   MapPin, Bed, Briefcase, AlertTriangle, AlertOctagon, Receipt, TrendingUp, Settings,
-  UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
+  UserCheck, Home, ArrowLeftRight, ArrowDownToLine, SearchX, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
-  Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
+  Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, Repeat, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
   Landmark, Gavel, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, BadgeCheck,
 } from "lucide-react";
@@ -28,7 +28,7 @@ import {
   canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
-  canViewLawsuits, LAWSUITS_PATH, canUseDropboxImport, DROPBOX_IMPORT_PATH,
+  canViewLawsuits, LAWSUITS_PATH, canUseDropboxImport, DROPBOX_IMPORT_PATH, canManageRecurringTasks, RECURRING_TASKS_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewAdminCertificates, ADMIN_CERT_PATH,
@@ -38,6 +38,7 @@ import {
   canUseCheckDeposits, CHECK_DEPOSITS_PATH, canPayCivilPenalties, CIVIL_PENALTIES_PATH, canUseOfficeFiles, OFFICE_FILES_PATH,
   canViewOutsidePlacements, OUTSIDE_PLACEMENTS_PATH,
   canViewOverseerCalendar,
+  hasPayoutPageGrant,
 } from "@/lib/permissions";
 import { CALENDAR_PATH, CALENDAR_OVERSEER_ROLE, isCalendarStaffSeat, isCalendarExec } from "@/lib/overseerCalendar";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
@@ -160,6 +161,7 @@ export const ALL_NAV_ITEMS = [
   // What is owed for each placement (Mike Her / Jose Aranda, outside companies,
   // placement fees). Phase A records no payment. PAYROLL_PATHS.
   { group: "Payroll", label: "Placement Payouts",      path: "/placement-payouts",             icon: HeartHandshake },
+  { group: "Payroll", label: "Maintenance Payouts",    path: "/maintenance-payouts",           icon: Wrench },
   // Per-person payout statement PDFs, one per paying company. PAYROLL_PATHS.
   { group: "Payroll", label: "1099 Payout Statements", path: "/payout-statements",            icon: FileText },
   // Grouped with Payroll because that is where the operator already is when pay
@@ -188,6 +190,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
   // Dropbox import — canUseDropboxImport (executive_director / app_manager), twin of public.can_use_dropbox_import().
   { group: "Executive", label: "Dropbox Import", path: DROPBOX_IMPORT_PATH, icon: FolderOpen },
+  // Recurring Tasks settings — canManageRecurringTasks (executive_director / app_manager), twin of can_manage_recurring_tasks().
+  { group: "Executive", label: "Recurring Tasks", path: RECURRING_TASKS_PATH, icon: Repeat },
 
   { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
@@ -230,6 +234,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Bank Activity", label: "Import Bank CSV",        path: "/bank-import",                icon: Upload },
   { group: "Bank Activity", label: "Expense Coding",         path: "/expense-coding",             icon: DollarSign },
   { group: "Bank Activity", label: "Deposit Matching",       path: "/deposit-matching",           icon: ArrowDownToLine },
+  { group: "Bank Activity", label: "Checks Not in Bank",     path: "/checks-not-in-bank",         icon: SearchX },
   { group: "Bank Activity", label: "Receipts Review",        path: "/receipts-review",            icon: FileText },
   { group: "Bank Activity", label: "Reconciliation",         path: "/transaction-reconciliation", icon: Receipt },
   { group: "Bank Activity", label: "Check Register",         path: "/check-register",             icon: Receipt },
@@ -443,6 +448,8 @@ function itemHasTabAccess(item, tabAccess) {
   if (!group || !Array.isArray(tabAccess) || tabAccess.length === 0) return false;
   if (tabAccess.includes(group)) return true;
   const path = item.path.split("?")[0];
+  // A side payout page granted in the database (payout_page_grant) lights that one Payroll item only.
+  if (hasPayoutPageGrant(tabAccess, path)) return true;
   const childKey = findChildKeyForPath(group, path);
   if (!childKey) return false;
   if (tabAccess.includes(childToken(group, childKey))) return true;
@@ -480,6 +487,7 @@ export function navHardGate(path, functionalRole, platformRole, additionalRoles 
   if (path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
   if (path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
   if (path === DROPBOX_IMPORT_PATH) return canUseDropboxImport(functionalRole);
+  if (path === RECURRING_TASKS_PATH) return canManageRecurringTasks(functionalRole);
   if (path === LICENSING_PATH) return canViewLicensing(functionalRole);
   if (path === ADMIN_CERT_PATH) return canViewAdminCertificates(functionalRole);
   // Weekly Birthday Report: REMOVE-only (seats it allows follow the normal group rules; Team Lead stays default-deny).

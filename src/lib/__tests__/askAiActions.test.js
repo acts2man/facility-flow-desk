@@ -36,7 +36,7 @@ describe("Ask AI calendar proposal", () => {
     expect(matchPerson(people, "Mark Labella").status).toBe("one");
     expect(matchPerson(people, "Zed").status).toBe("none");
   });
-  it("only allows the calendar action in this release", () => {
-    expect([...ASK_AI_ACTIONS]).toEqual(["calendar_event_add"]);
+  it("only allows the calendar and resident appointment actions", () => {
+    expect([...ASK_AI_ACTIONS]).toEqual(["calendar_event_add", "resident_appointment_add", "resident_compliance_date", "task_add_self", "task_add_note", "task_mark_done", "task_extension", "calendar_event_cancel", "calendar_event_move"]);
   });
 });

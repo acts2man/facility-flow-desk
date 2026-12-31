@@ -35,7 +35,9 @@ import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing, canViewIncidentReports, canViewFacilityOpsRecords } from "@/lib/permissions";
 import TaxesTab from "@/components/carehome/TaxesTab";
+import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import CompanyFilingsTab from "@/components/carehome/CompanyFilingsTab";
+import W9Tab from "@/components/carehome/W9Tab";
 import FacilityVisitsTab from "@/components/carehome/FacilityVisitsTab";
 import { isOfficeFacility, officeTabIds } from "@/lib/officeFacility";
 import { canUseFacilityVisits } from "@/lib/facilityVisits";
@@ -96,8 +98,10 @@ const TABS = [
   { id: "reports",     label: "Reports" },
   { id: "home-setup",  label: "Home Setup" },
   { id: "documents",   label: "Documents" },
+  { id: "emails",      label: "Emails" },
   { id: "taxes",       label: "Taxes" },
   { id: "company-filings", label: "Company Filings" },
+  { id: "w9", label: "W-9" },
   { id: "settings",    label: "Settings" },
 ];
 
@@ -121,7 +125,7 @@ export default function CareHomeDetail() {
   const practiceRequested = params.get("practice") === "1";
   // A "repair waiting for approval" alert opens /care-home?facility_id=..&tab=today&repair=<task>: start on the Today tab, focused on that repair.
   const reviewLink = parseRepairReviewParams(window.location.search);
-  const [activeTab, setActiveTab] = useState(reviewLink.tabId || "overview");
+  const [activeTab, setActiveTab] = useState(reviewLink.tabId || (params.get("tab") === "emails" ? "emails" : "overview"));
   const isPhone = useIsMobile();
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
@@ -327,7 +331,7 @@ export default function CareHomeDetail() {
   // A company office (facility_type 'office') shows only its operations / documents / filings tabs; the care-home tabs about
   // residents, staff and walkthroughs do not apply to it. Role rules above still decide which of those the person may open.
   const visibleTabIds = isOfficeFacility(facility) ? officeTabIds(roleTabIds) : roleTabIds;
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "w9" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
@@ -537,9 +541,11 @@ export default function CareHomeDetail() {
             onOpenRecord={openOperationsRecord}
           />
         )}
+        {currentTab === "emails" && resolvedFacilityId && <ResidentCommunicationsTab facilityId={resolvedFacilityId} />}
         {currentTab === "taxes" && canViewFacilityOpsRecords(functionalRole) && <TaxesTab careHome={resolved} />}
         {currentTab === "visits" && canUseFacilityVisits(functionalRole) && <FacilityVisitsTab careHome={resolved} />}
         {currentTab === "company-filings" && canViewFacilityOpsRecords(functionalRole) && <CompanyFilingsTab careHome={resolved} />}
+        {currentTab === "w9" && canViewFacilityOpsRecords(functionalRole) && <W9Tab careHome={resolved} />}
         {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>

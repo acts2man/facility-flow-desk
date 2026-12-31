@@ -16,15 +16,20 @@ function must(resp) {
 }
 
 /** Which signing spots a generated form has: { document_name, roles_present: [role], spots: {role: [kind]} }. */
-export async function previewSignature({ source, documentId }) {
-  return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_id: documentId }));
+export async function previewSignature({ source, documentId, generated }) {
+  return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_id: documentId, generated: !!generated }));
 }
 
 /** recipients: { resident?, responsible_party?, administrator? } each { name, email }. */
-export async function sendForSignature({ source, documentId, recipients, message, resend }) {
+export async function sendForSignature({ source, documentId, recipients, message, resend, generated }) {
   return must(await base44.functions.invoke("pandadocSend", {
-    action: "send", source, document_id: documentId, recipients, message: message || undefined, resend: !!resend,
+    action: "send", source, document_id: documentId, generated: !!generated, recipients, message: message || undefined, resend: !!resend,
   }));
+}
+
+/** Ask PandaDoc where this person's requests stand and file any signed copy: { filed, updated, checked, note }. */
+export async function checkSignedCopies({ residentId, leadId }) {
+  return must(await base44.functions.invoke("pandadocSend", { action: "sync", resident_id: residentId || undefined, lead_id: leadId || undefined }));
 }
 
 /** The signing requests of a resident or a lead, newest first. */
@@ -41,3 +46,9 @@ export const STATUS_LABEL = {
   sent: "Waiting for signatures", viewed: "Opened, not signed yet", waiting_approval: "Waiting for approval",
   completed: "Signed", declined: "Declined", expired: "Expired", voided: "Canceled", error: "Problem",
 };
+
+/** The generated admission forms on file for a resident or a lead (they are not in Documents): [{ id, form, label, file_url, created_at }]. */
+export async function listGeneratedForms({ residentId, leadId }) {
+  const data = must(await base44.functions.invoke("generateAdmissionDocument", { action: "list", resident_id: residentId || undefined, lead_id: leadId || undefined }));
+  return data.forms || [];
+}
