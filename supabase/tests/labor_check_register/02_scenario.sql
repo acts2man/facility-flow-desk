@@ -165,6 +165,14 @@ select 'W5 open payout run' as c, pg_temp.lc('d0000000-0000-0000-0000-0000000000
 select 'W7 check in bank feed' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bA, '7007', 390)->>'error' as error;
 select 'W8 no pay rate' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000008', :bA, '8001', 0.01)->>'error' as error;
 select 'W1 wrong bank (Company B)' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000001', :bB, '9001', 800)->>'error' as error;
+reset role;
+update staff set payment_method = null where id = 'c0000000-0000-0000-0000-000000000004';
+set role authenticated;
+select 'W4 no payment method' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4002', 300, true)->>'error' as error;
+reset role;
+update staff set payment_method = 'ach' where id = 'c0000000-0000-0000-0000-000000000004';
+set role authenticated;
+select 'W7 wrong bank (Company B), unpaid' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bB, '7009', 390, true)->>'error' as error;
 select 'W7 under a new number' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bA, '7008', 390)->>'ok' as ok;
 
 \echo
