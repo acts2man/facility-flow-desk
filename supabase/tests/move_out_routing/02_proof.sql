@@ -46,38 +46,50 @@ begin
 
   -- 5. Discharge: RSC gets one task, no RSC FYI alert; Placement still gets its FYI.
   update resident set status = 'discharged', discharge_date = current_date, discharge_type = 'self_discharge' where id = E2;
-  if (select count(*) from task where task_type = 'resident_moved_out' and source_entity_id = E2) = 1
+  if (select array_agg(assigned_to order by assigned_to) from task where task_type = 'resident_moved_out' and source_entity_id = E2) = array[RSC, TL]
      and exists (select 1 from task where task_type = 'resident_moved_out' and source_entity_id = E2 and assigned_to = RSC
                    and reviewer_id = RSC and status = 'pending' and source = 'auto' and department = 'resident_services'
                    and title = 'Resident moved out: Ben Two (' || to_char(current_date, 'Mon FMDD') || ')'
                    and description like '%Mark this task completed once you have seen it.' and description !~ '\$'
                    and due_date = current_date) then
-    ok := ok + 1; log := log || E'\nPASS discharge: one "Resident moved out" task to the RSC (main role only), Mark done closes it';
+    ok := ok + 1; log := log || E'\nPASS discharge: "Resident moved out" task to the main-role RSC AND the dual-role holder (Team Lead), nobody else';
   else bad := bad + 1; log := log || E'\nFAIL RSC task: ' || coalesce((select string_agg(assigned_to::text||' '||title, '; ') from task where task_type = 'resident_moved_out'), '(none)'); end if;
   if not exists (select 1 from system_alert where alert_type = 'resident_discharged_fyi' and alert_domain = 'compliance')
-     and (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and alert_domain = 'placement' and source_entity_id = E2) = 2 then
+     and (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and alert_domain = 'placement' and source_entity_id = E2::text) = 2 then
     ok := ok + 1; log := log || E'\nPASS no RSC FYI alert any more; Placement FYI still goes to the 2 Placement agents';
   else bad := bad + 1; log := log || E'\nFAIL alerts after discharge'; end if;
 
   -- 6. Re-fire for the same discharge date writes nothing new.
   update resident set status = 'active' where id = E2;
   update resident set status = 'discharged' where id = E2;
-  if (select count(*) from task where task_type = 'resident_moved_out' and source_entity_id = E2) = 1 then
-    ok := ok + 1; log := log || E'\nPASS re-fire on the same date: no second task';
+  if (select count(*) from task where task_type = 'resident_moved_out' and source_entity_id = E2) = 2 then
+    ok := ok + 1; log := log || E'\nPASS re-fire on the same date: no extra copies';
   else bad := bad + 1; log := log || E'\nFAIL duplicate RSC task'; end if;
+
+  -- 6b. Shared: the RSC marks hers done, the dual-role holder's copy closes with a note and an event.
+  update task set status = 'approved' where task_type = 'resident_moved_out' and source_entity_id = E2 and assigned_to = RSC;
+  if exists (select 1 from task where task_type = 'resident_moved_out' and source_entity_id = E2 and assigned_to = TL
+               and status = 'approved' and closed_at is not null and review_note like 'Closed automatically - done by%')
+     and (select count(*) from task_event where detail like 'Closed automatically%') = 1 then
+    ok := ok + 1; log := log || E'\nPASS shared: one Mark done closed the other copy (note + one event), other tasks untouched';
+  else bad := bad + 1; log := log || E'\nFAIL shared close'; end if;
+  if (select count(*) from task where source_entity_id = P1 and status = 'pending') = 2 then
+    ok := ok + 1; log := log || E'\nPASS sibling close leaves other task types alone';
+  else bad := bad + 1; log := log || E'\nFAIL sibling close touched other tasks'; end if;
 
   -- 7. No active main-role RSC: the backup RSC holders get it (excluded skipped).
   update user_profile set is_active = false where id = RSC;
   update user_profile set exclude_from_task_assignment = true where id = TL;
   update resident set status = 'deceased', discharge_date = current_date where id = E1;
   if (select array_agg(assigned_to order by assigned_to) from task where task_type = 'resident_moved_out' and source_entity_id = E1) = array[ACCT, OM] then
-    ok := ok + 1; log := log || E'\nPASS no active RSC: backup RSC holders get the task, excluded login skipped';
+    ok := ok + 1; log := log || E'\nPASS no active RSC: backup RSC holders get the task, the excluded dual-role login skipped';
   else bad := bad + 1; log := log || E'\nFAIL RSC backup fallback'; end if;
 
   -- 8. Grants.
   if not has_function_privilege('authenticated', 'public.backfill_plan_make_tasks(uuid)', 'execute')
      and not has_function_privilege('anon', 'public.backfill_plan_make_tasks(uuid)', 'execute')
-     and not has_function_privilege('authenticated', 'public.discharge_fyi_notify()', 'execute') then
+     and not has_function_privilege('authenticated', 'public.discharge_fyi_notify()', 'execute')
+     and not has_function_privilege('authenticated', 'public.task_close_moved_out_siblings()', 'execute') then
     ok := ok + 1; log := log || E'\nPASS signed-in and signed-out callers cannot run either function';
   else bad := bad + 1; log := log || E'\nFAIL grants'; end if;
 
