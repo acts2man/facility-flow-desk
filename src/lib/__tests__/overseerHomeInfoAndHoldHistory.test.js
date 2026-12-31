@@ -47,7 +47,7 @@ describe("Hold History is its own tab (no longer inside Billing)", () => {
   });
   it("her copy is read only; the staff page and the banner link use the new tab", () => {
     const view = read("src/components/residents/OverseerResidentView.jsx");
-    expect(view).toMatch(/<HoldHistory[^>]*readOnly \/>/);
+    expect(view).toMatch(/<HoldHistory[^>]*readOnly( canAddDischargeDocs)? \/>/);
     const hh = read("src/components/billing/HoldHistory.jsx");
     expect(hh).toMatch(/!readOnly && <Button/);
     const staff = read("src/pages/ResidentDetail.jsx");

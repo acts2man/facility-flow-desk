@@ -291,7 +291,7 @@ export default function OverseerResidentView() {
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
         <TabsContent value="holds">
           {/* The same list the staff page shows. The payer facts come from her two read-only functions (no amounts). */}
-          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly />
+          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly canAddDischargeDocs />
         </TabsContent>
         <TabsContent value="history">
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />

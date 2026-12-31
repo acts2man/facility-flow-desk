@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle, Upload } from "lucide-react";
 import { format } from "date-fns";
 import { HOLD_REASON_LABELS, HOLD_DATE_FIELD_LABELS, isHoldFieldCorrection, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { dischargeUrlsOf, buildAddDischargeUpdate, addedAtFromUrl } from "@/lib/holdDischargeDocs";
 import StorageLink from "@/components/ui/StorageLink";
 import HoldEventDialog from "./HoldEventDialog.jsx";
 
@@ -34,13 +35,47 @@ function HoldStatusBadge({ event }) {
 
 // readOnly: the list only (the Administrator Overseer's Hold History tab). No Update / Edit Dates, Delete or discharge upload;
 // she changes an active hold with the page's own Update Hold and Mark Returned buttons.
-export default function HoldHistory({ residentId, resident, billingProfiles = [], readOnly = false }) {
+// canAddDischargeDocs: on a read-only list, still offer "Add discharge document" on returned holds (append only).
+export default function HoldHistory({ residentId, resident, billingProfiles = [], readOnly = false, canAddDischargeDocs = false }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [selectedHold, setSelectedHold] = useState(null);
   const [uploadingFor, setUploadingFor] = useState(null);
   const fileInputRef = useRef(null);
+  const addInputRef = useRef(null);
+  const [addingFor, setAddingFor] = useState(null);
+  const addTargetRef = useRef(null);
+
+  // Append one or more files to a returned hold. Reads the hold fresh first so a file added a moment ago on another
+  // device is kept, and writes only the list column.
+  async function handleAddDischargeDocs(holdId, files) {
+    if (!files?.length) return;
+    setAddingFor(holdId);
+    const uploaded = [];
+    try {
+      for (const file of files) {
+        const res = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: residentId });
+        if (!res.success) throw new Error(res.error || `Upload failed for ${file.name}`);
+        uploaded.push(res.file_url);
+      }
+    } catch (err) {
+      toast({ title: "Upload failed", description: uploaded.length ? `${uploaded.length} file(s) uploaded before the problem; they are saved below.${" "}${err.message}` : err.message, variant: "destructive" });
+    }
+    try {
+      if (uploaded.length) {
+        const fresh = (await base44.entities.ResidentHoldEvent.filter({ id: holdId }, "-hold_start", 1))?.[0];
+        if (!fresh) throw new Error("Could not read this hold. Nothing was changed.");
+        await base44.entities.ResidentHoldEvent.update(holdId, buildAddDischargeUpdate(fresh, uploaded));
+        qc.invalidateQueries({ queryKey: ["hold-events", residentId] });
+        toast({ title: uploaded.length === 1 ? "Discharge document added" : `${uploaded.length} discharge documents added`, description: "Earlier files are still there." });
+      }
+    } catch (err) {
+      toast({ title: "Could not save the new file to this hold", description: err.message, variant: "destructive" });
+    } finally {
+      setAddingFor(null);
+    }
+  }
 
   async function handleDischargeUpload(holdId, file) {
     if (!file) return;
@@ -236,13 +271,36 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                   </span>
                 )}
                 {(() => {
-                  const urls = event.discharge_document_urls?.length ? event.discharge_document_urls : [event.discharge_document_url];
-                  return urls.map((u, i) => (
-                    <StorageLink key={u} value={u} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
-                      {urls.length > 1 ? `View Discharge Document ${i + 1}` : "View Discharge Document"}
-                    </StorageLink>
-                  ));
+                  const urls = dischargeUrlsOf(event);
+                  return urls.map((u, i) => {
+                    const added = addedAtFromUrl(u);
+                    const newest = urls.length > 1 && i === urls.length - 1;
+                    return (
+                      <span key={u} className="inline-flex items-center gap-1">
+                        <StorageLink value={u} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                          {urls.length > 1 ? `View Discharge Document ${i + 1}` : "View Discharge Document"}
+                        </StorageLink>
+                        {added && <span className="text-xs text-muted-foreground">(added {format(added, "MMM d, yyyy h:mm a")}{newest ? " · newest" : ""})</span>}
+                      </span>
+                    );
+                  });
                 })()}
+              </div>
+            )}
+
+            {/* Add another discharge file to a returned hold (append only) */}
+            {event.status === "returned" && !event.discharge_pending_doc && (!readOnly || canAddDischargeDocs) && (
+              <div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={addingFor === event.id}
+                  onClick={() => { addTargetRef.current = event.id; addInputRef.current?.click(); }}
+                >
+                  <Upload className="w-3 h-3 mr-1" />
+                  {addingFor === event.id ? "Uploading..." : "Add discharge document"}
+                </Button>
               </div>
             )}
 
@@ -267,6 +325,14 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
           </div>
         );
       })}
+
+      <input
+        type="file"
+        multiple
+        ref={addInputRef}
+        className="hidden"
+        onChange={e => { const f = Array.from(e.target.files || []); e.target.value = ""; handleAddDischargeDocs(addTargetRef.current, f); }}
+      />
 
       {!readOnly && selectedHold && (
         <HoldEventDialog
