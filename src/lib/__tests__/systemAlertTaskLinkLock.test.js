@@ -120,7 +120,8 @@ describe("system_alert task-link lock: no browser writer sends task_id", () => {
       "src/components/alerts/VerifyNewResidentBanner.jsx",
       "src/components/assessment/PlacementApprovalControls.jsx",
       "src/components/billing/BillingProfileSection.jsx",
-      "src/components/residents/ResidentEditDialog.jsx",
+      // ResidentEditDialog left this list 2026-12-31: it no longer discharges, and discharge_resident() itself
+      // resolves the verify-new-resident alerts (they carry resident_id).
       "src/lib/attendanceAlertEmails.js",
       "src/lib/attendanceAlertsData.js",
       "src/lib/pcpSave.js",

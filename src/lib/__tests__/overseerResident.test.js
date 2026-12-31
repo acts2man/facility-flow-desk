@@ -64,10 +64,16 @@ describe("tabs", () => {
       expect(view.includes(bad)).toBe(false);
     }
   });
-  it("renders no Transfer, Discharge, Mark Vacating or status editing control (Place on Hold / Update Hold / Mark Returned are allowed, below)", () => {
-    for (const bad of ["Transfer", "Discharge", "Vacating", "Reactivate", "Trash2", "Change Photo", "status:"]) {
+  it("renders no Transfer, Mark Vacating or status editing control (Place on Hold / Update Hold / Mark Returned are allowed, below)", () => {
+    for (const bad of ["Transfer", "Vacating", "Reactivate", "Trash2", "Change Photo", "status:"]) {
       expect(view.includes(bad)).toBe(false);
     }
+  });
+  it("Discharge shows only through the shared pop-up, in its overseer mode (owner decisions 2026-12-31)", () => {
+    expect(view).toContain("@/components/residents/DischargeDialog");
+    expect(view).toMatch(/<DischargeDialog isOverseer /);
+    expect(view).toMatch(/canDischarge && \(/);
+    expect(view).not.toContain("discharge_resident");
   });
   it("the only edit (Pencil) control and the only 'update' mode are the shared Update Hold button (Troy 2026-12-03)", () => {
     expect((view.match(/<Pencil /g) || []).length).toBe(1);
