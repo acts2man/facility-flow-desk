@@ -93,6 +93,7 @@ import {
   canEditComment,
 } from "@/lib/taskComments";
 import { todayLA } from "@/lib/dateLA";
+import { walkthroughPurchaseSeed } from "@/lib/purchaseApprovalLink";
 import {
   CLEAR_SNOOZE,
   filterSnoozed,
@@ -393,6 +394,8 @@ export default function Tasks() {
     category: searchParams.get("category") || "",
     homeNumber: searchParams.get("home") || "",
     title: (searchParams.get("title") || "").slice(0, 200),
+    // A walkthrough "Ask to buy" link also carries ?details=...&from=walkthrough (src/lib/purchaseApprovalLink.js).
+    walkthrough: walkthroughPurchaseSeed({ from: searchParams.get("from"), details: searchParams.get("details"), todayYmd: todayLA() }),
   }));
 
   const [tab, setTab] = useState(focusTaskId ? "all" : "queue");
@@ -408,6 +411,7 @@ export default function Tasks() {
           approval_category: urlHandoff.category,
           home_number: urlHandoff.homeNumber,
           title: urlHandoff.title,
+          ...urlHandoff.walkthrough,
         }
       : urlHandoff.openCreate && urlHandoff.residentId
         ? { resident_id: urlHandoff.residentId }
@@ -428,6 +432,8 @@ export default function Tasks() {
     next.delete("category");
     next.delete("home");
     next.delete("title");
+    next.delete("details");
+    next.delete("from");
     setSearchParams(next, { replace: true });
     // Mount-only on purpose: re-running on every searchParams change would
     // fight any other navigation that legitimately sets these.
@@ -6722,6 +6728,10 @@ function CreateTaskDialog({
             approval_category: seed.approval_category || "",
             title: seed.title || "",
             facility_id: seedHome?.id || "",
+            // Only a walkthrough "Ask to buy" link sets these; otherwise the empty form's values stand.
+            ...(seed.description ? { description: seed.description } : {}),
+            ...(seed.acceptance_criteria ? { acceptance_criteria: seed.acceptance_criteria } : {}),
+            ...(seed.due_date ? { due_date: seed.due_date } : {}),
           }
         : {}),
     });

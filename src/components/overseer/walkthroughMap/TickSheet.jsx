@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import PhotoCapture from "../PhotoCapture";
 import MaintenanceRoutePicker from "../MaintenanceRoutePicker";
+import PurchaseApprovalButton from "../PurchaseApprovalButton";
 import { showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
 import { itemBlocker, photoButtonLabel, photoRequired, PROBLEM_STATUSES } from "@/lib/walkthroughAnswers";
 import { TICK_CHOICES, FORM_CHOICES, isFormItem, formChoiceOf } from "@/lib/walkthroughResidents";
@@ -110,6 +111,7 @@ export default function TickSheet({ who, item, answer = {}, walkthroughId, resid
             Unsafe right now?
           </label>
         )}
+        {problem && !form && <PurchaseApprovalButton item={item} answer={answer} person={who === "Whole home" ? null : who} isRepairItem={showsRouteChoice(item, answer)} />}
         {!resident && status && (
           <Textarea rows={2} value={answer.note || ""} onChange={(e) => onPatch({ note: e.target.value })} placeholder="What did you see? (optional)" className="text-base" />
         )}

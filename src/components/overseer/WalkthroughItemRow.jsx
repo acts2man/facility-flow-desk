@@ -5,6 +5,7 @@ import { Lightbulb } from "lucide-react";
 import PhotoCapture from "./PhotoCapture";
 import MaintenanceRoutePicker from "./MaintenanceRoutePicker";
 import PersonRows from "./PersonRows";
+import PurchaseApprovalButton from "./PurchaseApprovalButton";
 import { STATUS_ORDER, STATUS_LABELS, showsHint, showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
 import { itemBlocker, rowBlocker, photoButtonLabel, rowWording } from "@/lib/walkthroughAnswers";
 
@@ -20,7 +21,7 @@ const STATUS_STYLE = {
  * Used once for an ordinary item and once per person for a person item.
  * Props: item, answer, walkthroughId, onChange(patch), disabled, blocker (text or null).
  */
-export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disabled = false, blocker = null }) {
+export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disabled = false, blocker = null, person = null }) {
   const status = answer.status;
   const photos = answer.photo_paths || [];
   const urgentOn = answer.urgent ?? false;
@@ -102,6 +103,7 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
         />
         Unsafe right now?
       </label>
+      {!disabled && <PurchaseApprovalButton item={item} answer={answer} person={person} isRepairItem={showsRouteChoice(item, answer)} />}
     </div>
   );
 }
@@ -140,6 +142,7 @@ export default function WalkthroughItemRow({
               disabled={disabled}
               onChange={(patch) => onChangeRow(row.key, patch)}
               blocker={rowBlocker(item, row, list)}
+              person={row.resident_label || null}
             />
           )}
         />

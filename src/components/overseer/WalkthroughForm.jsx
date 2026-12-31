@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { PurchaseHomeContext } from "./PurchaseApprovalButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
@@ -337,6 +338,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
 
   const banner = isPractice ? <PracticeBanner /> : null;
   const homeName = careHome?.name ? `${careHome.home_number ? `#${careHome.home_number} ` : ""}${careHome.name}` : isPractice ? "Practice Home" : "This home";
+  // "Ask to buy" on a problem answer needs the home number; the Practice Home gets none, so the button never shows there.
+  const purchaseHome = !isPractice && careHome?.home_number != null ? String(careHome.home_number) : null;
 
   if (items === null) return <div className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
   if (loadError) return <div className="p-4 space-y-2">{banner}<p className="text-sm text-muted-foreground">{loadError}</p></div>;
@@ -363,6 +366,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   }
 
   return (
+    <PurchaseHomeContext.Provider value={purchaseHome}>
     <div className={`space-y-4 p-1${padBottom ? ` ${OVERSEER_ACTION_BAR_PAGE_PADDING}` : ""}`}>
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
@@ -575,5 +579,6 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         />
       )}
     </div>
+    </PurchaseHomeContext.Provider>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PurchaseHomeContext } from "../PurchaseApprovalButton";
 import { Button } from "@/components/ui/button";
 import { Loader2, CheckCircle2, Timer, PauseCircle, ListChecks } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
@@ -568,6 +569,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   // ---- render ---------------------------------------------------------------------------------------------------------------------------------
   const banner = isPractice ? <PracticeBanner /> : null;
   const homeName = careHome?.name ? `${careHome.home_number ? `#${careHome.home_number} ` : ""}${careHome.name}` : isPractice ? "Practice Home" : "This home";
+  // "Ask to buy" on a problem answer needs the home number; the Practice Home gets none, so the button never shows there.
+  const purchaseHome = !isPractice && careHome?.home_number != null ? String(careHome.home_number) : null;
 
   if (phase === "handoff") {
     // The plain checklist reads the SAME draft (answers, photos, request key), so nothing she entered is lost.
@@ -615,6 +618,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   );
 
   return (
+    <PurchaseHomeContext.Provider value={purchaseHome}>
     <div className={`space-y-4 p-1${showBar ? ` ${OVERSEER_ACTION_BAR_PAGE_PADDING}` : ""}`}>
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
@@ -795,5 +799,6 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         />
       )}
     </div>
+    </PurchaseHomeContext.Provider>
   );
 }
