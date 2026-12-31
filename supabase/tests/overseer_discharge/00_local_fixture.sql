@@ -23,7 +23,8 @@ create table public.assignment (id uuid primary key default gen_random_uuid(), r
 create table public.payer_alias (id uuid primary key, manual_only boolean, billing_type text, prepaid boolean);
 create table public.billing_profile (id uuid primary key, resident_id uuid, payer_alias_id uuid, payer_name text, status text,
   rate_amount numeric, start_date date, billing_active boolean, end_date date);
-create table public.accounting_invoice (id uuid primary key default gen_random_uuid(), billing_profile_id uuid, status text, period_end date, number text);
+create table public.accounting_invoice (id uuid primary key default gen_random_uuid(), billing_profile_id uuid, status text, period_end date, number text,
+  resident_id uuid, llc_id text, created_at timestamptz default now());
 create table public.billing_audit_log (id uuid primary key default gen_random_uuid(), resident_id text, entity_type text, entity_id text,
   action text, field_changes text, performed_by text, performed_at timestamptz, notes text, legacy_base44_id text,
   created_at timestamptz default now(), performed_by_email text, performed_by_id uuid);
@@ -42,9 +43,13 @@ create function public.billing_profile_lapse_last_owed_day(uuid) returns date la
 create function public.generate_discharge_final_invoice(p uuid, ps date, pe date, t text, r date, d date) returns jsonb
 language plpgsql as $$ declare n text := 'T-INV-' || substr(p::text, 1, 8); begin
   insert into public.final_invoice_calls values (p, ps, pe);
-  insert into public.accounting_invoice (billing_profile_id, status, period_end, number) values (p, 'open', pe, n);
+  -- Same number in another company first, so the audit row must pick this resident's own invoice.
+  insert into public.accounting_invoice (billing_profile_id, status, period_end, number, resident_id, llc_id)
+    values (null, 'open', pe, n, gen_random_uuid(), 'LLC-OTHER');
+  insert into public.accounting_invoice (billing_profile_id, status, period_end, number, resident_id, llc_id)
+    values (p, 'open', pe, n, (select bp.resident_id from public.billing_profile bp where bp.id = p), 'LLC-T');
   return jsonb_build_object('created', true, 'invoice_number', n, 'amount', 1234.5, 'period_start', ps, 'period_end', pe,
-                            'days', pe - ps + 1, 'payer_name', 'MasterCare'); end $$;
+                            'days', pe - ps + 1, 'payer_name', 'MasterCare', 'llc_id', 'LLC-T'); end $$;
 create function public.review_task_trg() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 begin if new.status in ('discharged','deceased') and old.status is distinct from new.status then
   insert into public.review_tasks values (new.id, new.status); end if; return null; end $$;

@@ -139,7 +139,7 @@ begin
         and (field_changes::jsonb)->>'via' = 'overseer') = 1
      and (select count(*) from billing_audit_log where resident_id = rA::text and entity_type = 'BillingProfile' and action = 'edited'
         and notes like 'Billing profile deactivated by discharge — payer: %') = 2
-     and (select count(*) from billing_audit_log l join accounting_invoice ai on ai.id::text = l.entity_id
+     and (select count(*) from billing_audit_log l join accounting_invoice ai on ai.id::text = l.entity_id and ai.resident_id = rA and ai.llc_id = 'LLC-T'
            where l.resident_id = rA::text and l.entity_type = 'Invoice' and l.action = 'created'
              and l.notes like 'Final discharge invoice T-INV-% created for MasterCare — $1,234.50 for service period %')
          = (select count(*) from jsonb_array_elements(r->'invoices') e where (e->'result'->>'created')::boolean)
@@ -287,6 +287,13 @@ begin
   if (select status from resident where id = rB) = 'active' and (select status from bed where id = rB) = 'occupied' then
     ok := ok + 1; log := log || E'\nPASS other home untouched';
   else bad := bad + 1; log := log || E'\nFAIL other home changed'; end if;
+
+  -- the old door is closed: a signed-in login cannot run discharge_resident() itself
+  if not has_function_privilege('authenticated', 'public.discharge_resident(uuid,date,text,date,text)', 'execute')
+     and not has_function_privilege('anon', 'public.discharge_resident(uuid,date,text,date,text)', 'execute')
+     and has_function_privilege('service_role', 'public.discharge_resident(uuid,date,text,date,text)', 'execute') then
+    ok := ok + 1; log := log || E'\nPASS discharge_resident() not callable by signed-in or signed-out logins, service role keeps it';
+  else bad := bad + 1; log := log || E'\nFAIL discharge_resident() grants'; end if;
 
   raise exception '%', log || E'\nRESULT: ' || ok || ' PASS, ' || bad || ' FAIL';
 end $$;

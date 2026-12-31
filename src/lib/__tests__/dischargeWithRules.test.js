@@ -155,3 +155,17 @@ describe("every screen discharges through the one door", () => {
     expect(walk("src").filter(f => direct.test(read(f)))).toEqual([]);
   });
 });
+
+describe("a form's date is read in Pacific time, like the database", () => {
+  it("a form uploaded the evening before the placement start (UTC already the next day) is from the earlier stay", async () => {
+    const { moveOutFormsForStay } = await import("@/lib/dischargeTypes");
+    const docs = [{ id: "a", document_type: "move_out_form", file_url: "x", created_at: "2027-01-01T03:00:00Z" }];
+    expect(moveOutFormsForStay(docs, "2027-01-01")).toHaveLength(0);
+    expect(moveOutFormsForStay(docs, "2026-12-31")).toHaveLength(1);
+  });
+  it("the migration only puts the old door behind the wrapper", () => {
+    const sql = fs.readFileSync(path.resolve("supabase/migrations/20270103181700_discharge_resident_with_rules.sql"), "utf8");
+    expect(sql).toMatch(/revoke execute on function public\.discharge_resident\(uuid, date, text, date, text\) from public, anon, authenticated;/);
+    expect(sql).toMatch(/and ai\.resident_id = p_resident_id/);
+  });
+});

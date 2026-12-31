@@ -60,6 +60,8 @@ export default function DischargeDialog({ open, onOpenChange, resident, placemen
           });
           if (!doc?.id) throw new Error("The form was uploaded but could not be saved to the resident's documents.");
           moveOutDocumentId = doc.id;
+          // A retry after a refused discharge reuses this upload instead of saving a second copy.
+          setForm((f) => ({ ...f, formDocId: doc.id, formFile: null }));
           qc.invalidateQueries({ queryKey: ["resident-docs", resident.id] });
         }
       }

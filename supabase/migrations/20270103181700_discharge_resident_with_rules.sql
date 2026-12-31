@@ -17,8 +17,9 @@
 --     records_role_in(home_overseer)); the resident must be active, not soft-deleted, with an ACTIVE assignment at one
 --     of her CURRENT homes (overseer__current_homes()) or a home she is covering today (overseer__cover_homes()); a home
 --     she was moved off (the 7-day grace) does not count; date at most 31 days back;
---   * the office: can_change_resident_records() (the same seats that may change resident records, the server twin of
---     canTransferOrDischargeResident()), or an active platform admin. Before this the office called discharge_resident()
+--   * the office: can_change_resident_records() (the seats that may change resident records; it counts additional
+--     roles), or an active platform admin. The staff page's button (canTransferOrDischargeResident()) is wider: a seat
+--     it shows the button to but this function refuses gets 42501, so the screen can only fail closed. Before this the office called discharge_resident()
 --     itself, so a seat outside can_write_billing_data() (a Home Director) had its billing-profile update silently
 --     matched no rows; running as the owner makes that discharge complete. Nobody new can discharge.
 --   * nobody else (42501). anon and PUBLIC have no EXECUTE.
@@ -242,7 +243,10 @@ begin
       values
         (p_resident_id::text, 'Invoice',
          (select ai.id::text from public.accounting_invoice ai
-           where ai.number = v_inv->'result'->>'invoice_number' limit 1),
+           where ai.number = v_inv->'result'->>'invoice_number'
+             and ai.resident_id = p_resident_id
+             and (v_inv->'result'->>'llc_id' is null or ai.llc_id::text = v_inv->'result'->>'llc_id')
+           order by ai.created_at desc nulls last limit 1),
          'created', coalesce(v_name, 'System'), now(),
          'Final discharge invoice ' || coalesce(v_inv->'result'->>'invoice_number', '(number unavailable)') || ' created for '
            || coalesce(v_inv->'result'->>'payer_name', v_inv->>'payer', 'payer') || ' — '
@@ -271,6 +275,12 @@ $$;
 
 revoke all on function public.discharge_resident_with_rules(uuid, date, text, text, uuid) from public, anon;
 grant execute on function public.discharge_resident_with_rules(uuid, date, text, text, uuid) to authenticated, service_role;
+
+-- The wrapper is now the only door. discharge_resident() still carried EXECUTE for PUBLIC / anon /
+-- authenticated, so a signed-in login could call it directly and get a partial discharge as itself.
+-- Nothing in the app calls it any more; the wrapper runs as its owner and the service role keeps it.
+revoke execute on function public.discharge_resident(uuid, date, text, date, text) from public, anon, authenticated;
+grant execute on function public.discharge_resident(uuid, date, text, date, text) to service_role;
 
 comment on function public.discharge_resident_with_rules(uuid, date, text, text, uuid) is
   'The one discharge door for the office and Administrator Overseers: same reason list, signed form for a '

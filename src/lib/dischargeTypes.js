@@ -1,13 +1,13 @@
+import { laDateOf } from "@/lib/dateLA";
 // ── DISCHARGE TYPE — where the resident went ────────────────────────────────
 // A SEPARATE vocabulary from resident.status. discharge_resident() sets the
 // status itself: 'deceased' when the type is 'deceased', otherwise
 // 'discharged'. The type records the destination/reason, which status alone
 // cannot express.
 //
-// This list is the client mirror of the c_types check inside
-// public.discharge_resident — the RPC RAISES on anything outside it, so adding a
-// value here without adding it to the migration produces a hard failure at
-// discharge time. Keep the two in sync.
+// discharge_resident() itself does not check the type. The list of reasons a
+// person may pick (DISCHARGE_REASONS below) is checked by
+// discharge_resident_with_rules(); keep that list and the migration in sync.
 export const DISCHARGE_TYPES = [
   { value: "transferred",          label: "Transferred (another facility)" },
   { value: "hospital",             label: "Hospital" },
@@ -69,7 +69,9 @@ export function moveOutFormsForStay(docs, placementStart) {
   return (docs || [])
     .filter((d) => d?.document_type === MOVE_OUT_FORM_DOC_TYPE && d?.file_url)
     .filter((d) => {
-      const when = String(d.created_at || d.uploaded_at || "").slice(0, 10);
+      // Pacific date, the same as the database check (a UTC slice rolls to "tomorrow" after ~4 pm PT).
+      const raw = d.created_at || d.uploaded_at;
+      const when = raw ? laDateOf(raw) : null;
       return !placementStart || (when && when >= placementStart);
     })
     .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
