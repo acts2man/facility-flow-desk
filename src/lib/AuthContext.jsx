@@ -154,7 +154,8 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const vid = viewAsUser?.id;
-    if (!vid) { setViewAsPayoutPageGrants([]); return undefined; }
+    setViewAsPayoutPageGrants([]); // never show the previous person's grants while the new answer loads
+    if (!vid) return undefined;
     let cancelled = false;
     supabase.rpc("payout_pages_for", { p_user: vid }).then(({ data, error }) => {
       if (cancelled) return;
