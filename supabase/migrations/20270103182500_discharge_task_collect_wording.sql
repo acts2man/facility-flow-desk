@@ -5,8 +5,13 @@
 --
 -- The body below is the live body of create_discharge_billing_review_task()
 -- (md5(prosrc) e44dac00568cc3c225a1268b41e8520e, read 2026-12-31, identical to
--- 20260910150000) with exactly two added lines: one in the description and one
--- at the start of the "done when" text. Nothing else changes: same assignee
+-- 20260910150000) with three changes: one added line in the description, one
+-- added line at the start of the "done when" text, and the assignee's in-app
+-- alert no longer carries resident_id. That last one fixes a pre-existing
+-- defect: discharge_resident() resolves every open alert with the resident's id
+-- as its final step, so all 43 of these alerts on live (read 2026-12-31) were
+-- closed as 'auto_discharge' the moment they were made and the accountant never
+-- saw them. The task still links the resident. Nothing else changes: same assignee
 -- rule, same due date (discharge date, or today if later, + 3 calendar days),
 -- same idempotency, same alert. No billing data is read or written differently.
 -- The trigger trg_discharge_billing_review is not touched.
@@ -242,14 +247,14 @@ begin
       alert_type, alert_domain, severity, assigned_to_user_id,
       title, description, action_url, context_key,
       source_entity_type, source_entity_id, triggered_by_action, escalation_status,
-      task_id, resident_id, facility_id, promotable)
+      task_id, facility_id, promotable)
     values (
       'task_assigned', 'task', case when v_priority = 'high' then 'warning' else 'info' end, v_assignee::text,
       'New task: ' || v_title || ' (due ' || v_due::text || ')',
       'Done when: ' || v_ac,
       '/tasks?task=' || v_task::text, 'task_assigned_' || v_task::text,
       'task', v_task, 'discharge_billing_review', 'none',
-      v_task, new.id, new.assigned_facility_id, false);
+      v_task, new.assigned_facility_id, false);
   end if;
 
   return null;

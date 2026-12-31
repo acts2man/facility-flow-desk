@@ -17,10 +17,12 @@ function body(sql) {
 }
 
 describe("discharge billing task wording", () => {
-  it("is the live body plus exactly the two collection lines", () => {
+  it("is the live body plus the two collection lines and no resident_id on its alert", () => {
     const b = body(WORDING)
       .replace("       E'Must collect any past due balance within 7 days. '\n    || E'Each open invoice", "       E'Each open invoice")
-      .replace("    || E'MUST COLLECT ANY PAST DUE BALANCE WITHIN 7 DAYS.\\n\\n'\n", "");
+      .replace("    || E'MUST COLLECT ANY PAST DUE BALANCE WITHIN 7 DAYS.\\n\\n'\n", "")
+      .replace("      task_id, facility_id, promotable)", "      task_id, resident_id, facility_id, promotable)")
+      .replace("      v_task, new.assigned_facility_id, false);", "      v_task, new.id, new.assigned_facility_id, false);");
     // md5(prosrc) of create_discharge_billing_review_task() on live, read 2026-12-31
     expect(createHash("md5").update(b).digest("hex")).toBe("e44dac00568cc3c225a1268b41e8520e");
   });
