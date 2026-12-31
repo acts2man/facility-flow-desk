@@ -14,9 +14,9 @@ psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_chec
 psql:/home/user/facility-flow-desk/supabase/migrations/20261231183100_labor_check_from_check_register.sql:222: NOTICE:  relation "labor_check_log" already exists, skipping
    ✓ applied twice without error
    ✓ public.record_labor_check(uuid,uuid,text,date,numeric,date,date,boolean) is the production text (1d727ff5effd1a76ab9dacb74137776d)
-psql:/home/user/facility-flow-desk/supabase/migrations/20270101001700_labor_check_clearer_refusals.sql:24: WARNING:  SET LOCAL can only be used in transaction blocks
-psql:/home/user/facility-flow-desk/supabase/migrations/20270101001700_labor_check_clearer_refusals.sql:24: WARNING:  SET LOCAL can only be used in transaction blocks
-psql:/home/user/facility-flow-desk/supabase/migrations/20270101001700_labor_check_clearer_refusals.sql:116: NOTICE:  record_labor_check already has the clearer refusals; not changed
+psql:/home/user/facility-flow-desk/supabase/migrations/20270103193100_labor_check_clearer_refusals.sql:24: WARNING:  SET LOCAL can only be used in transaction blocks
+psql:/home/user/facility-flow-desk/supabase/migrations/20270103193100_labor_check_clearer_refusals.sql:24: WARNING:  SET LOCAL can only be used in transaction blocks
+psql:/home/user/facility-flow-desk/supabase/migrations/20270103193100_labor_check_clearer_refusals.sql:116: NOTICE:  record_labor_check already has the clearer refusals; not changed
    ✓ clearer-refusals migration applied twice without error
 core execute by authenticated: false
 core execute by service_role: false
@@ -92,7 +92,7 @@ psql:/home/user/facility-flow-desk/supabase/tests/labor_check_register/02_scenar
 SELECT 1
                                                                                                                                                             answer                                                                                                                                                            
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 800.00, "llc_id": "LLC-A", "worker": "W1 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "7a290055-9ec0-44fb-9721-0dc25f58e2da", "check_number": "1001", "check_register_id": "32afbb3d-8fff-492e-84e6-67fec3c6119c"}
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 800.00, "llc_id": "LLC-A", "worker": "W1 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "25e36045-a484-45df-be65-0cfc6bae5619", "check_number": "1001", "check_register_id": "4ddd5466-25da-4b3a-8ea9-b316aea65a3a"}
 keys in the answer (no days, rate or gross):
                                                 string_agg                                                
 ----------------------------------------------------------------------------------------------------------
@@ -118,10 +118,10 @@ keys in the answer (no days, rate or gross):
 === case 5: W2 owed by two companies (advance $100 lent by Company A) ===
                                                                                                                                                           company_a                                                                                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 460.00, "llc_id": "LLC-A", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "e4758b33-4dbe-424a-b3b8-bad029acf2cf", "check_number": "2001", "check_register_id": "ac55d52e-6f16-4149-8769-fba825e9a921"}
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 460.00, "llc_id": "LLC-A", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "fd1e67bf-1c50-4338-bb3a-394b059397fc", "check_number": "2001", "check_register_id": "ab365f4b-9509-4d07-901a-6ebcdadc134c"}
                                                                                                                                                           company_b                                                                                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 480.00, "llc_id": "LLC-B", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company B", "payment_id": "dce8fc99-08a5-45bb-85d4-af3b376789d2", "check_number": "2001", "check_register_id": "4e3f3d7c-66d3-4ca1-9777-16920f345337"}
+ {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 480.00, "llc_id": "LLC-B", "worker": "W2 Worker", "dry_run": false, "llc_name": "Company B", "payment_id": "b305d3e5-0716-4f17-9c44-bc681d00c986", "check_number": "2001", "check_register_id": "002c67db-c6ce-422c-a152-9e5fd4bffbc2"}
     what    | balance_remaining | installments_paid | status 
 ------------+-------------------+-------------------+--------
  W2 advance |               200 |                 1 | active
@@ -208,7 +208,7 @@ CONTEXT:  PL/pgSQL function tg_check_register_labor_guard() line 37 at RAISE
  
                                                                                                                                                            void_contractor_payment                                                                                                                                                           
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"ok": true, "action": "voided", "reason": "Wrong amount", "dry_run": false, "payment_id": "dce8fc99-08a5-45bb-85d4-af3b376789d2", "net_reversed": 480.00, "check_register_id": "4e3f3d7c-66d3-4ca1-9777-16920f345337", "timecards_reverted": 3, "loan_amount_restored": 0, "adjustments_unapplied": 0, "loan_installment_reversed": false}
+ {"ok": true, "action": "voided", "reason": "Wrong amount", "dry_run": false, "payment_id": "b305d3e5-0716-4f17-9c44-bc681d00c986", "net_reversed": 480.00, "check_register_id": "002c67db-c6ce-422c-a152-9e5fd4bffbc2", "timecards_reverted": 3, "loan_amount_restored": 0, "adjustments_unapplied": 0, "loan_installment_reversed": false}
     what    | status 
 ------------+--------
  W2 B check | void
@@ -326,6 +326,6 @@ ROLLBACK
  all non-void checks | 2850
 
 === case 12: two saves of the same check number at the same moment (W9 and W10, check 9900) ===
-session 1: d0000000-0000-0000-0000-000000000009: {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 200.00, "llc_id": "LLC-A", "worker": "W9 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "1812d1f2-2071-4d88-8c4d-a25fba3b4f29", "check_number": "9900", "check_register_id": "ac93ddbf-0675-4b5f-8073-9fe2b470aff5"}
+session 1: d0000000-0000-0000-0000-000000000009: {"ok": true, "memo": "Pay period 12/12/26-12/25/26", "action": "recorded", "amount": 200.00, "llc_id": "LLC-A", "worker": "W9 Worker", "dry_run": false, "llc_name": "Company A", "payment_id": "48b14ebc-0930-4b35-9ed5-0088f95980b9", "check_number": "9900", "check_register_id": "d2cc0708-26e4-44ff-a686-5c33b44bfd23"}
 session 2: d0000000-0000-0000-0000-000000000010: {"ok": false, "error": "Check number 9900 is already recorded on that bank account."}
 non-void checks numbered 9900 on bank A: 1
