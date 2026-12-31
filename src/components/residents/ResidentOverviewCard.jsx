@@ -258,7 +258,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
         {/* Health Flags */}
         <div>
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Health Flags</p>
-          <HealthFlagsSection residentId={resident.id} />
+          <HealthFlagsSection residentId={resident.id} foodTexture={resident.food_texture} />
         </div>
 
         {/* Billing Flags — read-only echo of the Billing tab's chips. Both
