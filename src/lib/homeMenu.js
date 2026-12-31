@@ -38,3 +38,12 @@ export function normalizeMenu(res) {
     recipes: Array.isArray(res.recipes) ? res.recipes : [],
   };
 }
+
+// Day 1 of the cycle for EVERY home (a Monday), so all homes serve the same menu on the same date.
+export const MENU_ANCHOR_DATE = "2027-01-04";
+
+export function addDays(dateStr, n) {
+  const [y, m, d] = String(dateStr).split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
+}
