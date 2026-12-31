@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local PG16 proof for 20270103121000_home_supplies_caregiver_count_and_task.sql (on top of 20270103120000) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
+# Local PG16 proof for 20270103170200_home_supplies_caregiver_count_and_task.sql (on top of 20270103170100) (throwaway cluster, stubs for facility / scope fn). Touches nothing live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ]; then S="$(mktemp -d)"; chown nobody "$S"; exec runuser -u nobody -- env TMPDIR="$S" HOME="$S" bash "$0"; fi
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -28,9 +28,9 @@ create function public.staff_onboarding_recipients(f uuid, k text) returns table
 insert into public.user_profile values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x',true),('dddddddd-dddd-dddd-dddd-dddddddddddd','other@x',true);
 insert into public.user_facility_access values ('cccccccc-cccc-cccc-cccc-cccccccccccc','cg@x','22222222-2222-2222-2222-222222222222');
 SQL
-R -f "$REPO/supabase/migrations/20270103120000_home_supplies.sql" >/dev/null
+R -f "$REPO/supabase/migrations/20270103170100_home_supplies.sql" >/dev/null
 # the stubbed maintenance scope only allows home 1111; make the caregiver's home 2222 count-only via user_facility_access
-R -f "$REPO/supabase/migrations/20270103121000_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20270103121000_home_supplies_caregiver_count_and_task.sql"
+R -f "$REPO/supabase/migrations/20270103170200_home_supplies_caregiver_count_and_task.sql"; R -f "$REPO/supabase/migrations/20270103170200_home_supplies_caregiver_count_and_task.sql"
 R -c "insert into public.home_supply_item(facility_id,name,min_qty,max_qty) values ('22222222-2222-2222-2222-222222222222','Gloves',2,6)"
 R <<'SQL'
 set role authenticated;
