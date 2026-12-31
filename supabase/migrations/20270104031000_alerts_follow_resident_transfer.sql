@@ -1,6 +1,8 @@
 -- When a resident's home changes (assigned_facility_id), their OPEN alerts that still point at the
 -- OLD home follow them to the new home (and its company). An alert keeps the facility_id / llc_id it
 -- was created with, so after a transfer the alert showed under the home the resident had left.
+-- Only alerts about the PERSON (compliance forms, insurance, care): billing, task and setup alerts
+-- (unpaid invoice, billing gap) stay with the company the charge belongs to.
 -- Routing columns only: nothing is resolved, and title, text, severity, roles and tasks are untouched.
 -- Alerts already pointing at some other home are left alone. One busy table (resident) per file.
 set local lock_timeout = '3s';
@@ -21,7 +23,9 @@ begin
            updated_at  = now()
      where resident_id = new.id
        and resolved_at is null
-       and facility_id = old.assigned_facility_id;
+       and facility_id = old.assigned_facility_id
+       and alert_domain in ('compliance', 'insurance')
+       and alert_type not like 'coverage_lapse%';
   end if;
   return null;
 end;
