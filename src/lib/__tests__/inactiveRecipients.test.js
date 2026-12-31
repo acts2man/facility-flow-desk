@@ -25,4 +25,10 @@ describe("internal staff mail never goes to an inactive login", () => {
   it("the reminder sweep only emails active profiles", () => {
     expect(read("supabase/functions/task-reminder-sweep/index.ts")).toContain("data.is_active === true");
   });
+  it("the cleanup migration keeps a backup, deletes nothing and skips task-linked alerts", () => {
+    const m = read("supabase/migrations/20270103224600_inactive_login_cleanup.sql");
+    expect(m).toContain("inactive_login_cleanup_backup");
+    expect(m).not.toMatch(/\bdelete\s+from\b/i);
+    expect(m).toContain("a.task_id is null");
+  });
 });

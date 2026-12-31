@@ -264,16 +264,16 @@ Deno.serve(async (req) => {
     for (const r of (wf ?? []) as any[]) { const n = r.facility_id ? nameById.get(String(r.facility_id)) : null; if (n) homeByTask.set(r.id, n); }
   }
 
-  const pCache = new Map<string, { email: string | null; first: string | null }>();
+  const pCache = new Map<string, { email: string | null; first: string | null; active?: boolean }>();
   const tCache = new Map<string, string | null>();
 
   const profile = async (id: string) => {
     if (pCache.has(id)) return pCache.get(id)!;
-    let out = { email: null as string | null, first: null as string | null };
+    let out = { email: null as string | null, first: null as string | null, active: false };
     try {
       const { data } = await sb.from("user_profile").select("email, first_name, display_name, is_active").eq("id", id).maybeSingle();
       // an inactive login gets no reminder email (crm-send-messages also refuses it)
-      if (data && data.is_active === true) out = { email: data.email ?? null, first: data.first_name || (data.display_name ? String(data.display_name).split(" ")[0] : null) || (data.email ? String(data.email).split("@")[0] : null) };
+      if (data && data.is_active === true) out = { active: true, email: data.email ?? null, first: data.first_name || (data.display_name ? String(data.display_name).split(" ")[0] : null) || (data.email ? String(data.email).split("@")[0] : null) };
     } catch (_) {}
     pCache.set(id, out); return out;
   };
@@ -306,6 +306,8 @@ Deno.serve(async (req) => {
   };
 
   const ensureAlert = async (o: any) => {
+    // no in-app alert for a login that is turned off
+    try { if (o.assignedTo && !(await profile(String(o.assignedTo))).active) return; } catch (_) {}
     const { data: ex } = await sb.from("system_alert").select("id").eq("context_key", o.contextKey).is("resolved_at", null).limit(1);
     if (Array.isArray(ex) && ex.length) {
       await sb.from("system_alert").update({ alert_type: o.alertType, title: o.title, description: o.description, triggered_at: nowIso, severity: o.severity }).eq("id", ex[0].id);
