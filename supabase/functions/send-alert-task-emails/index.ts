@@ -247,6 +247,7 @@ Deno.serve(async (req) => {
       const { error: sendErr } = await supabase.functions.invoke("crm-send-messages", {
         body: {
           type: "email",
+          internal_notification: true, // internal staff mail: crm-send-messages drops inactive logins (does NOT bypass the sandbox)
           to_email: to,
           from_email: FROM_EMAIL,
           from_display_name: FROM_NAME,
