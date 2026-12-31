@@ -23,6 +23,8 @@ Live counts (2026-12-14): 29 active `main` care homes plus 1 inactive, 17 `bed_l
 company leases beds), 1 `room_and_board`. Residents: 187 active, 81 discharged, 21 deceased, 1 pending. 290 resident rows,
 571 billing profiles, about 4,400 invoices and 4,500 payments.
 
+**Home #26 temporarily closed (2026-12-31, migration `20270104020000`).** Set `facility.status = 'inactive'` (leadership decision; it reopens later under a different LLC). Nothing deleted: invoices, rooms, beds, staff role rows and the LLC stay. Inactive drops it from work dropdowns (`pickableFacilities`) and from duty / task generators that read active main homes. To reopen, set `status = 'active'` (and the new `llc_id`) in a migration.
+
 The business lifecycle the CRM covers:
 
 ```
