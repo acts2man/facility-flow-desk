@@ -28,7 +28,9 @@ alter table public.check_deposit alter column first_payment_id drop not null;
 alter table public.check_deposit add column if not exists first_pni_id uuid;
 
 create table if not exists public.check_deposit_pni (
-  pni_transaction_id uuid primary key references public.pni_transaction(id) on delete restrict,
+  -- No foreign key to pni_transaction (same as check_deposit_payment -> accounting_payment): Post Payment hard-deletes
+  -- its PNI carve when a later step fails, and that delete must still work. The trigger below handles the delete.
+  pni_transaction_id uuid primary key,
   deposit_id         uuid not null references public.check_deposit(id) on delete restrict,
   created_at         timestamptz not null default now()
 );
@@ -301,6 +303,15 @@ begin
   begin
     if tg_op = 'INSERT' then
       perform public.check_deposit_open_for_pni(new.id);
+    elsif tg_op = 'DELETE' then
+      -- A hard delete (Post Payment undoing a failed post): drop the item once nothing live is left on it.
+      select deposit_id into v_dep from public.check_deposit_pni where pni_transaction_id = old.id;
+      if v_dep is null and old.check_group_id is not null then
+        select id into v_dep from public.check_deposit where check_key = 'group:' || old.check_group_id::text;
+      end if;
+      if v_dep is not null then
+        perform public.check_deposit_drop_if_voided(v_dep);
+      end if;
     else
       select deposit_id into v_dep from public.check_deposit_pni where pni_transaction_id = new.id;
       if v_dep is null and new.check_group_id is not null then
@@ -321,7 +332,7 @@ revoke all on function public.tg_pni_transaction_check_deposit() from public, an
 
 drop trigger if exists trg_pni_transaction_check_deposit on public.pni_transaction;
 create trigger trg_pni_transaction_check_deposit
-  after insert or update of voided_at, deleted_at on public.pni_transaction
+  after insert or update of voided_at, deleted_at or delete on public.pni_transaction
   for each row execute function public.tg_pni_transaction_check_deposit();
 
 -- ── 6. the list shows the PNI rows of a check ───────────────────────────────────────────────────────────────────────

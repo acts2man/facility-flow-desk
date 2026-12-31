@@ -915,7 +915,7 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `check_deposit.first_payment_id` may now be null (`first_pni_id` set instead). Kept out: cash, ACH, card, other, no
   check number, cash not deposited, already tied to a bank line, voided / deleted / written off, purchases, and any
   insert with no signed-in login (imports, migrations). Only INSERT queues: editing an old row never adds it, and
-  there is no backfill (owner rule 2026-12-31). Voiding or deleting the last live row drops the item. The PNI deposit
+  there is no backfill (owner rule 2026-12-31). Voiding, deleting or hard-deleting (Post Payment's undo of a failed post) the last live row drops the item; `check_deposit_pni` has no foreign key to `pni_transaction` for that reason. Known limit: the payment side keys a reference only when it is plain digits, the PNI side also reads "#1234" / "Check 1234", so an ungrouped payment and PNI row for one check written as "#1234" make two items (Post Payment always groups them). The PNI deposit
   form now asks "How was it paid?" (required for a new deposit, writes `payment_method`). `check_deposit_list` returns
   `pni_rows` and the PNI receipt photos. Proof `bash scripts/verify-check-deposit-pni-sql.sh` (local PG).
 - **Wrong-account check deposit drafts the transfer (2026-12-18, migration `20261218144100`).** When an item is marked a

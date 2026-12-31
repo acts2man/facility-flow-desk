@@ -131,5 +131,17 @@ select pg_temp.chk('check_deposit_pni: no client privilege',
   not has_table_privilege('authenticated', 'public.check_deposit_pni', 'select')
   and not has_table_privilege('anon', 'public.check_deposit_pni', 'select'));
 
+-- 11. Post Payment's undo: a PNI row hard-deleted after it queued -> delete works, item removed
+insert into public.pni_transaction (id, llc_id, txn_type, amount, transaction_date, reference_number, payment_method)
+values ('00000000-0000-0000-0000-00000000f050', 'LLC-A', 'deposit', 75, '2026-12-23', '5550001', 'check');
+select pg_temp.chk('hard delete: queued first',
+  exists (select 1 from public.check_deposit_pni where pni_transaction_id = '00000000-0000-0000-0000-00000000f050'));
+delete from public.pni_transaction where id = '00000000-0000-0000-0000-00000000f050';
+select pg_temp.chk('hard delete: row is gone',
+  not exists (select 1 from public.pni_transaction where id = '00000000-0000-0000-0000-00000000f050'));
+select pg_temp.chk('hard delete: item removed',
+  (select d.status from public.check_deposit d join public.check_deposit_pni l on l.deposit_id = d.id
+    where l.pni_transaction_id = '00000000-0000-0000-0000-00000000f050') = 'removed');
+
 select n, name, case when ok then 'pass' else 'FAIL' end as result from r order by n;
 select count(*) filter (where ok) as passed, count(*) filter (where not ok) as failed from r;
