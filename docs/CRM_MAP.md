@@ -900,6 +900,19 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `executive_director` or `app_manager` (`can_use_check_deposits()` / `canUseCheckDeposits()`, drift test
   `checkDeposits.test.js`). Tables RLS-on with no client grant; reads via `check_deposit_list()`. Go-live forward only
   (no backfill); ACH, cash and card payments are not queued. Nothing here changes how a payment posts.
+- **PNI checks reach Check Deposits too (2026-12-31, migration `20270103061700`).** Before this a check posted only to
+  a resident's PNI account (PNI tab "Add deposit", or Post Payment with every line on PNI) wrote no `accounting_payment`
+  row, so nothing queued it. Now a NEW `pni_transaction` deposit opens an item (trigger
+  `trg_pni_transaction_check_deposit` -> `check_deposit_open_for_pni`) when it is a check: method `check`, or method
+  blank and the reference is a check number (3-10 digits, "Check #", "Chk" allowed; `check_deposit_pni_check_number`).
+  Same key as payments (`check_group_id`, else LLC + check number + date), so a split check (invoices + PNI) stays ONE
+  item whose amount includes the PNI part; links in `check_deposit_pni` (RLS on, no client grant);
+  `check_deposit.first_payment_id` may now be null (`first_pni_id` set instead). Kept out: cash, ACH, card, other, no
+  check number, cash not deposited, already tied to a bank line, voided / deleted / written off, purchases, and any
+  insert with no signed-in login (imports, migrations). Only INSERT queues: editing an old row never adds it, and
+  there is no backfill (owner rule 2026-12-31). Voiding or deleting the last live row drops the item. The PNI deposit
+  form now asks "How was it paid?" (required for a new deposit, writes `payment_method`). `check_deposit_list` returns
+  `pni_rows` and the PNI receipt photos. Proof `bash scripts/verify-check-deposit-pni-sql.sh` (local PG).
 - **Wrong-account check deposit drafts the transfer (2026-12-18, migration `20261218144100`).** When an item is marked a
   problem and its receipt's last 4 is an active bank account of ANOTHER company (exactly one company paid, exactly one
   account matches), `check_deposit_draft_transfer` creates a `pending` `intercompany_transfer` (`check_deposit_id` set, no
