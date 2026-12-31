@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   overseerCanDischarge, overseerDischargeBlocker, overseerDischargeMinDate, OVERSEER_DISCHARGE_MAX_DAYS_BACK,
+  OVERSEER_DISCHARGE_REASON_VALUES, moveOutFormsForStay,
 } from "@/lib/overseerResident";
 import { DISCHARGE_TYPE_VALUES } from "@/lib/dischargeTypes";
 import { canTransferOrDischargeResident } from "@/lib/permissions";
@@ -39,26 +40,51 @@ describe("overseer discharge: form rules match the database", () => {
     expect(overseerDischargeBlocker({ ...good, date: "2026-11-28" }, today, null, DISCHARGE_TYPE_VALUES)).toMatch(/31 days/);
     expect(overseerDischargeBlocker({ ...good, date: "2026-11-29" }, today, null, DISCHARGE_TYPE_VALUES)).toBeNull();
     expect(overseerDischargeBlocker({ ...good, date: "2026-12-10" }, today, "2026-12-15", DISCHARGE_TYPE_VALUES)).toMatch(/before/);
-    expect(overseerDischargeBlocker({ ...good, type: "x" }, today, null, DISCHARGE_TYPE_VALUES)).toMatch(/type/);
-    expect(overseerDischargeBlocker({ ...good, reason: " ab " }, today, null, DISCHARGE_TYPE_VALUES)).toMatch(/reason/);
+    expect(overseerDischargeBlocker({ ...good, type: "x" }, today, null, DISCHARGE_TYPE_VALUES)).toMatch(/reason/);
+    expect(overseerDischargeBlocker({ ...good, reason: " ab " }, today, null, DISCHARGE_TYPE_VALUES)).toMatch(/note/);
+  });
+  it("self-discharge needs the signed form; left without signing needs a 20-character note", () => {
+    const sd = { ...good, type: "self_discharge" };
+    expect(overseerDischargeBlocker(sd, today, null)).toMatch(/move-out form/);
+    expect(overseerDischargeBlocker({ ...sd, formDocId: "d1" }, today, null)).toBeNull();
+    expect(overseerDischargeBlocker({ ...sd, formFile: { name: "f.pdf" } }, today, null)).toBeNull();
+    const lw = { ...good, type: "left_without_signing", reason: "left at night" };
+    expect(overseerDischargeBlocker(lw, today, null)).toMatch(/20 characters/);
+    expect(overseerDischargeBlocker({ ...lw, reason: "Left at 9 pm with family, refused to sign" }, today, null)).toBeNull();
+  });
+  it("only offers move-out forms from this stay", () => {
+    const docs = [
+      { id: "a", document_type: "move_out_form", file_url: "u", created_at: "2026-10-01T10:00:00Z" },
+      { id: "b", document_type: "move_out_form", file_url: "u", created_at: "2026-12-20T10:00:00Z" },
+      { id: "c", document_type: "lic_601", file_url: "u", created_at: "2026-12-21T10:00:00Z" },
+    ];
+    expect(moveOutFormsForStay(docs, "2026-11-01").map(d => d.id)).toEqual(["b"]);
   });
   it("min date is the later of 31 days back and the placement start", () => {
     expect(overseerDischargeMinDate(today, null)).toBe("2026-11-29");
     expect(overseerDischargeMinDate(today, "2026-12-15")).toBe("2026-12-15");
   });
-  it("migration uses the same 31-day limit, 5-char reason and the same type list", () => {
+  it("migration uses the same 31-day limit, note lengths and the same reason list", () => {
     expect(MIG).toContain(`v_today - ${OVERSEER_DISCHARGE_MAX_DAYS_BACK}`);
     expect(MIG).toContain("length(v_reason) < 5");
+    expect(MIG).toContain("v_type = 'left_without_signing' and length(v_reason) < 20");
     const m = MIG.match(/v_type not in \(([^)]*)\)/);
     const sqlTypes = m[1].split(",").map(s => s.trim().replace(/'/g, "")).sort();
-    expect(sqlTypes).toEqual([...DISCHARGE_TYPE_VALUES].sort());
+    expect(sqlTypes).toEqual([...OVERSEER_DISCHARGE_REASON_VALUES].sort());
+    // every office type is still offered to her
+    for (const t of DISCHARGE_TYPE_VALUES) expect(OVERSEER_DISCHARGE_REASON_VALUES).toContain(t);
+  });
+  it("self-discharge checks the form belongs to this resident and this stay, and sends no office alert", () => {
+    expect(MIG).toContain("v_doc.document_type is distinct from 'move_out_form'");
+    expect(MIG).toContain("v_doc.resident_id is distinct from p_resident_id");
+    expect(MIG).toMatch(/v_type\s+:= 'self_discharge'/);
   });
 });
 
 describe("overseer discharge: database function safety", () => {
   it("is SECURITY DEFINER with pg_temp last, and anon / PUBLIC are revoked", () => {
     expect(MIG).toMatch(/security definer\s+set search_path = public, pg_temp/);
-    expect(MIG).toMatch(/revoke all on function public\.overseer_discharge_resident\(uuid, date, text, text\) from public, anon/);
+    expect(MIG).toMatch(/revoke all on function public\.overseer_discharge_resident\(uuid, date, text, text, uuid\) from public, anon/);
   });
   it("checks the overseer role and her homes before doing anything", () => {
     const body = MIG.slice(MIG.indexOf("begin"));

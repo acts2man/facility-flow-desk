@@ -1,4 +1,4 @@
--- Proof for 20270103181700_overseer_discharge_resident.sql on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
+-- Proof for 20270103181700 (overseer discharge) and 20270103182600 (discharge FYIs) on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
 do $$
 declare
   ok int := 0; bad int := 0; log text := '';
@@ -9,7 +9,12 @@ declare
   rA uuid := '00000000-0000-0000-0000-0000000000b1'; rB uuid := '00000000-0000-0000-0000-0000000000b2';
   rC uuid := '00000000-0000-0000-0000-0000000000b3'; rD uuid := '00000000-0000-0000-0000-0000000000b4';
   pay_prog uuid := '00000000-0000-0000-0000-0000000000c1'; pay_pp uuid := '00000000-0000-0000-0000-0000000000c2';
-  st text; r jsonb; n int;
+  PA1 uuid := '00000000-0000-0000-0000-0000000000a5'; PA2 uuid := '00000000-0000-0000-0000-0000000000a6';
+  BK uuid := '00000000-0000-0000-0000-0000000000a7';
+  rE uuid := '00000000-0000-0000-0000-0000000000b5'; rF uuid := '00000000-0000-0000-0000-0000000000b6';
+  dGood uuid := '00000000-0000-0000-0000-0000000000d1'; dOld uuid := '00000000-0000-0000-0000-0000000000d2';
+  dOther uuid := '00000000-0000-0000-0000-0000000000d3'; dWrong uuid := '00000000-0000-0000-0000-0000000000d4';
+  st text; r jsonb; n int; d text;
   procedure_note text;
 begin
   if (select md5(prosrc) from pg_proc where oid = 'public.discharge_resident(uuid,date,text,date,text)'::regprocedure)
@@ -32,6 +37,19 @@ begin
                                      (gen_random_uuid(),rC,pay_prog,'MasterCare',  'active',3000,T-10,true,null);
   insert into resident_hold_event(resident_id,status,hold_start) values (rA,'active',now()-interval '2 days');
   insert into system_alert(resident_id) values (rA);
+  update facility set home_number = right(name, length(name) - 1) where true;
+  update facility set home_number = split_part(home_number, ' ', 1);
+  insert into user_profile values (PA1,'pa1@x',true),(PA2,'pa2@x',false),(BK,'bk@x',true);
+  insert into functional_assignment values ('pa1@x','placement_agent','[]'),('pa2@x','placement_agent','[]'),
+    ('bk@x','compliance_manager','["resident_services_coordinator","placement_agent"]');
+  insert into bed values (rE,FA,'occupied'),(rF,FA,'occupied');
+  insert into resident(id,first_name,last_name,status) values (rE,'E','E','active'),(rF,'F','F','active');
+  insert into assignment(resident_id,bed_id,status,start_date) values (rE,rE,'active',T-30),(rF,rF,'active',T-30);
+  insert into resident_document(id,resident_id,document_type,file_url,created_at) values
+    (dGood,rE,'move_out_form','https://x/good.pdf',now()),
+    (dOld,rE,'move_out_form','https://x/old.pdf',now()-interval '40 days'),
+    (dOther,rB,'move_out_form','https://x/other.pdf',now()),
+    (dWrong,rE,'discharge_paperwork','https://x/wrong.pdf',now());
 
   -- anon has no EXECUTE
   begin
@@ -114,6 +132,78 @@ begin
   exception when insufficient_privilege or invalid_parameter_value then reset role; ok := ok + 1; log := log || E'\nPASS second discharge refused';
   end;
 
+
+  -- FYI notices after the overseer discharge of rA (home #1: beds rA and rD now open, home #2 and #3 full)
+  if (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA
+        and alert_domain = 'compliance' and assigned_to_user_id = RSC::text) = 1
+     and (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA
+        and alert_domain = 'placement' and assigned_to_user_id = PA1::text) = 1
+     and (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA) = 2 then
+    ok := ok + 1; log := log || E'\nPASS FYI: one to the active RSC, one to the active placement agent; none to the inactive agent or the backup';
+  else bad := bad + 1; log := log || E'\nFAIL FYI recipients: ' || (select string_agg(alert_domain||':'||assigned_to_user_id, ', ') from system_alert where alert_type = 'resident_discharged_fyi'); end if;
+  if not exists (select 1 from system_alert where alert_type = 'resident_discharged_fyi' and (resident_id is not null or resolved_at is not null or promotable))
+     and (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA and description !~ '\$') = 2 then
+    ok := ok + 1; log := log || E'\nPASS FYI alerts stay open (no resident_id, so discharge does not auto-resolve them), not promotable, no dollar sign';
+  else bad := bad + 1; log := log || E'\nFAIL FYI alert shape'; end if;
+  select description into d from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA and alert_domain = 'placement';
+  if d like '%Open beds now: 2 at #1 A, 2 across all homes.%' and d like 'A A was discharged from #1 A on %Reason: Hospital.%' then
+    ok := ok + 1; log := log || E'\nPASS placement FYI text: ' || d;
+  else bad := bad + 1; log := log || E'\nFAIL placement FYI text: ' || coalesce(d,'(none)'); end if;
+  select description into d from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA and alert_domain = 'compliance';
+  if d not like '%Open beds%' then ok := ok + 1; log := log || E'\nPASS RSC FYI text has no vacancy line: ' || d;
+  else bad := bad + 1; log := log || E'\nFAIL RSC FYI text: ' || d; end if;
+  -- re-fire with the same discharge date writes nothing new
+  update resident set status = 'active' where id = rA; update resident set status = 'discharged' where id = rA;
+  if (select count(*) from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rA) = 2 then
+    ok := ok + 1; log := log || E'\nPASS FYI re-fire for the same discharge writes nothing new';
+  else bad := bad + 1; log := log || E'\nFAIL FYI duplicated on re-fire'; end if;
+
+  -- self-discharge needs this resident's signed move-out form from this stay
+  for st, procedure_note in select * from (values
+      ('', 'self-discharge with no form refused'),
+      (dOther::text, 'self-discharge with another resident''s form refused'),
+      (dWrong::text, 'self-discharge with a non-move-out document refused'),
+      (dOld::text, 'self-discharge with a form from an earlier stay refused')
+    ) v(a,b) loop
+    begin
+      perform set_config('request.jwt.claim.sub', O::text, true);
+      execute 'set local role authenticated';
+      perform public.overseer_discharge_resident(rE, T, 'self_discharge', 'Signed out today', nullif(st,'')::uuid);
+      reset role; bad := bad + 1; log := log || E'\nFAIL ' || procedure_note || ' (it ran)';
+    exception when insufficient_privilege or invalid_parameter_value then
+      reset role; ok := ok + 1; log := log || E'\nPASS ' || procedure_note || ' - ' || sqlerrm;
+    end;
+  end loop;
+  perform set_config('request.jwt.claim.sub', O::text, true);
+  execute 'set local role authenticated';
+  r := public.overseer_discharge_resident(rE, T, 'self_discharge', 'Signed out today', dGood);
+  reset role;
+  if (select status||'/'||discharge_type from resident where id = rE) = 'discharged/self_discharge'
+     and (r->>'move_out_document_id')::uuid = dGood and not (r->>'left_without_signing')::boolean then
+    ok := ok + 1; log := log || E'\nPASS self-discharge with the signed form: discharged, type self_discharge, form recorded';
+  else bad := bad + 1; log := log || E'\nFAIL self-discharge: ' || r::text; end if;
+
+  -- left without signing: needs a 20-character note, saved as self_discharge with the prefix, no office alert
+  begin
+    perform set_config('request.jwt.claim.sub', O::text, true);
+    execute 'set local role authenticated';
+    perform public.overseer_discharge_resident(rF, T, 'left_without_signing', 'He just left');
+    reset role; bad := bad + 1; log := log || E'\nFAIL left without signing with a short note ran';
+  exception when invalid_parameter_value then reset role; ok := ok + 1; log := log || E'\nPASS left without signing with a short note refused - ' || sqlerrm;
+  end;
+  perform set_config('request.jwt.claim.sub', O::text, true);
+  execute 'set local role authenticated';
+  r := public.overseer_discharge_resident(rF, T, 'left_without_signing', 'Packed his things and left with his son at noon');
+  reset role;
+  if (select discharge_type from resident where id = rF) = 'self_discharge'
+     and (select discharge_reason from resident where id = rF) = 'Left without signing the move-out form. Packed his things and left with his son at noon'
+     and (r->>'left_without_signing')::boolean and r->>'move_out_document_id' is null
+     and (select count(*) from system_alert where source_entity_id = rF and alert_type <> 'resident_discharged_fyi') = 0 then
+    ok := ok + 1; log := log || E'\nPASS left without signing: saved as self_discharge with the note prefix, no office alert';
+  else bad := bad + 1; log := log || E'\nFAIL left without signing: ' || r::text; end if;
+
+  -- no active primary RSC: the FYI goes to the backup holder instead
+  update user_profile set is_active = false where id = RSC;
   -- a home she covers today
   perform set_config('request.jwt.claim.sub', O::text, true);
   execute 'set local role authenticated';
@@ -122,6 +212,12 @@ begin
   if (select status from resident where id = rC) = 'deceased' then
     ok := ok + 1; log := log || E'\nPASS covered home: discharge works, deceased status';
   else bad := bad + 1; log := log || E'\nFAIL covered home: ' || r::text; end if;
+
+  if (select string_agg(alert_domain||':'||assigned_to_user_id, ',' order by alert_domain) from system_alert
+       where alert_type = 'resident_discharged_fyi' and source_entity_id = rC) = 'compliance:'||BK||',placement:'||PA1
+     and (select title from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rC and alert_domain = 'compliance') = 'FYI: C C passed away' then
+    ok := ok + 1; log := log || E'\nPASS no active primary RSC: FYI went to the backup holder; placement still to its primary; deceased wording';
+  else bad := bad + 1; log := log || E'\nFAIL backup fallback: ' || (select string_agg(alert_domain||':'||assigned_to_user_id||':'||title, ', ') from system_alert where alert_type = 'resident_discharged_fyi' and source_entity_id = rC); end if;
 
   -- untouched: the other home's resident
   if (select status from resident where id = rB) = 'active' and (select status from bed where id = rB) = 'occupied' then

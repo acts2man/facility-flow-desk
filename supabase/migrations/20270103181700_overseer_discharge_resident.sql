@@ -19,11 +19,22 @@
 --     (overseer__current_homes()) or a home she is covering today (overseer__cover_homes()); a home she was moved off
 --     (the 7-day grace) does not count;
 --   * discharge date: not in the future (Pacific), not before the active placement started, at most 31 days back;
---   * type from the fixed list (src/lib/dischargeTypes.js); a reason of at least 5 characters is required;
+--   * reason picked from a fixed list (OVERSEER_DISCHARGE_REASONS in src/lib/overseerResident.js) and a note of at
+--     least 5 characters;
 --   * bill-through is always the discharge date (no choice for her).
+--
+-- Self-discharge (owner request 2026-12-31, from an overseer's idea):
+--   * 'self_discharge' needs the signed move-out form FIRST: p_move_out_document_id must be a resident_document of
+--     this resident, type 'move_out_form', with a file, uploaded on or after the placement started. The dialog
+--     uploads it to the resident's Documents (same path as the Documents tab) before it calls this function.
+--   * 'left_without_signing' is for a resident who left and would not sign. It is saved as discharge type
+--     'self_discharge' with the note prefixed "Left without signing the move-out form.", needs a note of at least
+--     20 characters. No office alert (owner decision 2026-12-31); accounting's usual "Verify final billing" task
+--     still opens. A hard block would leave the resident active and still billed.
 
 create or replace function public.overseer_discharge_resident(
-  p_resident_id uuid, p_discharge_date date, p_discharge_type text, p_reason text)
+  p_resident_id uuid, p_discharge_date date, p_discharge_type text, p_reason text,
+  p_move_out_document_id uuid default null)
 returns jsonb
 language plpgsql
 security definer
@@ -36,6 +47,9 @@ declare
   v_n      int;
   v_reason text := btrim(coalesce(p_reason, ''));
   v_type   text := lower(btrim(coalesce(p_discharge_type, '')));
+  v_doc    public.resident_document%rowtype;
+  v_result jsonb;
+  v_signed boolean := false;
 begin
   if auth.uid() is null or not public.overseer__is_overseer()
      or not public.records_role_in(array['home_overseer']) then
@@ -66,11 +80,15 @@ begin
   if v_res.status is distinct from 'active' then
     raise exception 'This resident is not active, so there is nothing to discharge.' using errcode = '22023';
   end if;
-  if v_type not in ('transferred','hospital','higher_level_of_care','family','deceased','other') then
-    raise exception 'Pick a discharge type from the list.' using errcode = '22023';
+  if v_type not in ('transferred','hospital','higher_level_of_care','family','deceased','other',
+                    'self_discharge','left_without_signing') then
+    raise exception 'Pick a discharge reason from the list.' using errcode = '22023';
   end if;
   if length(v_reason) < 5 then
-    raise exception 'Write a short reason (at least 5 characters).' using errcode = '22023';
+    raise exception 'Write a short note (at least 5 characters).' using errcode = '22023';
+  end if;
+  if v_type = 'left_without_signing' and length(v_reason) < 20 then
+    raise exception 'Write what happened when they left without signing (at least 20 characters).' using errcode = '22023';
   end if;
   if length(v_reason) > 1000 then
     raise exception 'The reason is too long (1000 characters at most).' using errcode = '22023';
@@ -89,13 +107,38 @@ begin
       using errcode = '22023';
   end if;
 
-  return public.discharge_resident(p_resident_id, p_discharge_date, v_type, p_discharge_date, v_reason);
+  if v_type = 'self_discharge' then
+    if p_move_out_document_id is null then
+      raise exception 'Upload the signed self-discharge (move-out) form first.' using errcode = '22023';
+    end if;
+    select * into v_doc from public.resident_document where id = p_move_out_document_id;
+    if not found or v_doc.resident_id is distinct from p_resident_id
+       or v_doc.document_type is distinct from 'move_out_form'
+       or nullif(btrim(coalesce(v_doc.file_url, '')), '') is null then
+      raise exception 'The signed move-out form was not found on this resident''s documents.' using errcode = '22023';
+    end if;
+    if v_start is not null
+       and (coalesce(v_doc.created_at, v_doc.uploaded_at) at time zone 'America/Los_Angeles')::date < v_start then
+      raise exception 'That move-out form is from an earlier stay. Upload the one signed for this move-out.'
+        using errcode = '22023';
+    end if;
+    v_signed := true;
+  elsif v_type = 'left_without_signing' then
+    v_type   := 'self_discharge';
+    v_reason := 'Left without signing the move-out form. ' || v_reason;
+  end if;
+
+  v_result := public.discharge_resident(p_resident_id, p_discharge_date, v_type, p_discharge_date, v_reason);
+
+  return v_result || jsonb_build_object('move_out_document_id',
+                                        case when v_signed then p_move_out_document_id end,
+                                        'left_without_signing', not v_signed and v_type = 'self_discharge');
 end;
 $$;
 
-revoke all on function public.overseer_discharge_resident(uuid, date, text, text) from public, anon;
-grant execute on function public.overseer_discharge_resident(uuid, date, text, text) to authenticated, service_role;
+revoke all on function public.overseer_discharge_resident(uuid, date, text, text, uuid) from public, anon;
+grant execute on function public.overseer_discharge_resident(uuid, date, text, text, uuid) to authenticated, service_role;
 
-comment on function public.overseer_discharge_resident(uuid, date, text, text) is
+comment on function public.overseer_discharge_resident(uuid, date, text, text, uuid) is
   'Administrator Overseer discharge of a resident in her own (or covered) home. Checks her and the resident, then runs '
   'discharge_resident() as the owner; she gains no other billing access. See migration 20270103181700.';

@@ -11,14 +11,14 @@ grant usage on schema public to anon, authenticated, service_role;
 create function public.normalize_role(t text) returns text language sql immutable as $$ select lower(btrim(t)) $$;
 create table public.user_profile (id uuid primary key, email text, is_active boolean default true);
 create table public.functional_assignment (user_email text, assigned_role text, additional_roles jsonb default '[]');
-create table public.facility (id uuid primary key, name text, llc_id text, facility_type text default 'main', status text default 'active');
-create table public.room (id uuid primary key, facility_id uuid);
+create table public.facility (id uuid primary key, name text, llc_id text, facility_type text default 'main', status text default 'active', home_number text);
+create table public.room (id uuid primary key, facility_id uuid, status text default 'active', room_type text default 'private');
 create table public.bed (id uuid primary key, room_id uuid, status text, updated_at timestamptz);
 create table public.user_facility_access (user_id uuid, user_email text, facility_id uuid);
 create table public.overseer_cover (covering uuid, facility_id uuid, starts date, ends date);
 create table public.resident (id uuid primary key, first_name text, last_name text, status text, is_soft_deleted boolean default false,
   assigned_facility_id uuid, discharge_date date, discharge_type text, discharge_reason text);
-create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text, start_date date, end_date date, updated_at timestamptz);
+create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text, start_date date, end_date date, updated_at timestamptz, created_at timestamptz default now());
 create table public.payer_alias (id uuid primary key, manual_only boolean, billing_type text, prepaid boolean);
 create table public.billing_profile (id uuid primary key, resident_id uuid, payer_alias_id uuid, payer_name text, status text,
   rate_amount numeric, start_date date, billing_active boolean, end_date date);
@@ -26,7 +26,11 @@ create table public.accounting_invoice (id uuid primary key default gen_random_u
 create table public.resident_hold_event (id uuid primary key default gen_random_uuid(), resident_id uuid, status text, hold_start timestamptz,
   hold_end timestamptz, return_notes text, updated_at timestamptz);
 create table public.system_alert (id uuid primary key default gen_random_uuid(), resident_id uuid, resolved_at timestamptz, resolved_by text,
-  resolved_notes text, updated_at timestamptz);
+  resolved_notes text, updated_at timestamptz, alert_type text, alert_domain text, severity text, assigned_to_user_id text, title text,
+  description text, action_url text, context_key text, source_entity_type text, source_entity_id uuid, triggered_by_action text,
+  escalation_status text, facility_id uuid, promotable boolean not null default true);
+create table public.resident_document (id uuid primary key default gen_random_uuid(), resident_id uuid, document_type text, document_name text,
+  file_url text, created_at timestamptz default now(), uploaded_at timestamptz);
 create table public.final_invoice_calls (profile_id uuid, ps date, pe date);
 create table public.review_tasks (resident_id uuid, status text);
 
