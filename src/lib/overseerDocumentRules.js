@@ -32,6 +32,14 @@ export const OVERSEER_HIDDEN_MONEY = Object.freeze([
   "ssi_award_letter",
   "medi_cal_noa_letter",
   "medi_cal_renewal_letter",
+  "mastercare_breach_notice",
+  "medi_cal_submission_receipt",
+  "medi_cal_renewal_packet",
+  "mc_382_authorized_rep",
+  "mc_383_authorized_rep_org",
+  "medi_cal_sworn_statement_gen_853",
+  "medi_cal_approval_letter",
+  "mc_604_ips",
 ]);
 
 export const OVERSEER_HIDDEN_DOC_TYPES = new Set([
