@@ -10,6 +10,11 @@
 -- (the resident is active and in one of her homes), and the object must be the file a hold event of THAT resident names.
 -- Discharge paperwork is already a visible type for her (discharge_paperwork), so no new kind of document is shown.
 -- Everything else in the function is byte-for-byte the live body. Read-only function change: no table, policy or grant.
+-- Also adds resident_hold_event.discharge_document_urls (text[], nullable): every discharge file attached when a resident
+-- returns. discharge_document_url keeps the first file for older screens and reports; the array holds all of them.
+set local lock_timeout = '3s';
+alter table public.resident_hold_event add column if not exists discharge_document_urls text[];
+
 create or replace function public.overseer_can_read_object(p_bucket text, p_name text)
  returns boolean
  language sql
@@ -26,7 +31,9 @@ as $function$
       or (public.overseer_can_access_resident(split_part(p_name, '/', 1))
           and exists (select 1 from public.resident_hold_event h
                       where h.resident_id::text = split_part(p_name, '/', 1)
-                        and public.overseer_url_decode(split_part(split_part(h.discharge_document_url, '/resident-documents/', 2), '?', 1)) = p_name))
+                        and (public.overseer_url_decode(split_part(split_part(h.discharge_document_url, '/resident-documents/', 2), '?', 1)) = p_name
+                             or exists (select 1 from unnest(coalesce(h.discharge_document_urls, '{}'::text[])) u
+                                        where public.overseer_url_decode(split_part(split_part(u, '/resident-documents/', 2), '?', 1)) = p_name))))
       or (public.can_generate_lead_packet()
           and exists (select 1 from public.lead_document ld
                       where ld.lead_id::text = split_part(p_name, '/', 1)

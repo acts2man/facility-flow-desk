@@ -16,4 +16,9 @@ describe('overseer may open hold-event discharge paperwork', () => {
     expect(sql).toMatch(/when p_bucket = 'discharge-paperwork' then false/);
     expect(sql).toMatch(/revoke all on function public\.overseer_can_read_object\(text, text\) from public, anon/);
   });
+
+  it('also covers every file in discharge_document_urls, and adds that column', () => {
+    expect(sql).toMatch(/add column if not exists discharge_document_urls text\[\]/);
+    expect(sql).toMatch(/unnest\(coalesce\(h\.discharge_document_urls/);
+  });
 });
