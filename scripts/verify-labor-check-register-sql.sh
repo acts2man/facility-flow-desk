@@ -22,6 +22,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/labor_check_register"
 MIGRATION="$REPO/supabase/migrations/20261231183100_labor_check_from_check_register.sql"
 MIGRATION2="$REPO/supabase/migrations/20270103193100_labor_check_clearer_refusals.sql"
+MIGRATION3="$REPO/supabase/migrations/20270103235800_labor_check_any_payment_method.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55447}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -52,6 +53,10 @@ check 'public.record_labor_check(uuid,uuid,text,date,numeric,date,date,boolean)'
 run -q -f "$MIGRATION2" >/dev/null
 run -q -f "$MIGRATION2" >/dev/null
 echo "   ✓ clearer-refusals migration applied twice without error"
+check 'public.record_labor_check(uuid,uuid,text,date,numeric,date,date,boolean)' 8b68e6de16631f69e5922bd4cfbf955f
+run -q -f "$MIGRATION3" >/dev/null
+run -q -f "$MIGRATION3" >/dev/null
+echo "   ✓ any-payment-method migration applied twice without error"
 run -qtA -c "select 'core execute by authenticated: '||has_function_privilege('authenticated','public._record_contractor_payment_core(uuid,text,date,date,date,text,text,uuid,numeric,uuid[],uuid,numeric,text,text,text,boolean,boolean)','execute')"
 run -qtA -c "select 'core execute by service_role: '||has_function_privilege('service_role','public._record_contractor_payment_core(uuid,text,date,date,date,text,text,uuid,numeric,uuid[],uuid,numeric,text,text,text,boolean,boolean)','execute')"
 run -qtA -c "select 'void core execute by authenticated: '||has_function_privilege('authenticated','public._void_contractor_payment_core(uuid,text,boolean)','execute')"

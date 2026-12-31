@@ -159,7 +159,7 @@ select pg_temp.as_user(:acct);
 select pg_temp.lc('d0000000-0000-0000-0000-000000000003', :bA, '3002', 720);
 
 \echo '=== case 7: refusals ==='
-select 'W4 paid by ACH' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4001', 300)->>'error' as error;
+select 'W4 set to ACH, check really cut (dry run)' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4001', 300, true)::text as result;
 select 'vendor not staff' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000006', :bA, '6001', 300)->>'error' as error;
 select 'W5 open payout run' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000005', :bA, '5001', 200)->>'error' as error;
 select 'W7 check in bank feed' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bA, '7007', 390)->>'error' as error;
@@ -168,9 +168,34 @@ select 'W1 wrong bank (Company B)' as c, pg_temp.lc('d0000000-0000-0000-0000-000
 reset role;
 update staff set payment_method = null where id = 'c0000000-0000-0000-0000-000000000004';
 set role authenticated;
-select 'W4 no payment method' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4002', 300, true)->>'error' as error;
+select 'W4 no payment method (dry run)' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4002', 300, true)::text as result;
 reset role;
 update staff set payment_method = 'ach' where id = 'c0000000-0000-0000-0000-000000000004';
+set role authenticated;
+select 'W4 set to ACH, check 4001 logged for real' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4001', 300)->>'ok' as ok;
+select 'W4 payment' as what, method, reference, net_amount, taxable_1099, status from contractor_payment where staff_id = 'c0000000-0000-0000-0000-000000000004';
+select 'W4 time reports' as what, status, count(*) from timecard where staff_id = 'c0000000-0000-0000-0000-000000000004' group by status order by 2;
+select pg_temp.as_user(:pay);
+select count(*) as w4_rows_left_on_preview from get_period_payout_preview('2026-12-12', '2026-12-25') v
+ where v.out_staff_id = 'c0000000-0000-0000-0000-000000000004' and v.net_payout <> 0;
+select pg_temp.as_user(:acct);
+select 'W4 again under check 4003' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000004', :bA, '4003', 300, true)->>'error' as error;
+reset role;
+update disbursement_entry set payment_status = 'sent' where staff_id = 'c0000000-0000-0000-0000-000000000005';
+set role authenticated;
+select 'W5 payout run entry sent' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000005', :bA, '5002', 200, true)->>'error' as error;
+reset role;
+update disbursement_entry set payment_status = 'returned' where staff_id = 'c0000000-0000-0000-0000-000000000005';
+set role authenticated;
+select 'W5 payout run entry returned' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000005', :bA, '5002', 200, true)->>'error' as error;
+reset role;
+update disbursement_entry set payment_status = null where staff_id = 'c0000000-0000-0000-0000-000000000005';
+update disbursement_batch set status = 'exported' where id = 'aa000000-0000-0000-0000-000000000001';
+set role authenticated;
+select 'W5 legacy exported batch' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000005', :bA, '5002', 200, true)->>'error' as error;
+reset role;
+update disbursement_batch set status = 'draft' where id = 'aa000000-0000-0000-0000-000000000001';
+update disbursement_entry set payment_status = 'pending' where staff_id = 'c0000000-0000-0000-0000-000000000005';
 set role authenticated;
 select 'W7 wrong bank (Company B), unpaid' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bB, '7009', 390, true)->>'error' as error;
 select 'W7 under a new number' as c, pg_temp.lc('d0000000-0000-0000-0000-000000000007', :bA, '7008', 390)->>'ok' as ok;
