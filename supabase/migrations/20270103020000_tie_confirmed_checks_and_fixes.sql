@@ -11,13 +11,14 @@
 --   invoice is recomputed ($4.00 more stays owed; that invoice already had a balance), both rows are tied to the 12/07
 --   deposit, and one completed Error Found row (wrong_amount) is recorded under the staff member who posted it.
 -- Part C. Check #00046831 (LLC-0001, 11/16) was posted for $3,112.32; the check shows $3,112.26, made out to Loving Legacy,
---   and was mobile deposited 11/30 into Loving Legacy (LLC-0009 ...4996). Amount corrected in place, invoice recomputed
---   (6 cents stay owed on a program-payer invoice), a pending transfer LLC-0009 ...4996 -> LLC-0001 ...2233 with no
+--   and was mobile deposited 11/30 into Loving Legacy (LLC-0009 ...4996). Amount corrected in place, invoice recomputed,
+--   and the 6 cents that leaves are written off as a courtesy adjustment (Leadership, 2026-12-30), a pending transfer LLC-0009 ...4996 -> LLC-0001 ...2233 with no
 --   invoice plus one send task for the transfer sender (by role), and one Error Found row. Not tied to the LLC-0009 deposit.
 -- Part D. Check #1439115 (LLC-0006) went into LLC-0003 by mistake. Three pending transfers exist for it: one $2,172.50
 --   drafted by Check Deposits on 12/18 (with its send task, kept) and two $1,086.25 ones entered by hand on 12/08 linked to
 --   the invoices the check already paid (no send task). The two hand ones are cancelled so the money is not moved twice and
---   no second payment is ever posted from them.
+--   no second payment is ever posted from them. The kept
+--   transfer may already be in transit or confirmed; the pair is cancelled only while both are still pending and unstarted.
 
 -- Part A
 do $mig$
@@ -251,6 +252,22 @@ begin
          status = case when v_bal > 0 then case when i.status in ('open','overdue') then i.status else 'open' end
                        when i.status = 'write_off' then 'write_off' else 'paid' end
    where id = i.id;
+  -- Courtesy write-off of the 6 cents left by the correction (Leadership, 2026-12-30). Same fields the screen's
+  -- partial write-off uses: write_offs_applied goes up, balance is recomputed. Only when exactly $0.06 is left.
+  if v_bal = 0.06 then
+    update public.accounting_invoice
+       set write_offs_applied = coalesce(write_offs_applied, 0) + 0.06, balance = 0, status = 'paid',
+           correction_note = coalesce(correction_note || ' | ', '')
+                             || 'Courtesy adjustment: $0.06 written off after check 00046831 was corrected to $3,112.26 (Leadership, 2026-12-30)'
+     where id = i.id and balance = 0.06;
+    if not found then raise exception 'Check 00046831: courtesy write-off not applied'; end if;
+    insert into public.billing_audit_log (resident_id, entity_type, entity_id, action, field_changes, performed_by, performed_at, notes)
+    values (i.resident_id::text, 'Invoice', i.id::text, 'write_off',
+            'write_offs_applied: ' || coalesce(i.write_offs_applied, 0) || ' -> ' || (coalesce(i.write_offs_applied, 0) + 0.06)
+              || '; balance: 0.06 -> 0; status -> paid',
+            'System', now(), 'Courtesy adjustment of $0.06 (Leadership decision 2026-12-30), checks-not-in-bank review');
+    v_bal := 0;
+  end if;
   for c in select cc.id, cc.resident_id, cc.payer_alias_id from public.collection_case cc
             where cc.resident_id = i.resident_id and cc.payer_alias_id = i.payer_alias_id and cc.status <> 'closed'
   loop
@@ -338,7 +355,7 @@ declare
   v_keep constant uuid := '4c5e31bc-20f4-4395-a287-5b0561477a9c';
   n int;
 begin
-  if not exists (select 1 from public.intercompany_transfer where id = v_keep and status = 'pending' and amount = 2172.50)
+  if not exists (select 1 from public.intercompany_transfer where id = v_keep and status in ('pending', 'in_transit', 'confirmed') and amount = 2172.50)
      or (select count(*) from public.intercompany_transfer
           where id = any(v_ids) and status = 'pending' and amount = 1086.25
             and from_llc_id = 'LLC-0003' and to_llc_id = 'LLC-0006'
