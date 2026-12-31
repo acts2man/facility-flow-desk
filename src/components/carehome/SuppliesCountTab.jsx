@@ -35,6 +35,13 @@ export default function SuppliesCountTab({ facilityId }) {
     setVals({ ...vals, [i.id]: "" });
     qc.invalidateQueries({ queryKey: key });
   };
+  const markLow = async (i) => {
+    setMsg("");
+    const { error: e } = await supabase.rpc("home_supply_mark_low", { p_item: i.id });
+    if (e) { setMsg(e.message || "Could not send that."); return; }
+    setMsg(`${i.name} marked low. The overseer will be asked to approve an order.`);
+    qc.invalidateQueries({ queryKey: key });
+  };
   if (enabled === false) return <p className="text-sm text-slate-500">Supplies is not open yet. It will open together with the home menu.</p>;
   if (isLoading) return <p className="text-sm text-slate-500">Loading…</p>;
   if (error) return <p className="text-sm text-red-600">Supplies could not be loaded.</p>;
@@ -51,6 +58,7 @@ export default function SuppliesCountTab({ facilityId }) {
             <Input className="w-20 h-8" type="number" min="0" placeholder="Now" value={vals[i.id] ?? ""}
               onChange={(e) => setVals({ ...vals, [i.id]: e.target.value })} />
             <Button size="sm" disabled={vals[i.id] === undefined || vals[i.id] === ""} onClick={() => save(i)}>Save count</Button>
+            <Button size="sm" variant="outline" onClick={() => markLow(i)}>Low</Button>
           </div>
         ))}
       </CardContent>

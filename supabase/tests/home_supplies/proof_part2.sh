@@ -45,6 +45,8 @@ begin
   begin perform public.home_supply_request_decide(gen_random_uuid(),'approved'); assert false; exception when insufficient_privilege then null; end;
   perform set_config('test.uid','dddddddd-dddd-dddd-dddd-dddddddddddd',false);
   begin perform public.home_supply_count(it, 5); assert false; exception when insufficient_privilege then null; end;
+  perform set_config('test.uid','cccccccc-cccc-cccc-cccc-cccccccccccc',false);
+  r := public.home_supply_mark_low(it); assert (r->>'low')::boolean, 'mark low';
   raise notice 'PASS caregiver counts own home only, cannot see orders or approve, stranger refused';
 end $$;
 reset role;
