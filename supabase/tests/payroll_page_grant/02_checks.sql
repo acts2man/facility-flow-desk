@@ -6,6 +6,8 @@ declare
   c_om   constant uuid := '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de';
   c_pa   constant uuid := '56359539-a9af-4918-92ba-e794e1e776f8';
   c_vend constant uuid := '490cdb59-6e8e-437b-8ed6-353e7043023d';
+  c_bk   constant uuid := '2d118e7e-a3c5-43d1-930e-699a13c570e0';
+  v_cr uuid; v_vo uuid; v_adj uuid; v_newv uuid;
   v_out text := '';
   v_fail int := 0;
   v_a text; v_b text; v_ok boolean; v_id uuid; v_other uuid; v_n int;
@@ -132,6 +134,91 @@ begin
   perform set_config('request.jwt.claims', '', true);
   update public.contractor_payment set net_amount = net_amount + 0 , notes = notes where id = v_id;
   v_out := v_out || E'\nPASS job update not blocked';
+
+  -- Review fixes: Check Register, name-matched vendor, void <-> cleared, unguarded columns, adjustments, pay periods,
+  -- time cards, and a backup accountant.
+  select id into v_cr from public.check_register where vendor_id = c_vend and coalesce(status,'') not in ('void','voided')
+   order by check_date desc limit 1;
+  select id into v_vo from public.contractor_payment where vendor_id = c_vend and status = 'voided' limit 1;
+  select id into v_adj from public.staff_payroll_adjustment where applied = false limit 1;
+  perform set_config('request.jwt.claims', json_build_object('sub', c_des, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  if v_cr is not null then
+    begin
+      update public.check_register set amount = amount + 1 where id = v_cr;
+      v_fail := v_fail + 1; v_out := v_out || E'\nFAIL own check amount change allowed';
+    exception when insufficient_privilege then v_out := v_out || E'\nPASS own check amount change refused';
+    when others then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL(other error) own check amount change refused: ' || left(sqlerrm, 120);
+    end;
+    begin
+      update public.check_register set matched_at = matched_at where id = v_cr;
+      v_out := v_out || E'\nPASS own check bank-match field still writable';
+    exception when others then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL own check match refused: ' || sqlerrm;
+    end;
+  else
+    v_out := v_out || E'\nINFO no live check to her';
+  end if;
+  begin
+    insert into public.check_register (check_number, llc_id, vendor_id, amount, check_date, status, check_type, method)
+    select 'PROOF1', llc_id, c_vend, 5, check_date, 'outstanding', 'payment', method from public.check_register where llc_id is not null limit 1;
+    v_fail := v_fail + 1; v_out := v_out || E'\nFAIL check to her own vendor allowed';
+  exception when insufficient_privilege then v_out := v_out || E'\nPASS check to her own vendor refused';
+    when others then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL(other error) check to her own vendor refused: ' || left(sqlerrm, 120);
+  end;
+  begin
+    insert into public.vendor (name, display_name) values ('desiree  MORALES ', 'x') returning id into v_newv;
+    insert into public.check_register (check_number, llc_id, vendor_id, amount, check_date, status, check_type, method)
+    select 'PROOF2', llc_id, v_newv, 5, check_date, 'outstanding', 'payment', method from public.check_register where llc_id is not null limit 1;
+    v_fail := v_fail + 1; v_out := v_out || E'\nFAIL check to a new vendor in her name allowed';
+  exception when insufficient_privilege then v_out := v_out || E'\nPASS check to a new vendor in her name refused';
+    when others then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL(other error) check to a new vendor in her name refused: ' || left(sqlerrm, 120);
+  end;
+  if v_vo is not null then
+    begin
+      update public.contractor_payment set status = 'cleared' where id = v_vo;
+      v_fail := v_fail + 1; v_out := v_out || E'\nFAIL own voided payment restored';
+    exception when insufficient_privilege then v_out := v_out || E'\nPASS own voided payment cannot be restored';
+    when others then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL(other error) own voided payment cannot be restored: ' || left(sqlerrm, 120);
+    end;
+  end if;
+  begin
+    update public.contractor_payment set notes = coalesce(notes,'') || 'x' where id = v_id;
+    v_fail := v_fail + 1; v_out := v_out || E'\nFAIL own payment notes change allowed';
+  exception when insufficient_privilege then v_out := v_out || E'\nPASS own payment notes change refused';
+  end;
+  begin
+    insert into public.staff_payroll_adjustment (staff_id, period_start, period_end, adjustment_type, amount, llc_id, applied)
+    select staff_id, period_start, period_end, adjustment_type, 1, llc_id, true from public.staff_payroll_adjustment limit 1;
+    v_fail := v_fail + 1; v_out := v_out || E'\nFAIL adjustment insert allowed';
+  exception when others then v_out := v_out || E'\nPASS adjustment insert refused';
+  end;
+  if v_adj is not null then
+    begin
+      update public.staff_payroll_adjustment set amount = amount + 1 where id = v_adj;
+      get diagnostics v_n = row_count;
+      if v_n = 0 then v_out := v_out || E'\nPASS adjustment amount change matches no row';
+      else v_fail := v_fail + 1; v_out := v_out || E'\nFAIL adjustment amount change allowed'; end if;
+    exception when insufficient_privilege then v_out := v_out || E'\nPASS adjustment amount change refused';
+    end;
+  end if;
+  update public.pay_period set pay_date = pay_date where id = (select id from public.pay_period limit 1);
+  get diagnostics v_n = row_count;
+  if v_n = 0 then v_out := v_out || E'\nPASS pay period update matches no row';
+  else v_fail := v_fail + 1; v_out := v_out || E'\nFAIL pay period update allowed'; end if;
+  update public.timecard set notes = notes where id = (select id from public.timecard limit 1);
+  get diagnostics v_n = row_count;
+  if v_n = 0 then v_out := v_out || E'\nPASS time card update matches no row';
+  else v_fail := v_fail + 1; v_out := v_out || E'\nFAIL time card update allowed'; end if;
+  execute 'reset role';
+
+  perform set_config('request.jwt.claims', json_build_object('sub', c_bk, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  select public.can_use_payout_page('payroll') or public.payroll_full_grant_holder() into v_ok;
+  if v_ok then v_fail := v_fail + 1; v_out := v_out || E'\nFAIL backup accountant got the grant';
+  else v_out := v_out || E'\nPASS backup accountant has no grant'; end if;
+  select count(*) into v_n from public.staff_llc_ach_enrollment;
+  v_out := v_out || E'\nINFO backup accountant ACH rows visible: ' || v_n;
+  execute 'reset role';
 
   raise exception 'PROOF_RESULT failures=% %', v_fail, v_out;
 end

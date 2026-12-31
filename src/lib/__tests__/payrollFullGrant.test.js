@@ -81,6 +81,24 @@ describe("migration safety", () => {
     expect(MIG).toMatch(/before insert or update or delete on public\.disbursement_entry/);
     expect(MIG).toMatch(/You cannot record a payment to yourself/);
     expect(MIG).toMatch(/if auth\.uid\(\) is null then/);
+    expect(MIG).toMatch(/before insert or update or delete on public\.check_register/);
+    expect(MIG).toMatch(/You cannot write a check to yourself/);
+  });
+  it("policies follow the grant row, not the payout-page gate, and write nothing wider than the office manager", () => {
+    expect(MIG).toMatch(/using \(\(select public\.payroll_full_grant_holder\(\)\)\)/);
+    expect(MIG).not.toMatch(/on public\.timecard\s+for update/);
+    expect(MIG).not.toMatch(/on public\.pay_period\s+for update/);
+    expect(MIG).not.toMatch(/on public\.staff_payroll_adjustment\s+for insert/);
+    expect(MIG).not.toMatch(/on public\.staff_loan(_installment)?\s+for all/);
+    expect(MIG).toMatch(/Only the payroll tier can change a payroll adjustment/);
+  });
+  it("the two busy tables each get their own file with a lock timeout", () => {
+    for (const [f, t] of [["20270103010100_payroll_grant_staff_read", "staff"], ["20270103010200_payroll_grant_timecard_read", "timecard"]]) {
+      const sql = fs.readFileSync(path.join(process.cwd(), `supabase/migrations/${f}.sql`), "utf8");
+      expect(sql).toMatch(/^set local lock_timeout = '3s';/m);
+      expect(sql).toMatch(new RegExp(`on public\\.${t}\\s+for select to authenticated`));
+      expect(sql.match(/create policy/g)).toHaveLength(1);
+    }
   });
   it("new tables are locked and carry no drop or delete text", () => {
     expect(MIG).toMatch(/revoke all on table public\.payroll_full_grant from public, anon, authenticated/);

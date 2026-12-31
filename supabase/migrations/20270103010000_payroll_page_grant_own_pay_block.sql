@@ -1,25 +1,31 @@
 -- Full Payroll access for one named login, with that login's own pay blocked.
 -- Owner decision 2026-12-30 (card choice "Rates shown, own pay blocked"): the accountant (Desiree Morales) sees every
--- Payroll page the payroll tier (office_manager) sees, rates included, but cannot record, edit or void a payment to
--- herself. Backup accountants are NOT included: the grant is one row for one login.
+-- Payroll page the payroll tier (office_manager) sees, rates included, but cannot record, edit, void or delete a
+-- payment to herself. Backup accountants are NOT included: the grant is one row for one login.
 --
 -- * public.payroll_full_grant: one row per login that gets the whole Payroll section (RLS on, no policy, no client
---   grant; changes only by a migration). can_use_payout_page(page) now also passes for an active login holding it,
---   and my_payout_pages() reports 'payroll' for it. payout_page_grant itself is unchanged.
+--   grant; changes only by a migration). can_use_payout_page(page) also passes for an active login holding it, and
+--   my_payout_pages() reports 'payroll' for it. payout_page_grant itself is unchanged.
 -- * The functions behind the Payroll pages swap their one `public.can_run_payout()` test for
 --   `public.can_use_payout_page('payroll')`, exactly like 20261231135500. Each body is otherwise the live body, read
 --   at migration time; the block refuses to run unless every listed function has exactly one such test.
---   NOT widened (still can_run_payout() only): can_manage_ach_enrollment (ACH setup changes), can_view_staff_pay
+--   NOT widened (still can_run_payout() only): can_manage_ach_enrollment (ACH setup and bank edits), can_view_staff_pay
 --   (staff pay-rate edits), create_extra_days_payout, approval_pay_rate_preview, revert_unbacked_paid_timecards,
---   can_manage_payroll_adjustments (so she cannot apply approved pay or change the pay cycle), placement backfill and
---   report, facility lease gates, service_commitment_status, the nightly check_* jobs and payout_import_hold_reconcile.
--- * Additive permissive policies, TO authenticated, on can_use_payout_page('payroll'), so the invoker run functions
---   (preview, open / approve / mark paid / close a run) read and write the same rows for her as for the payroll tier.
---   staff and staff_role_assignment get SELECT only (no rate edits); staff_llc_ach_enrollment SELECT only.
+--   can_manage_payroll_adjustments (creating or changing adjustments, the pay cycle), placement backfill and report,
+--   facility lease gates, service_commitment_status, the nightly check_* jobs and payout_import_hold_reconcile.
+-- * Additive permissive SELECT policies keyed on public.payroll_full_grant_holder() (the grant table itself, so they
+--   widen nobody else), so the invoker read functions (preview, runs, warnings) see the same rows for her as for the
+--   payroll tier. The ONE write: staff_payroll_adjustment UPDATE, which generate_disbursement_batch (invoker) needs to
+--   mark the batch's adjustments applied; a trigger limits her to exactly that (applied false -> true with a batch id,
+--   nothing else). Payments, voids and advances go through owner-rights functions and need no table write.
+--   staff and timecard (busy tables) get their SELECT policy in the next two files, one per file.
 -- * Own pay: public.payroll_self_payee lists the payee records that ARE the granted person (RLS on, no grant; seeded
---   with her vendor row). A BEFORE trigger on contractor_payment and disbursement_entry refuses (42501) a signed-in
---   caller who inserts, deletes, voids, or changes the money, payee or how-paid fields of a payment to herself, by any
---   route, including the owner-rights payout functions. Bank-match status changes (cleared) still pass.
+--   with her vendor row); a vendor whose name, display name or legal name is her name counts too, so a new vendor
+--   made under her name is caught. BEFORE triggers on contractor_payment, check_register and disbursement_entry
+--   refuse (42501) a signed-in caller who inserts or deletes a payment to herself, or changes anything on one except
+--   a bank match (cleared / matched fields), by any route. Moving one into or out of void is refused too. Jobs with no
+--   signed-in user, and every other person (the office manager voiding her payment), pass. A vendor made under a
+--   different name is NOT caught; that limit is stated in docs/CRM_MAP.md.
 
 set local lock_timeout = '3s';
 
@@ -95,6 +101,7 @@ $$;
 revoke all on function public.my_payout_pages() from public, anon;
 grant execute on function public.my_payout_pages() to authenticated, service_role;
 
+
 -- Payee records that are a granted login's own pay.
 create table if not exists public.payroll_self_payee (
   user_id   uuid not null references public.user_profile(id) on delete cascade,
@@ -116,8 +123,9 @@ select '115f6bc1-ba33-400d-9dc2-c4a0e1c842e0', v.id, 'Her own vendor record (109
    and exists (select 1 from public.user_profile up where up.id = '115f6bc1-ba33-400d-9dc2-c4a0e1c842e0')
 on conflict do nothing;
 
--- True when the signed-in caller is the payee (by vendor, by staff, or by the staff linked to that vendor).
-create or replace function public.payroll_is_own_payee(p_staff_id uuid, p_vendor_id uuid)
+-- True for an active login holding a payroll_full_grant row. The new policies key on this, never on
+-- can_use_payout_page(), so they open nothing for anyone else.
+create or replace function public.payroll_full_grant_holder()
 returns boolean
 language sql
 stable
@@ -127,21 +135,67 @@ as $$
   select auth.uid() is not null
      and exists (
        select 1
-         from public.payroll_self_payee s
-        where s.user_id = auth.uid()
-          and (
-            (p_vendor_id is not null and s.vendor_id = p_vendor_id)
-            or (p_staff_id is not null and s.staff_id = p_staff_id)
-            or (p_vendor_id is not null and s.staff_id is not null
-                and exists (select 1 from public.vendor v where v.id = p_vendor_id and v.staff_id = s.staff_id))
-            or (p_staff_id is not null and s.vendor_id is not null
-                and exists (select 1 from public.vendor v where v.id = s.vendor_id and v.staff_id = p_staff_id))
-          )
+         from public.payroll_full_grant f
+         join public.user_profile up on up.id = f.user_id
+        where f.user_id = auth.uid()
+          and up.is_active is true
+     );
+$$;
+revoke all on function public.payroll_full_grant_holder() from public, anon;
+grant execute on function public.payroll_full_grant_holder() to authenticated, service_role;
+
+-- Lower-case, single-spaced, trimmed name for comparing a vendor to a login.
+create or replace function public.payroll_norm_name(p text)
+returns text
+language sql
+immutable
+set search_path = public, pg_temp
+as $$ select nullif(btrim(regexp_replace(lower(coalesce(p, '')), '\s+', ' ', 'g')), '') $$;
+revoke all on function public.payroll_norm_name(text) from public, anon;
+grant execute on function public.payroll_norm_name(text) to authenticated, service_role;
+
+-- True when the signed-in caller (a login listed in payroll_self_payee) is the payee: by vendor, by staff, by the
+-- staff linked to that vendor, or by a vendor whose name is the caller's own name.
+create or replace function public.payroll_is_own_payee(p_staff_id uuid, p_vendor_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select auth.uid() is not null
+     and exists (select 1 from public.payroll_self_payee s0 where s0.user_id = auth.uid())
+     and (
+       exists (
+         select 1
+           from public.payroll_self_payee s
+          where s.user_id = auth.uid()
+            and (
+              (p_vendor_id is not null and s.vendor_id = p_vendor_id)
+              or (p_staff_id is not null and s.staff_id = p_staff_id)
+              or (p_vendor_id is not null and s.staff_id is not null
+                  and exists (select 1 from public.vendor v where v.id = p_vendor_id and v.staff_id = s.staff_id))
+              or (p_staff_id is not null and s.vendor_id is not null
+                  and exists (select 1 from public.vendor v where v.id = s.vendor_id and v.staff_id = p_staff_id))
+            )
+       )
+       or (p_vendor_id is not null and exists (
+         select 1
+           from public.vendor v
+           join public.user_profile up on up.id = auth.uid()
+          where v.id = p_vendor_id
+            and public.payroll_norm_name(up.first_name || ' ' || up.last_name) is not null
+            and public.payroll_norm_name(up.first_name || ' ' || up.last_name)
+                in (public.payroll_norm_name(v.name), public.payroll_norm_name(v.display_name),
+                    public.payroll_norm_name(v.legal_name))
+       ))
      );
 $$;
 revoke all on function public.payroll_is_own_payee(uuid, uuid) from public, anon;
 grant execute on function public.payroll_is_own_payee(uuid, uuid) to authenticated, service_role;
 
+-- contractor_payment: no insert or delete of her own payment; on update only the status may change, and only between
+-- non-void values (recorded <-> cleared).
 create or replace function public.tg_contractor_payment_own_pay_guard()
 returns trigger
 language plpgsql
@@ -165,14 +219,9 @@ begin
   end if;
   if public.payroll_is_own_payee(old.staff_id, old.vendor_id)
      or public.payroll_is_own_payee(new.staff_id, new.vendor_id) then
-    if (new.staff_id, new.vendor_id, new.llc_id, new.pay_date, new.method, new.reference, new.bank_account_id,
-        new.days, new.rate, new.gross, new.adjustments_total, new.loan_deduction, new.net_amount,
-        new.payment_type, new.taxable_1099, new.period_start, new.period_end)
-       is distinct from
-       (old.staff_id, old.vendor_id, old.llc_id, old.pay_date, old.method, old.reference, old.bank_account_id,
-        old.days, old.rate, old.gross, old.adjustments_total, old.loan_deduction, old.net_amount,
-        old.payment_type, old.taxable_1099, old.period_start, old.period_end)
-       or (new.status is distinct from old.status and coalesce(new.status, '') <> 'cleared') then
+    if (to_jsonb(new) - 'status' - 'updated_at') is distinct from (to_jsonb(old) - 'status' - 'updated_at')
+       or (new.status is distinct from old.status
+           and (coalesce(old.status, '') in ('void', 'voided') or coalesce(new.status, '') in ('void', 'voided'))) then
       raise exception 'You cannot edit or void a payment to yourself. Ask another payroll person.' using errcode = '42501';
     end if;
   end if;
@@ -184,6 +233,63 @@ revoke all on function public.tg_contractor_payment_own_pay_guard() from public,
 create trigger contractor_payment_own_pay_guard
   before insert or update or delete on public.contractor_payment
   for each row execute function public.tg_contractor_payment_own_pay_guard();
+
+-- check_register: the same rule for a check to her (by its vendor, or by a linked payment to her). A bank match
+-- (matched_* fields and a non-void status) still passes.
+create or replace function public.payroll_check_is_own(p_id uuid, p_vendor_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select public.payroll_is_own_payee(null, p_vendor_id)
+      or (p_id is not null and exists (
+            select 1 from public.contractor_payment cp
+             where cp.check_register_id = p_id
+               and public.payroll_is_own_payee(cp.staff_id, cp.vendor_id)));
+$$;
+revoke all on function public.payroll_check_is_own(uuid, uuid) from public, anon;
+grant execute on function public.payroll_check_is_own(uuid, uuid) to authenticated, service_role;
+
+create or replace function public.tg_check_register_own_pay_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  c_free constant text[] := array['status', 'updated_at', 'matched_bank_transaction_id', 'matched_at', 'matched_by'];
+begin
+  if auth.uid() is null then
+    return coalesce(new, old);
+  end if;
+  if tg_op = 'INSERT' then
+    if public.payroll_check_is_own(new.id, new.vendor_id) then
+      raise exception 'You cannot write a check to yourself. Ask another payroll person.' using errcode = '42501';
+    end if;
+    return new;
+  elsif tg_op = 'DELETE' then
+    if public.payroll_check_is_own(old.id, old.vendor_id) then
+      raise exception 'You cannot delete a check to yourself. Ask another payroll person.' using errcode = '42501';
+    end if;
+    return old;
+  end if;
+  if public.payroll_check_is_own(old.id, old.vendor_id) or public.payroll_check_is_own(new.id, new.vendor_id) then
+    if (to_jsonb(new) - c_free) is distinct from (to_jsonb(old) - c_free)
+       or (new.status is distinct from old.status
+           and (coalesce(old.status, '') in ('void', 'voided') or coalesce(new.status, '') in ('void', 'voided'))) then
+      raise exception 'You cannot edit or void a check to yourself. Ask another payroll person.' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.tg_check_register_own_pay_guard() from public, anon;
+
+create trigger check_register_own_pay_guard
+  before insert or update or delete on public.check_register
+  for each row execute function public.tg_check_register_own_pay_guard();
 
 create or replace function public.tg_disbursement_entry_own_pay_guard()
 returns trigger
@@ -209,6 +315,33 @@ revoke all on function public.tg_disbursement_entry_own_pay_guard() from public,
 create trigger disbursement_entry_own_pay_guard
   before insert or update or delete on public.disbursement_entry
   for each row execute function public.tg_disbursement_entry_own_pay_guard();
+
+-- staff_payroll_adjustment: the grant holder (outside the payroll tier) may only mark an unapplied adjustment applied
+-- to a batch, which is what Disbursement Export's generate_disbursement_batch does as the caller. Nothing else.
+create or replace function public.tg_staff_payroll_adjustment_grant_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  c_free constant text[] := array['applied', 'applied_at', 'applied_batch_id'];
+begin
+  if auth.uid() is null or public.can_manage_payroll_adjustments() or not public.payroll_full_grant_holder() then
+    return new;
+  end if;
+  if (to_jsonb(new) - c_free) is distinct from (to_jsonb(old) - c_free)
+     or coalesce(old.applied, false) <> false or new.applied is distinct from true or new.applied_batch_id is null then
+    raise exception 'Only the payroll tier can change a payroll adjustment.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.tg_staff_payroll_adjustment_grant_guard() from public, anon;
+
+create trigger staff_payroll_adjustment_grant_guard
+  before update on public.staff_payroll_adjustment
+  for each row execute function public.tg_staff_payroll_adjustment_grant_guard();
 
 -- The Payroll page functions: one payout-tier test each, swapped for the payroll grant.
 do $do$
@@ -251,41 +384,28 @@ begin
 end
 $do$;
 
--- Rows the Payroll pages read and write, for the granted login (the payroll tier keeps its own policies).
-create policy staff_select_payroll_grant on public.staff
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+
+-- Rows the Payroll pages read, for the granted login only (the payroll tier keeps its own policies).
 create policy staff_role_assignment_select_payroll_grant on public.staff_role_assignment
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy staff_llc_ach_enrollment_select_payroll_grant on public.staff_llc_ach_enrollment
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy schedule_assignment_select_payroll_grant on public.schedule_assignment
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy pay_cycle_setting_select_payroll_grant on public.pay_cycle_setting
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy pay_period_select_payroll_grant on public.pay_period
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
-create policy pay_period_update_payroll_grant on public.pay_period
-  for update to authenticated
-  using ((select public.can_use_payout_page('payroll'))) with check ((select public.can_use_payout_page('payroll')));
-create policy timecard_select_payroll_grant on public.timecard
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
-create policy timecard_update_payroll_grant on public.timecard
-  for update to authenticated
-  using ((select public.can_use_payout_page('payroll'))) with check ((select public.can_use_payout_page('payroll')));
-create policy staff_loan_payroll_grant on public.staff_loan
-  for all to authenticated
-  using ((select public.can_use_payout_page('payroll'))) with check ((select public.can_use_payout_page('payroll')));
-create policy staff_loan_installment_payroll_grant on public.staff_loan_installment
-  for all to authenticated
-  using ((select public.can_use_payout_page('payroll'))) with check ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
+create policy staff_loan_select_payroll_grant on public.staff_loan
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
+create policy staff_loan_installment_select_payroll_grant on public.staff_loan_installment
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy staff_payroll_adjustment_select_payroll_grant on public.staff_payroll_adjustment
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
-create policy staff_payroll_adjustment_insert_payroll_grant on public.staff_payroll_adjustment
-  for insert to authenticated with check ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy staff_payroll_adjustment_update_payroll_grant on public.staff_payroll_adjustment
   for update to authenticated
-  using ((select public.can_use_payout_page('payroll'))) with check ((select public.can_use_payout_page('payroll')));
+  using ((select public.payroll_full_grant_holder())) with check ((select public.payroll_full_grant_holder()));
 create policy payout_check_list_dispatch_select_payroll_grant on public.payout_check_list_dispatch
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));
 create policy payout_import_hold_select_payroll_grant on public.payout_import_hold
-  for select to authenticated using ((select public.can_use_payout_page('payroll')));
+  for select to authenticated using ((select public.payroll_full_grant_holder()));

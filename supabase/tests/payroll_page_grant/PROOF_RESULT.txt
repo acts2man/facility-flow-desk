@@ -1,16 +1,34 @@
-Run on live 2026-12-31 (Pacific), one batch from assemble.sh: migration text, then 02_checks.sql. The batch ends in
-RAISE EXCEPTION, so nothing was kept. Result: failures=0, 33 PASS.
+Rolled-back live proof, 2026-12-31 (after the independent review fixes). Batch = the three migration files
+(20270103010000, ...010100, ...010200) + 02_checks.sql, one call that always ends in RAISE EXCEPTION, so
+nothing was kept.
 
-Desiree's login and the office manager's login get identical answers (md5 of every row) from: get_period_payout_preview
-(12/12-12/25), get_payout_runs, get_outstanding_payouts, get_contractor_payments, get_loans_overview,
-get_missing_pay_rates, get_timecard_overlaps, payout_rate_at_home, get_unbacked_paid_timecards, and the tables staff,
-pay_period, staff_llc_ach_enrollment, staff_payroll_adjustment, schedule_assignment, staff_role_assignment, timecard,
-staff_loan, disbursement_entry, pay_cycle_setting.
-Her own payment: amount change refused, status void refused, void_contractor_payment refused, insert refused.
-Edit preview for another payee answers. can_use_payout_page('payroll') true and my_payout_pages has 'payroll'.
-can_manage_ach_enrollment / can_view_staff_pay / can_manage_payroll_adjustments / can_run_payout stay false; a staff
-pay-rate update matches 0 rows. The office manager can still edit her payment. A placement agent sees no payout runs,
-is refused payments and has no payroll grant. An update with no signed-in user (jobs) is not blocked.
-Not run on live: a DELETE of her payment (kept out of the batch; same trigger branch). The first run found two read
-gaps (preview and runs differed) because she could not read schedule_assignment; the policy was added and the rerun
-matched.
+PROOF_RESULT failures=0
+PASS same-as-office-manager x19: get_period_payout_preview, get_payout_runs, get_outstanding_payouts,
+     get_contractor_payments, get_loans_overview, get_missing_pay_rates, get_timecard_overlaps, payout_rate_at_home,
+     staff, pay_period, staff_llc_ach_enrollment, staff_payroll_adjustment, schedule_assignment, staff_role_assignment,
+     timecard, staff_loan, disbursement_entry, pay_cycle_setting, get_unbacked_paid_timecards (md5 of every row equal)
+PASS own payment amount change refused
+PASS own payment void refused
+PASS void_contractor_payment on own payment refused
+PASS own payment insert refused
+PASS edit context for another payee answers
+PASS grant true for her / my_payout_pages has payroll
+PASS ACH / pay rate / pay cycle / payout tier gates stay closed
+PASS staff pay rate update matches no row
+PASS office manager not blocked on her payment
+PASS placement agent sees no payout runs / refused payments / no payroll
+PASS job update not blocked
+PASS own check amount change refused
+PASS own check bank-match field still writable
+PASS check to her own vendor refused
+PASS check to a new vendor in her name refused
+PASS own payment notes change refused
+PASS adjustment insert refused
+PASS adjustment amount change refused
+PASS pay period update matches no row
+PASS time card update matches no row
+PASS backup accountant has no grant
+
+Not covered: no voided payment to her exists on live, so "restore a voided own payment" was not exercised
+(the trigger refuses any status change into or out of void). A vendor created under a different name than hers
+is not caught (stated limit).
