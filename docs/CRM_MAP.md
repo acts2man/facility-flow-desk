@@ -154,7 +154,7 @@ including the 83 tables no migration creates).
 | Workforce | `/staff`, `/scheduling`, `/scheduling/board`, `/timelogs`, `/timesheets`, `/timecard-approval`, `/unavailability`, `/time-off`, `/training-dashboard`, attendance pages | Staff records, schedule board, time cards |
 | Payroll | `/payout-preview`, `/payout-runs`, `/payments`, `/loans`, `/payroll-dashboard`, `/contractors`, `/form-1099-report`, `/form-1099-filing`, `/payout-statements`, `/transportation-payouts`, `/placement-payouts`, `/ach-setup` | Contractor payouts (`PayrollAccessGuard`: app_manager, executive_director, office_manager) |
 | Billing | `/intake-queue/billing`, `/billing-portal-queue`, `/manual-delivery-queue`, `/invoice-automation`, `/finance-collections`, `/check-deposits`, `/billing-profiles`, `/payer-aliases`, `/rates-and-fees`, `/transactions` | Invoices, delivery queues, collections, billing setup |
-| Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
+| Bank Activity / Setup | `/bank-activity`, `/bank-import`, `/expense-coding`, `/deposit-matching`, `/checks-not-in-bank`, `/check-register`, `/intercompany-transfers`, `/vendors`, `/bank-accounts` | Bank transactions, coding, deposit-to-payment matching, check register, vendors |
 | Compliance | `/intake-queue/compliance`, `/weekly-insurance-check` | Intake compliance queue, weekly Anthem insurance check |
 | Documents / Reports | `/documents`, `/finance-reports`, `/care-home-reports`, `/agent-metrics` (Placement Reports), `/reports/birthdays`, `/mastercare-outstanding`, `/profitability`, ... | Document generators and reports |
 
@@ -787,6 +787,23 @@ Migration `20261229190500_anthem_recup_track.sql`, local proof `runuser -u postg
   `app_config.email_sandbox` is on, mail is redirected to the bookkeeping inboxes instead.
 - Bank side: `bank_transaction` rows are imported (`/bank-import`, Plaid), coded on `/expense-coding`, and deposits are
   matched to payments on `/deposit-matching` (`suggest_payment_matches`, `reconcile_deposit_to_payment(s)`).
+- **Checks Not in Bank (added 2026-12-31, migration `20270103040000`).** Bank Activity > **Checks Not in Bank**
+  (`/checks-not-in-bank`, page `src/pages/ChecksNotInBank.jsx`, rules for display in `src/lib/checksNotInBank.js`) lists
+  completed, not-deleted check payments that are not tied to a bank line and not cash-not-deposited. Read-only: every
+  rule is in `checks_not_in_bank_report(p_from, p_to, p_llc, p_include_matches)` (SECURITY INVOKER, 42501 unless
+  `can_use_billing_money_tables()`, anon revoked; default the last 90 days Pacific, range at most 400 days). One
+  physical check = every payment row AND every personal-funds (`pni_transaction`) deposit row of one `check_group_id`, or the same company + check number within 10 days (a number already tied to
+  the bank is never merged with an untied one, so a mistyped number stays separate). Matching looks back 90 days before
+  the range so older checks claim their deposits first. Groups: same-amount untied credit 30 days before to 60 after (checks are often posted weeks after the deposit)
+  (same company, or a check-type deposit line in another company) taken one to one, earliest check first
+  (`amount_match`, `other_company`, or `shares_deposit` when another check wanted the same deposit); a check-type
+  deposit equal to 2-5 open checks of the same company (`deposited_with_others`); numbers starting 01-/PNI/ACH/EFT
+  (`electronic`); same number posted twice (`possible_double`); within 7 days of the company's last bank day
+  (`too_recent`); an untied same-company credit within $1 (`near_amount`, likely a typo); else `not_found`.
+  A check counts as tied when any row is linked by `bank_transaction_id` or `bank_payment_match`; a bank line counts as
+  used when a payment, a match row, a live PNI row or an expense-coding allocation points at it. The page hides `amount_match` unless asked, shows each company's bank-data date,
+  and exports CSV/Excel. Access = the same seats as Deposit Matching (`permissions.js` lists and the Bank Activity tab
+  grant). Proof `bash scripts/verify-checks-not-in-bank-sql.sh`.
 - **MasterCare deposits (added 2026-12-24, migration `20261225211700`).** Deposit Matching > **MasterCare** tab lists
   every unmatched MasterCare (Bill.com) deposit from the last 90 days with the plan `mc_deposit_plan()` worked out:
   **Tie to posted payment** (a payment with the memo's Bill.com id as its reference, or one hand-posted payment of the

@@ -82,6 +82,7 @@ export const CURATED_PAGES = [
   { label: "Bank Activity Overview", path: "/bank-activity", section: "Bank Activity", keywords: ["bank activity", "overview", "command center", "hub", "bank dashboard"] },
   { label: "Import Bank CSV", path: "/bank-import", section: "Bank Activity", keywords: ["bank import", "csv import"] },
   { label: "Expense Coding", path: "/expense-coding", section: "Bank Activity", keywords: ["coding", "expenses"] },
+  { label: "Checks Not in Bank", path: "/checks-not-in-bank", section: "Bank Activity", keywords: ["missing check", "check not deposited", "check not in bank", "undeposited check", "lost check", "check hunt"] },
   { label: "Deposit Matching", path: "/deposit-matching", section: "Bank Activity", keywords: ["deposit", "deposits", "match deposit", "receipts", "incoming payment", "apply deposit", "cash receipt"] },
   { label: "Receipts Review", path: "/receipts-review", section: "Bank Activity", keywords: ["receipts", "receipt review", "review receipts"] },
   { label: "Bank Reconciliation", path: "/transaction-reconciliation", section: "Bank Activity", keywords: ["reconciliation", "reconcile", "bank rec", "transaction reconciliation", "variance", "statement balance"] },
