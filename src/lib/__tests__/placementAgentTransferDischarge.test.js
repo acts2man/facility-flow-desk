@@ -88,7 +88,7 @@ describe("every client path to transfer_resident / discharge_resident is guarded
     expect(read("src/components/residents/TransferDialog.jsx")).toContain("canTransferOrDischargeResident");
     // The discharge door checks the caller in the database (discharge_resident_with_rules); a placement agent is
     // refused there (can_change_resident_records() leaves placement_agent out) and never sees the button below.
-    expect(read("supabase/migrations/20270103181700_discharge_resident_with_rules.sql"))
+    expect(read("supabase/migrations/20270103194100_discharge_resident_with_rules.sql"))
       .toMatch(/if not v_ovs and not \(public\.can_change_resident_records\(\)/);
   });
 

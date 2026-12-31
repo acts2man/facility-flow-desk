@@ -1,4 +1,4 @@
--- Local fixture for 20270103181700_discharge_resident_with_rules.sql. Shapes follow live (read 2026-12-31) for the
+-- Local fixture for 20270103194100_discharge_resident_with_rules.sql. Shapes follow live (read 2026-12-31) for the
 -- columns discharge_resident() touches. discharge_resident() itself is the LIVE body (md5 checked in 01).
 -- generate_discharge_final_invoice() and billing_profile_lapse_last_owed_day() are stubs that record the call.
 create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;

@@ -41,7 +41,7 @@ export function statusForDischargeType(type) {
 // ── THE DISCHARGE POP-UP: one set of rules for every seat ───────────────────
 // Owner decision 2026-12-31: the office and the Administrator Overseer use ONE Discharge pop-up
 // (src/components/residents/DischargeDialog.jsx) that goes through ONE database door,
-// public.discharge_resident_with_rules() (migration 20270103181700). That function repeats every rule below and is
+// public.discharge_resident_with_rules() (migration 20270103194100). That function repeats every rule below and is
 // the real gate; these are the screen's copy so Confirm can say what is missing before anything is sent.
 //
 // Everyone: pick a reason, write a note, a self-discharge needs this stay's signed move-out form (resident document

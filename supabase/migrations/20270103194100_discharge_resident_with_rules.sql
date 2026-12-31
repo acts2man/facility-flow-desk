@@ -285,4 +285,4 @@ grant execute on function public.discharge_resident(uuid, date, text, date, text
 comment on function public.discharge_resident_with_rules(uuid, date, text, text, uuid) is
   'The one discharge door for the office and Administrator Overseers: same reason list, signed form for a '
   'self-discharge, required note; overseers limited to their own homes and 31 days back. Runs the unchanged '
-  'discharge_resident() as the owner and writes the billing log. See migration 20270103181700.';
+  'discharge_resident() as the owner and writes the billing log. See migration 20270103194100.';

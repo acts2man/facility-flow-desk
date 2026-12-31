@@ -132,7 +132,7 @@ export function overseerHoldAction({ functionalRole, access, resident, activeHol
 }
 
 /**
- * Discharge for the Administrator Overseer (owner request 2026-12-31, migration 20270103181700).
+ * Discharge for the Administrator Overseer (owner request 2026-12-31, migration 20270103194100).
  * The button shows only for her (primary role home_overseer), for an active resident in one of her homes with an
  * active placement. She uses the same Discharge pop-up and the same rules as the office
  * (src/lib/dischargeTypes.js), plus a 31-day limit on the date. The database function

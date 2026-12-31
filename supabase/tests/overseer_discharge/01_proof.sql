@@ -1,4 +1,4 @@
--- Proof for 20270103181700 (one discharge door for office and overseers, billing log) and 20270103182600 (discharge FYIs) on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
+-- Proof for 20270103194100 (one discharge door for office and overseers, billing log) and 20270103194300 (discharge FYIs) on a throwaway cluster. Ends in RAISE EXCEPTION with the report.
 do $$
 declare
   ok int := 0; bad int := 0; log text := '';

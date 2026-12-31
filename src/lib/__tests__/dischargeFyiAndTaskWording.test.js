@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 const MIG = (f) => readFileSync(path.resolve(__dirname, "../../../supabase/migrations", f), "utf8");
-const WORDING = MIG("20270103182500_discharge_task_collect_wording.sql");
-const FYI = MIG("20270103182600_discharge_fyi_notices.sql");
+const WORDING = MIG("20270103194200_discharge_task_collect_wording.sql");
+const FYI = MIG("20270103194300_discharge_fyi_notices.sql");
 
 function body(sql) {
   const a = sql.indexOf("as $fn$") + "as $fn$".length;

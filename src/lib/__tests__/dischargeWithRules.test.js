@@ -1,4 +1,4 @@
-// One Discharge pop-up and one database door for every seat (owner decision 2026-12-31, migration 20270103181700).
+// One Discharge pop-up and one database door for every seat (owner decision 2026-12-31, migration 20270103194100).
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +13,7 @@ import { canTransferOrDischargeResident } from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const MIG = read("supabase/migrations/20270103181700_discharge_resident_with_rules.sql");
+const MIG = read("supabase/migrations/20270103194100_discharge_resident_with_rules.sql");
 
 describe("overseer discharge: who sees the button", () => {
   const ok = { ok: true };
@@ -164,7 +164,7 @@ describe("a form's date is read in Pacific time, like the database", () => {
     expect(moveOutFormsForStay(docs, "2026-12-31")).toHaveLength(1);
   });
   it("the migration only puts the old door behind the wrapper", () => {
-    const sql = fs.readFileSync(path.resolve("supabase/migrations/20270103181700_discharge_resident_with_rules.sql"), "utf8");
+    const sql = fs.readFileSync(path.resolve("supabase/migrations/20270103194100_discharge_resident_with_rules.sql"), "utf8");
     expect(sql).toMatch(/revoke execute on function public\.discharge_resident\(uuid, date, text, date, text\) from public, anon, authenticated;/);
     expect(sql).toMatch(/and ai\.resident_id = p_resident_id/);
   });

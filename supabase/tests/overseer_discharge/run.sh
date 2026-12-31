@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Throwaway PG16 proof for 20270103181700 (overseer discharge) and 20270103182600 (discharge FYIs). Nothing touches live.
+# Throwaway PG16 proof for 20270103194100 (overseer discharge) and 20270103194300 (discharge FYIs). Nothing touches live.
 set -euo pipefail
 if [ "$(id -u)" = "0" ] && command -v runuser >/dev/null; then
   S="$(mktemp -d)"; chown nobody "$S"
@@ -14,7 +14,7 @@ mkdir -p "$W/r"; pg_ctl -D "$W/d" -o "-k $W/r -p $P -c listen_addresses=''" -l "
 q() { psql -h "$W/r" -p $P -U postgres -v ON_ERROR_STOP=1 -q "$@"; }
 q -f "$HERE/00_local_fixture.sql" >/dev/null
 q -f "$HERE/00b_live_discharge_resident.sql" >/dev/null
-for m in 20270103181700_discharge_resident_with_rules 20270103182500_discharge_task_collect_wording 20270103182600_discharge_fyi_notices; do
+for m in 20270103194100_discharge_resident_with_rules 20270103194200_discharge_task_collect_wording 20270103194300_discharge_fyi_notices; do
   q -f "$REPO/supabase/migrations/$m.sql" >/dev/null
   q -f "$REPO/supabase/migrations/$m.sql" >/dev/null   # re-apply must be safe
 done
