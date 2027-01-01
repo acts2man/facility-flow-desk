@@ -22,6 +22,6 @@ describe("chat alerts", () => {
   });
   it("texts carry no message content", () => {
     expect(`${CHAT_ALERT_TITLE} ${CHAT_ALERT_BODY}`).not.toMatch(/smith|fell|resident/i);
-    expect(chatOpenPath("a b")).toBe("/communications?tab=conversations&thread=a%20b");
+    expect(chatOpenPath("a b")).toBe("/team-chat?thread=a%20b");
   });
 });

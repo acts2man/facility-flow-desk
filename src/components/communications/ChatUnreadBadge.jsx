@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { CHAT_UNREAD_QUERY_KEY, chatUnreadTotal, chatUnreadLabel } from "@/lib/chatUnread";
 
 /** Blue count beside the Communications menu: chat messages from other people you have not opened yet. */
-export default function ChatUnreadBadge() {
+export default function ChatUnreadBadge({ className = "text-xs ml-1 bg-blue-100 text-blue-700" }) {
   const { actualUser, isImpersonating } = useAuth();
   const userId = actualUser?.id || null;
   const { data: rows = [] } = useQuery({
@@ -24,7 +24,7 @@ export default function ChatUnreadBadge() {
   const label = chatUnreadLabel(chatUnreadTotal(rows));
   if (!label) return null;
   return (
-    <Badge className="text-xs border-0 ml-1 bg-blue-100 text-blue-700" title="Unread chat messages">
+    <Badge className={`border-0 ${className}`} title="Unread chat messages">
       {label}
     </Badge>
   );

@@ -1,13 +1,14 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   Home as HomeIcon, Users, CheckSquare, CalendarDays, Bed,
-  Bell, Kanban, MoreHorizontal, Building2, Mail, HandCoins, ClipboardCheck, UserX,
+  Bell, Kanban, MoreHorizontal, Building2, Mail, HandCoins, ClipboardCheck, UserX, MessageSquare,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccess } from "@/lib/permissions";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { useCalendarOpen } from "@/hooks/useCalendarOpen";
 import { CALENDAR_PATH } from "@/lib/overseerCalendar";
+import ChatUnreadBadge from "@/components/communications/ChatUnreadBadge";
 
 // Phone tab bar, by PRIMARY functional role (2026-12-15 redesign: every office
 // seat gets Tasks, the seats that live in email get the Inbox, and no seat is
@@ -141,6 +142,13 @@ export function visibleTabs(functionalRole, canOpen) {
   return [...chosen, DRAWER_TAB];
 }
 
+// Chat is an extra tab just before More for everyone who can open the Chat page (owner request 2027-01-01); no other tab is
+// removed for it. Caregivers cannot open Chat, so their bar is unchanged.
+export const CHAT_TAB = Object.freeze({ key: "chat", label: "Chat", icon: MessageSquare, to: "/team-chat" });
+export function withChatTab(tabs, canOpen) {
+  return canOpen(CHAT_TAB.to) ? [...tabs.filter((t) => t !== DRAWER_TAB), CHAT_TAB, DRAWER_TAB] : tabs;
+}
+
 // Matches a tab's `to` against the current location. Exact-match for "/" and
 // "/?section=*" (so caregiver tabs only highlight when both pathname and
 // section param match). Prefix-match for everything else so e.g. /residents/123
@@ -167,9 +175,11 @@ export default function MobileBottomTabBar() {
   const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
   const { openDrawer } = useMobileDrawer();
   const { open: calendarOpen } = useCalendarOpen();
-  const tabs = functionalRole === "home_overseer" && calendarOpen
+  const canOpen = (path) => canAccess(functionalRole, user?.role, path, additionalRoles, tabAccess);
+  const tabs = withChatTab(functionalRole === "home_overseer" && calendarOpen
     ? OVERSEER_TABS_WITH_CALENDAR
-    : visibleTabs(functionalRole, (path) => canAccess(functionalRole, user?.role, path, additionalRoles, tabAccess));
+    : visibleTabs(functionalRole, canOpen), canOpen);
+  const labelSize = tabs.length > 5 ? "text-[10px] tracking-tight" : "text-[11px]";
 
   return (
     <nav
@@ -185,13 +195,14 @@ export default function MobileBottomTabBar() {
           const body = (
             <>
               <span
-                className={`flex h-8 w-14 items-center justify-center rounded-full transition-colors ${
+                className={`relative flex h-8 w-full max-w-14 items-center justify-center rounded-full transition-colors ${
                   active ? "bg-primary/10 text-primary" : "text-muted-foreground"
                 }`}
               >
                 <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 2} />
+                {tab.key === "chat" && <ChatUnreadBadge className="absolute -top-1 left-1/2 ml-0.5 px-1.5 py-0 text-[10px] bg-red-600 text-white hover:bg-red-600" />}
               </span>
-              <span className={`text-[11px] leading-none ${active ? "text-primary font-semibold" : "text-muted-foreground"}`}>
+              <span className={`${labelSize} leading-none whitespace-nowrap ${active ? "text-primary font-semibold" : "text-muted-foreground"}`}>
                 {tab.label}
               </span>
             </>
@@ -200,7 +211,7 @@ export default function MobileBottomTabBar() {
 
           if (tab.to === "__drawer__") {
             return (
-              <li key={tab.key} className="flex-1">
+              <li key={tab.key} className="flex-1 min-w-0">
                 <button type="button" onClick={openDrawer} aria-label="More navigation" className={cell}>
                   {body}
                 </button>
@@ -209,7 +220,7 @@ export default function MobileBottomTabBar() {
           }
 
           return (
-            <li key={tab.key} className="flex-1">
+            <li key={tab.key} className="flex-1 min-w-0">
               <Link to={tab.to} aria-current={active ? "page" : undefined} className={cell}>
                 {body}
               </Link>

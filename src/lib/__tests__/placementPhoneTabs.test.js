@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 
+vi.mock("@/components/communications/ChatUnreadBadge", () => ({ default: () => null }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({}) }));
 vi.mock("@/contexts/MobileDrawerContext", () => ({ useMobileDrawer: () => ({}) }));
 

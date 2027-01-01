@@ -23,5 +23,5 @@ export function shouldAlertChat({ message, thread, user, activeThreadId = null, 
 }
 
 export function chatOpenPath(threadId) {
-  return `/communications?tab=conversations&thread=${encodeURIComponent(threadId)}`;
+  return `/team-chat?thread=${encodeURIComponent(threadId)}`;
 }

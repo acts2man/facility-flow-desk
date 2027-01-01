@@ -196,6 +196,7 @@
    "description": "Inbox, threads, email/SMS, IVR call recordings. Protected: inbox access control.",
    "globs": [
     "src/components/communications/**",
+    "src/components/chat/**",
     "src/components/ivr/**",
     "src/lib/thread*.js",
     "src/lib/email*.js",
