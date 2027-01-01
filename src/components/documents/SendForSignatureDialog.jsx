@@ -72,7 +72,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
                 <select className="w-full border rounded-md h-9 px-2 text-sm bg-white" value={sender} onChange={(e) => setSender(e.target.value)}>
                   {info.senders.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
                 </select>
-                <p className="text-xs text-muted-foreground">Picked for you: the home's company, or Sacramento Senior Care for recuperative papers. Change it if needed.</p>
+                <p className="text-xs text-muted-foreground">Picked for you by the document: the home's company for admission forms, Sacramento Senior Care for recuperative program papers. Change it if needed.</p>
               </div>
             )}
             {info.choices > 0 && <p className="text-xs text-muted-foreground">The resident must pick accept or decline ({info.choices} choice{info.choices === 1 ? "" : "s"}) while signing.</p>}
