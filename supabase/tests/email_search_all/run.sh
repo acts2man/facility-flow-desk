@@ -13,6 +13,7 @@ run -d t -q -f "$T/00_fixture.sql" >/dev/null
 # seed BEFORE the migration so the backfill is exercised
 run -d t -q -f "$T/01_seed.sql" >/dev/null
 run -d t -q -f "$REPO/supabase/migrations/20270104110000_email_search_message_text.sql" >/dev/null
+run -d t -q -f "$REPO/supabase/migrations/20270104133000_email_search_thread_first.sql" >/dev/null
 run -d t -f "$T/02_checks.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR|ms' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 echo "ALL PROOFS PASSED"
