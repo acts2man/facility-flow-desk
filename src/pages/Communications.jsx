@@ -781,7 +781,11 @@ export default function Communications({ chatOnly = false } = {}) {
   function handleNewDMCreated(thread) {
     qc.invalidateQueries({ queryKey: ["comm-threads-internal"] });
     qc.invalidateQueries({ queryKey: ["comm-threads-main", "all"] });
+    // Keep the new chat in the pool right away (the lists refill a moment later) and, on a phone or narrow window, open it:
+    // otherwise the list stays on screen and there is no box to type in.
+    if (thread?.id) setPinnedThread(thread);
     setSelectedThreadId(thread.id);
+    setMobileView("thread");
     if (!isSupervisor) setInboxMode("internal");
     else setSelectedView({ type: "internal" });
   }
