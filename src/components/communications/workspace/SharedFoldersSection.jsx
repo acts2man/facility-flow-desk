@@ -156,10 +156,10 @@ export default function SharedFoldersSection({ activeFolderId, activeViewType, o
       {groups.map(({ dept, list }) => (
         <div key={dept}>
           <div className="px-3 pt-4 pb-1 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">{getDepartmentLabel(dept)} folders</span>
+            <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90" title={`${getDepartmentLabel(dept)} folders`}>{getDepartmentLabel(dept)} folders</span>
             <button
               title="New folder (shared with everyone on this inbox)" aria-label={`New ${getDepartmentLabel(dept)} folder`}
-              className="h-6 px-1.5 flex items-center gap-1 rounded text-[11px] font-medium text-primary hover:bg-primary/10"
+              className="h-6 px-1.5 flex items-center gap-1 shrink-0 whitespace-nowrap rounded text-[11px] font-medium text-primary hover:bg-primary/10"
               onClick={() => { const n = window.prompt(`New ${getDepartmentLabel(dept)} folder name (shared with everyone on this inbox)`); if (n) run(() => createSharedFolder(dept, n), "Folder created"); }}
             ><Plus className="w-3.5 h-3.5" />New folder</button>
           </div>
