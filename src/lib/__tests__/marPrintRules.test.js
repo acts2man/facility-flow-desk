@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { weekSheets, greyedDates, marOrdered, splitFrequency, isPrn, marBlock, lic622Rows, cleanFacilityName, printWarnings, daysInMonth } from "@/lib/marPrintRules";
+import { effectiveEndDate, weekSheets, greyedDates, marOrdered, splitFrequency, isPrn, marBlock, lic622Rows, cleanFacilityName, printWarnings, daysInMonth } from "@/lib/marPrintRules";
 
 // Invented data only.
 describe("weekSheets", () => {
@@ -68,5 +68,27 @@ describe("blocks and rows", () => {
   });
   it("warns, in words, when the Admission Date is blank", () => {
     expect(printWarnings({ meds: [], admission: { date: null, reason: "no_active_assignment" } })[0]).toContain("blank because the resident has no active placement");
+  });
+});
+
+describe("duration from the note (invented data)", () => {
+  const med = { medication_name: "X", frequency: "Mon, Wed, Fri (9AM)", status: "active", start_date: "2027-01-06", days_of_week: [1, 3, 5], duration_note: "21 days, refill by primary doctor" };
+  const dates = weekSheets(2027, 1).flatMap((w) => w.dates);
+  it("ends 21 calendar days from the start (start = day 1) and greys the rest", () => {
+    expect(effectiveEndDate(med)).toBe("2027-01-26");
+    const g = greyedDates(med, dates);
+    expect(g.has("2027-01-25")).toBe(false); // Monday, still due
+    expect(g.has("2027-01-27")).toBe(true);
+    expect(g.has("2027-01-29")).toBe(true);
+    expect(g.has("2027-01-04")).toBe(true); // before the start
+  });
+  it("a real end date wins; no start date or no number means no end", () => {
+    expect(effectiveEndDate({ ...med, end_date: "2027-01-15" })).toBe("2027-01-15");
+    expect(effectiveEndDate({ ...med, start_date: null })).toBeNull();
+    expect(effectiveEndDate({ ...med, duration_note: "until better" })).toBeNull();
+  });
+  it("prints the derived last day in the instruction", () => {
+    expect(marBlock(med).instruction).toContain("Last day 01/26/2027");
+    expect(marBlock({ ...med, end_date: "2027-01-15" }).instruction).not.toContain("Last day");
   });
 });
