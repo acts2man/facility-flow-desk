@@ -17,6 +17,8 @@ import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internal
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import { stripThemeForegroundColor } from "@/lib/emailHtmlColors";
 import { openEmailLinksInNewTab } from "@/lib/emailLinks";
+import { isProtectedConversation } from "@/lib/secureEmail";
+import { ProtectedBadge } from "./ProtectedEmailToggle";
 
 // Signature accent shared across the comms workspace (Pass 1 / Pass 2).
 const GOLD = "#d4a23b";
@@ -428,6 +430,7 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isProtectedConversation([msg]) && <ProtectedBadge />}
           {hasAttachments && (
             <Paperclip aria-label="Has attachments" className="w-3.5 h-3.5 text-muted-foreground" />
           )}

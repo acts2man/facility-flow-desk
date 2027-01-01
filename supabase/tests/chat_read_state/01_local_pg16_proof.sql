@@ -3,7 +3,7 @@ create schema auth; create function auth.uid() returns uuid language sql stable 
 create table user_profile(id uuid primary key, email text, is_active boolean);
 create table communication_thread(id uuid primary key, notes text, assigned_to uuid, source_channel text);
 create table communication_message(id uuid primary key default gen_random_uuid(), thread_id text, direction text, from_email text, created_at timestamptz default now());
-\i supabase/migrations/20270104083100_chat_read_state.sql
+\i supabase/migrations/20270104093000_chat_read_state.sql
 insert into user_profile values ('00000000-0000-0000-0000-00000000000a','a@x.com',true),('00000000-0000-0000-0000-00000000000b','b@x.com',true),
  ('00000000-0000-0000-0000-00000000000c','c@x.com',true),('00000000-0000-0000-0000-00000000000d','d@x.com',false);
 insert into communication_thread values ('11111111-0000-0000-0000-000000000001','{"participant_ids":["00000000-0000-0000-0000-00000000000a","00000000-0000-0000-0000-00000000000b","00000000-0000-0000-0000-00000000000d"]}','00000000-0000-0000-0000-00000000000a','internal');

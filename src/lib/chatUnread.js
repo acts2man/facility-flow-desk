@@ -1,5 +1,5 @@
 // Internal Chat unread: the query key and the pure total. The database (chat_unread_counts / chat_mark_read,
-// migration 20270104083100) decides who is a participant and what is unread; nothing here widens that.
+// migration 20270104093000) decides who is a participant and what is unread; nothing here widens that.
 export const CHAT_UNREAD_QUERY_KEY = "chat-unread-counts";
 
 /** Total unread chat messages across the rows chat_unread_counts() returned. */
