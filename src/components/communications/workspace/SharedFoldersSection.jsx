@@ -152,6 +152,7 @@ export function InboxFolders({ dept, label, onlyWhenOpen = false, open = true })
     catch (e) { toast.error(e?.message || "Could not save"); }
   };
   const name = label || dept;
+  const exists = (n, parent) => rows.some((r) => r.department_key === dept && (r.parent_id || null) === (parent || null) && String(r.name).trim().toLowerCase() === String(n).trim().toLowerCase());
 
   return (
     <div data-testid={`inbox-folders-${dept}`}>
@@ -161,7 +162,7 @@ export function InboxFolders({ dept, label, onlyWhenOpen = false, open = true })
           active={activeViewType === "folder" && activeFolderId === f.id}
           onSelect={() => onSelectFolder?.({ id: f.id, name: f.name, shared: true })}
           onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "folder", id: f.id }, ids) : undefined}
-          onAdd={() => { const n = window.prompt(`New subfolder inside "${f.name}"`); if (n) run(() => createSharedFolder(dept, n, f.id), "Subfolder created"); }}
+          onAdd={() => { const n = window.prompt(`New subfolder inside "${f.name}"`); if (n) { if (exists(n, f.id)) toast.info(`"${n.trim()}" already exists in ${f.name}`); else run(() => createSharedFolder(dept, n, f.id), "Subfolder created"); } }}
           onRules={() => setRulesFor(f)}
           onRename={() => { const n = window.prompt("Rename folder", f.name); if (n && n !== f.name) run(() => renameSharedFolder(f.id, n)); }}
           onDelete={() => { if (window.confirm(`Delete folder "${f.name}" and its subfolders? The emails are not deleted; they go back to the inbox.`)) run(() => deleteSharedFolder(f.id), "Folder deleted"); }}
@@ -170,7 +171,7 @@ export function InboxFolders({ dept, label, onlyWhenOpen = false, open = true })
       <button
         title={`New folder inside ${name} (shared with everyone on this inbox)`} aria-label={`New ${name} folder`}
         className="h-6 w-full pl-[26px] pr-2 flex items-center gap-1.5 whitespace-nowrap rounded text-[11px] font-medium text-primary/90 hover:bg-primary/10"
-        onClick={() => { const n = window.prompt(`New ${name} folder name (shared with everyone on this inbox)`); if (n) run(() => createSharedFolder(dept, n), "Folder created"); }}
+        onClick={() => { const n = window.prompt(`New ${name} folder name (shared with everyone on this inbox)`); if (n) { if (exists(n, null)) toast.info(`The folder "${n.trim()}" already exists in ${name}`); else run(() => createSharedFolder(dept, n), "Folder created"); } }}
       ><Plus className="w-3 h-3" />New folder</button>
       {rulesFor && <RulesDialog folder={rulesFor} rows={rows} rules={rules} onClose={() => setRulesFor(null)} refresh={refresh} />}
     </div>
