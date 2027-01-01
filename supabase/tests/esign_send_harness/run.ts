@@ -75,8 +75,8 @@ for (const [label, fn] of [["single", single], ["packet", packet]] as const) {
   r = await fn();
   const xml: string = (globalThis as any).__lastXml || "";
   ok(r.success === true && r.sent === true, `${label}: sends (${JSON.stringify(r).slice(0, 80)})`);
-  ok(posts().length === 1 && posts()[0].body.draft === true, `${label}: created as draft first`);
-  ok(sentCalls() === 1, `${label}: exactly one send call after the field check`);
+  ok(posts().length === 1 && posts()[0].body.draft === false, `${label}: created for sending at once (drafts show no fields)`);
+  ok(sentCalls() === 0, `${label}: no separate send call`);
   ok(/\{\{text:\d:n:f1_notice_email\}\}/.test(xml) && /\{\{text:\d:n:f1_notice_address\}\}/.test(xml), `${label}: notice email and address text tags are in the Word file`);
   ok(/\{\{checkbox:\d:y:f1_choice1_accept\}\}/.test(xml) && /\{\{checkbox:\d:y:f1_choice1_decline\}\}/.test(xml), `${label}: accept and decline tags are in the Word file`);
   console.log("   tags in file:", [...xml.matchAll(/\{\{[a-z]+:\d:[yn][^}]*\}\}/g)].map((m) => m[0]).join(" "));
@@ -84,11 +84,11 @@ for (const [label, fn] of [["single", single], ["packet", packet]] as const) {
   // fallback spelling
   setup("SignWellTest", "signwell"); fakeFetch({ fieldsBySpelling: (s) => good(s === "check" ? "x" : "") });
   r = await fn();
-  ok(r.success && posts().length === 2 && calls.some((c) => c.method === "DELETE") && sentCalls() === 1, `${label}: first spelling stored no tick boxes -> draft deleted, other spelling used, sent once`);
+  ok(r.success && posts().length === 2 && calls.some((c) => c.method === "DELETE") && sentCalls() === 0, `${label}: first spelling stored no tick boxes -> removed, other spelling used`);
   // never works
   setup("SignWellTest", "signwell"); fakeFetch({ fieldsBySpelling: () => good("") });
   r = await fn();
-  ok(r.success === false && /Nothing was sent/.test(r.error) && sentCalls() === 0 && F.inserts.length === 0, `${label}: no tick boxes at all -> nothing sent, nothing recorded (${r.error?.slice(0, 40)})`);
+  ok(r.success === false && /did not create the accept/.test(r.error) && F.inserts.length === 0, `${label}: no tick boxes at all -> error, nothing recorded (${r.error?.slice(0, 40)})`);
 }
 // PandaDoc (real resident name, provider unset)
 for (const [label, fn] of [["single", single], ["packet", packet]] as const) {

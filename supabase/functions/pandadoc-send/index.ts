@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { requesterFromSender, REQUESTER_FALLBACK, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { requesterFromSender, REQUESTER_FALLBACK, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, SIGNWELL_TEST_LAST_NAME, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -74,33 +74,38 @@ async function swFieldTypes(key: string, id: string, showRaw = false): Promise<{
   return { counts, raw };
 }
 /**
- * Create the document as a DRAFT (nothing is emailed), read back the fields SignWell stored, and only then send it.
- * When tick boxes were asked for but SignWell stored none, the draft is removed and the other spelling of the tag is tried;
- * if that also stores none, nothing is sent and staff are told. Draft documents email nobody, so no signer ever gets a dead link.
+ * Create the SignWell document and read its fields back. SignWell shows no fields on a DRAFT (not even signatures), so
+ * drafts cannot be checked; the document is created for sending instead.
+ * TEST documents (the made-up SignWellTest person only): create, read the stored fields, and if tick boxes were asked for
+ * but none were stored, remove it and try the other tag spelling; if neither works, keep the last one and say so.
+ * Every other document is created once with the default spelling and the field counts are only logged.
  */
 async function swCreateChecked(key: string, build: (checkTag: string) => any) {
-  const tries = ["checkbox", "check"];
+  const test = build("checkbox").test_mode === true;
+  const tries = test ? ["checkbox", "check"] : ["checkbox"];
   let made: any = null, body: any = null;
   for (let i = 0; i < tries.length; i++) {
-    body = { ...build(tries[i]), draft: true };
+    body = { ...build(tries[i]), draft: false };
     made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!made.ok || !made.body?.id) return { made, body };
     const wanted = (body.checkbox_groups || []).length;
-    const got = await swFieldTypes(key, String(made.body.id), body.test_mode === true).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
-    const seen = got.counts;
-    console.log(`[pandadoc-send] signwell draft fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (tick-box groups asked: ${wanted}) raw: ${got.raw}`);
-    if (!wanted || (seen.checkbox || 0) > 0) break;
-    // Test mode only: keep the last draft (it emails nobody) so the cause can be read afterwards.
-    if (i === tries.length - 1 && body.test_mode === true) console.log(`[pandadoc-send] kept unsent test draft ${made.body.id}`);
-    else await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
-    if (i === tries.length - 1) return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
+    const got = await swFieldTypes(key, String(made.body.id), test).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
+    console.log(`[pandadoc-send] signwell fields with "${tries[i]}" tags: ${JSON.stringify(got.counts)} (tick-box groups asked: ${wanted}) raw: ${got.raw}`);
+    if (!test || !wanted || (got.counts.checkbox || 0) > 0) return { made, body };
+    if (i === tries.length - 1) {
+      console.log(`[pandadoc-send] kept test document ${made.body.id} with no tick boxes`);
+      return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
+    }
+    await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
   }
-  const sent = await sw(key, `/documents/${made.body.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
-  if (!sent.ok) { await sw(key, `/documents/${made.body.id}`, { method: "DELETE" }); return { made: sent, body }; }
-  return { made, body: { ...body, draft: false } };
+  return { made, body };
 }
+// TEMPORARY: until one SignWellTest document comes back with every field (tick boxes, notice text), only the made-up test person
+// is sent; everyone else gets this message whatever SIGNWELL_BAA_SIGNED says. Lift by removing the two `!isTestOwner` checks.
+const isTestOwner = (lastName: unknown) => String(lastName ?? "").trim().toLowerCase() === SIGNWELL_TEST_LAST_NAME;
+const NO_ESIGN = "E-signature is not turned on yet for real residents. Print the form, have it signed, and upload the signed copy to the Documents tab.";
 const swError = (r: { status: number; body: any }) =>
-  r.body?.crm === "no_checkbox_fields" ? "Nothing was sent. SignWell did not create the accept/decline tick boxes for this form, so the signer could not choose. Please tell support." :
+  r.body?.crm === "no_checkbox_fields" ? "SignWell did not create the accept/decline tick boxes for this test form. The test document was kept so support can look at it." :
   r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
   : `SignWell error ${r.status}: ${String(r.body?.message || r.body?.error || r.body?.raw || JSON.stringify(r.body?.errors || "")).slice(0, 200)}`;
 
@@ -213,7 +218,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   if (!UUID.test(ownerId) || rows.some((r: any) => String(r[ownerCol] ?? "") !== ownerId)) return json({ success: false, error: "These forms do not all belong to the same person." });
   const ownerRow = await supa.from(source === "resident" ? "resident" : "lead").select("last_name").eq("id", ownerId).maybeSingle();
   const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
-  if (provider !== "signwell") return json({ success: false, error: "Sending the whole packet in one request needs SignWell. Send each form with its own button." });
+  if (provider !== "signwell" || !isTestOwner((ownerRow.data as { last_name?: string } | null)?.last_name)) return json({ success: false, error: NO_ESIGN });
   const key = Deno.env.get("SIGNWELL_API_KEY");
   if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
@@ -333,8 +338,10 @@ Deno.serve(async (req) => {
     const ownerTable = source === "resident" ? "resident" : "lead";
     const ownerRow = await supa.from(ownerTable).select("last_name").eq("id", String(row[source === "resident" ? "resident_id" : "lead_id"] ?? "")).maybeSingle();
     const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
-    const key = Deno.env.get(provider === "signwell" ? "SIGNWELL_API_KEY" : "PANDADOC_API_KEY");
-    if (!key) return json({ success: false, error: provider === "signwell" ? "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." : "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+    // PandaDoc was cancelled (2027-01-01): a real record with no signed SignWell agreement sends nothing.
+    if (provider !== "signwell" || !isTestOwner((ownerRow.data as { last_name?: string } | null)?.last_name)) return json({ success: false, error: NO_ESIGN });
+    const key = Deno.env.get("SIGNWELL_API_KEY");
+    if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
     // 4. One open request per document.
     const ownerCol = source === "resident" ? "resident_id" : "lead_id";
