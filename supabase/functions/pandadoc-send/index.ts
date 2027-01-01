@@ -49,6 +49,33 @@ async function sw(key: string, path: string, init: RequestInit = {}) {
   try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
   return { ok: r.ok, status: r.status, body };
 }
+
+/** Fields SignWell actually stored on a document, by type (read back, so a tag it did not recognise shows up as zero). */
+async function swFieldTypes(key: string, id: string): Promise<Record<string, number>> {
+  const r = await sw(key, `/documents/${id}`);
+  const out: Record<string, number> = {};
+  const walk = (v: any) => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === "object" && typeof v.type === "string" && ("recipient_id" in v || "api_id" in v || "required" in v)) out[v.type] = (out[v.type] || 0) + 1; else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+  walk(r.body?.fields);
+  return out;
+}
+/** Create the document; when tick boxes were asked for but SignWell stored none, remove it and try the other spelling of the tag. */
+async function swCreateChecked(key: string, build: (checkTag: string) => any) {
+  const tries = ["checkbox", "check"];
+  let last: any = null;
+  for (let i = 0; i < tries.length; i++) {
+    const body = build(tries[i]);
+    const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!made.ok || !made.body?.id) return { made, body };
+    last = { made, body };
+    const wanted = (body.checkbox_groups || []).length;
+    if (!wanted) return last;
+    const seen = await swFieldTypes(key, String(made.body.id)).catch(() => ({} as Record<string, number>));
+    console.log(`[pandadoc-send] signwell fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (groups asked: ${wanted})`);
+    if ((seen.checkbox || 0) > 0 || i === tries.length - 1) return last;
+    await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
+  }
+  return last;
+}
 const swError = (r: { status: number; body: any }) =>
   r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
   : `SignWell error ${r.status}: ${String(r.body?.message || r.body?.error || r.body?.raw || JSON.stringify(r.body?.errors || "")).slice(0, 200)}`;
@@ -195,18 +222,22 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   for (const r of cleaned.recipients) assigned[r.role] = true;
   const fmt = signwellFormat(cleaned.recipients);
   const checkboxGroups: any[] = [];
-  const outFiles = files.map((f, i) => {
+  const finalXml: string[] = [];
+  files.forEach((f, i) => {
     const tagged = addSigningTags(f.xml, assigned, fmt);
     const choices = addChoiceTags(tagged.xml, cleaned.recipients, `f${i + 1}`);
     const gaps = addGapTags(choices.xml, cleaned.recipients, `f${i + 1}`);
     checkboxGroups.push(...choices.groups, ...gaps.groups);
-    f.zip.file("word/document.xml", hideTagText(gaps.xml));
+    finalXml.push(hideTagText(gaps.xml));
+  });
+  const encode = (checkTag: string) => files.map((f, i) => {
+    f.zip.file("word/document.xml", finalXml[i].split("{{checkbox:").join(`{{${checkTag}:`));
     const bytes = f.zip.generate({ type: "uint8array" }) as Uint8Array;
     return { name: packetFileName(i, String(f.row.document_name || f.row.form || "form")), base64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
   });
-  const body = buildSignwellPacketBody(packetName, outFiles, cleaned.recipients,
-    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") }, checkboxGroups, requester: await requesterFor(supa, source, ownerId, payload?.sender, rows.map((r: any) => r.form ?? r.document_type ?? r.document_name)) });
-  const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const requester = await requesterFor(supa, source, ownerId, payload?.sender, rows.map((r: any) => r.form ?? r.document_type ?? r.document_name));
+  const { made, body } = await swCreateChecked(key, (checkTag) => buildSignwellPacketBody(packetName, encode(checkTag), cleaned.recipients,
+    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") }, checkboxGroups, requester }));
   if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
   const swId = String(made.body.id);
   const ins = await supa.from("esign_request").insert({
@@ -299,9 +330,11 @@ Deno.serve(async (req) => {
     const bytes = zip.generate({ type: "uint8array" }) as Uint8Array;
     if (provider === "signwell") {
       // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.
-      const body = buildSignwellBody(docName, `${docId}.docx`, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")), cleaned.recipients,
-        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId }, checkboxGroups: choices.groups, requester: await requesterFor(supa, source, String(row[ownerCol] ?? ""), payload?.sender, [row.form, row.document_type, row.document_name]) });
-      const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const b64 = (xmlText: string) => { zip.file("word/document.xml", xmlText); return btoa(Array.from(zip.generate({ type: "uint8array" }) as Uint8Array, (x) => String.fromCharCode(x)).join("")); };
+      const finalSingle = hideTagText(gaps.xml);
+      const requester1 = await requesterFor(supa, source, String(row[ownerCol] ?? ""), payload?.sender, [row.form, row.document_type, row.document_name]);
+      const { made, body } = await swCreateChecked(key, (checkTag) => buildSignwellBody(docName, `${docId}.docx`, b64(finalSingle.split("{{checkbox:").join(`{{${checkTag}:`)), cleaned.recipients,
+        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId }, checkboxGroups: choices.groups, requester: requester1 }));
       if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
       const swId = String(made.body.id);
       const ownerId2 = String(row[ownerCol] ?? "");
