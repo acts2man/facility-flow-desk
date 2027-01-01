@@ -57,6 +57,22 @@ export function hideTagText(xml: string): string {
   });
 }
 
+export type Requester = { name: string; email?: string };
+export const REQUESTER_FALLBACK = "Sacramento Senior Care";
+
+/**
+ * Who SignWell shows as the sender (custom_requester_name / _email: "the name used for all email communications, signing
+ * notifications, and in the audit file"). The home's own company name and general address; no made-up address when the
+ * company has none, and the fallback name when the record has no home.
+ */
+export function requesterFromSender(row: { display_name?: string | null; general_local_parts?: string[] | null; from_address?: string | null } | null | undefined): Requester {
+  const name = String(row?.display_name ?? "").replace(/\s+/g, " ").trim();
+  const local = String(row?.general_local_parts?.[0] ?? "").trim().toLowerCase();
+  const domain = String(row?.from_address ?? "").split("@")[1]?.trim().toLowerCase() ?? "";
+  const email = local && /^[a-z0-9._+-]+$/.test(local) && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) && !/pending/.test(domain) ? `${local}@${domain}` : undefined;
+  return name ? { name, ...(email ? { email } : {}) } : { name: REQUESTER_FALLBACK };
+}
+
 export type CheckboxGroup = { group_name: string; recipient_id: string; checkbox_ids: string[]; validation: "exact" | "maximum"; exact_value?: number; max_value?: number; required: boolean };
 
 /**
@@ -166,7 +182,7 @@ export function blankStaffChoices(xml: string): string[] {
 }
 
 /** The create-document body for several files in ONE document (a whole packet: one request, one email per signer). */
-export function buildSignwellPacketBody(name: string, files: { name: string; base64: string }[], recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[] }) {
+export function buildSignwellPacketBody(name: string, files: { name: string; base64: string }[], recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[]; requester?: Requester }) {
   return {
     name,
     subject: `Please review and sign: ${name}`.slice(0, 200),
@@ -178,12 +194,14 @@ export function buildSignwellPacketBody(name: string, files: { name: string; bas
     files: files.map((f) => ({ name: f.name, file_base64: f.base64 })),
     recipients: recipients.map((r, i) => ({ id: String(i + 1), name: r.name, email: r.email })),
     metadata: opts.metadata,
+    ...(opts.requester?.name ? { custom_requester_name: opts.requester.name.slice(0, 100) } : {}),
+    ...(opts.requester?.email ? { custom_requester_email: opts.requester.email } : {}),
     ...(opts.checkboxGroups && opts.checkboxGroups.length ? { checkbox_groups: opts.checkboxGroups } : {}),
   };
 }
 
 /** The create-document body. test_mode true = a free test document that is not legally binding. */
-export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[] }) {
+export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[]; requester?: Requester }) {
   return buildSignwellPacketBody(name, [{ name: fileName, base64: fileBase64 }], recipients, opts);
 }
 

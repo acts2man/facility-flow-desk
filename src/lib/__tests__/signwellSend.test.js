@@ -104,3 +104,15 @@ describe("signwell gaps", () => {
     expect(done.groups).toHaveLength(0);
   });
 });
+
+describe("signwell sender name", () => {
+  it("uses the company name and general address, else the fallback", async () => {
+    const { requesterFromSender, buildSignwellPacketBody } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    expect(requesterFromSender({ display_name: " Test Homes LLC ", general_local_parts: ["info"], from_address: "x@testhomes.example" })).toEqual({ name: "Test Homes LLC", email: "info@testhomes.example" });
+    expect(requesterFromSender({ display_name: "Test Homes LLC", general_local_parts: [], from_address: "pending" })).toEqual({ name: "Test Homes LLC" });
+    expect(requesterFromSender(null).name).toBe("Sacramento Senior Care");
+    const b = buildSignwellPacketBody("n", [], people, { testMode: true, message: "m", metadata: {}, requester: { name: "A", email: "a@b.co" } });
+    expect(b.custom_requester_name).toBe("A");
+    expect(b.custom_requester_email).toBe("a@b.co");
+  });
+});
