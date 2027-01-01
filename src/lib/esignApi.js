@@ -25,16 +25,16 @@ export async function previewPacketSignature({ source, documentIds, packetName }
   return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_ids: documentIds, packet_name: packetName || undefined }));
 }
 
-export async function sendPacketForSignature({ source, documentIds, packetName, recipients, message, resend }) {
+export async function sendPacketForSignature({ source, documentIds, packetName, recipients, message, resend, sender }) {
   return must(await base44.functions.invoke("pandadocSend", {
-    action: "send", source, document_ids: documentIds, packet_name: packetName || undefined, recipients, message: message || undefined, resend: !!resend,
+    action: "send", source, document_ids: documentIds, packet_name: packetName || undefined, recipients, message: message || undefined, resend: !!resend, sender: sender || undefined,
   }));
 }
 
 /** recipients: { resident?, responsible_party?, administrator? } each { name, email }. */
-export async function sendForSignature({ source, documentId, recipients, message, resend, generated }) {
+export async function sendForSignature({ source, documentId, recipients, message, resend, generated, sender }) {
   return must(await base44.functions.invoke("pandadocSend", {
-    action: "send", source, document_id: documentId, generated: !!generated, recipients, message: message || undefined, resend: !!resend,
+    action: "send", source, document_id: documentId, generated: !!generated, recipients, message: message || undefined, resend: !!resend, sender: sender || undefined,
   }));
 }
 

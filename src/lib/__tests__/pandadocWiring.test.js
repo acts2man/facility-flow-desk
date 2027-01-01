@@ -46,3 +46,14 @@ describe("send for signature wiring", () => {
     expect(read("src/lib/esignApi.js")).toMatch(/action: "sync"/);
   });
 });
+
+describe("send as picker wiring", () => {
+  it("the dialog sends the chosen sender and the function reads it", async () => {
+    const fs = await import("node:fs");
+    const dlg = fs.readFileSync("src/components/documents/SendForSignatureDialog.jsx", "utf8");
+    const fn = fs.readFileSync("supabase/functions/pandadoc-send/index.ts", "utf8");
+    expect(dlg).toContain("recipients, resend, sender");
+    expect(fn).toContain("payload?.sender");
+    expect(fn).toContain("suggested_sender");
+  });
+});
