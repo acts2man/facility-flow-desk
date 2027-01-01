@@ -31,7 +31,7 @@ export function signwellFormat(recipients: Recipient[]): TagFormat {
   return (kind, role: SignerRole) => `{{${kind === "initials" ? "initial" : kind}:${n[role] ?? 1}:y}}`;
 }
 
-const TAG = /\{\{(?:signature|date|initial|checkbox):\d+:y(?::[A-Za-z0-9_]+)?\}\}/g;
+const TAG = /\{\{(?:signature|date|initial|checkbox|text):\d+:[yn](?::[A-Za-z0-9_]+)?\}\}/g;
 const RUN = /<w:r(?: [^>]*)?>(<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>([^<]*\{\{[^<]*)<\/w:t><\/w:r>/g;
 const BEFORE_COLOR = /<w:(?:spacing|w|kern|position|sz|szCs|highlight|u|effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang)\b/;
 
@@ -57,7 +57,7 @@ export function hideTagText(xml: string): string {
   });
 }
 
-export type CheckboxGroup = { group_name: string; recipient_id: string; checkbox_ids: string[]; validation: "exact"; exact_value: 1; required: true };
+export type CheckboxGroup = { group_name: string; recipient_id: string; checkbox_ids: string[]; validation: "exact" | "maximum"; exact_value?: number; max_value?: number; required: boolean };
 
 /**
  * The resident's own pick-one choices (accept / decline): each pair that is still blank (both boxes empty) becomes two
@@ -97,6 +97,58 @@ export function addChoiceTags(xml: string, recipients: Recipient[], prefix = "f1
   }
   result += xml.slice(last);
   return { xml: result, groups, choices: groups.map((_g, i) => `Accept or decline (${i + 1})`) };
+}
+
+/**
+ * Things staff left blank in Packet details become fillable while signing (owner decision 2026-01-01), all optional:
+ *   - room type (one box at most) and daily-living help: only when the ADMINISTRATOR signs, because they set the terms;
+ *   - email / mailing address for notices: text fields for the resident (or responsible party).
+ * Anything staff filled is never touched.
+ */
+export function addGapTags(xml: string, recipients: Recipient[], prefix = "f1"): { xml: string; groups: any[]; texts: number } {
+  const numbers = signerNumbers(recipients);
+  const person = (["resident", "responsible_party"] as SignerRole[]).find((r) => numbers[r]);
+  const admin = numbers.administrator;
+  const paras = [...xml.matchAll(PARA_RE)].map((m) => ({ at: m.index as number, xml: m[0], text: readPara(m[0]).text }));
+  const word = (t: string) => normalize(t).replace(/[\u2610\u2611\u2612]/g, "").trim();
+  const edits = new Map<number, string>();
+  const groups: any[] = [];
+  let texts = 0;
+  const boxTag = (para: { at: number; xml: string }, id: string) => {
+    const p = readPara(para.xml);
+    applyOps(p, [{ pos: p.text.indexOf("\u2610"), ch: `{{checkbox:${admin}:n:${id}}}` }]);
+    edits.set(para.at, writePara(para.xml, p));
+  };
+  if (admin) {
+    const room = paras.filter((q) => /^(single room|double room|single \(private\) room|double \(shared\) room)$/.test(word(q.text)));
+    if (room.length && room.every((q) => /\u2610/.test(q.text) && !/[\u2611\u2612]/.test(q.text))) {
+      const ids = room.map((q, i) => { const id = `${prefix}_room${i + 1}`; boxTag(q, id); return id; });
+      groups.push({ group_name: `${prefix}_room`, recipient_id: String(admin), checkbox_ids: ids, validation: "maximum", max_value: 1, required: false });
+    }
+    paras.filter((q) => /^(\(9\) )?assistance with personal activities of daily living/.test(word(q.text)) && /\u2610/.test(q.text) && !/[\u2611\u2612]/.test(q.text))
+      .forEach((q, i) => boxTag(q, `${prefix}_adl${i + 1}`));
+  }
+  if (person) {
+    const n = numbers[person];
+    for (const [label, key] of [["email for notices", "notice_email"], ["mailing address for notices", "notice_address"]] as const) {
+      const q = paras.find((x) => normalize(x.text).trim().startsWith(label) && /_{3,}/.test(x.text));
+      if (!q || edits.has(q.at)) continue;
+      const p = readPara(q.xml);
+      const m = /_{3,}/.exec(p.text)!;
+      const ops: Op[] = [{ pos: m.index, ch: `{{text:${n}:n:${prefix}_${key}}}` }];
+      for (let i = m.index + 1; i < m.index + m[0].length; i++) ops.push({ pos: i, ch: "" });
+      applyOps(p, ops);
+      edits.set(q.at, writePara(q.xml, p));
+      texts++;
+    }
+  }
+  if (!edits.size) return { xml, groups, texts };
+  let result = "", last = 0;
+  for (const [at, repl] of [...edits.entries()].sort((a, b) => a[0] - b[0])) {
+    result += xml.slice(last, at) + repl;
+    last = at + paras.find((q) => q.at === at)!.xml.length;
+  }
+  return { xml: result + xml.slice(last), groups, texts };
 }
 
 /** Staff / facility boxes (ADL, room type) still blank on a form: the preview warns so staff fill them before sending. */

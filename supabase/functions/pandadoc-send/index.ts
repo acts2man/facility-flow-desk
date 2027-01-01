@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { addChoiceTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -157,8 +157,9 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   const outFiles = files.map((f, i) => {
     const tagged = addSigningTags(f.xml, assigned, fmt);
     const choices = addChoiceTags(tagged.xml, cleaned.recipients, `f${i + 1}`);
-    checkboxGroups.push(...choices.groups);
-    f.zip.file("word/document.xml", hideTagText(choices.xml));
+    const gaps = addGapTags(choices.xml, cleaned.recipients, `f${i + 1}`);
+    checkboxGroups.push(...choices.groups, ...gaps.groups);
+    f.zip.file("word/document.xml", hideTagText(gaps.xml));
     const bytes = f.zip.generate({ type: "uint8array" }) as Uint8Array;
     return { name: packetFileName(i, String(f.row.document_name || f.row.form || "form")), base64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
   });
@@ -251,7 +252,9 @@ Deno.serve(async (req) => {
     for (const r of cleaned.recipients) assigned[r.role] = true;
     const tagged = addSigningTags(xml, assigned, provider === "signwell" ? signwellFormat(cleaned.recipients) : undefined);
     const choices = provider === "signwell" ? addChoiceTags(tagged.xml, cleaned.recipients) : { xml: tagged.xml, groups: [] as any[] };
-    zip.file("word/document.xml", provider === "signwell" ? hideTagText(choices.xml) : tagged.xml);
+    const gaps = provider === "signwell" ? addGapTags(choices.xml, cleaned.recipients) : { xml: choices.xml, groups: [] as any[], texts: 0 };
+    choices.groups.push(...gaps.groups);
+    zip.file("word/document.xml", provider === "signwell" ? hideTagText(gaps.xml) : tagged.xml);
     const bytes = zip.generate({ type: "uint8array" }) as Uint8Array;
     if (provider === "signwell") {
       // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.

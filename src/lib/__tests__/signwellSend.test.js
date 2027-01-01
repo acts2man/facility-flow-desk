@@ -89,3 +89,18 @@ describe("signwell choices", () => {
     expect(blankStaffChoices(para("☒ Single room") + para("☐ Double room"))).toEqual([]);
   });
 });
+
+describe("signwell gaps", () => {
+  const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  it("makes blank room type, ADL and notice fields fillable, and leaves filled ones alone", async () => {
+    const { addGapTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const xml = para("☐ Single (private) room") + para("☐ Double (shared) room") + para("Email for notices: ________") + para("Mailing address for notices: typed address");
+    const r = addGapTags(xml, people, "f1");
+    expect(r.groups[0]).toMatchObject({ recipient_id: "2", validation: "maximum", max_value: 1, required: false });
+    expect(r.xml).toContain("{{checkbox:2:n:f1_room1}}");
+    expect(r.xml).toContain("{{text:1:n:f1_notice_email}}");
+    expect(r.texts).toBe(1);
+    const done = addGapTags(para("☒ Single (private) room") + para("☐ Double (shared) room"), people);
+    expect(done.groups).toHaveLength(0);
+  });
+});
