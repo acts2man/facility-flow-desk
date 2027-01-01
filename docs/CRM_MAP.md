@@ -1345,7 +1345,10 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   over 20 MB in total, or a refusal from Paubox means the email is not sent; it never falls back to Resend. The saved message
   carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. Free plan: 100 a day and
   1,000 a month, every recipient counted. Only mail sent through `crm-send-messages` is covered: invoices, MasterCare packets and the
-  other functions that call Resend themselves are not. Receiving at the secure addresses is a separate function.
+  other functions that call Resend themselves are not. Receiving: Paubox posts each email
+  for a secure address to `paubox-inbound` (signature checked with `PAUBOX_WEBHOOK_SECRET`), which files it in the inbox of the same
+  ordinary name and keeps the secure address on the message, so answers stay protected. An email it cannot file is refused so Paubox
+  sends it again; the webhook log keeps no subject or body.
 - **Signatures follow the From mailbox** (`src/lib/mailboxSignatures.js`, pinned by `mailboxSignatures.test.js`):
   Resident Services (and Alyssa Kerswell's mailbox) sign "Thank you, / Resident Services / (916) 538-6066 Office";
   Billing, Accounting and Desiree Morales's mailbox sign "Thank you, / Accounting Department / (916) 538-6066 Office";

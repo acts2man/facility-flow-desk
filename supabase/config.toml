@@ -229,6 +229,11 @@ verify_jwt = true
 [functions.pandadoc-webhook]
 verify_jwt = false
 
+# paubox-inbound: email received at the protected addresses. verify_jwt is OFF because Paubox cannot send a login; every call
+# must carry Paubox's own signature (HMAC of timestamp and raw body, secret PAUBOX_WEBHOOK_SECRET) or it gets 401.
+[functions.paubox-inbound]
+verify_jwt = false
+
 # send-payout-check-list: the "Send checks-to-cut list" button on Payout Runs.
 # It was never deployed, so the button failed with "Failed to send a request to
 # the Edge Function". Declared 2026-12-30 so a merge deploys it. verify_jwt ON:
