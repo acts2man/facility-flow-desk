@@ -1335,6 +1335,17 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   logged and never fails the send. **Internal staff mail (a send with `bypass_sandbox` or `internal_notification` true) is never delivered to a login that is turned off** (2026-12-31, migration `20270103232400`): `public.inactive_login_emails()` (service role only) lists addresses whose profile is `is_active` not true or whose Auth login is banned and that no active login shares; `crm-send-messages` drops them from to/cc/bcc, and skips the send (`skipped: recipient_inactive`, nothing logged) when no recipient is left. Invoices and other payer/family/vendor sends set neither flag and are untouched. `task-reminder-sweep`, `send-alert-task-emails` and `taskAlertEmails.js` also skip inactive assignees. `send-timesheet-reminders` skips a staff record that is not active (the link stays valid, so a link sent by hand to pay a former worker still works); pay recaps and link issuing are left as they were. **SMS is not connected**: a text is answered `sms_not_enabled` until the
   `SMS_SEND_ENABLED` function secret is `true`; past that, `_shared/smsProvider.ts` is a Telnyx-shaped adapter that
   refuses with `sms_provider_not_configured` when it has no credential.
+- **Protected email (Paubox; sending part, 2026-12-31, migration `20270104073500`).** `crm-send-messages` sends an email through
+  the Paubox Email API instead of Resend when it must be protected. Rules: `_shared/pauboxMail.ts`, browser twin
+  `src/lib/secureEmail.js`. Switch `app_config 'secure_email_mode'`: `off` (also when missing), `test` (protected when somebody
+  ticks **Protected**, a box only executives see; seeded value), `on` (box for everyone, and any Anthem address on To / CC / BCC is always
+  protected). A conversation with a message to or from `@secure.sacseniorcarecrm.com` stays protected. The email goes out from the
+  same name at `secure.sacseniorcarecrm.com` with Reply-To there, and our own inboxes on To / CC / BCC are swapped for their secure
+  address. **It fails closed:** no key (`PAUBOX_API_KEY` function secret), a company inbox (no secure address yet), a file outside our storage or
+  over 20 MB in total, or a refusal from Paubox means the email is not sent; it never falls back to Resend. The saved message
+  carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. Free plan: 100 a day and
+  1,000 a month, every recipient counted. Only mail sent through `crm-send-messages` is covered: invoices, MasterCare packets and the
+  other functions that call Resend themselves are not. Receiving at the secure addresses is a separate function.
 - **Signatures follow the From mailbox** (`src/lib/mailboxSignatures.js`, pinned by `mailboxSignatures.test.js`):
   Resident Services (and Alyssa Kerswell's mailbox) sign "Thank you, / Resident Services / (916) 538-6066 Office";
   Billing, Accounting and Desiree Morales's mailbox sign "Thank you, / Accounting Department / (916) 538-6066 Office";

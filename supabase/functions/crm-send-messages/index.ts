@@ -8,10 +8,15 @@ import {
   sandboxPrefixSms,
 } from "../_shared/smsProvider.ts";
 import {
+  attachmentFilenameFromUrl,
   buildOutboundAttachmentRows,
   parseStorageUrl,
   type StoredObjectInfo,
 } from "../_shared/outboundAttachments.ts";
+import {
+  buildPauboxMessage, decideProtection, MAX_PROTECTED_ATTACHMENT_BYTES, parseSecureMode, PAUBOX_SEND_URL,
+  pauboxErrorDetail, SECURE_DOMAIN, SECURE_EMAIL_MODE_KEY, toBase64, type PauboxFile,
+} from "../_shared/pauboxMail.ts";
 
 // Source of record for the live edge function `crm-send-messages`.
 // Declared in supabase/config.toml (verify_jwt = false) since 2026-12-15, so a merge to main DEPLOYS this file.
@@ -93,7 +98,8 @@ Deno.serve(async (req) => {
 
     console.log("COMPOSE payload:", JSON.stringify({
       type: p.type,
-      attachment_urls: p.attachment_urls,
+      // A count only: a file name can hold a resident's name and a signed link opens the file.
+      attachment_count: Array.isArray(p.attachment_urls) ? p.attachment_urls.length : 0,
       sandbox_env: SANDBOX_ENV,
       bypass_sandbox: BYPASS,
       sandbox_applied: SANDBOX,
@@ -209,8 +215,9 @@ Deno.serve(async (req) => {
     // copies, no attachments (_shared/privateTaskEmail.ts). What the caller wrote is not sent and not logged, so a
     // browser tab opened before this rule still sends only the general words.
     let taskPath: string | null = null;
+    let isTaskMail = false;
     {
-      let isTaskMail = p.from_display_name === TASK_FROM_NAME;
+      isTaskMail = p.from_display_name === TASK_FROM_NAME;
       const tid = p.thread_id ?? p.conversation_id ?? null;
       if (!isTaskMail && tid) {
         const { data: th, error: thErr } = await supabase.from("communication_thread").select("inbox_type").eq("id", tid).maybeSingle();
@@ -260,13 +267,91 @@ Deno.serve(async (req) => {
       }));
     }
 
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+    // ── Protected email (Paubox) ─────────────────────────────────────────────────────────────────────────
+    // Rules: _shared/pauboxMail.ts. Decided on the REAL recipients, also in the sandbox. An email that must be protected
+    // and cannot be is refused here; it never goes on to Resend below. Task mail carries no details (rebuilt above), so its
+    // conversation is not looked up.
+    const sendThreadId = p.thread_id ?? p.conversation_id ?? null;
+    const { data: modeRow, error: modeErr } = await supabase
+      .from("app_config").select("value").eq("key", SECURE_EMAIL_MODE_KEY).maybeSingle();
+    const secureMode = modeErr ? null : parseSecureMode(modeRow?.value);
+    let threadProtected: boolean | null = false;
+    if (sendThreadId && !isTaskMail && secureMode !== "off") {
+      const { data: sec, error: secErr } = await supabase.from("communication_message").select("id")
+        .eq("thread_id", sendThreadId)
+        .or(`from_email.ilike.*@${SECURE_DOMAIN},to_email.ilike.*@${SECURE_DOMAIN}*,cc_email.ilike.*@${SECURE_DOMAIN}*`)
+        .limit(1);
+      threadProtected = secErr ? null : (sec ?? []).length > 0;
+    }
+    const protection = decideProtection({
+      mode: secureMode,
+      requested: p.protected === true,
+      recipients: [...splitAddrs(realTo), ...splitAddrs(p.cc), ...splitAddrs(p.bcc)],
+      threadProtected,
     });
-    const sent = await r.json();
-    if (!r.ok) return json({ error: "resend_failed", detail: sent });
+    if (protection.send === "refuse") return json({ error: "protected_email_not_sent", detail: protection.detail });
+
+    let sent: { id?: string };
+    let pauboxFrom: string | null = null;
+    let pauboxTo: string | null = null;
+    if (protection.send === "protected") {
+      const PAUBOX_KEY = (Deno.env.get("PAUBOX_API_KEY") ?? "").trim();
+      const refuse = (detail: string) => json({ error: "protected_email_not_sent", detail });
+      if (!PAUBOX_KEY) return refuse("The protected email service is not connected yet. Nothing was sent.");
+
+      // Paubox takes the files themselves, not links. Only files in our own storage are fetched.
+      const files: PauboxFile[] = [];
+      let total = 0;
+      for (const u of attachmentUrls as string[]) {
+        const fileName = attachmentFilenameFromUrl(u);
+        if (!String(u).startsWith(`${SB_URL}/storage/v1/object/`) || !parseStorageUrl(u)) {
+          return refuse(`The attachment ${fileName} is not stored in the CRM. Nothing was sent.`);
+        }
+        const fr = await fetch(u);
+        if (!fr.ok) { await fr.body?.cancel(); return refuse(`The attachment ${fileName} could not be opened. Nothing was sent.`); }
+        const tooBig = "The attachments are too big for protected email (20 MB in total). Nothing was sent.";
+        if (total + Number(fr.headers.get("content-length") ?? 0) > MAX_PROTECTED_ATTACHMENT_BYTES) { await fr.body?.cancel(); return refuse(tooBig); }
+        const bytes = new Uint8Array(await fr.arrayBuffer());
+        total += bytes.length;
+        if (total > MAX_PROTECTED_ATTACHMENT_BYTES) return refuse(tooBig);
+        files.push({ fileName, contentType: fr.headers.get("content-type") || "application/octet-stream", content: toBase64(bytes) });
+      }
+
+      let msg;
+      try {
+        msg = buildPauboxMessage({
+          from: p.from_email, fromName: p.from_display_name, to: to ?? [], cc, bcc, subject,
+          html: body.html as string, text: p.text, files,
+        });
+      } catch (e) { return refuse((e as Error).message); }
+
+      const pr = await fetch(PAUBOX_SEND_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${PAUBOX_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify(msg.body),
+      });
+      const answer = await pr.json().catch(() => null);
+      const trackingId = answer?.sourceTrackingId;
+      if (!pr.ok || !trackingId) {
+        // Codes only: Paubox's text can quote an address.
+        console.log("PAUBOX_SEND_FAILED", JSON.stringify({ status: pr.status, codes: (answer?.errors ?? []).map((x: { code?: unknown }) => x?.code ?? null) }));
+        return refuse(pr.ok ? "The protected email service did not confirm this email. Check with the recipient before sending it again." : pauboxErrorDetail(pr.status));
+      }
+      // "paubox:" keeps the id apart from Resend's ids in resend_email_id, which every caller reads as proof of a send.
+      sent = { id: `paubox:${trackingId}` };
+      pauboxFrom = msg.from;
+      // The saved copy shows the addresses it really used.
+      if (!SANDBOX) { pauboxTo = msg.to.join(", "); p.cc = msg.cc.join(", ") || undefined; p.bcc = msg.bcc.join(", ") || undefined; }
+    } else {
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const answer = await r.json();
+      if (!r.ok) return json({ error: "resend_failed", detail: answer });
+      sent = answer;
+    }
 
     // The same sentence on the person's phone, if they turned notifications on. The email is already out, so a problem
     // here is only logged.
@@ -285,9 +370,9 @@ Deno.serve(async (req) => {
         thread_id: threadId,
         channel: "email",
         direction: "outbound",
-        from_email: p.from_email ?? null,
+        from_email: pauboxFrom ?? p.from_email ?? null,
         from_name: p.from_display_name ?? null,
-        to_email: realTo,
+        to_email: pauboxTo ?? realTo,
         cc_email: p.cc ?? null,
         bcc_email: p.bcc ?? null,
         subject: p.subject ?? null,
@@ -335,7 +420,7 @@ Deno.serve(async (req) => {
         .eq("id", threadId);
     }
 
-    return json({ ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS, attachments: attachmentUrls.length });
+    return json({ ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS, attachments: attachmentUrls.length, protected: pauboxFrom !== null });
   } catch (e) {
     return json({ error: "exception", detail: String(e) });
   }

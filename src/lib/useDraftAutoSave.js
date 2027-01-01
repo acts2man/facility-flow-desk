@@ -124,6 +124,7 @@ export function useDraftAutoSave({
       subject: fields.subject,
       bodyHtml: fields.bodyHtml,
       bodyText: fields.bodyText,
+      isProtected: fields.isProtected,
     });
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
@@ -136,7 +137,7 @@ export function useDraftAutoSave({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     enabled, userId, threadId, channel, isDirty,
-    fields.toEmail, fields.cc, fields.bcc, fields.subject, fields.bodyHtml, fields.bodyText,
+    fields.toEmail, fields.cc, fields.bcc, fields.subject, fields.bodyHtml, fields.bodyText, fields.isProtected,
     doSave,
   ]);
 
