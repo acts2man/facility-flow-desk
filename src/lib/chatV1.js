@@ -1,5 +1,5 @@
 // Internal Chat version 1 helpers: pure rules plus the only calls to the chat_* database functions.
-// The database (migration 20270104123000) decides who may do what; nothing here widens that.
+// The database (migration 20270104130200) decides who may do what; nothing here widens that.
 import { supabase } from "@/lib/supabaseClient";
 
 export const CHAT_META_KEY = "chat-meta";

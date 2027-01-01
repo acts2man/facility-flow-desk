@@ -14,7 +14,7 @@ create table public.task_push_queue(id uuid primary key default gen_random_uuid(
 create table public.phones(user_id uuid);
 create function public.push_devices_of(u uuid) returns jsonb language sql as $$ select case when exists(select 1 from public.phones where user_id=u) then '[{"id":1}]'::jsonb else '[]'::jsonb end $$;
 \i supabase/migrations/20270104093000_chat_read_state.sql
-\i supabase/migrations/20270104123000_chat_v1_messages_groups_files.sql
+\i supabase/migrations/20270104130200_chat_v1_messages_groups_files.sql
 insert into public.user_profile values
  ('00000000-0000-0000-0000-00000000000a','a@x.com','Ann','Aa',true),('00000000-0000-0000-0000-00000000000b','b@x.com','Bob','Bb',true),
  ('00000000-0000-0000-0000-00000000000c','c@x.com','Cy','Cc',true),('00000000-0000-0000-0000-00000000000d','d@x.com','Dee','Dd',false);
@@ -23,7 +23,7 @@ insert into public.communication_thread(id,notes,assigned_to,source_channel,subj
  ('11111111-0000-0000-0000-000000000001','{"is_group":true,"participant_ids":["00000000-0000-0000-0000-00000000000a","00000000-0000-0000-0000-00000000000b"]}','00000000-0000-0000-0000-00000000000a','internal','Team');
 grant usage on schema public, auth to authenticated;
 grant execute on all functions in schema public to authenticated; -- only the screen-facing ones are granted by the migration; the rest were revoked, so re-apply below
-\i supabase/migrations/20270104123000_chat_v1_messages_groups_files.sql
+\i supabase/migrations/20270104130200_chat_v1_messages_groups_files.sql
 create trigger t after insert on public.communication_message for each row when (new.direction='internal') execute function public.chat_push_on_message();
 create view public.chat_test_msg as select id from public.communication_message limit 1; grant select on public.chat_test_msg to authenticated;
 set role authenticated;
