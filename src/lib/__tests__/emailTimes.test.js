@@ -29,6 +29,11 @@ describe("threadMatchesSearch", () => {
     expect(threadMatchesSearch(t, "Jane Doe", "jane")).toBe(true);
     expect(threadMatchesSearch(t, "Unknown", "zzz")).toBe(false);
     expect(threadMatchesSearch(t, "x", "")).toBe(true);
+    // every word, any order (Gmail style), not one exact phrase
+    expect(threadMatchesSearch({ subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "Jane Doe BILL")).toBe(false);
+    expect(threadMatchesSearch({ subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "doe invoice")).toBe(true);
+    // a hit inside the message body counts
+    expect(threadMatchesSearch({ id: "a", subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "Jane Doe BILL", new Set(["a"]))).toBe(true);
   });
 });
 

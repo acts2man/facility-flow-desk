@@ -1050,11 +1050,30 @@ export default function Communications() {
               </div>
             </div>
 
+            {!contactPanelOpen && (
+              <button
+                type="button"
+                onClick={() => setContactPanelOpen(true)}
+                title="Show the details panel"
+                aria-label="Show the details panel"
+                style={{
+                  width: "22px", flexShrink: 0, cursor: "pointer",
+                  borderLeft: "1px solid hsl(var(--border))",
+                  background: "hsl(var(--card))", color: "hsl(var(--muted-foreground))",
+                  writingMode: "vertical-rl", fontSize: "11px", fontWeight: 600,
+                }}
+              >
+                ◂ Details
+              </button>
+            )}
             {contactPanelOpen && (
               <>
                 <ResizeHandle
                   ariaLabel="Resize contact panel"
                   onMouseDown={(e) => startDrag("contactPanel", e, { min: 240, max: 480 })}
+                  onToggle={() => setContactPanelOpen(false)}
+                  toggleLabel="Hide the details panel on the right"
+                  toggleDirection="right"
                 />
                 <div style={{
                   width: `${widths.contactPanel}px`,

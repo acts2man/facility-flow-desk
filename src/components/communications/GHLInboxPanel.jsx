@@ -15,6 +15,7 @@ import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { filterSentThreads } from "@/lib/sentThreads";
 import NewEmailAlertControls from "@/components/communications/NewEmailAlertControls";
 import { formatEmailDateTime, formatEmailDateTimeLong, threadMatchesSearch } from "@/lib/emailTimes";
+import { searchThreadIdsByMessageText } from "@/lib/emailRecipientsApi";
 
 const INBOX_LABELS = {
   my: "My Inbox",
@@ -76,6 +77,8 @@ export default function GHLInboxPanel({
   const qc = useQueryClient();
   const { isThreadUnread } = useThreadReadState();
   const [search, setSearch] = useState("");
+  // Threads whose message text (not just subject/preview) holds every typed word.
+  const [bodyHitIds, setBodyHitIds] = useState(() => new Set());
   const [internalFilterTab, setInternalFilterTab] = useState("All");
   const filterTab = controlledFilterTab ?? internalFilterTab;
   const setFilterTab = (next) => {
@@ -99,6 +102,20 @@ export default function GHLInboxPanel({
   const clearAllFilters = () => { setFAttachment(false); setFChannels([]); setFDate("any"); setFDepts([]); };
   const toggleInArray = (setter, val) =>
     setter(prev => prev.includes(val) ? prev.filter(x => x !== val) : [...prev, val]);
+
+  // Ask the database which loaded threads hold the typed words inside a message.
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2) { setBodyHitIds(prev => (prev.size ? new Set() : prev)); return undefined; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const ids = await searchThreadIdsByMessageText(threads.map(t => t.id), q);
+        if (!cancelled) setBodyHitIds(new Set(ids));
+      } catch { if (!cancelled) setBodyHitIds(new Set()); }
+    }, 350);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [search, threads]);
 
   const filtersRef = useRef(null);
   useEffect(() => {
@@ -224,7 +241,7 @@ export default function GHLInboxPanel({
     if (filterTab === "Starred") list = list.filter(t => starred.has(t.id));
     if (search.trim()) {
       // Name, subject, preview, sender address and date/time (see emailTimes.js).
-      list = list.filter(t => threadMatchesSearch(t, getContactName(t), search));
+      list = list.filter(t => threadMatchesSearch(t, getContactName(t), search, bodyHitIds));
     }
     // Combinable filters (compose on top of tab + search).
     if (fAttachment) list = list.filter(t => t.has_attachment || (t.attachment_count > 0));
@@ -267,7 +284,7 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
+  }, [threads, filterTab, search, bodyHitIds, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
