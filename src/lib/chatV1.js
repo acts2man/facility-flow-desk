@@ -84,3 +84,8 @@ export async function chatFileUrl(path) {
   if (error) throw error;
   return data.signedUrl;
 }
+
+/** Enter sends on a computer. On a phone or tablet (touch keyboard, no Shift+Enter) it starts a new line; Send sends. */
+export function enterSends(win = typeof window === "undefined" ? undefined : window) {
+  return !win?.matchMedia?.("(pointer: coarse)")?.matches;
+}

@@ -22,3 +22,11 @@ describe("chatV1 helpers", () => {
   });
   it("safe names", () => { expect(safeFileName("a b/c.pdf")).toBe("a_b_c.pdf"); });
 });
+
+describe("Enter in the chat box", () => {
+  it("sends on a computer and starts a new line on a touch screen", async () => {
+    const { enterSends } = await import("@/lib/chatV1");
+    expect(enterSends({ matchMedia: () => ({ matches: true }) })).toBe(false);
+    expect(enterSends({ matchMedia: () => ({ matches: false }) })).toBe(true);
+  });
+});
