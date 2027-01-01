@@ -8,6 +8,20 @@ import { REACTIONS, activityTitle, avatarColor, dayLabel, filesFrom, initials, l
 
 const SQL = fs.readFileSync("supabase/migrations/20270105211700_chat_teams_style.sql", "utf8");
 
+describe("Chat tab in the phone bottom bar", () => {
+  it("sits before More for seats that can open Chat and is absent for caregivers", async () => {
+    vi.doMock("@/lib/AuthContext", () => ({ useAuth: () => ({}) }));
+    vi.doMock("@/contexts/MobileDrawerContext", () => ({ useMobileDrawer: () => ({}) }));
+    const bar = await import("@/components/mobile/MobileBottomTabBar.jsx");
+    const { canAccess } = await import("@/lib/permissions");
+    const keys = (role, grants = []) => bar.withChatTab(bar.tabsForRole(role), (p) => canAccess(role, "user", p, [], grants)).map((t) => t.key);
+    expect(keys("home_overseer")).toEqual(["today", "my-homes", "residents", "tasks", "chat", "more"]);
+    expect(keys("executive_director")).toEqual(["home", "tasks", "inbox", "residents", "chat", "more"]);
+    expect(keys("placement_agent")).toContain("chat");
+    expect(keys("caregiver")).not.toContain("chat");
+  });
+});
+
 describe("Teams-style chat rules", () => {
   it("reactions match the database CHECK", () => {
     const list = SQL.match(/kind in \(([^)]*)\)/)[1].match(/'(\w+)'/g).map((x) => x.replace(/'/g, ""));

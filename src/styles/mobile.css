@@ -241,6 +241,9 @@
     min-width: 0;
     flex-shrink: 1;
   }
+  /* A pop-up box that hangs from a small button is measured against the screen,
+     not against the button (else the Filters box is squeezed to button width). */
+  :is(main, [role="dialog"]) .absolute:is(.w-56, .w-60, .w-64, .w-72, .w-80, .w-96) { max-width: calc(100vw - 2rem); }
   :is(main, [role="dialog"]) :is(code, kbd, .font-mono) { overflow-wrap: anywhere; }
 }
 

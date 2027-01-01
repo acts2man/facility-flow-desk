@@ -541,7 +541,7 @@ export default function GHLInboxPanel({
             {filtersOpen && (
               <div
                 role="menu"
-                className="absolute left-0 top-[calc(100%+6px)] z-50 w-64 rounded-lg border bg-popover text-popover-foreground p-3 space-y-3"
+                className="absolute -left-16 md:left-0 top-[calc(100%+6px)] z-50 w-64 rounded-lg border bg-popover text-popover-foreground p-3 space-y-3"
                 style={{
                   borderColor: "var(--comms-hairline, hsl(var(--border)))",
                   boxShadow: "var(--comms-elev, 0 8px 24px rgba(0,0,0,0.18))",
