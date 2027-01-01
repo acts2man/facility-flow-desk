@@ -10,6 +10,10 @@ describe("calendar-push: who may call it", () => {
     expect(decideCaller({ ...base, action: "send_due", bodyToken: "bad", bearer: "jwt" }).kind).toBe("refused");
     expect(decideCaller({ ...base, action: "send_due", bodyToken: 5, bearer: "" }).kind).toBe("refused");
   });
+  it("send_tasks (the chat trigger) needs the same cron token", () => {
+    expect(decideCaller({ ...base, action: "send_tasks", bodyToken: "tok", bearer: "" }).kind).toBe("cron");
+    expect(decideCaller({ ...base, action: "send_tasks", bodyToken: "bad", bearer: "anon" }).kind).toBe("refused");
+  });
   it("refuses the scheduled run when CRON_TOKEN is not set", () => {
     expect(decideCaller({ ...base, cronToken: "", action: "send_due", bodyToken: "", bearer: "" }).kind).toBe("refused");
   });

@@ -14,7 +14,7 @@ export function decideCaller(i: {
   action: string; cronToken: string; bodyToken: unknown; bearer: string; anonKey: string; serviceKey: string;
   safeEqual: (a: string, b: string) => boolean;
 }): Caller {
-  if (i.action === "send_due") {
+  if (i.action === "send_due" || i.action === "send_tasks") {
     if (i.cronToken && typeof i.bodyToken === "string" && i.safeEqual(i.bodyToken, i.cronToken)) return { kind: "cron" };
     return { kind: "refused", status: 401, reason: "not_allowed" };
   }

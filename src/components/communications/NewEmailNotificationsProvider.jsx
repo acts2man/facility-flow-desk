@@ -42,6 +42,10 @@ import {
   accessibleInboxEntries, inboxAlertEnabled, NEW_EMAIL_COUNTS_QUERY_KEY,
 } from "@/lib/newEmailAlerts";
 import { playChimeUnlessMuted, installChimePriming } from "@/lib/newEmailChime";
+import {
+  INTERNAL_DIRECTION, shouldAlertChat, chatOpenPath, CHAT_ALERT_TITLE, CHAT_ALERT_BODY, CHAT_DESKTOP_TAG,
+} from "@/lib/chatAlerts";
+import { CHAT_UNREAD_QUERY_KEY } from "@/lib/chatUnread";
 
 const Ctx = createContext(null);
 
@@ -423,6 +427,96 @@ export function NewEmailNotificationsProvider({ children }) {
       }
     };
   }, [isAuthReady, userId, mayOpenEmails, applyTabTitle]);
+
+  // ── Internal Chat, live ────────────────────────────────────────────────────
+  // A chat message addressed to this person refreshes the chat list, the open thread and the unread badge at once
+  // (no refresh, no waiting for a poll) and raises the same pop-up / chime / desktop notification the email alert uses.
+  // The text is generic: no name, no resident, no message text. Participation is decided by isInternalParticipant().
+  useEffect(() => {
+    if (!isAuthReady || !userId) return undefined;
+    let cancelled = false;
+    let channel;
+    let retry = null;
+    let attempts = 0;
+
+    const handleChat = async (payload) => {
+      try {
+        const message = payload?.new;
+        if (!message || message.direction !== INTERNAL_DIRECTION || !message.thread_id) return;
+        const { data: thread, error } = await supabase
+          .from("communication_thread")
+          .select("id,inbox_type,department_key,source_channel,assigned_to,notes")
+          .eq("id", message.thread_id)
+          .maybeSingle();
+        if (error) throw error;
+        if (cancelled || !thread) return;
+        const qc = queryClientRef.current;
+        const who = identityRef.current.user;
+        const hidden = typeof document !== "undefined" && document.hidden;
+        const mine = shouldAlertChat({ message, thread, user: who, activeThreadId: null, tabHidden: hidden });
+        if (!mine) return;
+        // refresh everything that shows chat, whether or not a pop-up follows
+        qc?.invalidateQueries({ queryKey: [CHAT_UNREAD_QUERY_KEY] });
+        qc?.invalidateQueries({ queryKey: ["comm-threads-internal"] });
+        qc?.invalidateQueries({ queryKey: ["thread-messages", String(message.thread_id)] });
+        qc?.invalidateQueries({ queryKey: ["thread-messages", message.thread_id] });
+        if (!shouldAlertChat({ message, thread, user: who, activeThreadId: activeThreadRef.current, tabHidden: hidden })) return;
+        const open = () => navigateRef.current?.(chatOpenPath(message.thread_id));
+        toast({
+          title: CHAT_ALERT_TITLE,
+          description: CHAT_ALERT_BODY,
+          action: <ToastAction onClick={open} className="cursor-pointer">Open</ToastAction>,
+        });
+        playChimeUnlessMuted(mutedRef.current);
+        if (popupsRef.current && typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            const n = new Notification(CHAT_ALERT_TITLE, { body: CHAT_ALERT_BODY, tag: CHAT_DESKTOP_TAG });
+            n.onclick = () => {
+              try { window.focus(); } catch { /* ignore */ }
+              open();
+              n.close();
+            };
+          } catch { /* popups unavailable: the toast and chime already fired */ }
+        }
+        if (hidden) { unseenRef.current += 1; applyTabTitle(); }
+      } catch (e) {
+        console.warn("chat alert handler failed", e?.message || e);
+      }
+    };
+
+    const subscribe = () => {
+      if (cancelled) return;
+      try {
+        channel = supabase
+          .channel(`comm-internal-${userId}`)
+          .on("postgres_changes",
+            { event: "INSERT", schema: "public", table: "communication_message", filter: `direction=eq.${INTERNAL_DIRECTION}` },
+            handleChat)
+          .subscribe((status) => {
+            if (status === "SUBSCRIBED") { attempts = 0; return; }
+            if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+              if (cancelled) return;
+              const delay = Math.min(30000, 1000 * 2 ** Math.min(attempts, 5));
+              attempts += 1;
+              clearTimeout(retry);
+              retry = setTimeout(() => {
+                try { if (channel) supabase.removeChannel(channel); } catch { /* ignore */ }
+                channel = null;
+                subscribe();
+              }, delay);
+            }
+          });
+      } catch (e) {
+        console.warn("chat realtime subscribe failed", e?.message || e);
+      }
+    };
+    subscribe();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+      if (channel) { try { supabase.removeChannel(channel); } catch { /* ignore */ } }
+    };
+  }, [isAuthReady, userId, applyTabTitle]);
 
   // The checkboxes to offer: only inboxes this person can actually reach,
   // decided by the same access rules as the alert itself.
