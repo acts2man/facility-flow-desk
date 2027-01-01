@@ -23,6 +23,9 @@ import { useToast } from "@/components/ui/use-toast";
 import RecipientAutocomplete from "../RecipientAutocomplete";
 import SaveAsContactOptions from "../SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import ProtectedEmailToggle from "../ProtectedEmailToggle";
+import { useSecureEmailMode } from "@/hooks/useSecureEmailMode";
+import { protectedState, isProtectedConversation, withSecureTwins } from "@/lib/secureEmail";
 import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import { signLinksForServerFetch } from "@/lib/storageUrls";
@@ -167,7 +170,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // bodies — never into a restored draft.
   signatureHtml = "",
 }, ref) {
-  const { user, actualUser } = useAuth();
+  const { user, actualUser, functionalRole } = useAuth();
   const isReadOnly = useReadOnlyMode();
   const qc = useQueryClient();
   const editorRef = useRef(null);
@@ -179,6 +182,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   const [body, setBody] = useState("");
   const [bodyHtml, setBodyHtml] = useState("");
   const [subject, setSubject] = useState("");
+  const [protectedTicked, setProtectedTicked] = useState(false);
   const [toEmail, setToEmail] = useState("");
   const [fromEmail, setFromEmail] = useState("");
   const [fromName, setFromName] = useState("");
@@ -238,6 +242,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     ? deptConfig.public_email
     : (user?.inbox_email || deptConfig?.public_email || "noreply@sacseniorcarecrm.com");
 
+  // Another conversation starts unticked. Before the draft effect below, which may tick it again.
+  useEffect(() => { setProtectedTicked(false); }, [thread?.id]);
+
   // Initialize From / channel / subject from thread context. Same flow as the
   // old docked composer's first useEffect — calendar of state is identical.
   useEffect(() => {
@@ -292,6 +299,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBcc(initialDraft.bcc || "");
       setShowBcc(!!initialDraft.bcc);
       setSubject(initialDraft.subject || "");
+      setProtectedTicked(!!initialDraft.is_protected);
       const html = initialDraft.body_html || "";
       setBodyHtml(html);
       if (editorRef.current) editorRef.current.innerHTML = html;
@@ -341,12 +349,12 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       // message only, so a thread we started came up with an empty To and an
       // empty quote. Rules live in src/lib/replyAllRecipients.js.
       const source = pickReplySource(messages);
-      const ownAddresses = [
+      const ownAddresses = withSecureTwins([
         user?.email, user?.inbox_email, fromEmail, defaultFromEmail,
         deptConfig?.public_email, deptConfig?.reply_to_email, deptConfig?.inbox_email,
         ...(deptConfig?.legacy_inbox_emails || []),
         llcIdentity?.fromEmail,
-      ];
+      ]);
       const to = buildReplyRecipients(source, ownAddresses);
       setToEmail(to.length ? to.join(", ") : (linkedContact?.email || ""));
       setSubject(buildReplySubject(source, thread.subject));
@@ -363,12 +371,12 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       // thread we started (every message outbound) came up with To and CC
       // empty. Rules live in src/lib/replyAllRecipients.js.
       const source = [...messages].reverse().find(m => m.channel === "email") || messages[messages.length - 1];
-      const ownAddresses = [
+      const ownAddresses = withSecureTwins([
         user?.email, user?.inbox_email, fromEmail, defaultFromEmail,
         deptConfig?.public_email, deptConfig?.reply_to_email, deptConfig?.inbox_email,
         ...(deptConfig?.legacy_inbox_emails || []),
         llcIdentity?.fromEmail,
-      ];
+      ]);
       const { to, cc: ccList } = buildReplyAllRecipients(source, ownAddresses);
       setToEmail(to.length ? to.join(", ") : (linkedContact?.email || ""));
       setCc(ccList.join(", "));
@@ -547,6 +555,17 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // and stored in their OWN entity so they can't leak into the message
   // read paths. Disabled while sending (we delete on success) and while
   // read-only (no writes when impersonating).
+  // Protected email. Undefined while the switch is off, so the draft never names a column that may not exist yet.
+  const secureMode = useSecureEmailMode(channel === "email");
+  const protection = protectedState({
+    mode: secureMode,
+    functionalRole,
+    ticked: protectedTicked,
+    recipients: [toEmail, cc, bcc].filter(Boolean).join(","),
+    conversationProtected: isProtectedConversation(messages),
+    fromEmail: isLlcThread ? llcIdentity?.fromEmail : fromEmail,
+  });
+
   const { draftId, flushSave, clearDraft } = useDraftAutoSave({
     enabled: !!thread && !isReadOnly,
     userId: actualUser?.id,
@@ -558,6 +577,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       toEmail, cc, bcc, subject,
       bodyHtml,
       bodyText: channel === "sms" ? body : "",
+      isProtected: secureMode === "off" ? undefined : protectedTicked,
     },
   });
 
@@ -613,6 +633,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
           cc: ccList || undefined,
           bcc: bccList || undefined,
+          protected: protection.on || protectedTicked || undefined,
           attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
         });
         assertCrmSendOk(emailResult);
@@ -749,6 +770,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           ticked={saveAsContact.ticked}
           onToggle={saveAsContact.toggle}
         />
+      )}
+      {channel === "email" && (
+        <ProtectedEmailToggle state={protection} onChange={setProtectedTicked} disabled={isReadOnly || sendMutation.isPending} />
       )}
 
       {channel === "email" && (

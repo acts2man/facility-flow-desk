@@ -1,4 +1,5 @@
 // calendar-push: the rules, kept apart from the network so they can be tested (rules.test.ts).
+import { isPrivateSubject } from "../_shared/privateTaskEmail.ts";
 
 export type Device = { id: string; endpoint: string; p256dh: string; auth: string };
 export type DueReminder = {
@@ -13,7 +14,7 @@ export function decideCaller(i: {
   action: string; cronToken: string; bodyToken: unknown; bearer: string; anonKey: string; serviceKey: string;
   safeEqual: (a: string, b: string) => boolean;
 }): Caller {
-  if (i.action === "send_due") {
+  if (i.action === "send_due" || i.action === "send_tasks") {
     if (i.cronToken && typeof i.bodyToken === "string" && i.safeEqual(i.bodyToken, i.cronToken)) return { kind: "cron" };
     return { kind: "refused", status: 401, reason: "not_allowed" };
   }
@@ -31,10 +32,27 @@ export function payloadFor(r: Pick<DueReminder, "entry_id" | "kind" | "starts_at
   });
 }
 
+export type TaskPush = { id: string; user_id: string; body: string; url: string; devices: Device[] | null };
+
+// A task notification: one of the general sentences from privateTaskEmail.ts, or nothing at all.
+// Internal Chat uses the same queue with ONE fixed sentence (chat_push_on_message) and opens Communications.
+export const CHAT_SENTENCE = "You have a new chat message. Open the CRM.";
+
+export const CHAT_MENTION_SENTENCE = "You were mentioned in a chat. Open the CRM.";
+
+export function taskPayload(t: Pick<TaskPush, "id" | "body" | "url">): string | null {
+  if (t.body === CHAT_SENTENCE || t.body === CHAT_MENTION_SENTENCE) {
+    return JSON.stringify({ title: "Chat", body: t.body, url: "/communications", tag: `chat-${t.id}` });
+  }
+  if (!isPrivateSubject(t.body)) return null;
+  const url = safeUrl(t.url);
+  return JSON.stringify({ title: "Tasks", body: t.body, url: url.startsWith("/tasks") ? url : "/tasks", tag: `task-${t.id}` });
+}
+
 export function testPayload(): string {
   return JSON.stringify({
-    title: "Calendar notifications are on",
-    body: "This is a test. Reminders come the morning of an activity and one hour before it.",
+    title: "Phone notifications are on",
+    body: "This is a test. Task alerts and calendar reminders will show here.",
     url: "/my-calendar", tag: "cal-test",
   });
 }

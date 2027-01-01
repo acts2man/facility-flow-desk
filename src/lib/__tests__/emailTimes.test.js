@@ -29,6 +29,11 @@ describe("threadMatchesSearch", () => {
     expect(threadMatchesSearch(t, "Jane Doe", "jane")).toBe(true);
     expect(threadMatchesSearch(t, "Unknown", "zzz")).toBe(false);
     expect(threadMatchesSearch(t, "x", "")).toBe(true);
+    // every word, any order (Gmail style), not one exact phrase
+    expect(threadMatchesSearch({ subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "Jane Doe BILL")).toBe(false);
+    expect(threadMatchesSearch({ subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "doe invoice")).toBe(true);
+    // a hit inside the message body counts
+    expect(threadMatchesSearch({ id: "a", subject: "Mastercare received your invoice #Jane Doe Oct" }, "x", "Jane Doe BILL", new Set(["a"]))).toBe(true);
   });
 });
 
@@ -55,5 +60,13 @@ describe("findRelatedThreads", () => {
     expect(describeOffset(-3)).toBe("3 min before");
     expect(describeOffset(65)).toBe("1 hr 5 min after");
     expect(describeOffset(0)).toBe("same time");
+  });
+});
+
+describe("one-letter search words", () => {
+  it("must stand alone, so J does not match every email", () => {
+    const mk = (preview) => ({ id: "t", subject: "", last_message_preview: preview });
+    expect(threadMatchesSearch(mk("Payment for J. Doe"), "", "j doe")).toBe(true);
+    expect(threadMatchesSearch(mk("Payment for Jane Doe"), "", "j doe")).toBe(false);
   });
 });

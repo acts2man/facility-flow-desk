@@ -130,22 +130,21 @@ export function leadMissingPayer(lead) {
   return !lead?.payer_alias_id && !lead?.payer_not_known;
 }
 
-// Allowed payer transitions, as [from, to]. Exactly these strings.
-export const TRANSITION_PAIRS = [
-  ["Kaiser", "ILS"],
-  ["Kaiser", "MasterCare"],
-  ["Sutter", "MasterCare"],
-  ["Kaiser", "Private Pay"],
-];
-
-export const TRANSITION_FROM_OPTIONS = [...new Set(TRANSITION_PAIRS.map(([from]) => from))];
-
-export function transitionToOptions(from) {
-  return TRANSITION_PAIRS.filter(([f]) => f === from).map(([, to]) => to);
+// Payer transitions (owner ask, Dec 28 training): From and To may be ANY payer, Charity included. The choices are the
+// names of the active payer aliases, plus whatever a lead already has saved (older leads hold short names like
+// "MasterCare" or "Private Pay"). The only rule, shared with lead_transition_check: both ends filled in and different.
+export function transitionOptions(payerAliases = [], saved = []) {
+  const names = (payerAliases || [])
+    .filter((a) => a && a.active === true && String(a.alias || "").trim())
+    .map((a) => String(a.alias).trim());
+  for (const v of saved) if (v && String(v).trim()) names.push(String(v).trim());
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b));
 }
 
 export function isAllowedTransition(from, to) {
-  return TRANSITION_PAIRS.some(([f, t]) => f === from && t === to);
+  const f = String(from ?? "").trim();
+  const t = String(to ?? "").trim();
+  return f !== "" && t !== "" && f !== t;
 }
 
 // Fee choice shown for an outside-company source. Stored in the existing
@@ -248,7 +247,7 @@ export function applyLeadCardRules(data) {
 // message to show, or null when the lead-card fields are saveable.
 export function leadCardError(form) {
   if (form.is_transition && !isAllowedTransition(form.transition_from, form.transition_to)) {
-    return "Pick both From and To for the transition, or uncheck Transition.";
+    return "Pick two different payers for From and To, or uncheck Transition.";
   }
   if (form.using_agent && form.agent_payment_type === "other") {
     const raw = form.agent_payment_amount;
@@ -293,5 +292,15 @@ export function withPayerNotKnownIfSupported(data, lead) {
   const out = { ...data };
   const supported = !!lead && Object.prototype.hasOwnProperty.call(lead, "payer_not_known");
   if (!out.payer_not_known && !supported) delete out.payer_not_known;
+  return out;
+}
+
+// Same tolerance for mc_lt_existing_resident (added 2026-12-31): sent only when true, or when the loaded lead already
+// carries the column.
+export function withMcLtExistingIfSupported(data, lead) {
+  const out = { ...data };
+  const supported = !!lead && Object.prototype.hasOwnProperty.call(lead, "mc_lt_existing_resident");
+  out.mc_lt_existing_resident = !!out.mc_lt_existing_resident;
+  if (!out.mc_lt_existing_resident && !supported) delete out.mc_lt_existing_resident;
   return out;
 }

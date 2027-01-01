@@ -3,6 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import PhoneNotificationsCard from "@/components/calendar/PhoneNotificationsCard";
 import { seesAllTasks, canSeeTask, isOwnTask, isCreatedByMe } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
@@ -93,6 +94,7 @@ import {
   canEditComment,
 } from "@/lib/taskComments";
 import { todayLA } from "@/lib/dateLA";
+import { walkthroughPurchaseSeed } from "@/lib/purchaseApprovalLink";
 import {
   CLEAR_SNOOZE,
   filterSnoozed,
@@ -136,6 +138,7 @@ import {
   DEFAULT_RECURRENCE,
   approvalCategoryLabel,
   isExtensionApproval,
+  duplicateReimbursements,
   recurrenceLabel,
   isApprovalRequest,
   parseApprovalAmount,
@@ -374,7 +377,7 @@ export default function Tasks() {
   // `actualUser` is the REAL seat (never the impersonated one) and gates the
   // exec-only Coverage tab — same signal the server's is_exec() uses.
   const {
-    user, functionalRole, actualUser, additionalRoles = [], tabAccess = [],
+    user, functionalRole, actualUser, additionalRoles = [], tabAccess = [], isReadOnly,
   } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -392,6 +395,8 @@ export default function Tasks() {
     category: searchParams.get("category") || "",
     homeNumber: searchParams.get("home") || "",
     title: (searchParams.get("title") || "").slice(0, 200),
+    // A walkthrough "Ask to buy" link also carries ?details=...&from=walkthrough (src/lib/purchaseApprovalLink.js).
+    walkthrough: walkthroughPurchaseSeed({ from: searchParams.get("from"), details: searchParams.get("details"), todayYmd: todayLA() }),
   }));
 
   const [tab, setTab] = useState(focusTaskId ? "all" : "queue");
@@ -407,6 +412,7 @@ export default function Tasks() {
           approval_category: urlHandoff.category,
           home_number: urlHandoff.homeNumber,
           title: urlHandoff.title,
+          ...urlHandoff.walkthrough,
         }
       : urlHandoff.openCreate && urlHandoff.residentId
         ? { resident_id: urlHandoff.residentId }
@@ -427,6 +433,8 @@ export default function Tasks() {
     next.delete("category");
     next.delete("home");
     next.delete("title");
+    next.delete("details");
+    next.delete("from");
     setSearchParams(next, { replace: true });
     // Mount-only on purpose: re-running on every searchParams change would
     // fight any other navigation that legitimately sets these.
@@ -2958,6 +2966,8 @@ export default function Tasks() {
         </Button>
       </PageHeader>
 
+      {!isReadOnly && <div className="mt-2"><PhoneNotificationsCard hideWhenOn /></div>}
+
       {myCoverage.map((c) => (
         <div
           key={c.id}
@@ -3217,6 +3227,7 @@ export default function Tasks() {
           <TabsContent value="approvals" className="mt-4">
             <ApprovalsQueue
               approvals={pendingApprovals}
+              allTasks={tasks}
               generalTier={isApprovalGeneralTier}
               canDecide={mayDecideApproval}
               nameFor={nameFor}
@@ -3403,6 +3414,7 @@ export default function Tasks() {
         }}
       />
       <TaskDetailDialog
+        siblingTasks={tasks}
         legalNameFor={legalNameFor}
         task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t) && !isLicensingTask(t)) || null}
         open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && (isPermitTask(t) || isLicensingTask(t)))}
@@ -5474,7 +5486,7 @@ function InsuranceVerificationTab({ tasks, nameFor, residentNameFor, defaultAssi
 }
 
 function ApprovalsQueue({
-  approvals, generalTier = true, canDecide, nameFor, focusTaskId,
+  approvals, allTasks = [], generalTier = true, canDecide, nameFor, focusTaskId,
   onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   if (approvals.length === 0) {
@@ -5491,6 +5503,7 @@ function ApprovalsQueue({
         <ApprovalRequestCard
           key={t.id}
           task={t}
+          duplicates={duplicateReimbursements(t, allTasks)}
           requesterName={nameFor(t.assigned_to)}
           targetedApproverName={t.requested_approver_id ? nameFor(t.requested_approver_id) : null}
           canDecide={canDecide ? canDecide(t) : true}
@@ -5507,7 +5520,7 @@ function ApprovalsQueue({
 }
 
 function ApprovalRequestCard({
-  task, requesterName, targetedApproverName, canDecide = true, focused,
+  task, duplicates = [], requesterName, targetedApproverName, canDecide = true, focused,
   onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   const age = approvalAgeDays(task);
@@ -5538,6 +5551,13 @@ function ApprovalRequestCard({
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} old`}`}
               {task.due_date ? ` · needed by ${task.due_date}` : ""}
             </p>
+
+            {duplicates.length > 0 && (
+              <p className="text-xs text-amber-700 mt-1" data-testid="reimbursement-duplicate-warning">
+                Heads up: {duplicates.length === 1 ? "another reimbursement request points" : `${duplicates.length} other reimbursement requests point`} at
+                the same earlier purchase approval ({duplicates.map((d) => d.title).join("; ")}). Check this is not a double claim.
+              </p>
+            )}
 
             {/* Who the requester asked for. A named request is THEIRS to
                 decide; the general tier still sees it here and may also act. */}
@@ -6711,6 +6731,10 @@ function CreateTaskDialog({
             approval_category: seed.approval_category || "",
             title: seed.title || "",
             facility_id: seedHome?.id || "",
+            // Only a walkthrough "Ask to buy" link sets these; otherwise the empty form's values stand.
+            ...(seed.description ? { description: seed.description } : {}),
+            ...(seed.acceptance_criteria ? { acceptance_criteria: seed.acceptance_criteria } : {}),
+            ...(seed.due_date ? { due_date: seed.due_date } : {}),
           }
         : {}),
     });
@@ -7262,7 +7286,7 @@ function eventLine(ev, nameOf, { showCorrected = false } = {}) {
 }
 
 function TaskDetailDialog({
-  task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
+  siblingTasks = [], task, open, onOpenChange, currentUser, functionalRole, nameFor: nameForProp, legalNameFor, assignableUsers, userMap,
   roleFor, approverOptions, residents, facilities, facilityForResident,
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
@@ -7552,6 +7576,12 @@ function TaskDetailDialog({
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
+            </p>
+          )}
+          {approval && duplicateReimbursements(task, siblingTasks).length > 0 && (
+            <p className="text-xs text-amber-700" data-testid="reimbursement-duplicate-warning-detail">
+              Heads up: another reimbursement request points at the same earlier purchase approval (
+              {duplicateReimbursements(task, siblingTasks).map((d) => d.title).join("; ")}). Check this is not a double claim.
             </p>
           )}
           {approval && (

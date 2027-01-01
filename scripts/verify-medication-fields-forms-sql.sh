@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Medication fields for the printed forms (migration 20270103170000) on a throwaway PostgreSQL cluster. Never touches the live database.
+# Medication fields for the printed forms (migration 20270104160000) on a throwaway PostgreSQL cluster. Never touches the live database.
 # As root: runuser -u postgres -- bash scripts/verify-medication-fields-forms-sql.sh
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -13,7 +13,7 @@ pg_ctl -D "$WORK/data" -o "-k $WORK/run -p $PORT -c listen_addresses=''" -l "$WO
 sleep 2
 run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q "$@"; }
 cd "$REPO"
-M=supabase/migrations/20270103170000_medication_fields_forms.sql
+M=supabase/migrations/20270104160000_medication_fields_forms.sql
 run -c "create table public.medication (id uuid primary key default gen_random_uuid(), resident_id uuid, medication_name text, dosage text, frequency text, route text, prescribing_physician text, start_date date, end_date date, status text default 'active', created_at timestamptz default now(), updated_at timestamptz default now()); insert into public.medication (resident_id, medication_name) values (gen_random_uuid(), 'Existing');" >/dev/null
 echo "→ migration (twice: must be re-runnable)"
 run -f $M >/dev/null; run -f $M >/dev/null

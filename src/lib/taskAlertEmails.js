@@ -31,8 +31,7 @@
 // failure is swallowed (logged to console) — it must NEVER block or fail the
 // in-app alert / task mutation that triggered it.
 
-import { format, parseISO } from "date-fns";
-import { approvalCategoryLabel, formatApprovalAsk } from "./taskApprovals";
+import { eventSubject, privateTaskMail, TASK_FROM_NAME } from "../../supabase/functions/_shared/privateTaskEmail.ts";
 
 // Alert type keys, mirrored locally to keep the dependency ONE-directional
 // (taskAlerts.js imports this module; this module must not import back, or Vite
@@ -61,18 +60,9 @@ const ALERT = {
   REASSIGN_DECLINED: "task_reassign_declined",
 };
 
-// Trim a comment body to a sane length for the email preview so a long update
-// doesn't bloat the message (the full text always lives on the task timeline).
-function previewBody(body) {
-  const s = String(body ?? "").trim();
-  if (!s) return "(no message)";
-  return s.length > 600 ? `${s.slice(0, 600)}…` : s;
-}
-
 // Verified sending identity on the sacseniorcarecrm.com domain (same domain the
 // department senders use). Sandbox redirect still applies on top of this.
 const TASK_FROM_EMAIL = "support@sacseniorcarecrm.com";
-const TASK_FROM_NAME = "Sacramento Senior Care — Tasks";
 const TASK_REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 
 // Deep link into the app (absolute — this rides in an email).
@@ -82,309 +72,14 @@ function taskLink(taskId) {
   return `${APP_BASE_URL}/tasks?task=${taskId}`;
 }
 
-function firstNameOf(profile) {
-  return (
-    profile?.first_name ||
-    profile?.display_name?.split(" ")[0] ||
-    (profile?.email ? profile.email.split("@")[0] : "there")
-  );
-}
-
-// A 'yyyy-MM-dd' date string → "Mon, Jul 28, 2026". Falls back to the raw value.
-function fmtDate(dateStr) {
-  if (!dateStr) return "no due date";
-  try {
-    return format(parseISO(dateStr), "EEE, MMM d, yyyy");
-  } catch {
-    return dateStr;
-  }
-}
-
-// An ISO timestamp → "Jul 28, 2026 at 2:14 PM". Falls back to the raw value.
-function fmtDateTime(iso) {
-  if (!iso) return "recently";
-  try {
-    return format(parseISO(iso), "MMM d, yyyy 'at' h:mm a");
-  } catch {
-    return iso;
-  }
-}
-
 /**
- * Build the subject + plain-text lines for one task email. Returns { subject,
- * lines } where `lines` is an array of paragraph strings. Deliberately plain —
- * no marketing styling, no logo, no priority in the subject.
+ * Build one task email: a general sentence and a link. No title, name, amount, comment or reason, ever (owner rule
+ * 2026-12-31): the details are on the task. Returns null for an alert type that has no email. crm-send-messages
+ * rebuilds every task email the same way, so adding words here would not send them.
  */
-function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
-  const title = task.title || "Task";
-  const first = firstNameOf(recipient);
-  const doneWhen = task.acceptance_criteria?.trim() || "(no acceptance criteria specified)";
-  const due = fmtDate(task.due_date);
-  const link = taskLink(task.id);
-  const actor = actorName || "A teammate";
-  // Approval-request context — unused by the ordinary task cases below.
-  const approvalCategory = approvalCategoryLabel(task.approval_category);
-  const approvalAmount = formatApprovalAsk({ ...task, approval_recurrence: null });
-
-  switch (alertType) {
-    case ALERT.COMMENT:
-      return {
-        subject: `New update on: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} posted an update on a task you're on.`,
-          `Task: ${title}`,
-          `${actor}: ${previewBody(commentBody)}`,
-          `Open the thread here: ${link}`,
-        ],
-      };
-    case ALERT.ASSIGNED:
-      return {
-        subject: `New task: ${title} — due ${due}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} assigned you a new task.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Open it here: ${link}`,
-        ],
-      };
-    case ALERT.REWORK:
-      return {
-        subject: `Sent back: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} sent your task back for rework.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Reviewer note: ${task.review_note?.trim() || "(no note left)"}`,
-          `Open it here: ${link}`,
-        ],
-      };
-    case ALERT.REVIEW_PENDING: {
-      const attachmentCount = Array.isArray(task.attachments) ? task.attachments.length : 0;
-      return {
-        subject: `Ready for review: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} submitted a task for your review.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Submitted: ${fmtDateTime(task.submitted_at)}`,
-          `Attachments: ${attachmentCount}`,
-          `Review it here: ${link}`,
-        ],
-      };
-    }
-    case ALERT.OVERDUE:
-      return {
-        subject: `Overdue: ${title} — was due ${due}`,
-        lines: [
-          `Hi ${first},`,
-          `This task is now overdue.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Was due: ${due}`,
-          `Open it here: ${link}`,
-        ],
-      };
-    // A reviewer's question. The copy goes out of its way to say this is NOT a
-    // rejection — the assignee's rework count is untouched and the task simply
-    // came back to them for an answer.
-    case ALERT.QUESTION:
-      return {
-        subject: `Question on: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} asked a question about your task. This is not a rework — the task is back with you so you can answer it.`,
-          `Task: ${title}`,
-          `Question: ${previewBody(commentBody)}`,
-          `Answer it here: ${link}`,
-        ],
-      };
-    // A question on an approval request. Not a decision — the request is
-    // still open and can still be approved or declined.
-    case ALERT.APPROVAL_QUESTION:
-      return {
-        subject: `Question on approval request: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} asked a question about an approval request. It has not been decided — it is still open.`,
-          `Request: ${title}`,
-          `Question: ${previewBody(commentBody)}`,
-          `Reply on the request here: ${link}`,
-        ],
-      };
-    case ALERT.APPROVAL_ANSWERED:
-      return {
-        subject: `Answer on approval request: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} answered your question on an approval request.`,
-          `Request: ${title}`,
-          `Answer: ${previewBody(commentBody)}`,
-          `Open the request here: ${link}`,
-        ],
-      };
-    // Manual escalation raised from the Tasks page. Deliberately worded like the
-    // sweep's own escalation mail (task-reminder-sweep/index.ts) so the two read
-    // as the same event to the recipient.
-    case ALERT.ESCALATED:
-      return {
-        subject: `Escalation: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} escalated a task you review or assigned.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Open it here: ${link}`,
-        ],
-      };
-
-    // ── Executive Approval flow ──────────────────────────────────────────────
-    // REQUESTED goes to every exec at once. The "first decision closes it" line
-    // is load-bearing: it tells four people why the request may already be gone
-    // by the time they open it.
-    case ALERT.APPROVAL_REQUESTED:
-      return {
-        subject: `Approval needed: ${approvalCategory} ${approvalAmount} — ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} raised an approval request.`,
-          `Request: ${title}`,
-          `Category: ${approvalCategory}`,
-          `Amount: ${approvalAmount}`,
-          `Details: ${task.description?.trim() || "(none given)"}`,
-          `This went to every executive — the FIRST decision closes it.`,
-          `Approve or decline here: ${link}`,
-        ],
-      };
-    case ALERT.APPROVAL_GRANTED:
-      return {
-        subject: `Approved: ${approvalCategory} ${approvalAmount} — ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} approved your request.`,
-          `Request: ${title}`,
-          `Category: ${approvalCategory}`,
-          `Amount: ${approvalAmount}`,
-          `View it here: ${link}`,
-        ],
-      };
-    case ALERT.APPROVAL_DECLINED:
-      return {
-        subject: `Declined: ${approvalCategory} ${approvalAmount} — ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} declined your request.`,
-          `Request: ${title}`,
-          `Category: ${approvalCategory}`,
-          `Amount: ${approvalAmount}`,
-          `Reason: ${task.review_note?.trim() || "(no reason left)"}`,
-          `View it here: ${link}`,
-        ],
-      };
-
-    // ── Error Found flow ─────────────────────────────────────────────────────
-    // REPORTED goes to every Operations seat. It is an internal correction
-    // record, not an approval: the recipient reviews it and closes it.
-    case ALERT.ERROR_REPORTED:
-      return {
-        subject: `Possible correction: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} submitted a possible correction.`,
-          `Item: ${title}`,
-          `What was wrong: ${task.error_what_wrong?.trim() || "(not given)"}`,
-          `What it affected: ${task.error_what_affected?.trim() || "(not given)"}`,
-          `Done when: ${doneWhen}`,
-          `Review and close it here: ${link}`,
-        ],
-      };
-    case ALERT.ERROR_CLOSED:
-      return {
-        subject: `Possible correction closed: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} closed your possible correction.`,
-          `Item: ${title}`,
-          `View it here: ${link}`,
-        ],
-      };
-
-    // ── Request Reassignment flow ────────────────────────────────────────────
-    // REQUESTED goes to every Operations seat. The "stays with them" line is
-    // load-bearing: nothing has moved, and the task keeps ageing until they act.
-    case ALERT.REASSIGN_REQUESTED:
-      return {
-        subject: `Reassignment requested: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} asks for a task to be reassigned.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Where they think it belongs: ${task.reassign_reason?.trim() || "(no reason given)"}`,
-          `The task stays with them, and keeps its due date, until you reassign it or decline.`,
-          `Reassign or decline here: ${link}`,
-        ],
-      };
-    case ALERT.REASSIGNED:
-      return {
-        subject: `Reassigned: ${title}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} reassigned the task you asked about${task.reassign_new_assignee_name ? ` to ${task.reassign_new_assignee_name}` : ""}.`,
-          `Task: ${title}`,
-          `It is no longer on your list.`,
-          `View it here: ${link}`,
-        ],
-      };
-    case ALERT.REASSIGN_DECLINED:
-      return {
-        subject: `Reassignment declined: ${title} — due ${due}`,
-        lines: [
-          `Hi ${first},`,
-          `${actor} declined to reassign this task. It stays with you.`,
-          `Task: ${title}`,
-          `Done when: ${doneWhen}`,
-          `Due: ${due}`,
-          `Reason: ${task.reassign_decline_reason?.trim() || "(no reason given)"}`,
-          `Open it here: ${link}`,
-        ],
-      };
-    default:
-      return null;
-  }
-}
-
-// Escape the small amount of user-supplied text we drop into the HTML body.
-function esc(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-// One HTML paragraph's worth of text: escape first (never trust the task text),
-// THEN turn any bare http(s) URL into a real anchor so the "Open it here: …"
-// link is clickable instead of dead text. Escaping runs first so the anchor is
-// the only markup that can ever reach the body. The plain-text half of the
-// email keeps the raw URL untouched — see `text` in sendTaskAlertEmail.
-// (Identical to the fix in the task-reminder-sweep edge function.)
-function htmlLine(l) {
-  return esc(l).replace(
-    /(https?:\/\/[^\s<]+)/g,
-    '<a href="$1" style="color:#2563eb;text-decoration:underline">$1</a>',
-  );
-}
-
-function linesToHtml(lines) {
-  return lines.map((l) => `<p>${htmlLine(l)}</p>`).join("\n");
+function buildEmail(alertType, task) {
+  if (!Object.values(ALERT).includes(alertType)) return null;
+  return privateTaskMail(eventSubject(alertType), taskLink(task.id));
 }
 
 /**
@@ -419,14 +114,11 @@ async function getOrCreateTaskThread(base44, task) {
  * the email SILENTLY (the in-app alert has already been created by the caller).
  *
  * @param base44          the client (legacy alias → Supabase)
- * @param opts.task       the task row (title, acceptance_criteria, due_date,
- *                        review_note, submitted_at, attachments, …)
+ * @param opts.task       the task row (only its id reaches the email)
  * @param opts.alertType  one of TASK_ALERT_TYPES
  * @param opts.recipientUserId  user_profile.id of the person to email
- * @param opts.actorName  display name of who performed the action (optional)
- * @param opts.commentBody  the comment text, for ALERT.COMMENT only (optional)
  */
-export async function sendTaskAlertEmail(base44, { task, alertType, recipientUserId, actorName, commentBody }) {
+export async function sendTaskAlertEmail(base44, { task, alertType, recipientUserId }) {
   try {
     if (!task?.id || !recipientUserId) return false;
 
@@ -438,10 +130,11 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     } catch (e) {
       console.warn("[taskAlertEmails] recipient lookup failed", e);
     }
+    if (recipient && recipient.is_active === false) return false; // inactive login: no email
     const to = recipient?.email?.trim();
     if (!to) return false; // no email on file → skip silently (in-app alert still stands)
 
-    const built = buildEmail(alertType, { task, recipient, actorName, commentBody });
+    const built = buildEmail(alertType, task);
     if (!built) return false;
 
     // Attach to the hidden per-task thread so the send is logged like other mail.
@@ -452,9 +145,6 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     } catch (e) {
       console.warn("[taskAlertEmails] thread getOrCreate failed; sending unlogged", e);
     }
-
-    const text = built.lines.join("\n\n");
-    const body_html = linesToHtml(built.lines);
 
     // Single recipient only — no cc, no bcc. `bypass_sandbox` is the per-message
     // opt-out described in the header: internal staff notification must reach the
@@ -470,8 +160,8 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
       thread_id: threadId || undefined,
       conversation_id: threadId || undefined,
       subject: built.subject,
-      text,
-      body_html,
+      text: built.text,
+      body_html: built.html,
     });
     return true;
   } catch (e) {

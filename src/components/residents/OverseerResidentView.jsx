@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ShieldAlert, StickyNote, FileText, PauseCircle, RotateCcw, Pencil } from "lucide-react";
+import { ArrowLeft, ShieldAlert, StickyNote, FileText, PauseCircle, RotateCcw, Pencil, LogOut } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -20,6 +20,8 @@ import AssessmentsTab from "@/components/care/AssessmentsTab";
 import FirstWeekCheckCard from "@/components/placement/FirstWeekCheckCard";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentTasksTab from "@/components/residents/ResidentTasksTab";
+import ResidentIncidentsTab from "@/components/residents/ResidentIncidentsTab";
+import OverseerReportIncident from "@/components/residents/OverseerReportIncident";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import OverseerComplianceTab from "@/components/overseer/resident/OverseerComplianceTab";
@@ -29,10 +31,11 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import HoldHistory from "@/components/billing/HoldHistory";
+import DischargeDialog from "@/components/residents/DischargeDialog";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
   overseerTabOrDefault, overseerResidentAccess, overseerInsuranceRows, overseerHoldAction,
-  overseerSsnMask, overseerSsnBlocker,
+  overseerSsnMask, overseerSsnBlocker, overseerCanDischarge,
 } from "@/lib/overseerResident";
 import { overseerAddResidentSsn } from "@/lib/overseerSsnApi";
 import { Input } from "@/components/ui/input";
@@ -146,6 +149,7 @@ export default function OverseerResidentView() {
   const [noteText, setNoteText] = useState("");
   const [holdDialogOpen, setHoldDialogOpen] = useState(false);
   const [holdDialogMode, setHoldDialogMode] = useState("place"); // "place" | "return"
+  const [dischargeOpen, setDischargeOpen] = useState(false);
 
   const { data: resident, isLoading } = useQuery({
     queryKey: ["residents", "by-id", id, "overseer"],
@@ -224,6 +228,7 @@ export default function OverseerResidentView() {
   const tab = overseerTabOrDefault(activeTab);
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
   const holdAction = overseerHoldAction({ functionalRole, access, resident, activeHoldEvent });
+  const canDischarge = overseerCanDischarge({ functionalRole, access, resident, activeAssignment });
 
   return (
     <div>
@@ -261,6 +266,12 @@ export default function OverseerResidentView() {
               <PauseCircle className="w-3.5 h-3.5 mr-1.5" />Place on Hold
             </Button>
           )}
+          {canDischarge && (
+            <Button size="sm" variant="outline" className="border-orange-300 text-orange-700 hover:bg-orange-50"
+              onClick={() => setDischargeOpen(true)}>
+              <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
+            </Button>
+          )}
         </div>
       </div>
 
@@ -289,9 +300,15 @@ export default function OverseerResidentView() {
         <TabsContent value="tasks"><ReadOnly><ResidentTasksTab residentId={id} /></ReadOnly></TabsContent>
         <TabsContent value="insurance"><OverseerInsuranceView residentId={id} /></TabsContent>
         <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
+        <TabsContent value="incidents">
+          <div className="space-y-3">
+            <div className="flex justify-end"><OverseerReportIncident residentId={id} residentName={name} facilityId={activeFacility?.id} /></div>
+            <ResidentIncidentsTab residentId={id} />
+          </div>
+        </TabsContent>
         <TabsContent value="holds">
           {/* The same list the staff page shows. The payer facts come from her two read-only functions (no amounts). */}
-          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly />
+          <HoldHistory residentId={id} resident={resident} billingProfiles={overseerPayerProfiles} readOnly canAddHoldPaperwork />
         </TabsContent>
         <TabsContent value="history">
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />
@@ -309,6 +326,11 @@ export default function OverseerResidentView() {
           billingProfiles={overseerPayerProfiles}
           payerAliases={overseerPayerAliases}
         />
+      )}
+
+      {canDischarge && (
+        <DischargeDialog isOverseer open={dischargeOpen} onOpenChange={setDischargeOpen}
+          resident={resident} placementStart={activeAssignment?.start_date || null} />
       )}
 
       <Dialog open={noteOpen} onOpenChange={(v) => { setNoteOpen(v); if (!v) setNoteText(""); }}>

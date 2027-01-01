@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Walkthrough summary email in task-reminder-sweep: ONE email per person for walkthrough_item tasks, every other task type
-// unchanged, a per-run email cap, and a dry run that sends and writes nothing.
+// The reminder email in task-reminder-sweep: ONE email per person per run for every task type, with counts only (no task, home
+// or person named), a per-run email cap, and a dry run that sends and writes nothing.
 //
 // These tests run the REAL supabase/functions/task-reminder-sweep/index.ts (only the `npm:` import is swapped for a fake
 // database), the same way pastDueTimesheetTasks.test.js does. All data below is made up.
@@ -19,12 +19,12 @@ const offset = (base, n) => new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', 
 const TODAY = laToday();
 const day = (n) => offset(TODAY, n);
 
-const person = (n) => ({ id: `u${n}`, first_name: `Person${n}`, display_name: null, email: `p${n}@example.test` });
+const person = (n) => ({ id: `u${n}`, first_name: `Person${n}`, display_name: null, email: `p${n}@example.test`, is_active: true });
 
 // A small in-memory database. Each run() gets its own copy of the tasks, so the caller's objects are never changed.
 // Pass a `state` (from newState) to several run() calls to follow the same data across runs; advanceDay() then moves
 // everything one day into the past, which is the same as the clock moving one day forward.
-const newState = (tasks, { facilities = [] } = {}) => ({ __state: true, tasks: tasks.map((t) => ({ ...t })), events: [], alerts: [], facilities });
+const newState = (tasks) => ({ __state: true, tasks: tasks.map((t) => ({ ...t })), events: [], alerts: [] });
 const DAY_MS = 86400000;
 const advanceDay = (state) => {
   for (const t of state.tasks) {
@@ -34,7 +34,7 @@ const advanceDay = (state) => {
   for (const e of state.events) e.created_at = new Date(Date.parse(e.created_at) - DAY_MS).toISOString();
 };
 
-function fakeDb(state, { people = [], sendResult = { data: {}, error: null }, failFacility = false, failTable = null, failSelect = null } = {}) {
+function fakeDb(state, { people = [], sendResult = { data: {}, error: null }, failTable = null, failSelect = null } = {}) {
   const profiles = new Map(people.map((p) => [p.id, p]));
   const rec = { emails: [], writes: [], reads: [] };
   let n = 0;
@@ -63,7 +63,6 @@ function fakeDb(state, { people = [], sendResult = { data: {}, error: null }, fa
         else if (st.op === 'select') {
           if (table === 'task') data = state.tasks.filter((t) => !eqv('task_type') || t.task_type === eqv('task_type'));
           else if (table === 'task_event') data = state.events.filter((e) => !eqv('event') || e.event === eqv('event'));
-          else if (table === 'facility') { if (failFacility) error = { message: 'facility lookup failed' }; else data = state.facilities.filter((f) => ids().includes(f.id)); }
           else if (table === 'system_alert') data = state.alerts.filter((a) => a.context_key === eqv('context_key') && !a.resolved_at);
         } else if (st.op === 'insert') {
           const rows = Array.isArray(st.payload) ? st.payload : [st.payload];
@@ -87,13 +86,15 @@ function fakeDb(state, { people = [], sendResult = { data: {}, error: null }, fa
   };
 }
 
-async function run(input, { people, body = {}, sendResult, source = SWEEP, facilities, failFacility, failTable, failSelect } = {}) {
-  const state = input.__state ? input : newState(input, { facilities });
+async function run(input, { people, body = {}, sendResult, source = SWEEP, failTable, failSelect } = {}) {
+  const state = input.__state ? input : newState(input);
   const tasks = state.tasks;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-wt-'));
   const file = path.join(dir, `sweep-${Math.random().toString(36).slice(2)}.ts`);
-  fs.writeFileSync(file, source.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;'));
-  const db = fakeDb(state, { people: people ?? tasks.map((t) => t.assigned_to).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).map((id) => person(id.slice(1))), sendResult, failFacility, failTable, failSelect });
+  fs.writeFileSync(file, source.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;')
+    // the sentence builder is the real one; only its path changes because the copy runs from a temp folder
+    .replace('"../_shared/privateTaskEmail.ts"', JSON.stringify(path.resolve('supabase/functions/_shared/privateTaskEmail.ts'))));
+  const db = fakeDb(state, { people: people ?? tasks.map((t) => t.assigned_to).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).map((id) => person(id.slice(1))), sendResult, failTable, failSelect });
   let handler;
   globalThis.__fakeCreateClient = () => db.client;
   globalThis.Deno = { env: { get: (k) => ({ CRON_TOKEN: 't', SUPABASE_URL: 'http://x', SUPABASE_SERVICE_ROLE_KEY: 'k' }[k]) }, serve: (h) => { handler = h; } };
@@ -114,59 +115,58 @@ const plain = (to, title, over = {}) => wt(to, title, { task_type: 'task', descr
 const taskIds = (list) => list.map((t) => t.id);
 const idsOf = (w) => w.filters.flatMap((f) => (f[0] === 'in' && f[1] === 'id' ? f[2] : f[0] === 'eq' && f[1] === 'id' ? [f[2]] : []));
 const stampedIds = (writes) => writes.filter((w) => w.table === 'task' && w.op === 'update' && 'reminder_stage' in w.payload).flatMap(idsOf);
-const bodyOf = (e) => e.body.text;
 
 afterEach(() => { delete globalThis.__fakeCreateClient; delete globalThis.Deno; seq = 0; });
 
-describe('one summary email per person', () => {
-  it('3 people with 10 / 5 / 1 walkthrough tasks due in 2 days -> exactly 3 emails, one each, the right counts', async () => {
+describe('one email per person, counts only', () => {
+  it('3 people with 10 / 5 / 1 tasks due in 2 days -> exactly 3 emails, one each, the right counts', async () => {
     const tasks = [
       ...Array.from({ length: 10 }, (_, i) => wt('u1', `Item A${i}`)),
-      ...Array.from({ length: 5 }, (_, i) => wt('u2', `Item B${i}`)),
+      ...Array.from({ length: 5 }, (_, i) => plain('u2', `Item B${i}`)),
       wt('u3', 'Only item'),
     ];
     const { out, emails } = await run(tasks);
+    expect(Object.fromEntries(emails.map((e) => [e.body.to_email, e.body.subject]))).toEqual({
+      'p1@example.test': 'You have 10 tasks due soon. Open the CRM.',
+      'p2@example.test': 'You have 5 tasks due soon. Open the CRM.',
+      'p3@example.test': 'You have 1 task due soon. Open the CRM.',
+    });
     expect(emails.length).toBe(3);
-    expect(out.walkthrough_emails).toBe(3);
-    const byTo = Object.fromEntries(emails.map((e) => [e.body.to_email, e.body]));
-    expect(Object.keys(byTo).sort()).toEqual(['p1@example.test', 'p2@example.test', 'p3@example.test']);
-    expect(byTo['p1@example.test'].subject).toMatch(/^You have 10 walkthrough tasks due /);
-    expect(byTo['p2@example.test'].subject).toMatch(/^You have 5 walkthrough tasks due /);
-    expect(byTo['p3@example.test'].subject).toMatch(/^You have 1 walkthrough task due /); // singular, still one email
     expect(out.reminders).toBe(16);
-    expect(bodyOf({ body: byTo['p1@example.test'] }).match(/^• /gm).length).toBe(10);
   });
 
-  it('names the due weekday in the subject and gives each line its label, due date and a link', async () => {
-    const { emails } = await run([wt('u1', 'Smoke detectors are functioning properly (check)', { id: 'abc123' })]);
-    const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'long' }).format(new Date(`${day(2)}T12:00:00-07:00`));
-    expect(emails[0].body.subject).toBe(`You have 1 walkthrough task due ${weekday}`);
-    expect(bodyOf(emails[0])).toContain('Smoke detectors are functioning properly (check)');
-    expect(bodyOf(emails[0])).toContain('https://sacseniorcarecrm.com/tasks?task=abc123');
-    expect(bodyOf(emails[0])).toMatch(/due \w{3}, \w{3} \d+/);
-    // a real clickable link in the HTML part too
-    expect(emails[0].body.body_html).toContain('<a href="https://sacseniorcarecrm.com/tasks?task=abc123"');
-    expect(emails[0].body.bypass_sandbox).toBe(true);
-  });
-
-  it('lists high priority first (then earliest due, then title)', async () => {
-    const { emails } = await run([
-      wt('u1', 'Normal B'), wt('u1', 'Normal A'),
-      wt('u1', 'High Z', { priority: 'high', due_date: day(1) }), // high: reminded 1 day before
-      wt('u1', 'High A', { priority: 'high', due_date: day(1) }),
+  it('walkthrough and every other task type share the same single email', async () => {
+    const { emails, out } = await run([
+      wt('u1', 'Checklist', { due_date: TODAY }), plain('u1', 'Pay the invoice', { due_date: TODAY }),
+      plain('u1', 'Call the vendor', { due_date: day(-2) }),
     ]);
-    expect(emails.length).toBe(1);
-    const lines = bodyOf(emails[0]).split('\n').filter((l) => l.startsWith('• '));
-    const label = (l) => { const parts = l.replace(/^• /, '').split(' — '); return parts[0] === 'HIGH PRIORITY' ? `HIGH:${parts[1]}` : parts[0]; };
-    expect(lines.map(label)).toEqual(['HIGH:High A', 'HIGH:High Z', 'Normal A', 'Normal B']); // high first, then the rest
-    expect(bodyOf(emails[0])).toMatch(/2 high priority, listed first/);
+    expect(emails.map((e) => e.body.subject)).toEqual(['You have 1 task overdue and 2 tasks due today. Open the CRM.']);
+    expect(out.reminders).toBe(3);
   });
 
-  it('puts no resident or description text in the email, only label, due date and link', async () => {
-    const { emails } = await run([wt('u1', 'Rooms are cleaned: beds made'), wt('u1', 'Sample menu posted', { priority: 'high', due_date: day(1) })]);
-    const everything = JSON.stringify(emails.map((e) => e.body));
-    expect(everything).not.toMatch(/Jane|Doe|PRIVATE|room 4/i);
-    expect(everything).not.toMatch(/Done when|Add a short note/); // the per-task "done when" text is not repeated
+  it('the overdue count is the person\'s true total, also for a task whose reminder day is not today', async () => {
+    const { emails, out } = await run([plain('u1', 'Due', { due_date: TODAY }), plain('u1', 'Yesterday', { due_date: day(-1) })]);
+    expect(emails[0].body.subject).toBe('You have 1 task overdue and 1 task due today. Open the CRM.');
+    expect(out.reminders).toBe(1);
+  });
+
+  it('silent task types are not in the count', async () => {
+    const { emails } = await run([plain('u1', 'Due', { due_date: TODAY }), plain('u1', 'Quiet', { due_date: TODAY, task_type: 'past_due_timesheets' })]);
+    expect(emails[0].body.subject).toBe('You have 1 task due today. Open the CRM.');
+  });
+
+  it('nothing typed in a task, and no name, reaches the email: only the sentence and a link to the Tasks page', async () => {
+    const { emails } = await run([
+      wt('u1', 'Refill for Jane Q. Doe', { due_date: TODAY, acceptance_criteria: 'Jane has her pills' }),
+      plain('u1', 'Call Jane Doe about Home 9', { due_date: day(-4), reviewer_id: 'u2' }),
+    ], { people: [1, 2].map(person) });
+    expect(emails.length).toBe(2);
+    for (const e of emails) {
+      expect(JSON.stringify([e.body.subject, e.body.text, e.body.body_html])).not.toMatch(/Jane|Doe|PRIVATE|Home 9|Refill|pills|Person1/i);
+      expect(e.body.text).toBe(`${e.body.subject}\n\nhttps://sacseniorcarecrm.com/tasks`);
+      expect(e.body.body_html).toContain('href="https://sacseniorcarecrm.com/tasks"');
+      expect(e.body.bypass_sandbox).toBe(true);
+    }
   });
 });
 
@@ -193,8 +193,7 @@ describe('each task in a summary is recorded as reminded', () => {
     const reminded = { reminder_stage: 't_minus_2', last_reminder_at: new Date().toISOString() };
     const { emails, out } = await run([wt('u1', 'Already reminded', reminded), wt('u1', 'Still to remind')]);
     expect(emails.length).toBe(1);
-    expect(bodyOf(emails[0])).toContain('Still to remind');
-    expect(bodyOf(emails[0])).not.toContain('Already reminded');
+    expect(emails[0].body.subject).toBe('You have 1 task due soon. Open the CRM.');
     expect(out.skipped).toBe(1);
     const all = await run([wt('u1', 'Already reminded', reminded)]);
     expect(all.emails.length).toBe(0); // nothing left to say -> no email at all
@@ -213,64 +212,24 @@ describe('each task in a summary is recorded as reminded', () => {
   });
 });
 
-describe('every other task type is unchanged', () => {
-  const mixed = () => [
-    plain('u1', 'Pay the invoice', { due_date: TODAY }),            // due today
-    plain('u1', 'Call the vendor', { due_date: day(-2) }),          // 2 days overdue, normal -> reminder
-    plain('u2', 'Renew the license', { due_date: day(2), priority: 'high', reviewer_id: 'u3' }), // high, 2 days out: not a reminder day
-    plain('u3', 'Old and escalated', { due_date: day(-6), assigned_by: 'u4' }), // overdue 6 -> reminder + escalation to u4
-  ];
-
-  it('keeps the exact one-email-per-task text, subjects, alerts and stamps', async () => {
-    const { out, emails, writes } = await run(mixed(), { people: [1, 2, 3, 4].map(person) });
-    expect(emails.map((e) => e.body.subject)).toEqual([
-      expect.stringMatching(/^Due today: Pay the invoice$/),
-      expect.stringMatching(/^Overdue: Call the vendor — was due /),
-      expect.stringMatching(/^Overdue: Old and escalated — was due /),
-      'Escalation: Old and escalated is overdue',
-    ]);
-    const first = emails[0].body;
-    expect(first.text.split('\n\n')).toEqual(['Hi Person1,', 'This task is due today.', 'Task: Pay the invoice', 'Done when: The item is resolved. Add a short note when you close it.', expect.stringMatching(/^Due: /), expect.stringMatching(/^Open it here: https:\/\/sacseniorcarecrm\.com\/tasks\?task=wt\d+$/)]);
-    expect(out.reminders).toBe(3);
-    expect(out.escalations).toBe(1);
-    expect(out.walkthrough_emails).toBe(0);
-    expect(writes.filter((w) => w.table === 'task' && 'reminder_stage' in w.payload).length).toBe(3); // one stamp per task, as before
-  });
-
-  it('is byte-for-byte what the same tasks produce when walkthrough tasks are also open', async () => {
-    const shared = mixed();
-    const solo = await run(shared, { people: [1, 2, 3, 4].map(person) });
-    const withWt = await run([...shared, ...Array.from({ length: 30 }, (_, i) => wt('u1', `Item ${i}`)), wt('u9', 'Someone else')], { people: [1, 2, 3, 4, 9].map(person) });
-    const nonSummary = withWt.emails.filter((e) => !/walkthrough task/.test(e.body.subject)).map((e) => e.body);
-    expect(nonSummary).toEqual(solo.emails.map((e) => e.body));
-    expect(withWt.out.walkthrough_emails).toBe(2);
-    expect(withWt.emails.length).toBe(solo.emails.length + 2);
-  });
-
-  it('a hand-made task of the same priority and due date is NOT folded into a summary', async () => {
-    const { emails } = await run([wt('u1', 'Checklist item'), plain('u1', 'Hand-made task')]);
-    expect(emails.length).toBe(2);
-    expect(emails.map((e) => e.body.subject).sort()).toEqual([expect.stringMatching(/^Reminder: Hand-made task/), 'You have 1 walkthrough task due ' + new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'long' }).format(new Date(`${day(2)}T12:00:00-07:00`))].sort());
-  });
-});
-
-describe('walkthrough escalations join the same single email', () => {
-  it('when the assignee is also the escalation target: one email, two sections', async () => {
-    const { emails, out } = await run([wt('u1', 'Overdue item', { due_date: day(-4) }), wt('u1', 'Fresh item', { due_date: day(2) })]);
-    expect(emails.length).toBe(1);
-    expect(bodyOf(emails[0])).toMatch(/Here are your 2 walkthrough tasks/);
-    expect(bodyOf(emails[0])).toMatch(/1 overdue walkthrough task you review or assigned and has not been completed/);
+describe('escalations join the same single email', () => {
+  it('when the assignee is also the escalation target: one email, both counts', async () => {
+    const { emails, out } = await run([wt('u1', 'Overdue item', { due_date: day(-4) }), plain('u1', 'Fresh item', { due_date: day(2) })]);
+    expect(emails.map((e) => e.body.subject)).toEqual(['You have 1 task overdue, 1 task due soon and 1 task to follow up on. Open the CRM.']);
     expect(out.escalations).toBe(1);
   });
 
-  it('a different reviewer gets one escalation email naming the assignee, and the assignee one reminder email', async () => {
-    const tasks = [wt('u1', 'Late A', { due_date: day(-4), reviewer_id: 'u2' }), wt('u1', 'Late B', { due_date: day(-4), reviewer_id: 'u2' })];
+  it('a different reviewer gets one email with the follow-up count only, and the assignee one reminder email', async () => {
+    const tasks = [wt('u1', 'Late A', { due_date: day(-4), reviewer_id: 'u2' }), plain('u1', 'Late B', { due_date: day(-4), reviewer_id: 'u2' })];
     const { emails, writes } = await run(tasks, { people: [1, 2].map(person) });
-    expect(emails.length).toBe(2);
-    const reviewer = emails.find((e) => e.body.to_email === 'p2@example.test').body;
-    expect(reviewer.subject).toBe('Escalation: 2 overdue walkthrough tasks');
-    expect(reviewer.text).toContain('assignee: Person1');
+    expect(Object.fromEntries(emails.map((e) => [e.body.to_email, e.body.subject]))).toEqual({
+      'p1@example.test': 'You have 2 tasks overdue. Open the CRM.',
+      'p2@example.test': 'You have 2 tasks to follow up on. Open the CRM.',
+    });
     expect(writes.filter((w) => w.table === 'task' && 'escalated_at' in w.payload).flatMap(idsOf).sort()).toEqual(taskIds(tasks).sort());
+    // inside the CRM the alerts still say which task
+    expect(writes.filter((w) => w.table === 'system_alert').map((w) => w.payload.title).sort()).toEqual(
+      ['Escalated (overdue): Late A', 'Escalated (overdue): Late B', 'Overdue task: Late A', 'Overdue task: Late B']);
   });
 });
 
@@ -300,13 +259,6 @@ describe('the email cap', () => {
     expect(high.out.email_cap).toBe(25);
   });
 
-  it('walkthrough summaries are counted against the cap and go first, so they are not starved by other tasks', async () => {
-    const tasks = [...Array.from({ length: 5 }, (_, i) => wt(`u${i + 1}`, `Item ${i}`)), ...Array.from({ length: 10 }, (_, i) => plain(`u${i + 20}`, `Other ${i}`, { due_date: TODAY }))];
-    const { out, emails } = await run(tasks, { body: { max_emails: 6 } });
-    expect(emails.length).toBe(6);
-    expect(emails.filter((e) => /walkthrough task/.test(e.body.subject)).length).toBe(5);
-    expect(out.capped).toBe(9);
-  });
 });
 
 describe('a reminder the cap cut is retried on the next run', () => {
@@ -370,7 +322,7 @@ describe('a reminder the cap cut is retried on the next run', () => {
     expect(day2.emails.map((e) => e.body.to_email).sort()).toEqual(['p4@example.test', 'p5@example.test']);
   });
 
-  it('a held-back walkthrough summary is sent on the next run even if that is not a reminder day', async () => {
+  it('a held-back email is sent on the next run even if that is not a reminder day', async () => {
     const state = newState([wt('u1', 'Item A', { due_date: TODAY }), wt('u1', 'Item B', { due_date: TODAY }), wt('u2', 'Item C', { due_date: TODAY })]);
     const day1 = await run(state, { body: { max_emails: 1 } });
     expect(day1.emails.length).toBe(1);
@@ -380,8 +332,7 @@ describe('a reminder the cap cut is retried on the next run', () => {
     const day2 = await run(state);
     expect(day2.emails.length).toBe(1);
     expect(day2.emails[0].body.to_email).toBe('p2@example.test');
-    expect(bodyOf(day2.emails[0])).toContain('Item C');
-    expect(day2.emails[0].body.subject).toMatch(/overdue/);
+    expect(day2.emails[0].body.subject).toBe('You have 1 task overdue. Open the CRM.');
   });
 
   it('a cut escalation needs no marker: it is simply tried again, together with the held-back reminder', async () => {
@@ -391,7 +342,7 @@ describe('a reminder the cap cut is retried on the next run', () => {
     expect(day1.out.capped).toBe(2);
     advanceDay(state);
     const day2 = await run(state, { people: [1, 2].map(person) });
-    expect(day2.emails.map((e) => e.body.subject).sort()).toEqual(['Escalation: Old task is overdue', expect.stringMatching(/^Overdue: Old task/)].sort());
+    expect(day2.emails.map((e) => e.body.subject).sort()).toEqual(['You have 1 task overdue. Open the CRM.', 'You have 1 task to follow up on. Open the CRM.']);
   });
 
   it('a held-back record older than 7 days is ignored (normal day rules apply again)', async () => {
@@ -424,7 +375,7 @@ describe('a reminder the cap cut is retried on the next run', () => {
 describe('failures and held-back emails are visible: counts in the result, one in-app alert for the owner seat', () => {
   const issueAlerts = (writes) => writes.filter((w) => w.table === 'system_alert' && w.payload.alert_type === 'task_sweep_issue');
 
-  it('a failed walkthrough summary: send_failed in the result, one alert, ok stays true, no extra email', async () => {
+  it('a failed email: send_failed in the result, one alert, ok stays true, no extra email', async () => {
     const { out, writes, emails, state } = await run([wt('u1', 'A'), wt('u1', 'B')], { sendResult: { data: { error: 'resend_failed' }, error: null } });
     expect(out.ok).toBe(true);
     expect(out.send_failed).toBe(1);
@@ -441,11 +392,11 @@ describe('failures and held-back emails are visible: counts in the result, one i
     expect(state.alerts.length).toBe(1);
   });
 
-  it('a failed single-task email (any other type) is counted too, and its usual stamping is unchanged', async () => {
+  it('a failed email for any other task type is counted too, and its task stays unmarked so the next run tries again', async () => {
     const { out, writes } = await run([plain('u1', 'Pay it', { due_date: TODAY })], { sendResult: { data: null, error: { message: 'boom' } } });
     expect(out.send_failed).toBe(1);
-    expect(out.results[0]).toMatchObject({ kind: 'reminder', sent: false, error: 'boom' });
-    expect(stampedIds(writes).length).toBe(1); // as before this change: a single-task email is stamped even if it failed
+    expect(out.results[0]).toMatchObject({ kind: 'summary', sent: false, error: 'boom' });
+    expect(stampedIds(writes)).toEqual([]);
     expect(issueAlerts(writes).length).toBe(1);
   });
 
@@ -494,56 +445,6 @@ describe('failures and held-back emails are visible: counts in the result, one i
   });
 });
 
-describe('each walkthrough line names the home', () => {
-  const homes = [{ id: 'f1', name: '#12 Golden Heritage Senior Care III' }, { id: 'f2', name: '#4 Maple House' }];
-
-  it('adds the home name (and only the home name) to every line, in both sections', async () => {
-    const tasks = [
-      wt('u1', 'Smoke detectors are working', { facility_id: 'f1' }),
-      wt('u1', 'Smoke detectors are working', { facility_id: 'f2' }), // same label at another home
-      wt('u1', 'Old item', { facility_id: 'f2', due_date: day(-4) }),
-    ];
-    const { emails } = await run(tasks, { facilities: homes });
-    const text = bodyOf(emails[0]);
-    const lines = text.split('\n').filter((l) => l.startsWith('• '));
-    expect(lines.filter((l) => l.includes('#12 Golden Heritage Senior Care III')).length).toBe(1);
-    expect(lines.length).toBe(4); // 3 reminder lines + the 1 escalation line (the old item appears in both sections)
-    expect(text).toMatch(/• Smoke detectors are working — #12 Golden Heritage Senior Care III — due /);
-    expect(text).toMatch(/• Smoke detectors are working — #4 Maple House — due /);
-    expect(text).toMatch(/• Old item — #4 Maple House — was due .* \(4 days overdue\) — https:/); // escalation line too
-    expect(text).not.toMatch(/Jane|Doe|PRIVATE|room 4/i);
-    expect(emails[0].body.body_html).toContain('#12 Golden Heritage Senior Care III');
-  });
-
-  it('two lines with the same label and date are told apart by the home (stable order)', async () => {
-    const a = wt('u1', 'Same item', { facility_id: 'f2' }), b = wt('u1', 'Same item', { facility_id: 'f1' });
-    const { emails } = await run([a, b], { facilities: homes });
-    const lines = bodyOf(emails[0]).split('\n').filter((l) => l.startsWith('• '));
-    expect(lines[0]).toContain('#12 Golden'); // "#12 …" sorts before "#4 …" as text; the order is fixed, not random
-    expect(lines[1]).toContain('#4 Maple');
-  });
-
-  it('a task with no home, or a home that cannot be found, just has no home text', async () => {
-    const { emails, out } = await run([wt('u1', 'No home'), wt('u1', 'Unknown home', { facility_id: 'zzz' })], { facilities: homes });
-    expect(bodyOf(emails[0])).toMatch(/• No home — due /);
-    expect(bodyOf(emails[0])).toMatch(/• Unknown home — due /);
-    expect(out.home_error).toBe(null);
-  });
-
-  it('if the home lookup fails the email still goes out without home names, and the result says so', async () => {
-    const { emails, out } = await run([wt('u1', 'Item', { facility_id: 'f1' })], { facilities: homes, failFacility: true });
-    expect(emails.length).toBe(1);
-    expect(bodyOf(emails[0])).toMatch(/• Item — due /);
-    expect(out.home_error).toBe('facility lookup failed');
-  });
-
-  it('does not touch other task types, and makes no home lookup when there are no walkthrough tasks', async () => {
-    const { reads, emails } = await run([plain('u1', 'Hand-made', { due_date: TODAY, facility_id: 'f1' })], { facilities: homes });
-    expect(reads.includes('facility')).toBe(false);
-    expect(bodyOf(emails[0])).not.toContain('Golden Heritage');
-  });
-});
-
 describe('dry run', () => {
   it('sends nothing and writes nothing (no email, no alert, no stamp, no event, not even a thread), and shows who would be emailed and what it says', async () => {
     const tasks = [...Array.from({ length: 4 }, (_, i) => wt('u1', `Item ${i}`)), wt('u2', 'Solo'), plain('u3', 'Plain task', { due_date: TODAY })];
@@ -551,11 +452,9 @@ describe('dry run', () => {
     expect(emails).toEqual([]);
     expect(writes).toEqual([]);
     expect(out.dry_run).toBe(true);
-    const summaries = out.results.filter((r) => r.kind === 'walkthrough_summary');
-    expect(summaries.length).toBe(2);
-    expect(summaries.map((s) => [s.to, s.reminder_tasks, s.would_send]).sort()).toEqual([['p1@example.test', 4, true], ['p2@example.test', 1, true]]);
-    expect(summaries[0].body).toContain('Item');
-    expect(out.results.filter((r) => r.task_id && r.kind === 'reminder').length).toBe(1);
+    const summaries = out.results.filter((r) => r.kind === 'summary');
+    expect(summaries.map((s) => [s.to, s.reminder_tasks, s.would_send]).sort()).toEqual([['p1@example.test', 4, true], ['p2@example.test', 1, true], ['p3@example.test', 1, true]]);
+    expect(summaries.every((s) => s.body.startsWith(s.subject) && !/Item|Solo|Plain task/.test(s.body))).toBe(true);
     expect(out.emails).toBe(3);
   });
 
@@ -575,18 +474,16 @@ describe('dry run', () => {
 });
 
 describe('source pins', () => {
-  it('keeps the earlier skips and recurring rules, and only walkthrough_item is summarised', () => {
+  it('keeps the earlier skips and recurring rules', () => {
     // The skip set grows as new silent task types are added (the two appointment types joined it on 2026-12-10, v55);
     // what matters here is that the earlier two are still in it and still first.
     expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"(?:, "[a-z_]+")*\]\);/);
     expect(SWEEP).toContain('const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);');
-    expect(SWEEP).toContain('const WALKTHROUGH_TASK_TYPE = "walkthrough_item";');
-    expect((SWEEP.match(/WALKTHROUGH_TASK_TYPE/g) || []).length).toBeGreaterThan(2);
   });
   it('sends only through crm-send-messages with the sandbox bypass, and never reads resident or description fields', () => {
     expect(SWEEP).toContain('bypass_sandbox: true');
     expect(SWEEP).not.toMatch(/\bdescription\b\s*[,)]?\s*"|select\([^)]*\bdescription\b/); // description is not selected
-    expect(SWEEP).toMatch(/\.select\("id, title, acceptance_criteria, due_date, priority/);
+    expect(SWEEP).toMatch(/\.select\("id, title, due_date, priority/);
     expect(SWEEP).not.toMatch(/resident_id|resident_name/);
   });
 });

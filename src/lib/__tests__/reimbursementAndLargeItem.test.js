@@ -30,3 +30,20 @@ describe("large-item repair due date", () => {
     expect(m).toMatch(/v_today \+ 30/);
   });
 });
+
+import { duplicateReimbursements } from "../taskApprovals";
+import { readFileSync as _rf } from "node:fs";
+
+describe("reimbursement duplicate warning and note label", () => {
+  const base = { task_type: "approval_request", approval_category: "reimbursement", source_entity_type: "approval_request", source_entity_id: "P1", status: "pending" };
+  it("finds other live reimbursements on the same purchase, ignores declined and unrelated", () => {
+    const a = { ...base, id: "a" };
+    const all = [a, { ...base, id: "b" }, { ...base, id: "c", status: "cancelled" }, { ...base, id: "d", source_entity_id: "P2" }, { ...base, id: "e", approval_category: "repair" }];
+    expect(duplicateReimbursements(a, all).map((t) => t.id)).toEqual(["b"]);
+    expect(duplicateReimbursements({ ...a, source_entity_id: null }, all)).toEqual([]);
+  });
+  it("note body migration labels reimbursement", () => {
+    const sql = _rf("supabase/migrations/20270103171500_approval_note_reimbursement_label.sql", "utf8");
+    expect(sql).toMatch(/WHEN 'reimbursement'\s+THEN 'Reimbursement'/);
+  });
+});

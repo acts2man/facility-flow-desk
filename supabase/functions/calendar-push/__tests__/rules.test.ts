@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideCaller, isUsableDevice, payloadFor, safeUrl, statusOf, testPayload } from "../rules.ts";
+import { decideCaller, isUsableDevice, payloadFor, safeUrl, statusOf, taskPayload, testPayload } from "../rules.ts";
 
 const eq = (a: string, b: string) => a === b;
 const base = { cronToken: "tok", anonKey: "anon", serviceKey: "svc", safeEqual: eq };
@@ -9,6 +9,10 @@ describe("calendar-push: who may call it", () => {
     expect(decideCaller({ ...base, action: "send_due", bodyToken: "tok", bearer: "" }).kind).toBe("cron");
     expect(decideCaller({ ...base, action: "send_due", bodyToken: "bad", bearer: "jwt" }).kind).toBe("refused");
     expect(decideCaller({ ...base, action: "send_due", bodyToken: 5, bearer: "" }).kind).toBe("refused");
+  });
+  it("send_tasks (the chat trigger) needs the same cron token", () => {
+    expect(decideCaller({ ...base, action: "send_tasks", bodyToken: "tok", bearer: "" }).kind).toBe("cron");
+    expect(decideCaller({ ...base, action: "send_tasks", bodyToken: "bad", bearer: "anon" }).kind).toBe("refused");
   });
   it("refuses the scheduled run when CRON_TOKEN is not set", () => {
     expect(decideCaller({ ...base, cronToken: "", action: "send_due", bodyToken: "", bearer: "" }).kind).toBe("refused");
@@ -38,6 +42,15 @@ describe("calendar-push: what the phone gets", () => {
     expect(p).toEqual({ title: "Meeting in 1 hour", body: "Starts at 2:00 PM · Oak", url: "/my-calendar?date=2026-12-28",
       tag: "cal-e1-hour-2026-12-28T22:00:00+00:00" });
     expect(JSON.parse(testPayload()).url).toBe("/my-calendar");
+  });
+  it("a task notification is one of the general sentences, or nothing", () => {
+    const t = { id: "q1", body: "You have 2 tasks due today. Open the CRM.", url: "/tasks", devices: [] };
+    expect(JSON.parse(taskPayload(t)!)).toEqual({ title: "Tasks", body: t.body, url: "/tasks", tag: "task-q1" });
+    const c = { id: "c1", body: "You have a new chat message. Open the CRM.", url: "/communications" };
+    expect(JSON.parse(taskPayload(c)!)).toEqual({ title: "Chat", body: c.body, url: "/communications", tag: "chat-c1" });
+    expect(taskPayload({ ...c, body: `${c.body} Jane Example` })).toBeNull();
+    expect(taskPayload({ ...t, body: "Overdue: Refill for Jane Example" })).toBeNull();
+    expect(taskPayload({ ...t, body: `${t.body} Jane Example` })).toBeNull();
   });
   it("reads how a send ended", () => {
     expect(statusOf(null)).toBe(201);

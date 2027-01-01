@@ -1,4 +1,4 @@
--- Rolls back 20270103170500: removes the template and the new cadence.
+-- Rolls back 20270104160500: removes the template and the new cadence.
 delete from public.recurring_task_template where title = 'Print next month''s MARs' and cadence = 'monthly_last_week_monday' and is_paused;
 create or replace function public.recurring_task_creates_on(
   p_template public.recurring_task_template, p_date date)

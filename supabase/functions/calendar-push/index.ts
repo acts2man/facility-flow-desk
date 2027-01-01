@@ -1,6 +1,10 @@
 // calendar-push: phone notifications for the calendar (Web Push).
 //   * send_due  - pg_cron every 5 minutes (body.cron_token = the CRON_TOKEN function secret). Sends the reminders that
-//                 calendar_push_due() says are due: the morning of an activity and one hour before it.
+//                 calendar_push_due() says are due: the morning of an activity and one hour before it. Then it sends the
+//                 task notifications waiting in task_push_queue (crm-send-messages queues one per task email); a
+//                 problem there is reported and never touches the calendar reminders, which have already gone.
+//   * send_tasks - same cron token. Sends ONLY the waiting task / chat notifications, right away: the chat trigger calls it
+//                 (pg_net) the moment a message is saved, so a phone buzzes in seconds. send_due stays as the backup.
 //   * init      - a signed-in calendar user, the first time anyone turns notifications on: makes the signing key (kept in
 //                 Vault through push_vapid_init) and returns the public half the phone needs.
 //   * test      - a signed-in calendar user: sends a test notification to their own phones, 15 seconds later (an iPhone
@@ -10,7 +14,7 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import * as webpush from "jsr:@negrel/webpush@0.5.0";
 import { bearerToken, safeEqual } from "../_shared/crmSendAuth.ts";
-import { decideCaller, type Device, type DueReminder, isUsableDevice, payloadFor, statusOf, testPayload } from "./rules.ts";
+import { decideCaller, type Device, type DueReminder, isUsableDevice, payloadFor, statusOf, taskPayload, type TaskPush, testPayload } from "./rules.ts";
 
 const TEST_DELAY_SECONDS = 15;
 
@@ -66,6 +70,28 @@ async function sendToDevices(svc: SupabaseClient, vapidKeys: CryptoKeyPair, devi
   return { devices: list.length, delivered: results.filter((x) => x.status >= 200 && x.status < 300).length };
 }
 
+// the task notifications waiting to go out. Never throws: the calendar part of the run is already done.
+async function sendTaskPushes(svc: SupabaseClient, vapidKeys: CryptoKeyPair) {
+  const out = { sent: 0, delivered: 0, error: undefined as string | undefined };
+  try {
+    const { data, error } = await svc.rpc("task_push_take", { p_limit: 50 });
+    if (error) throw new Error(error.message);
+    for (const t of (data ?? []) as TaskPush[]) {
+      const payload = taskPayload(t);
+      if (!payload) continue; // not one of the allowed sentences
+      const res = await sendToDevices(svc, vapidKeys, t.devices, payload, 4 * 3600,
+        { entry: null, user: null, kind: null, starts: null });
+      out.sent++; out.delivered += res.delivered;
+      const r = await svc.rpc("task_push_record", { p_id: t.id, p_devices: res.devices, p_delivered: res.delivered });
+      if (r.error) console.error("task_push_record", r.error.message);
+    }
+  } catch (e) {
+    out.error = e instanceof Error ? e.message : String(e);
+    console.error("task pushes", out.error);
+  }
+  return out;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ ok: false, reason: "method_not_allowed" }, 405);
@@ -89,6 +115,7 @@ Deno.serve(async (req) => {
       const keys = await loadKeys(svc, true);
       if (!keys) return json({ ok: false, reason: "no_key" }, 500);
       const vapidKeys = await webpush.importVapidKeys(keys.vapid, { extractable: false });
+      if (action === "send_tasks") return json({ ok: true, tasks: await sendTaskPushes(svc, vapidKeys) });
       const { data, error } = await svc.rpc("calendar_push_due", { p_now: new Date().toISOString(), p_limit: 200 });
       if (error) return json({ ok: false, reason: "due_failed", message: error.message }, 500);
       let sent = 0, delivered = 0, skipped = 0;
@@ -102,7 +129,8 @@ Deno.serve(async (req) => {
           { entry: r.entry_id, user: r.user_id, kind: r.kind, starts: r.starts_at });
         sent++; delivered += res.delivered;
       }
-      return json({ ok: true, reminders: sent, delivered, skipped });
+      const tasks = await sendTaskPushes(svc, vapidKeys);
+      return json({ ok: true, reminders: sent, delivered, skipped, tasks });
     }
 
     // a signed-in person: the database decides whether they may use calendar notifications at all

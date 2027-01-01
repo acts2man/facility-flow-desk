@@ -50,7 +50,8 @@ export default function PipelineWorkList({
   // hiding terminal Placed and Closed – Lost. Selecting a specific stage in the
   // dropdown (including Placed / Closed – Lost) overrides this default.
   const [stageFilter, setStageFilter] = useState("active");
-  const [sort, setSort] = useState("urgency");
+  // Newest first by default (agents asked at the Dec 28 training); "Most urgent" is still in the dropdown.
+  const [sort, setSort] = useState("newest");
   const [showPending, setShowPending] = useState(true);
 
   const rows = useMemo(() => {
@@ -70,7 +71,8 @@ export default function PipelineWorkList({
     });
     return [...filtered].sort(
       sort === "newest"
-        ? (a, b) => new Date(b.created_date || 0) - new Date(a.created_date || 0)
+        // lead rows carry created_at (the entity layer does not add created_date for lead), so read both.
+        ? (a, b) => new Date(b.created_at || b.created_date || 0) - new Date(a.created_at || a.created_date || 0)
         : compareUrgency,
     );
   }, [leads, nameFilter, stageFilter, sort]);

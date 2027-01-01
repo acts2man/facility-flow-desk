@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bottle-scan gate (migration 20270103173000) on a throwaway PostgreSQL cluster. Never touches the live database.
+# Bottle-scan gate (migration 20270104161000) on a throwaway PostgreSQL cluster. Never touches the live database.
 # As root: runuser -u postgres -- bash scripts/verify-med-bottle-read-sql.sh
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done

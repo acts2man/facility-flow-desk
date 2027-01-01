@@ -18,7 +18,7 @@
 -- WHO CAN READ / WRITE THEM
 --   Exactly the logins that can read and write the rest of a medication row; no policy or column grant is touched, so a new
 --   column inherits the table's privileges.
--- ROLLBACK: supabase/rollbacks/20270103170000_rollback_medication_fields_forms.sql (outside supabase/migrations on purpose).
+-- ROLLBACK: supabase/rollbacks/20270104160000_rollback_medication_fields_forms.sql (outside supabase/migrations on purpose).
 
 alter table public.medication
   add column if not exists prescription_number  text,

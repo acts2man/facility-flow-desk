@@ -3,6 +3,7 @@ import { Check, AlertTriangle, X, Minus, Lightbulb } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import PhotoCapture from "../PhotoCapture";
 import MaintenanceRoutePicker from "../MaintenanceRoutePicker";
+import PurchaseApprovalButton from "../PurchaseApprovalButton";
 import { STATUS_LABELS, showsRouteChoice, pickedRoute, statusPatch } from "@/lib/overseerWalkthroughLogic";
 import { itemBlocker, photoButtonLabel, photoRequired, PROBLEM_STATUSES } from "@/lib/walkthroughAnswers";
 import { C } from "./MapTheme";
@@ -88,6 +89,7 @@ export default function QuestionCard({ item, answer = {}, index, total, walkthro
             <input type="checkbox" className="h-5 w-5" checked={!!answer.urgent} onChange={(e) => onChange({ urgent: e.target.checked })} />
             Unsafe right now?
           </label>
+          <PurchaseApprovalButton item={item} answer={answer} isRepairItem={showsRouteChoice(item, answer)} />
         </div>
       )}
       {!problem && status && (answer.note || noteOpen ? (

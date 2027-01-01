@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useAuth } from "@/lib/AuthContext";
 import { INBOX_UNREAD_14D_KEY } from "@/hooks/useInboxUnreadCounts";
 
@@ -61,5 +62,43 @@ export function useThreadReadState() {
     [qc, userId, isImpersonating]
   );
 
-  return { isThreadUnread, markThreadRead, readMap };
+  // Mark many threads read or unread at once (bulk buttons and the right-click menu).
+  // Read = one row per thread with read_at now; unread = the row is removed, so the
+  // thread reads as never opened. Both touch only this person's own rows
+  // (row security: user_id = auth.uid()). Resolves to an error message or null.
+  const setThreadsReadState = useCallback(
+    async (threadIds, read) => {
+      const ids = [...new Set((threadIds || []).filter(Boolean))];
+      if (!ids.length || !userId || isImpersonating) return null;
+      const nowIso = new Date().toISOString();
+      qc.setQueryData(readKey, (old) => {
+        const list = Array.isArray(old) ? [...old] : [];
+        const set = new Set(ids);
+        const kept = list.filter((r) => !set.has(r.thread_id));
+        if (!read) return kept;
+        return [...kept, ...ids.map((id) => ({ thread_id: id, user_id: userId, read_at: nowIso, is_read: true }))];
+      });
+      try {
+        for (let i = 0; i < ids.length; i += 200) {
+          const chunk = ids.slice(i, i + 200);
+          const { error } = read
+            ? await supabase.from("communication_thread_read_state").upsert(
+                chunk.map((id) => ({ thread_id: id, user_id: userId, read_at: nowIso, is_read: true, updated_at: nowIso })),
+                { onConflict: "thread_id,user_id" },
+              )
+            : await supabase.from("communication_thread_read_state").delete().eq("user_id", userId).in("thread_id", chunk);
+          if (error) throw error;
+        }
+        return null;
+      } catch (e) {
+        return e?.message || "Could not save";
+      } finally {
+        qc.invalidateQueries({ queryKey: readKey });
+        qc.invalidateQueries({ queryKey: [INBOX_UNREAD_14D_KEY] });
+      }
+    },
+    [qc, userId, isImpersonating]
+  );
+
+  return { isThreadUnread, markThreadRead, readMap, setThreadsReadState };
 }

@@ -3,6 +3,8 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/lib/supabaseClient";
+import { CHAT_UNREAD_QUERY_KEY } from "@/lib/chatUnread";
 import { useAuth } from "@/lib/AuthContext";
 import { ChevronLeft } from "lucide-react";
 import GHLInboxPanel from "@/components/communications/GHLInboxPanel";
@@ -26,6 +28,10 @@ import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, llcInboxLabel, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
+import { searchThreadsOnServer } from "@/lib/emailRecipientsApi";
+import { useSharedFolders } from "@/components/communications/workspace/SharedFoldersSection";
+import { SHARED_FILINGS_KEY, fetchSharedFilings } from "@/lib/sharedFoldersApi";
+import { folderPath } from "@/lib/sharedFolders";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -248,6 +254,14 @@ export default function Communications() {
 
   const isNarrow = useViewportNarrow();
   const { widths, collapsed, startDrag, toggleCollapsed } = useResizableColumns(LAYOUT_DEFAULTS);
+  // Double-click an email: hide the folder list and message list so the reading pane fills the screen.
+  const [readingExpanded, setReadingExpanded] = useState(false);
+  useEffect(() => {
+    if (!readingExpanded) return undefined;
+    const onKey = (e) => { if (e.key === "Escape" && !e.defaultPrevented) setReadingExpanded(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readingExpanded]);
 
   // Deep-link handler: /communications?thread={threadId} auto-selects that
   // thread and switches the active inbox to wherever it lives.
@@ -378,12 +392,28 @@ export default function Communications() {
     staleTime: 60000,
   });
 
+  // A team inbox that is open is read in full. The queries above stop at the newest 500 (supervisors, ALL inboxes together) or
+  // 300 (one department), so a quiet inbox such as Placement showed 23 threads to a supervisor while the agent saw the newest 300
+  // (recording 394, 2026-12-28: 665 placement threads exist). Only a department the viewer may open is fetched; the safety-net
+  // filter below still decides what is shown.
+  const openDeptKey = selectedView?.type === "dept" && selectedView.key && selectedView.key !== WORKFORCE_DEPARTMENT_KEY
+    && (isSupervisor || userDepartments.includes(selectedView.key))
+    ? selectedView.key : null;
+  const { data: openDeptThreads = [] } = useQuery({
+    queryKey: ["comm-threads-dept-full", openDeptKey],
+    queryFn: () => filterAll("CommunicationThread", { inbox_type: "team", department_key: openDeptKey }, "-last_message_at"),
+    enabled: !!user && !!openDeptKey,
+    staleTime: 15000,
+    refetchInterval: 30000,
+  });
+
   // Merge and deduplicate; apply safety-net filter
-  const allThreadsBase = isSupervisor
+  const allThreadsBase = (isSupervisor
     ? supervisorThreads
-    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads].filter(
-        (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
-      );
+    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads]
+  ).concat(openDeptThreads).filter(
+    (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
+  );
   const allThreadsRaw = pinnedThread && !allThreadsBase.some(t => t.id === pinnedThread.id)
     ? [...allThreadsBase, pinnedThread]
     : allThreadsBase;
@@ -421,10 +451,38 @@ export default function Communications() {
     const raw = mergeThreadsById(byScope.all, byScope.personal, byScope.team, byScope.workforce, internalOk);
     return filterThreadsByAccess(raw, user, functionalRole);
   }, [sentResult, user, functionalRole]);
-  const threadSource = useMemo(
-    () => (sentTabOpen && sentThreadPool.length ? mergeThreadsById(allThreads, sentThreadPool) : allThreads),
-    [sentTabOpen, sentThreadPool, allThreads]
+  // ── Whole-mailbox search ──
+  // The lists above hold only the newest threads. Typing in the search box asks the database
+  // (communication_search_threads) for every thread, of the inbox being viewed, that holds all the
+  // typed words in a message. The database applies the same access rule as the thread list, and the
+  // rows still go through filterThreadsByAccess below, so nothing outside the person's inboxes shows.
+  const [inboxSearchQuery, setInboxSearchQuery] = useState("");
+  const [searchLimit, setSearchLimit] = useState(200);
+  const searchScope = (() => {
+    const v = (isSupervisor || isMultiDept) ? selectedView : { type: inboxMode === "team" ? "dept" : inboxMode, key: user?.department };
+    if (v?.type === "dept" && v.key && v.key !== WORKFORCE_DEPARTMENT_KEY) return { inboxType: "team", departmentKey: v.key };
+    if (v?.type === "llc" && v.key) return { departmentKey: WORKFORCE_DEPARTMENT_KEY, departmentInboxId: v.key };
+    return {};
+  })();
+  const searchScopeKey = JSON.stringify(searchScope);
+  useEffect(() => { setSearchLimit(200); }, [inboxSearchQuery, searchScopeKey]);
+  const { data: searchRows = [], isFetching: searchFetching } = useQuery({
+    queryKey: ["comm-search-server", inboxSearchQuery, searchScopeKey, searchLimit],
+    queryFn: () => searchThreadsOnServer(inboxSearchQuery, { ...searchScope, limit: searchLimit }).catch(() => []),
+    enabled: !!user && inboxSearchQuery.length >= 2,
+    staleTime: 15000,
+    keepPreviousData: true,
+  });
+  const searchPool = useMemo(
+    () => (inboxSearchQuery.length >= 2 && searchRows.length ? filterThreadsByAccess(searchRows, user, functionalRole) : []),
+    [inboxSearchQuery, searchRows, user, functionalRole]
   );
+  const serverSearchHitIds = useMemo(() => new Set(searchPool.map(t => t.id)), [searchPool]);
+  const threadSource = useMemo(() => {
+    let base = sentTabOpen && sentThreadPool.length ? mergeThreadsById(allThreads, sentThreadPool) : allThreads;
+    if (searchPool.length) base = mergeThreadsById(base, searchPool);
+    return base;
+  }, [sentTabOpen, sentThreadPool, allThreads, searchPool]);
 
   // Derive threads for the center panel based on selected view / inbox mode.
   // Trash/Junk are cross-folder views; every normal folder hides both
@@ -472,9 +530,25 @@ export default function Communications() {
     enabled: !!actualUser?.id,
     refetchInterval: 30000,
   });
+  // Shared inbox folders (and subfolders) are visible to everyone who can open
+  // that inbox; the database decides who sees which.
+  const { data: sharedRows } = useSharedFolders();
+  const { data: sharedFilings } = useQuery({
+    queryKey: SHARED_FILINGS_KEY,
+    queryFn: fetchSharedFilings,
+    refetchInterval: 20000,
+  });
   const folders = useMemo(
-    () => (folderRows || []).map(f => ({ id: f.id, name: f.name })),
-    [folderRows]
+    () => [
+      ...(folderRows || []).map(f => ({ id: f.id, name: f.name })),
+      // A company (LLC) inbox's shared folders are offered only while that inbox (or one of its folders) is open.
+      ...(sharedRows || [])
+        .filter(f => !f.department_key?.startsWith(`${WORKFORCE_DEPARTMENT_KEY}:`)
+          || f.department_key === `${WORKFORCE_DEPARTMENT_KEY}:${activeLlcId}`
+          || f.department_key === (sharedRows || []).find(r => r.id === activeFolderId)?.department_key)
+        .map(f => ({ id: f.id, name: folderPath(sharedRows, f.id), shared: true, department_key: f.department_key })),
+    ],
+    [folderRows, sharedRows, activeLlcId, activeFolderId]
   );
 
   // Per-user thread→folder assignments (communication_thread_folder rows for
@@ -488,14 +562,18 @@ export default function Communications() {
   });
   const folderMap = useMemo(() => {
     const m = {};
+    for (const r of (sharedFilings || [])) if (r.thread_id) m[r.thread_id] = r.folder_id;
+    // A personal filing overrides a shared one for that person.
     for (const r of (assignRows || [])) if (r.thread_id) m[r.thread_id] = r.folder_id;
     return m;
-  }, [assignRows]);
+  }, [assignRows, sharedFilings]);
 
   // Label for the active folder view (looked up by id).
   const activeFolderLabel = useMemo(
-    () => folders.find(f => f.id === activeFolderId)?.name || "Folder",
-    [folders, activeFolderId]
+    () => (sharedRows || []).some(f => f.id === activeFolderId)
+      ? folderPath(sharedRows, activeFolderId)
+      : folders.find(f => f.id === activeFolderId)?.name || "Folder",
+    [folders, activeFolderId, sharedRows]
   );
 
   const threads = useMemo(() => {
@@ -659,6 +737,16 @@ export default function Communications() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedThreadId, selectedThread?.last_message_at]);
 
+  // Internal chat: opening a chat marks it read for this login (database checks they are a participant).
+  useEffect(() => {
+    if (!selectedThreadId || !selectedThread) return;
+    if (selectedThread.source_channel !== "internal" && selectedThread.department_key !== "internal") return;
+    supabase.rpc("chat_mark_read", { p_thread: String(selectedThreadId) })
+      .then(() => qc.invalidateQueries({ queryKey: [CHAT_UNREAD_QUERY_KEY] }))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedThreadId, selectedThread?.last_message_at]);
+
   // Tell the app-wide new-email alert which thread is open, so a message
   // arriving on the thread the user is already reading raises no toast or
   // chime. Cleared when this page unmounts.
@@ -748,6 +836,7 @@ export default function Communications() {
   const handleDeleteFolder = async (folderId) => {
     await base44.functions.invoke("deleteFolder", { folder_id: folderId });
     qc.invalidateQueries({ queryKey: ["communication-folders", actualUser?.id] });
+    qc.invalidateQueries({ queryKey: SHARED_FILINGS_KEY });
     qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
     qc.invalidateQueries({
       predicate: q =>
@@ -769,6 +858,7 @@ export default function Communications() {
     else if (target.type === "junk") await base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true });
     else return;
     qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
+    qc.invalidateQueries({ queryKey: SHARED_FILINGS_KEY });
     qc.invalidateQueries({
       predicate: q =>
         typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
@@ -913,11 +1003,12 @@ export default function Communications() {
       }}>
         {/* ── Column 1: Folder rail ── */}
         <div style={{
+          display: readingExpanded ? "none" : "flex",
           width: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
           minWidth: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
           flexShrink: 0,
           borderRight: "1px solid hsl(var(--border))",
-          display: "flex", flexDirection: "column",
+          flexDirection: "column",
           background: "hsl(var(--card))",
           transition: "width 0.15s ease, min-width 0.15s ease",
         }}>
@@ -950,7 +1041,7 @@ export default function Communications() {
           />
         </div>
 
-        {!collapsed.folderRail && (
+        {!collapsed.folderRail && !readingExpanded && (
           <ResizeHandle
             ariaLabel="Resize folder rail"
             onMouseDown={(e) => startDrag("folderRail", e, { min: 180, max: 360 })}
@@ -969,10 +1060,11 @@ export default function Communications() {
               minWidth: `${widths.messageList}px`,
               flexShrink: 0,
               borderRight: "1px solid hsl(var(--border))",
-              display: "flex", flexDirection: "column",
+              display: readingExpanded ? "none" : "flex", flexDirection: "column",
               background: "hsl(var(--card))",
             }}>
               <GHLInboxPanel
+                onOpenThreadExpanded={(id) => { handleSelectThread(id); setReadingExpanded(true); }}
                 inboxMode={activeViewType}
                 setInboxMode={(isSupervisor || isMultiDept) ? undefined : setInboxMode}
                 inboxLabel={activeViewLabel}
@@ -985,6 +1077,11 @@ export default function Communications() {
                 onNewDirectMessage={() => setNewDMOpen(true)}
                 onCompose={() => setComposeOpen(true)}
                 controlledFilterTab={inboxFilterTab}
+                onSearchQueryChange={setInboxSearchQuery}
+                serverSearchHitIds={serverSearchHitIds}
+                serverSearchLoading={searchFetching}
+                serverSearchHasMore={inboxSearchQuery.length >= 2 && searchRows.length >= searchLimit && searchLimit < 1000}
+                onLoadMoreSearch={() => setSearchLimit(n => Math.min(n + 200, 1000))}
                 onFilterTabChange={setInboxFilterTab}
                 sentThreadIds={sentResult?.ids}
                 sentLoading={sentTabOpen && loadingSent}
@@ -1001,16 +1098,30 @@ export default function Communications() {
               />
             </div>
 
-            <ResizeHandle
-              ariaLabel="Resize message list"
-              onMouseDown={(e) => startDrag("messageList", e, { min: 280, max: 560 })}
-            />
+            {!readingExpanded && (
+              <ResizeHandle
+                ariaLabel="Resize message list"
+                onMouseDown={(e) => startDrag("messageList", e, { min: 280, max: 560 })}
+              />
+            )}
 
             {/* ── Column 3: Reading pane (+ optional contact strip) ── */}
             <div style={{
               flex: 1, minWidth: 0, minHeight: 0,
               display: "flex", flexDirection: "column", overflow: "hidden",
             }}>
+              {readingExpanded && (
+                <div style={{ padding: "0.375rem 0.75rem", borderBottom: "1px solid hsl(var(--border))", background: "hsl(var(--card))", flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => setReadingExpanded(false)}
+                    title="Back to the list (Esc)"
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold text-foreground hover:bg-muted/60 cursor-pointer"
+                  >
+                    ← Back to list
+                  </button>
+                </div>
+              )}
               {selectedThread && !isInternal && (
                 <ReadingPaneActionBar
                   onReply={() => openComposeWindow("reply")}
@@ -1034,11 +1145,30 @@ export default function Communications() {
               </div>
             </div>
 
+            {!contactPanelOpen && (
+              <button
+                type="button"
+                onClick={() => setContactPanelOpen(true)}
+                title="Show the details panel"
+                aria-label="Show the details panel"
+                style={{
+                  width: "22px", flexShrink: 0, cursor: "pointer",
+                  borderLeft: "1px solid hsl(var(--border))",
+                  background: "hsl(var(--card))", color: "hsl(var(--muted-foreground))",
+                  writingMode: "vertical-rl", fontSize: "11px", fontWeight: 600,
+                }}
+              >
+                ◂ Details
+              </button>
+            )}
             {contactPanelOpen && (
               <>
                 <ResizeHandle
                   ariaLabel="Resize contact panel"
                   onMouseDown={(e) => startDrag("contactPanel", e, { min: 240, max: 480 })}
+                  onToggle={() => setContactPanelOpen(false)}
+                  toggleLabel="Hide the details panel on the right"
+                  toggleDirection="right"
                 />
                 <div style={{
                   width: `${widths.contactPanel}px`,

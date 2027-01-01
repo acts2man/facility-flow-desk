@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { X, Maximize2, Minimize2, ExternalLink } from "lucide-react";
+import { X, Maximize2, Minimize2, ExternalLink, Undo2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { usePopupWindow } from "./ExternalWindowPortal";
 
 const NARROW_BREAKPOINT_PX = 900;
 
@@ -65,6 +67,27 @@ export default function PopoutCompose({
   const [isDragging, setIsDragging] = useState(false);
   const windowRef = useRef(null);
   const dragStateRef = useRef(null);
+
+  // "Open in its own window" (second screen). The composer is drawn through a
+  // portal into ONE host element that we move between this page and the new
+  // window, so it is never remounted: typed text, attachments and the
+  // Protected box stay exactly as they are.
+  const [popped, setPopped] = useState(false);
+  const [host] = useState(() => {
+    const el = document.createElement("div");
+    el.style.cssText = "flex:1;min-height:0;display:flex;flex-direction:column;";
+    return el;
+  });
+  const inlineRef = useRef(null);
+  const popupRoot = usePopupWindow(popped, { title: title || "New message", onClosed: () => setPopped(false) });
+  useEffect(() => {
+    if (popped && popupRoot) {
+      popupRoot.className = themeClass;
+      popupRoot.style.background = "hsl(var(--card))";
+    }
+    const target = popped && popupRoot ? popupRoot : inlineRef.current;
+    if (target && host.parentNode !== target) target.appendChild(host);
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -252,18 +275,19 @@ export default function PopoutCompose({
             {title || "New message"}
           </span>
 
-          {/* Pop-out icon — mirrors expand for now; reserved for a future
-              "open in own window" feature. */}
           <button
             type="button"
-            onClick={onToggleFullScreen}
-            title="Pop out"
-            aria-label="Pop out"
-            style={titleBtnStyle}
+            onClick={() => setPopped(p => !p)}
+            title={popped ? "Bring back into this window" : "Pop out: open in its own window you can drag to another screen"}
+            aria-label={popped ? "Bring back into this window" : "Open in its own window"}
+            style={{ ...titleBtnStyle, width: "auto", padding: "0 0.5rem", color: "hsl(var(--primary))" }}
             onMouseEnter={(e) => e.currentTarget.style.background = "hsl(var(--muted)/0.5)"}
             onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
           >
-            <ExternalLink style={{ width: "0.9rem", height: "0.9rem" }} />
+            {popped
+              ? <Undo2 style={{ width: "0.9rem", height: "0.9rem" }} />
+              : <ExternalLink style={{ width: "0.9rem", height: "0.9rem" }} />}
+            <span style={{ marginLeft: "0.25rem", fontSize: "0.75rem", fontWeight: 600 }}>{popped ? "Bring back" : "Pop out"}</span>
           </button>
 
           {!narrow && (
@@ -296,9 +320,17 @@ export default function PopoutCompose({
         </div>
 
         {/* Body */}
-        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          {children}
+        <div ref={inlineRef} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          {popped && (
+            <div style={{ padding: "1rem", fontSize: "0.8125rem", color: "hsl(var(--muted-foreground))" }}>
+              This message is open in its own window.{" "}
+              <button type="button" onClick={() => setPopped(false)} style={{ textDecoration: "underline", cursor: "pointer", background: "none", border: "none", color: "inherit" }}>
+                Bring it back
+              </button>
+            </div>
+          )}
         </div>
+        {createPortal(children, host)}
       </div>
       {/* Light "email canvas" rules for any composer editor rendered inside
           the popout. Mirror of the block in ThreadComposer / ComposeEmailModal

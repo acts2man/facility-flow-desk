@@ -1,0 +1,4 @@
+{ "imports": {
+  "jsr:@supabase/supabase-js@2": "./supabase_stub.ts",
+  "https://esm.sh/pizzip@3.1.7": "npm:pizzip@3.1.7"
+} }

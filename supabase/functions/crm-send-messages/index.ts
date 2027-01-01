@@ -1,4 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { privateTaskMail, TASK_FROM_NAME } from "../_shared/privateTaskEmail.ts";
+import { applyInactiveFilter, isInternalSend, splitAddrs } from "../_shared/inactiveRecipients.ts";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
 import {
   resolveSmsProvider,
@@ -6,10 +8,13 @@ import {
   sandboxPrefixSms,
 } from "../_shared/smsProvider.ts";
 import {
+  attachmentFilenameFromUrl,
   buildOutboundAttachmentRows,
   parseStorageUrl,
   type StoredObjectInfo,
 } from "../_shared/outboundAttachments.ts";
+import { decideProtection, SECURE_DOMAIN } from "../_shared/pauboxMail.ts";
+import { fetchPauboxFiles, NOT_CONNECTED, readSecureMode, sendProtected } from "../_shared/pauboxSend.ts";
 
 // Source of record for the live edge function `crm-send-messages`.
 // Declared in supabase/config.toml (verify_jwt = false) since 2026-12-15, so a merge to main DEPLOYS this file.
@@ -91,7 +96,8 @@ Deno.serve(async (req) => {
 
     console.log("COMPOSE payload:", JSON.stringify({
       type: p.type,
-      attachment_urls: p.attachment_urls,
+      // A count only: a file name can hold a resident's name and a signed link opens the file.
+      attachment_count: Array.isArray(p.attachment_urls) ? p.attachment_urls.length : 0,
       sandbox_env: SANDBOX_ENV,
       bypass_sandbox: BYPASS,
       sandbox_applied: SANDBOX,
@@ -180,6 +186,50 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ── Internal staff mail never goes to an inactive / banned login ───────────────────────────────────
+    // Only for internal sends (bypass_sandbox or internal_notification). Invoices and every other payer / family /
+    // vendor send never set those flags and are untouched. A lookup error does not block the send.
+    if (isInternalSend(p)) {
+      try {
+        const all = [...splitAddrs(p.to_email), ...splitAddrs(p.cc), ...splitAddrs(p.bcc)];
+        if (all.length) {
+          const { data: bad, error: badErr } = await supabase.rpc("inactive_login_emails", { p_emails: all });
+          if (badErr) console.log("INACTIVE_RECIPIENT_LOOKUP_FAILED");
+          else {
+            const set = new Set(((bad ?? []) as unknown[]).map((x) => String(x).toLowerCase()));
+            if (set.size) {
+              const f = applyInactiveFilter(p, set);
+              if (f.blocked > 0) console.log("INTERNAL_MAIL_TO_INACTIVE_BLOCKED", JSON.stringify({ blocked: f.blocked, all: f.allBlocked }));
+              if (f.allBlocked) return json({ ok: true, skipped: "recipient_inactive" });
+              p.to_email = f.to; p.cc = f.cc; p.bcc = f.bcc;
+            }
+          }
+        }
+      } catch (_) { console.log("INACTIVE_RECIPIENT_LOOKUP_FAILED"); }
+    }
+
+    // ── Task mail carries no names and no details ────────────────────────────────────────────────────────
+    // Any email on a task thread, or from the Tasks sender, is rebuilt here: one general sentence and a link, no
+    // copies, no attachments (_shared/privateTaskEmail.ts). What the caller wrote is not sent and not logged, so a
+    // browser tab opened before this rule still sends only the general words.
+    let taskPath: string | null = null;
+    let isTaskMail = false;
+    {
+      isTaskMail = p.from_display_name === TASK_FROM_NAME;
+      const tid = p.thread_id ?? p.conversation_id ?? null;
+      if (!isTaskMail && tid) {
+        const { data: th, error: thErr } = await supabase.from("communication_thread").select("inbox_type").eq("id", tid).maybeSingle();
+        if (thErr) console.log("TASK_THREAD_LOOKUP_FAILED");
+        isTaskMail = th?.inbox_type === "task";
+      }
+      if (isTaskMail) {
+        const m = privateTaskMail(p.subject, p.text);
+        p.subject = m.subject; p.text = m.text; p.body_html = m.html;
+        p.cc = undefined; p.bcc = undefined; p.attachment_urls = undefined;
+        taskPath = m.path;
+      }
+    }
+
     const realTo = p.to_email ?? "";
     const split = (s?: string) =>
       s ? String(s).split(/[,;]/).map((x) => x.trim()).filter(Boolean) : undefined;
@@ -215,13 +265,83 @@ Deno.serve(async (req) => {
       }));
     }
 
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+    // ── Protected email (Paubox) ─────────────────────────────────────────────────────────────────────────
+    // Rules: _shared/pauboxMail.ts. Decided on the REAL recipients, also in the sandbox. An email that must be protected
+    // and cannot be is refused here; it never goes on to Resend below. Task mail carries no details (rebuilt above), so its
+    // conversation is not looked up.
+    const sendThreadId = p.thread_id ?? p.conversation_id ?? null;
+    const secureMode = await readSecureMode(supabase);
+    let threadProtected: boolean | null = false;
+    if (sendThreadId && !isTaskMail && secureMode !== "off") {
+      const { data: sec, error: secErr } = await supabase.from("communication_message").select("id")
+        .eq("thread_id", sendThreadId)
+        .or(`from_email.ilike.*@${SECURE_DOMAIN},to_email.ilike.*@${SECURE_DOMAIN}*,cc_email.ilike.*@${SECURE_DOMAIN}*`)
+        .limit(1);
+      threadProtected = secErr ? null : (sec ?? []).length > 0;
+    }
+    const protection = decideProtection({
+      mode: secureMode,
+      requested: p.protected === true,
+      recipients: [...splitAddrs(realTo), ...splitAddrs(p.cc), ...splitAddrs(p.bcc)],
+      threadProtected,
     });
-    const sent = await r.json();
-    if (!r.ok) return json({ error: "resend_failed", detail: sent });
+    if (protection.send === "refuse") return json({ error: "protected_email_not_sent", detail: protection.detail });
+
+    let sent: { id?: string };
+    let pauboxFrom: string | null = null;
+    let pauboxTo: string | null = null;
+    if (protection.send === "protected") {
+      const PAUBOX_KEY = (Deno.env.get("PAUBOX_API_KEY") ?? "").trim();
+      const refuse = (detail: string) => json({ error: "protected_email_not_sent", detail });
+      if (!PAUBOX_KEY) return refuse(NOT_CONNECTED);
+
+      // Only files in our own storage are fetched.
+      const refs = (attachmentUrls as string[]).map((url) => ({ url, fileName: attachmentFilenameFromUrl(url) }));
+      for (const { url, fileName } of refs) {
+        if (!String(url).startsWith(`${SB_URL}/storage/v1/object/`) || !parseStorageUrl(url)) {
+          return refuse(`The attachment ${fileName} is not stored in the CRM. Nothing was sent.`);
+        }
+      }
+      const got = await fetchPauboxFiles(refs);
+      if (!got.ok) {
+        return refuse(got.tooBig
+          ? "The attachments are too big for protected email (20 MB in total). Nothing was sent."
+          : `The attachment ${got.fileName} could not be opened. Nothing was sent.`);
+      }
+      const out = await sendProtected({
+        db: supabase, apiKey: PAUBOX_KEY, source: "crm-send-messages",
+        message: {
+          from: p.from_email, fromName: p.from_display_name, to: to ?? [], cc, bcc, subject,
+          html: body.html as string, text: p.text, files: got.files,
+        },
+      });
+      if (!out.ok) return refuse(out.error);
+      // Every caller reads the id in resend_email_id as proof of a send.
+      sent = { id: out.id };
+      pauboxFrom = out.from;
+      // The saved copy shows the addresses it really used.
+      if (!SANDBOX) { pauboxTo = out.to.join(", "); p.cc = out.cc.join(", ") || undefined; p.bcc = out.bcc.join(", ") || undefined; }
+    } else {
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const answer = await r.json();
+      if (!r.ok) return json({ error: "resend_failed", detail: answer });
+      sent = answer;
+    }
+
+    // The same sentence on the person's phone, if they turned notifications on. The email is already out, so a problem
+    // here is only logged.
+    if (taskPath && !SANDBOX) {
+      for (const addr of splitAddrs(realTo)) {
+        try {
+          const { error: pushErr } = await supabase.rpc("task_push_enqueue", { p_email: addr, p_body: p.subject, p_url: taskPath });
+          if (pushErr) console.log("TASK_PUSH_ENQUEUE_FAILED", pushErr.message);
+        } catch (_) { console.log("TASK_PUSH_ENQUEUE_FAILED"); }
+      }
+    }
 
     const threadId = p.thread_id ?? p.conversation_id ?? null;
     if (threadId) {
@@ -229,9 +349,9 @@ Deno.serve(async (req) => {
         thread_id: threadId,
         channel: "email",
         direction: "outbound",
-        from_email: p.from_email ?? null,
+        from_email: pauboxFrom ?? p.from_email ?? null,
         from_name: p.from_display_name ?? null,
-        to_email: realTo,
+        to_email: pauboxTo ?? realTo,
         cc_email: p.cc ?? null,
         bcc_email: p.bcc ?? null,
         subject: p.subject ?? null,
@@ -279,7 +399,7 @@ Deno.serve(async (req) => {
         .eq("id", threadId);
     }
 
-    return json({ ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS, attachments: attachmentUrls.length });
+    return json({ ok: true, resend_id: sent.id, sandbox: SANDBOX, bypass_sandbox: BYPASS, attachments: attachmentUrls.length, protected: pauboxFrom !== null });
   } catch (e) {
     return json({ error: "exception", detail: String(e) });
   }

@@ -142,7 +142,7 @@ describe("the gate: both halves, and the same flag everywhere", () => {
 
   it("LeadDetail computes ONE flag from both halves and passes it to all three surfaces", () => {
     expect(LEAD_DETAIL).toMatch(
-      /const mcLtEnabled\s*=\s*\n?\s*isMCLongTermLead\(lead, payerAliases\) && canUseMcLtTrack\(authFunctionalRole\);/,
+      /const mcLtEnabled\s*=\s*\n?\s*needsMcLtTrack\(lead, payerAliases\) && canUseMcLtTrack\(authFunctionalRole\);/,
     );
     expect(LEAD_DETAIL).toMatch(/<MasterCareLongTermCard leadId=\{id\} enabled=\{mcLtEnabled\} preAssessmentDone=\{!!lead\.pre_assessment_completed_at\} \/>/);
     expect(LEAD_DETAIL).toMatch(/mcLtEnabled=\{mcLtEnabled\}/);                 // CockpitHeader
@@ -485,7 +485,11 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
   });
 
   it("says to start the track when there is none, the ordinary action while loading and once approved", () => {
+    // No pre-assessment yet: that comes first (the track starts by itself once it is saved).
     expect(nextBestAction(leadAt("lead"), mcLtActionContext({ isMcLt: true, track: null })))
+      .toBe("Complete pre-assessment");
+    expect(nextBestAction({ ...leadAt("lead"), pre_assessment_completed_at: "2026-12-30T10:00:00Z" },
+      mcLtActionContext({ isMcLt: true, track: null })))
       .toBe("Start MasterCare Long-Term track");
     expect(nextBestAction(leadAt("lead"), { ...mcLtActionContext({ isMcLt: true, track: null }), loading: true }))
       .toBe("Call to verify eligibility");

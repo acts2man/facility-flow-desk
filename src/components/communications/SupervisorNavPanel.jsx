@@ -8,6 +8,7 @@ import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { useInboxUnreadCounts } from "@/hooks/useInboxUnreadCounts";
 import FoldersSection from "./workspace/FoldersSection";
+import { InboxFolders } from "./workspace/SharedFoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 import { makeUserVisibility } from "@/lib/userVisibility";
@@ -164,14 +165,16 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
       {DEPARTMENTS.map(dept => {
         const c = DEPARTMENT_COLORS[dept.key];
         return (
+        <React.Fragment key={dept.key}>
           <NavRow
-            key={dept.key}
             label={dept.label}
             dotColor={c?.bg}
             active={selectedView.type === "dept" && selectedView.key === dept.key}
             onClick={() => onSelectView({ type: "dept", key: dept.key, label: dept.label })}
             unread={deptUnread[dept.key]}
           />
+          <InboxFolders dept={dept.key} label={dept.label} />
+        </React.Fragment>
         );
       })}
 

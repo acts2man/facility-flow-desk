@@ -5,6 +5,10 @@
 // what a login can really read or write (see the header of src/lib/limitedResidentView.js for the same caveat).
 import { limitedResidentAccess, LIMITED_DENIED_TEXT } from "@/lib/limitedResidentView";
 import { isInactiveResident } from "@/lib/residentStatus";
+import {
+  DISCHARGE_REASONS, DISCHARGE_REASON_VALUES, DISCHARGE_MIN_NOTE, LEFT_WITHOUT_SIGNING_MIN_NOTE,
+  OVERSEER_DISCHARGE_MAX_DAYS_BACK, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay, dischargeMinDate, dischargeBlocker,
+} from "@/lib/dischargeTypes";
 
 export const OVERSEER_RESIDENT_ROLE = "home_overseer";
 
@@ -15,7 +19,7 @@ export function isOverseerResidentViewer(functionalRole) {
 
 // Order is the order on screen.
 export const OVERSEER_RESIDENT_TABS = [
-  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "holds", "history",
+  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "incidents", "holds", "history",
 ];
 
 // Tabs that must be impossible to reach, including by ?tab= deep link.
@@ -24,7 +28,7 @@ export const OVERSEER_BLOCKED_TABS = ["billing", "income", "communications"];
 export const OVERSEER_TAB_LABELS = {
   notes: "Notes", mar: "MAR", assessments: "Assessments", compliance: "Compliance", documents: "Documents",
   contacts: "Contacts", alerts: "Alerts", tasks: "Tasks", insurance: "Insurance",
-  transportation: "PCP & Transportation", holds: "Hold History", history: "Assignment History",
+  transportation: "PCP & Transportation", incidents: "Incidents", holds: "Hold History", history: "Assignment History",
 };
 
 /** Any tab id that is not in the allowed list (billing, income, communications, junk) falls back to the first tab. */
@@ -125,4 +129,32 @@ export function overseerHoldAction({ functionalRole, access, resident, activeHol
   if (activeHoldEvent) return "return";
   if (isInactiveResident(resident.status)) return null;
   return "place";
+}
+
+/**
+ * Discharge for the Administrator Overseer (owner request 2026-12-31, migration 20270103194100).
+ * The button shows only for her (primary role home_overseer), for an active resident in one of her homes with an
+ * active placement. She uses the same Discharge pop-up and the same rules as the office
+ * (src/lib/dischargeTypes.js), plus a 31-day limit on the date. The database function
+ * discharge_resident_with_rules() repeats every check and is the real gate.
+ */
+export const OVERSEER_DISCHARGE_MIN_REASON = DISCHARGE_MIN_NOTE;
+export const OVERSEER_LEFT_WITHOUT_SIGNING_MIN_NOTE = LEFT_WITHOUT_SIGNING_MIN_NOTE;
+export const OVERSEER_DISCHARGE_REASONS = DISCHARGE_REASONS;
+export const OVERSEER_DISCHARGE_REASON_VALUES = DISCHARGE_REASON_VALUES;
+export { OVERSEER_DISCHARGE_MAX_DAYS_BACK, MOVE_OUT_FORM_DOC_TYPE, moveOutFormsForStay };
+
+export function overseerCanDischarge({ functionalRole, access, resident, activeAssignment }) {
+  if (!isOverseerResidentViewer(functionalRole) || !access?.ok || !resident || !activeAssignment) return false;
+  return resident.status === "active";
+}
+
+/** The earliest discharge date she may pick: 31 days back or the placement start, whichever is later. */
+export function overseerDischargeMinDate(today, placementStart) {
+  return dischargeMinDate(today, placementStart, { isOverseer: true });
+}
+
+/** Why Confirm is disabled, or null. Same rules as the database function. */
+export function overseerDischargeBlocker(form, today, placementStart, validTypes = DISCHARGE_REASON_VALUES) {
+  return dischargeBlocker(form, today, placementStart, { isOverseer: true, validTypes });
 }

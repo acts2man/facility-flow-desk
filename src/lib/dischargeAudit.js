@@ -1,5 +1,10 @@
 // ── Discharge → billing_audit_log ──────────────────────────────────────────
 //
+// UPDATE 2026-12-31: a discharge no longer calls logDischargeAudit from the screen. The one Discharge pop-up goes
+// through discharge_resident_with_rules() (migration 20270103194100), which writes the same billing_audit_log rows
+// inside the database, so an overseer's discharge and the office's leave the same record. logDischargeReversalAudit
+// (used by the reactivation dialog) is still live; the discharge helpers below are kept for that history.
+//
 // WHY THIS EXISTS
 // Two audit tables run side by side. `audit_log` is trigger-fed and catches
 // every table write with real user identity. `billing_audit_log` is the one the

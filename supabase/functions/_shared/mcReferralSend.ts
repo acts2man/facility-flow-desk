@@ -28,13 +28,15 @@ export const REFERRAL_DOC_TYPE = "mc_referral";
 /** The track stages in order (public.mc_lt_stages()). A send is allowed from referral_packet onward. */
 export const MC_LT_STAGES: readonly string[] = ["verify_eligibility", "referral_packet", "wrap_packet", "approved"];
 
-/** MasterCare's "Received" reply lands here: senioradvisors@ is routed to the placement inbox by resend-inbound. */
-export const REFERRAL_FROM = "Senior Advisors <senioradvisors@inbox.sacseniorcarecrm.com>";
-export const REFERRAL_REPLY_TO = "senioradvisors@inbox.sacseniorcarecrm.com";
-/** ALWAYS copied on a live send. Both addresses are on the Resend inbound domain and route to a department inbox. */
+/** MasterCare's "Received" reply lands here: senioradvisors@ is filed in the placement inbox by paubox-inbound. */
+// Protected addresses: these emails only go out through the protected service (_shared/pauboxSend.ts).
+export const REFERRAL_FROM_NAME = "Senior Advisors";
+export const REFERRAL_REPLY_TO = "senioradvisors@secure.sacseniorcarecrm.com";
+export const REFERRAL_FROM = `${REFERRAL_FROM_NAME} <${REFERRAL_REPLY_TO}>`;
+/** ALWAYS copied on a live send. Both are protected addresses that land in a department inbox (paubox-inbound). */
 export const REFERRAL_CC: readonly string[] = [
-  "senioradvisors@inbox.sacseniorcarecrm.com",
-  "residentservices@inbox.sacseniorcarecrm.com",
+  "senioradvisors@secure.sacseniorcarecrm.com",
+  "residentservices@secure.sacseniorcarecrm.com",
 ];
 
 export const MAX_NOTE_CHARS = 2000;
@@ -195,16 +197,14 @@ export function isOwnLeadObject(parsed: { bucket: string; path: string } | null 
 }
 
 // ── one send, one key (so a retry cannot email twice) ────────────────────────
-// Sent to Resend as Idempotency-Key. Derived from the lead, the document(s), the stable id of THIS send, the email number,
-// whether it is an owner TEST send, and the exact To and CC lists, then hashed so it is always well inside Resend's
-// 256-character limit. The same send retried (a timeout, a second press in the same dialog) produces the same key; a
+// Paubox has no retry key, so this is our own: the key of the protected_email_send row (see pauboxSend.ts). Derived from the lead, the document(s), the stable id of THIS send, the email number,
+// whether it is an owner TEST send, and the exact To and CC lists, then hashed so it is short and carries no address. The same send retried (a timeout, a second press in the same dialog) produces the same key; a
 // deliberate Resend opens the dialog again and gets a new send id, so it gets a new key.
 //
 // Test mode and the recipients are part of the key on purpose (review of #1289): a TEST email (to the owner, no CC) and a
 // LIVE email (to MasterCare, with the two CCs) are different emails and must never share a key. Without them, a test that
-// Resend accepted but the CRM failed to record, followed by a live send from the same dialog, reused the key; Resend
-// answered 409 invalid_idempotent_request (different body), the handler read that as "already accepted", and a live send
-// was logged and the track stamped although nothing had reached MasterCare.
+// went out but was not recorded, followed by a live send from the same dialog, would read as "already sent": the live send
+// would be logged and the track stamped although nothing had reached MasterCare.
 export async function sendIdempotencyKey(args: {
   leadId: string;
   documentIds: string[];

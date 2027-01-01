@@ -1,4 +1,4 @@
--- Local proof for 20270103173000_med_bottle_read.sql (stubs only what the migration calls).
+-- Local proof for 20270104161000_med_bottle_read.sql (stubs only what the migration calls).
 do $$ begin
   if not exists (select 1 from pg_roles where rolname='anon') then create role anon; end if;
   if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated; end if;
@@ -13,8 +13,8 @@ grant select on public.resident to authenticated;
 grant execute on function public.med_list_can_review() to authenticated;
 insert into public.resident default values;
 create table public.overseer_rule (key text primary key, value jsonb not null, note text);
-\i supabase/migrations/20270103173000_med_bottle_read.sql
-\i supabase/migrations/20270103173000_med_bottle_read.sql
+\i supabase/migrations/20270104161000_med_bottle_read.sql
+\i supabase/migrations/20270104161000_med_bottle_read.sql
 create temp table r(n text, ok boolean);
 grant all on r to authenticated;
 select set_config('test.res', (select id::text from public.resident limit 1), false);

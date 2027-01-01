@@ -1,6 +1,6 @@
 // Test harness for submit-wrap-packet: a fake supabase-js that tells the SERVICE-role client apart from a caller's own
-// client and records the order of every call, a fake Storage (signing), and a stub for fetch (HEAD size checks and
-// Resend). No network, no Deno, no real mail, no real attachments.
+// client and records the order of every call, a fake Storage (signing), and a stub for fetch (HEAD size checks,
+// file downloads, Paubox and Resend). No network, no Deno, no real mail, no real attachments.
 //
 // A test file must hoist its own mock of the one remote import:
 //   vi.mock("jsr:@supabase/supabase-js@2", async () => ({ createClient: (await import("./helpers/wrapPacketHarness.ts")).createClient }));
@@ -35,11 +35,13 @@ export const h = {
   signedKind: "sign" as string,                           // path segment the fake Storage puts after /object/ ("sign" is the only valid one)
   signedHost: OWN_HOST as string,                              // host the fake Storage puts in a signed URL
   missingObjects: new Set<string>(),                      // "bucket/path" the fake Storage cannot sign
-  resendStatus: 200,
+  mailStatus: 200,                                         // what the email service answers
+  protectedSends: new Map<string, { status: "sending" | "sent"; tracking_id: string | null }>(),   // protected_email_send
 };
 export const resetHarness = () => {
   h.events.length = 0; h.fetches.length = 0; h.signed.length = 0; h.writes.length = 0;
-  h.contentLength = 1000; h.signedHost = OWN_HOST; h.signedKind = "sign"; h.missingObjects = new Set(); h.resendStatus = 200;
+  h.contentLength = 1000; h.signedHost = OWN_HOST; h.signedKind = "sign"; h.missingObjects = new Set(); h.mailStatus = 200;
+  h.protectedSends = new Map();
 };
 
 /**
@@ -56,6 +58,23 @@ export class SpyRequest extends Request {
   clone() { const c = super.clone(); Object.setPrototypeOf(c, SpyRequest.prototype); return c as unknown as SpyRequest; }
 }
 
+/** protected_email_begin / _finish as the migration writes them (the SQL itself: supabase/tests/protected_email_limit). */
+export function protectedEmailRpc(name: string, a: any): { data: any; error: any } {
+  const row = h.protectedSends.get(a.p_send_key);
+  if (name === "protected_email_begin") {
+    if (row?.status === "sent") return { data: { state: "sent", tracking_id: row.tracking_id }, error: null };
+    if (row) return { data: { state: "unconfirmed" }, error: null };
+    h.protectedSends.set(a.p_send_key, { status: "sending", tracking_id: null });
+    return { data: { state: "new" }, error: null };
+  }
+  if (name === "protected_email_finish") {
+    if (a.p_tracking_id) h.protectedSends.set(a.p_send_key, { status: "sent", tracking_id: a.p_tracking_id });
+    else if (row?.status === "sending") h.protectedSends.delete(a.p_send_key);
+    return { data: null, error: null };
+  }
+  return { data: null, error: { message: `unknown function ${name}` } };
+}
+
 export function createClient(_url: string, key: string, opts?: any) {
   const auth = opts?.global?.headers?.Authorization ?? null;
   const token = auth ? String(auth).replace(/^Bearer /, "") : null;
@@ -63,6 +82,7 @@ export function createClient(_url: string, key: string, opts?: any) {
   h.events.push(`client:${who}`);
   const login = token ? h.logins[token] : undefined;
   return {
+    rpc: async (name: string, args: any) => protectedEmailRpc(name, args),
     auth: {
       getUser: async (t: string) => {
         h.events.push("caller:getUser");
@@ -117,20 +137,29 @@ export function createClient(_url: string, key: string, opts?: any) {
   };
 }
 
-/** A fetch stand-in: HEAD on a signed URL reports h.contentLength; POST to Resend is recorded and accepted. */
+/** A fetch stand-in: a signed URL reports h.contentLength and downloads as a few bytes; an email POST is recorded and answered. */
 export function fakeFetch() {
   return async (url: string, init: any = {}) => {
     const method = (init.method || "GET").toUpperCase();
     h.fetches.push({ url: String(url), method, body: init.body ? JSON.parse(init.body) : null });
-    if (method === "HEAD") {
-      const headers: Record<string, string> = {};
+    if (method !== "POST") {
+      const headers: Record<string, string> = { "content-type": "application/pdf" };
       if (h.contentLength != null) headers["content-length"] = String(h.contentLength);
-      return new Response(null, { status: 200, headers });
+      return new Response(method === "HEAD" ? null : "%PDF", { status: 200, headers });
     }
-    return new Response(JSON.stringify({ id: "re_1" }), { status: h.resendStatus });
+    const n = h.fetches.filter((f) => f.method === "POST").length;
+    return new Response(JSON.stringify({ id: `re_${n}`, sourceTrackingId: `tr_${n}` }), { status: h.mailStatus });
   };
 }
 export const resendCalls = () => h.fetches.filter((f) => f.url.startsWith("https://api.resend.com/"));
+/** Every protected email asked for, in plain fields. */
+export const mailCalls = () => h.fetches.filter((f) => f.url === "https://api.paubox.com/v1/email/messages").map((f) => {
+  const m = f.body.data.message;
+  return { url: f.url, raw: m, body: {
+    from: m.headers.from, to: m.recipients, cc: m.cc, bcc: m.bcc, reply_to: m.headers["reply-to"], subject: m.headers.subject,
+    text: m.content["text/plain"], attachments: m.attachments?.map((a: any) => ({ filename: a.fileName })),
+  } as any };
+});
 export const headCalls = () => h.fetches.filter((f) => f.method === "HEAD");
 
 // ── fixture: one MasterCare Long-Term resident with a full packet, at a care home ──────────────────────────────────
@@ -142,6 +171,7 @@ export const doc = (type: string, name: string, path: string, o: Record<string, 
 });
 export function fixtureRows(): Record<string, any[]> {
   return {
+    app_config: [{ key: "secure_email_mode", value: "on" }],
     resident: [{
       id: RES, first_name: "Avery", last_name: "Testwood", medi_cal_cin: "99999999A", date_of_birth: "1940-05-03",
       move_in_date: "2026-11-01", assigned_facility_id: "fac-1",

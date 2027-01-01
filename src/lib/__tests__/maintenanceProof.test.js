@@ -168,7 +168,8 @@ describe("how a submitted repair behaves elsewhere (read from the repo)", () => 
   it("the reminder sweep only reminds pending / rework tasks, so a submitted repair stops reminding the doer", () => {
     const sweep = read("supabase/functions/task-reminder-sweep/index.ts");
     expect(sweep).toContain('.in("status", ["pending", "rework"])');
-    expect((sweep.match(/\.in\("status", \["pending", "rework"\]\)/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect((sweep.match(/\.in\("status", \["pending", "rework"\]\)/g) || []).length).toBe(1);
+    expect((sweep.match(/sb\.from\("task"\)\.select/g) || sweep.match(/from\("task"\)\s*\.select/g) || []).length).toBe(1);
   });
   it("the repair list still counts a submitted repair as open", () => {
     expect(read("supabase/migrations/20261207222000_walkthrough_task_reassign_and_ask.sql")).toContain("t.status in ('pending', 'rework', 'submitted')");

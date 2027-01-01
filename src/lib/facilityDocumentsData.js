@@ -46,7 +46,7 @@ export const EXPIRING_SOON_DAYS = 60;
 /** facility_document_entity_type_check */
 export const ENTITY_TYPES = [
   "general", "insurance_policy", "lease", "license", "utility_account",
-  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher", "tax", "company_filing",
+  "association", "service_contract", "maintenance", "licensing_visit", "fire_extinguisher", "tax", "company_filing", "anthem",
 ];
 
 /** facility_document_document_type_check */
@@ -59,7 +59,7 @@ export const DOCUMENT_TYPES = [
   "meal_plan", "diet_order", "staff_association",
   "tax_return", "tax_payment", "tax_notice",
   "articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application",
-  "payment_proof", "w9",
+  "payment_proof", "w9", "business_associate_agreement", "anthem_contract",
 ];
 
 const DOCUMENT_TYPE_LABELS = {
@@ -98,6 +98,8 @@ const DOCUMENT_TYPE_LABELS = {
   operating_agreement: "Operating agreement",
   cdss_application: "CDSS application / submission",
   w9: "W-9",
+  business_associate_agreement: "Business associate agreement (BAA)",
+  anthem_contract: "Anthem contract",
 };
 
 /**
@@ -117,6 +119,7 @@ const ENTITY_TYPE_LABELS = {
   fire_extinguisher: "Fire Extinguishers",
   tax: "Taxes",
   company_filing: "Company Filings",
+  anthem: "Anthem",
 };
 
 /**
@@ -136,6 +139,7 @@ const ENTITY_TYPE_OPERATIONS_TAB = {
   fire_extinguisher: "fire_extinguishers",
   tax: null,
   company_filing: null,
+  anthem: null,
 };
 
 /**
@@ -155,6 +159,7 @@ export const DOCUMENT_TYPES_BY_ENTITY = {
   fire_extinguisher: ["receipt", "invoice", "service_agreement", "inspection_report", "photo", "correspondence", "other"],
   tax: ["tax_return", "tax_payment", "tax_notice", "correspondence", "other"],
   company_filing: ["articles_of_organization", "statement_of_information", "ein_letter", "operating_agreement", "cdss_application", "w9", "correspondence", "other"],
+  anthem: ["business_associate_agreement", "anthem_contract", "service_agreement", "correspondence", "other"],
   general: DOCUMENT_TYPES,
 };
 
@@ -445,7 +450,7 @@ export async function uploadFacilityDocuments({
   const list = Array.from(files || []);
   if (!list.length) return [];
   if (!facilityId) throw new Error("No facility to attach these documents to.");
-  if (entityType !== "general" && entityType !== "tax" && entityType !== "company_filing" && !entityId) {
+  if (entityType !== "general" && entityType !== "tax" && entityType !== "company_filing" && entityType !== "anthem" && !entityId) {
     throw new Error("Save this record before attaching documents to it.");
   }
 
@@ -467,7 +472,7 @@ export async function uploadFacilityDocuments({
       .insert({
         facility_id: facilityId,
         entity_type: entityType,
-        entity_id: entityType === "general" || entityType === "tax" || entityType === "company_filing" ? null : entityId,
+        entity_id: entityType === "general" || entityType === "tax" || entityType === "company_filing" || entityType === "anthem" ? null : entityId,
         document_type: documentType || null,
         title: title || null,
         file_name: file.name || "file",

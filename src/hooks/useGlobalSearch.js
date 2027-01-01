@@ -135,7 +135,9 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     queryKey: ["leads", "global-search"],
     queryFn: () => listAll("Lead", "-created_date"),
     enabled: searchEnabled && wantLeads,
-    staleTime: STALE_MS,
+    // Read fresh every time the search opens (the lead list is small). With the shared 60-second cache, a lead another
+    // agent had just added did not show for an agent who had searched a minute earlier (Dec 28 training).
+    staleTime: 0,
   });
 
   const facilitiesQ = useQuery({

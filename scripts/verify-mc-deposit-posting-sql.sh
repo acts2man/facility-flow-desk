@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run migrations 20261225211700 + 20261227153100 + 20261227160500 (MasterCare deposits -> resident invoices) and its behaviour proof against a
+# Run migrations 20261225211700 + 20261227153100 + 20261227160500 + 20270103203100 (MasterCare deposits -> resident invoices) and its behaviour proof against a
 # throwaway PostgreSQL cluster. Nothing here touches live.
 #
 #   ./scripts/verify-mc-deposit-posting-sql.sh
@@ -23,3 +23,7 @@ echo "→ migration again (re-apply is safe)"; run -q -f supabase/migrations/202
 echo "→ ambiguous-month hold"; run -q -f supabase/migrations/20261227153100_mc_deposit_ambiguous_month_hold.sql >/dev/null
 echo "→ pick button"; run -q -f supabase/migrations/20261227160500_mc_deposit_pick_invoice.sql >/dev/null
 echo "→ behaviour"; run -q -f "$T/02_checks.sql" 2>&1 | sed "s/^psql:[^:]*:[0-9]*: //" | grep -v "^$"
+echo "→ transfer fixture"; run -q -f "$T/03_transfer_fixture.sql" >/dev/null
+echo "→ wrong-company transfer"; run -q -f supabase/migrations/20270103203100_mc_deposit_wrong_company_transfer.sql >/dev/null 2>&1
+echo "→ wrong-company transfer again (re-apply is safe)"; run -q -f supabase/migrations/20270103203100_mc_deposit_wrong_company_transfer.sql >/dev/null 2>&1
+echo "→ transfer behaviour"; run -q -f "$T/04_transfer_checks.sql" 2>&1 | sed "s/^psql:[^:]*:[0-9]*: //" | grep -v "^$"

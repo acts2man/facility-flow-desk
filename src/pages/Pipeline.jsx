@@ -31,7 +31,7 @@ import { canSkipToPlaced } from "@/lib/permissions";
 import { checkStageMove } from "@/lib/stageMoveGate";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
 import { useAuth } from "@/lib/AuthContext";
-import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { needsMcLtTrack, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
 import { fetchOutsideLeadIds } from "@/lib/outsidePlacementsApi";
@@ -110,7 +110,7 @@ export default function Pipeline() {
   //
   // The SAME gate the lead page computes (src/pages/LeadDetail.jsx): the
   // effective, impersonation-aware PRIMARY functional role from useAuth(), run
-  // through canUseMcLtTrack(), and isMCLongTermLead() per lead. Both halves must
+  // through canUseMcLtTrack(), and needsMcLtTrack() per lead. Both halves must
   // hold, exactly as on the card.
   //
   // A login outside the five roles makes NO request here — not the track read,
@@ -142,7 +142,7 @@ export default function Pipeline() {
   // Sorted and joined so the memo (and therefore the query key) is stable.
   const mcLtLeadIds = useMemo(() => {
     if (!mcLtRoleOk || payerAliases.length === 0) return [];
-    return leads.filter((l) => isMCLongTermLead(l, payerAliases)).map((l) => l.id).sort();
+    return leads.filter((l) => needsMcLtTrack(l, payerAliases)).map((l) => l.id).sort();
   }, [mcLtRoleOk, leads, payerAliases]);
 
   const mcLtLeadIdSet = useMemo(() => new Set(mcLtLeadIds), [mcLtLeadIds]);

@@ -5,6 +5,7 @@ import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { useInboxUnreadCounts } from "@/hooks/useInboxUnreadCounts";
 import FoldersSection from "./workspace/FoldersSection";
+import { InboxFolders } from "./workspace/SharedFoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 
@@ -137,14 +138,16 @@ export default function MultiDepartmentNavPanel({
         const c = DEPARTMENT_COLORS[key];
         const label = getInternalDepartmentLabel(key);
         return (
+        <React.Fragment key={key}>
           <NavRow
-            key={key}
             label={label}
             dotColor={c?.bg}
             active={selectedView.type === "dept" && selectedView.key === key}
             onClick={() => onSelectView({ type: "dept", key, label })}
             unread={deptUnread[key]}
           />
+          <InboxFolders dept={key} label={label} />
+        </React.Fragment>
         );
       })}
 

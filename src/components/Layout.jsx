@@ -29,6 +29,7 @@ import TasksNavBadge from "@/components/TasksNavBadge";
 import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
 import AchSetupNavBadge from "@/components/AchSetupNavBadge";
 import CommunicationsNavBadge from "@/components/communications/CommunicationsNavBadge";
+import ChatUnreadBadge from "@/components/communications/ChatUnreadBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
@@ -274,7 +275,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.tasksBadge && <TasksNavBadge />}
       {item.attendanceBadge && <AttendanceAlertsBadge />}
       {item.achSetupBadge && <AchSetupNavBadge />}
-      {item.emailsBadge && <CommunicationsNavBadge />}
+      {item.emailsBadge && <><CommunicationsNavBadge /><ChatUnreadBadge /></>}
     </Link>
   );
 }
@@ -349,7 +350,7 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
           <span>{group.label}</span>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
             {group.label === "Alerts" && <AlertBadge category={null} showZero={false} />}
-            {group.label === "Communications" && <CommunicationsNavBadge />}
+            {group.label === "Communications" && <><CommunicationsNavBadge /><ChatUnreadBadge /></>}
             <ChevronRight style={{
               width: "0.75rem",
               height: "0.75rem",

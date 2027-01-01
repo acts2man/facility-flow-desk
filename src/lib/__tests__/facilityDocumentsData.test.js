@@ -103,7 +103,7 @@ describe('labels and option lists', () => {
   });
 
   it('sends every record-bearing entity_type to an Operations sub-tab', () => {
-    for (const t of ENTITY_TYPES.filter(t => t !== 'general' && t !== 'tax' && t !== 'company_filing')) {
+    for (const t of ENTITY_TYPES.filter(t => t !== 'general' && t !== 'tax' && t !== 'company_filing' && t !== 'anthem')) {
       expect(operationsTabForEntityType(t)).toBeTruthy();
     }
     // 'general' documents live in the Documents tab itself — no owning sub-tab,

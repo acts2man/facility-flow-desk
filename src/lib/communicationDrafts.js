@@ -60,7 +60,7 @@ export async function listUserDrafts(userId) {
  */
 export function buildDraftPayload({
   userId, threadId, channel,
-  toEmail, cc, bcc, subject, bodyHtml, bodyText,
+  toEmail, cc, bcc, subject, bodyHtml, bodyText, isProtected,
 }) {
   return {
     user_id: userId,
@@ -74,6 +74,8 @@ export function buildDraftPayload({
     subject: subject || "",
     body_html: bodyHtml || "",
     body_text: bodyText || "",
+    // Left out while protected email is off (src/lib/secureEmail.js).
+    ...(isProtected === undefined ? {} : { is_protected: !!isProtected }),
     updated_at: new Date().toISOString(),
   };
 }

@@ -88,8 +88,8 @@ describe("legacy care-home tabs read live data", () => {
 
   it("the migration only widens the document type list, and the screen list matches it", async () => {
     const mig = fs.readFileSync("supabase/migrations/20261215073200_facility_document_meal_staff_types.sql", "utf8");
-    // The newest migration that redefines the type list (w9 was added last) is what the screen list must equal.
-    const newest = fs.readFileSync("supabase/migrations/20261231234500_facility_w9_document_type.sql", "utf8");
+    // The newest migration that redefines the type list (the Anthem section was added last) is what the screen list must equal.
+    const newest = fs.readFileSync("supabase/migrations/20270104060700_anthem_section_documents.sql", "utf8");
     const { DOCUMENT_TYPES } = await import("@/lib/facilityDocumentsData");
     const from = newest.indexOf("add constraint facility_document_document_type_check");
     const sqlTypes = [...newest.slice(from, newest.indexOf("]::text[]", from)).matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]);

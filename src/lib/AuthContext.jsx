@@ -118,6 +118,8 @@ export const AuthProvider = ({ children }) => {
   const [viewAsAdditionalRoles, setViewAsAdditionalRoles] = useState([]);
   const [viewAsAllowedFacilityIds, setViewAsAllowedFacilityIds] = useState(null);
   const [viewAsTabAccess, setViewAsTabAccess] = useState([]);
+  // Payroll grants of the person being viewed (payout_pages_for), so "View As" shows their real menu.
+  const [viewAsPayoutPageGrants, setViewAsPayoutPageGrants] = useState([]);
   // Side payout pages (Transportation / Placement / Maintenance Payouts) granted to this login in
   // public.payout_page_grant. Empty when the call fails or the function is not deployed yet.
   const [payoutPageGrants, setPayoutPageGrants] = useState([]);
@@ -149,6 +151,18 @@ export const AuthProvider = ({ children }) => {
     }, () => { if (!cancelled) setPayoutPageGrants([]); });
     return () => { cancelled = true; };
   }, [actualUser?.id]);
+
+  useEffect(() => {
+    const vid = viewAsUser?.id;
+    setViewAsPayoutPageGrants([]); // never show the previous person's grants while the new answer loads
+    if (!vid) return undefined;
+    let cancelled = false;
+    supabase.rpc("payout_pages_for", { p_user: vid }).then(({ data, error }) => {
+      if (cancelled) return;
+      setViewAsPayoutPageGrants(!error && Array.isArray(data) ? data.filter((p) => typeof p === "string") : []);
+    }, () => { if (!cancelled) setViewAsPayoutPageGrants([]); });
+    return () => { cancelled = true; };
+  }, [viewAsUser?.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -504,9 +518,10 @@ export const AuthProvider = ({ children }) => {
   const effectiveFunctionalRole = isImpersonating ? viewAsFunctionalRole : actualFunctionalRole;
   const effectiveAdditionalRoles = isImpersonating ? viewAsAdditionalRoles : actualAdditionalRoles;
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
-  // Side payout pages granted in the database to the REAL login (never while viewing as someone else).
+  // Side payout pages granted in the database to the REAL login; while viewing as someone, THEIR grants.
+  // While viewing as someone, their own per-login grants are shown too (tab visibility only; rates follow the role).
   const effectiveTabAccess = isImpersonating
-    ? viewAsTabAccess
+    ? [...viewAsTabAccess, ...viewAsPayoutPageGrants.map(payoutPageToken)]
     : [...(actualUser?.tab_access || []), ...payoutPageGrants.map(payoutPageToken)];
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
 

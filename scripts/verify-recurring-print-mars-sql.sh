@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# "Print MARs" monthly cadence (migration 20270103170500) on a throwaway PostgreSQL cluster with stub work-day helpers.
+# "Print MARs" monthly cadence (migration 20270104160500) on a throwaway PostgreSQL cluster with stub work-day helpers.
 # As root: runuser -u postgres -- bash scripts/verify-recurring-print-mars-sql.sh
 set -euo pipefail
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; done
@@ -29,7 +29,7 @@ create function public.recurring_task_every_other_week_on(a date, s date, r text
 create function public.recurring_task_occurs_on(c text, w int, m int, d date, r text) returns boolean language sql stable as $$ select false $$;
 create function public.recurring_task_platform_owner() returns uuid language sql as $$ select null::uuid $$;
 SQL
-M=supabase/migrations/20270103170500_recurring_print_mars_task.sql
+M=supabase/migrations/20270104160500_recurring_print_mars_task.sql
 echo "→ migration (twice)"; run -f $M >/dev/null; run -f $M >/dev/null
 n="$(run -A -t -c "select count(*) from public.recurring_task_template where title = 'Print next month''s MARs' and is_paused")"
 [ "$n" = "1" ] || { echo "FAILED (template count $n)"; exit 1; }
